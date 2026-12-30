@@ -17,9 +17,10 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from itertools import batched
+from typing import Any, cast
 
-from sqlalchemy import Engine, bindparam, case, or_, select, true, update
+from sqlalchemy import Engine, bindparam, case, func, or_, select, true, update
 from sqlalchemy import delete as sql_delete
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
@@ -46,7 +47,11 @@ from omnigent.db.utils import (
 )
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harness_availability import HarnessAvailability, is_harness_availability
-from omnigent.server.feature_flags import managed_resume_single_flight_enabled
+from omnigent.host.host_load import HostLoad, host_load_to_wire, parse_host_load
+from omnigent.server.feature_flags import (
+    managed_resume_single_flight_enabled,
+    rotation_moves_scheduled_tasks_enabled,
+)
 
 # A host is considered live only if its row was touched (connect or
 # heartbeat) within this window. The host tunnel writes a heartbeat with
@@ -64,6 +69,10 @@ HOST_LIVENESS_TTL_S = 90
 
 # Expire recovery ownership after a minute without renewal.
 _MANAGED_RECOVERY_LEASE_S = 60
+# Most scheduled tasks one host may have pinned; a host-id rotation moves at most this many.
+HOST_PINNED_TASK_LIMIT = 10_000
+# Most ids one rotation UPDATE names.
+_ROTATION_UPDATE_CHUNK = 500
 # Lifecycle lease kinds, keyed by host: a sandbox relaunch, or an in-place resume.
 MANAGED_RECOVERY_LEASE = "recovery"
 MANAGED_RESUME_LEASE = "resume"
@@ -162,6 +171,13 @@ class Host:
         ``{"claude-sdk": True, "codex": False}``. ``None`` when the
         host has never reported it (older host build) — unknown, not
         "nothing configured".
+    :param load_sample: The host's last reported load, stored by the tunnel
+        heartbeat so any replica can rank the host. ``None`` when never
+        reported. Not aged here: placement decides whether it is fresh.
+    :param load_sample_at: Unix epoch seconds the ``load_sample`` was taken.
+    :param build_commit: Full commit the host's code was built from, as
+        reported by its latest connect, e.g. ``"06936ea9..."``. ``None`` when
+        that connect didn't report one.
     """
 
     host_id: str
@@ -176,6 +192,9 @@ class Host:
     terminating_sandbox_id: str | None = None
     deleted_at: int | None = None
     account_generation: str | None = None
+    load_sample: HostLoad | None = None
+    load_sample_at: int | None = None
+    build_commit: str | None = None
 
 
 ManagedSandboxScanCursor = tuple[str, int, str]
@@ -238,6 +257,26 @@ def _parse_configured_harnesses(raw: str | None) -> dict[str, HarnessAvailabilit
     return {k: v for k, v in parsed.items() if isinstance(k, str) and is_harness_availability(v)}
 
 
+def _parse_load_sample(raw: str | None) -> HostLoad | None:
+    """
+    Parse the JSON-encoded ``hosts.load_sample`` column.
+
+    Tolerant like :func:`_parse_configured_harnesses`: a corrupt value reads as
+    unknown load, never as a failed host listing.
+
+    :param raw: The raw column value, e.g. ``'{"load1": 0.42, "cpu_count": 8}'``.
+    :returns: The decoded sample, or ``None`` when absent or unparseable.
+    """
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        _logger.warning("Ignoring malformed hosts.load_sample value")
+        return None
+    return parse_host_load(parsed)
+
+
 def _row_to_host(row: SqlHost) -> Host:
     """
     Convert a :class:`SqlHost` ORM row to a :class:`Host` entity.
@@ -258,6 +297,9 @@ def _row_to_host(row: SqlHost) -> Host:
         deleted_at=row.deleted_at,
         account_generation=row.account_generation,
         configured_harnesses=_parse_configured_harnesses(row.configured_harnesses),
+        load_sample=_parse_load_sample(row.load_sample),
+        load_sample_at=row.load_sample_at,
+        build_commit=row.build_commit,
     )
 
 
@@ -332,6 +374,36 @@ def delete_unused_host_in_session(session: Session, row: SqlHost) -> Host | None
     if row.sandbox_provider is None or host_has_bindings_in_session(session, row):
         return None
     return delete_host_in_session(session, row)
+
+
+def require_room_for_pinned_task(session: Session, host_id: str) -> None:
+    """Refuse a new scheduled-task pin on a host that already has the most allowed.
+
+    Off unless ``rotation_moves_scheduled_tasks`` is on, so a rotation can move them all.
+    The count reads at most ``HOST_PINNED_TASK_LIMIT`` ids on the (workspace_id, host_id)
+    index. It isn't locked, so concurrent pins can pass it together; a rotation moves at
+    most the limit either way.
+
+    :raises OmnigentError: ``conflict`` when the host is at the limit.
+    """
+    if not rotation_moves_scheduled_tasks_enabled():
+        return
+    pinned_ids = (
+        select(SqlScheduledTask.id)
+        .where(
+            SqlScheduledTask.workspace_id == current_workspace_id(),
+            SqlScheduledTask.host_id == host_id,
+        )
+        .limit(HOST_PINNED_TASK_LIMIT)
+        .subquery()
+    )
+    pinned = session.scalar(select(func.count()).select_from(pinned_ids)) or 0
+    if pinned >= HOST_PINNED_TASK_LIMIT:
+        raise OmnigentError(
+            f"This host already has the maximum of {HOST_PINNED_TASK_LIMIT:,} "
+            "scheduled tasks pinned to it",
+            code=ErrorCode.CONFLICT,
+        )
 
 
 def host_has_bindings_in_session(
@@ -414,6 +486,7 @@ class HostStore:
         *,
         allow_host_id_reown: bool = False,
         configured_harnesses: dict[str, HarnessAvailability] | None = None,
+        build_commit: str | None = None,
         managed_token: str | None = None,
     ) -> Host:
         """
@@ -454,6 +527,9 @@ class HostStore:
             Written on every connect — including ``None`` from an older
             host that doesn't report it, which correctly resets any
             stale value back to "unknown".
+        :param build_commit: The host's build commit from its ``host.hello``
+            frame. Written on every connect like *configured_harnesses*, so a
+            value from an earlier connect is never served; ``None`` clears it.
         :param managed_token: Raw launch token for a managed host. When set,
             registration atomically revalidates the current credential instead
             of performing the external-host upsert path.
@@ -486,6 +562,7 @@ class HostStore:
                             status=encode_host_status("online"),
                             updated_at=now,
                             configured_harnesses=harnesses_json,
+                            build_commit=build_commit,
                         )
                     ),
                 )
@@ -520,6 +597,7 @@ class HostStore:
                 row.status = encode_host_status("online")
                 row.updated_at = now
                 row.configured_harnesses = harnesses_json
+                row.build_commit = build_commit
                 return _row_to_host(row)
 
             # host_id is new — check whether (workspace_id, user_id, name)
@@ -536,6 +614,7 @@ class HostStore:
                     generation=generation,
                     now=now,
                     configured_harnesses_json=harnesses_json,
+                    build_commit=build_commit,
                 )
                 if reowned is not None:
                     return reowned
@@ -563,6 +642,7 @@ class HostStore:
                     host_id,
                     now,
                     harnesses_json,
+                    build_commit,
                 )
                 return _row_to_host(row)
 
@@ -579,6 +659,7 @@ class HostStore:
                 created_at=now,
                 updated_at=now,
                 configured_harnesses=harnesses_json,
+                build_commit=build_commit,
             )
             session.add(row)
             return _row_to_host(row)
@@ -599,8 +680,9 @@ class HostStore:
         new_host_id: str,
         now: int,
         harnesses_json: str | None,
+        build_commit: str | None = None,
     ) -> SqlHost:
-        """Replace a host row's host_id while repointing its conversations.
+        """Replace a host row's host_id while repointing its conversations and tasks.
 
         ``host_id`` is now part of the PK, so an in-place UPDATE is not
         possible via the ORM. The rotation is:
@@ -610,6 +692,8 @@ class HostStore:
         3. DELETE the old row (host_id was the PK member being changed).
         4. INSERT a new row with the new host_id, preserving ``created_at``.
         5. Reattach the captured conversations to the new host_id.
+        6. While ``rotation_moves_scheduled_tasks`` is on, repoint the owner's scheduled
+           tasks pinned to the old host_id, so their runs don't fail with host_not_found.
 
         All steps run inside the caller's transaction so a failure rolls
         the whole upsert back.
@@ -619,6 +703,7 @@ class HostStore:
         :param new_host_id: The host_id the host reconnected with.
         :param now: Unix epoch seconds for the updated_at timestamp.
         :param harnesses_json: JSON-encoded harness readiness, or None.
+        :param build_commit: The reconnecting host's build commit, or None.
         :returns: The newly inserted :class:`SqlHost` row.
         """
         old_host_id = row.host_id
@@ -676,6 +761,7 @@ class HostStore:
             sandbox_id=sandbox_id,
             terminating_sandbox_id=terminating_sandbox_id,
             configured_harnesses=harnesses_json,
+            build_commit=build_commit,
         )
         session.add(new_row)
         session.flush()
@@ -691,7 +777,60 @@ class HostStore:
             )
             session.flush()
 
+        if rotation_moves_scheduled_tasks_enabled():
+            HostStore._repoint_rotated_scheduled_tasks(
+                session, user_id=user_id, old_host_id=old_host_id, new_host_id=new_host_id
+            )
         return new_row
+
+    @staticmethod
+    def _repoint_rotated_scheduled_tasks(
+        session: Session, *, user_id: str | None, old_host_id: str, new_host_id: str
+    ) -> None:
+        """Move the scheduled tasks pinned to a rotated host onto its new host_id.
+
+        A task's run only accepts a host its owner owns, so only this owner's tasks
+        and owner-less ones (from servers without accounts) move. One read on the
+        (workspace_id, host_id) index returns at most ``HOST_PINNED_TASK_LIMIT + 1``
+        pins; at most ``HOST_PINNED_TASK_LIMIT`` move, by primary key, and any past
+        that stay on the old id.
+
+        :param session: The rotation's active session.
+        :param user_id: The host's owner, or ``None`` for an owner-less host.
+        :param old_host_id: The host_id being retired, e.g. ``"3f2a..."``.
+        :param new_host_id: The host_id the host reconnected with.
+        """
+        workspace_id = current_workspace_id()
+        pinned = session.execute(
+            select(SqlScheduledTask.id, SqlScheduledTask.user_id)
+            .where(
+                SqlScheduledTask.workspace_id == workspace_id,
+                SqlScheduledTask.host_id == old_host_id,
+            )
+            .limit(HOST_PINNED_TASK_LIMIT + 1)
+        ).all()
+        if len(pinned) > HOST_PINNED_TASK_LIMIT:
+            _logger.warning(
+                "host %s rotated to %s with more than %d pinned scheduled tasks; "
+                "the rest stay on the old host id",
+                old_host_id,
+                new_host_id,
+                HOST_PINNED_TASK_LIMIT,
+            )
+        # Other owners' tasks could never run on this host, so they stay where they are.
+        movable = sorted(row.id for row in pinned if row.user_id in (user_id, None))
+        for chunk in batched(movable[:HOST_PINNED_TASK_LIMIT], _ROTATION_UPDATE_CHUNK):
+            session.execute(
+                update(SqlScheduledTask)
+                .where(
+                    SqlScheduledTask.workspace_id == workspace_id,
+                    SqlScheduledTask.id.in_(chunk),
+                    SqlScheduledTask.host_id == old_host_id,
+                )
+                .values(host_id=new_host_id)
+            )
+        if movable:
+            session.flush()
 
     def _reown_host_id(
         self,
@@ -703,6 +842,7 @@ class HostStore:
         generation: str | None,
         now: int,
         configured_harnesses_json: str | None = None,
+        build_commit: str | None = None,
     ) -> Host | None:
         """Re-own an existing host_id row under a new ``(user_id, name)``.
 
@@ -754,6 +894,7 @@ class HostStore:
                 status=encode_host_status("online"),
                 updated_at=now,
                 configured_harnesses=configured_harnesses_json,
+                build_commit=build_commit,
             )
         )
         return Host(
@@ -767,6 +908,7 @@ class HostStore:
             sandbox_provider=existing.sandbox_provider,
             sandbox_id=existing.sandbox_id,
             configured_harnesses=_parse_configured_harnesses(configured_harnesses_json),
+            build_commit=build_commit,
         )
 
     def set_offline(self, host_id: str, *, cancelled: Callable[[], bool] | None = None) -> None:
@@ -832,6 +974,8 @@ class HostStore:
         token_ttl_s: int | None = None,
         observed_at: int | None = None,
         cancelled: Callable[[], bool] | None = None,
+        load: HostLoad | None = None,
+        load_at: float | None = None,
     ) -> None:
         """
         Refresh a host's last-seen timestamp while its tunnel is alive.
@@ -854,10 +998,18 @@ class HostStore:
             ``None`` persists only liveness, keeping the existing expiry.
         :param observed_at: Timestamp captured before dispatching the heartbeat.
         :param cancelled: Whether the originating tunnel abandoned this write.
+        :param load: The host's latest load sample, or ``None`` to leave the stored
+            sample as it is. Written on the same row update, so it adds no extra write.
+        :param load_at: Epoch seconds the sample was taken; without it the sample is stored
+            untimed, which placement reads as unknown, as it does a live untimed sample.
         """
         if token_ttl_s is not None and (managed_token is None or token_ttl_s <= 0):
             raise ValueError("token renewal requires a managed token and a positive TTL")
         updated_at = now_epoch() if observed_at is None else observed_at
+        values: dict[str, Any] = {"updated_at": updated_at}
+        if load is not None:
+            values["load_sample"] = json.dumps(host_load_to_wire(load), sort_keys=True)
+            values["load_sample_at"] = int(load_at) if load_at is not None else None
 
         def write(session: Session) -> None:
             if cancelled is not None and cancelled():
@@ -869,7 +1021,7 @@ class HostStore:
                     SqlHost.host_id == host_id,
                     SqlHost.deleted_at.is_(None),
                 )
-                .values(updated_at=updated_at)
+                .values(**values)
             )
             if managed_token is not None:
                 statement = statement.where(
@@ -925,10 +1077,14 @@ class HostStore:
         row = self.get_host(host_id)
         return row is not None and host_is_live(row)
 
-    def owner_may_have_online_host(self, owner_id: str) -> bool:
+    def owner_may_have_online_host(
+        self, owner_id: str, *, user_hosts_only: bool = False, ttl_s: int | None = None
+    ) -> bool:
         """Refuse only when a bounded owner scan proves no host is live.
 
         More than twenty rows leaves liveness unknown, preserving ordinary creation.
+        ``user_hosts_only`` leaves out server-managed sandboxes; ``ttl_s`` is the
+        liveness window, as in :func:`host_is_live`.
         """
         with self._session("owner_may_have_online_host") as session:
             rows = session.scalars(
@@ -941,8 +1097,11 @@ class HostStore:
                 .limit(21)
             ).all()
             now = now_epoch()
+            hosts = (_row_to_host(row) for row in rows if row.deleted_at is None)
             return len(rows) > 20 or any(
-                row.deleted_at is None and host_is_live(_row_to_host(row), now) for row in rows
+                host_is_live(host, now, ttl_s)
+                for host in hosts
+                if not (user_hosts_only and host.sandbox_provider is not None)
             )
 
     def online_host_ids(self, host_ids: list[str]) -> set[str]:

@@ -24,6 +24,7 @@ from tests._helpers.compat import compat_server_cwd, server_executable, server_p
 from tests._helpers.live_server import isolated_local_server
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+from tests.e2e_ui.projects.test_global_tasks_page import expect_toolbar_on_one_phone_row
 
 _DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
 _PHONE = pytest.mark.browser_context_args(
@@ -67,16 +68,10 @@ def _agent_thread_with_ask(
     Returns the session id, the board id and the asked ticket's id.
     """
     suffix = uuid.uuid4().hex[:6]
-    board = str(
-        _post(
-            base_url,
-            "/v1/projects",
-            {"name": f"agent-{suffix}", "config": {"host_type": "managed"}},
-        )["id"]
-    )
-    httpx.put(
-        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    # The agent-thread label is kept only on an agent's own board, so the board is an agent's.
+    board = str(_post(base_url, "/v1/omni-agents", {"name": f"agent-{suffix}"})["project_id"])
+    # Reading the thread first sets the agent's board up, as opening its chat does.
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
     _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Timer wake-ups are never lost"})
     asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Ship the export fix"})
     me = str(asked["requested_by"])
@@ -91,13 +86,17 @@ def _agent_thread_with_ask(
     )
 
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{board}/thread",
+        json={"conversation_id": session_id},
         timeout=20.0,
     ).raise_for_status()
     return session_id, board, str(asked["id"])
@@ -327,3 +326,58 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_the_agent_tasks_toolbar_fits_one_row_with_44px_controls(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    session_id, _board, _asked_id = _agent_thread_with_ask(base_url, db_uri, "Ship the phone row?")
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tasks = page.get_by_role("button", name="Tasks, 1 waiting on you")
+    expect(tasks).to_be_visible(timeout=60_000)
+    tasks.tap()
+    drawer = page.get_by_test_id("tasks-panel-drawer")
+    expect(drawer).to_have_attribute("data-state", "open")
+    toolbar = drawer.get_by_test_id("agent-task-toolbar")
+    # Sort shows once the agent's list has a task, so the row is complete by then.
+    expect(toolbar.get_by_test_id("global-tasks-sort")).to_be_visible(timeout=60_000)
+    # Measure once the slide-in transition settles.
+    page.wait_for_function(
+        """() => Math.abs(document.querySelector('[data-testid="tasks-panel-drawer"]')
+          .getBoundingClientRect().left) < 1"""
+    )
+    expect_toolbar_on_one_phone_row(
+        toolbar,
+        {
+            "Show Mine": "agent-tasks-show",
+            "Filter": "agent-tasks-filter",
+            "Sort": "global-tasks-sort",
+            "Display": "agent-tasks-display",
+        },
+    )
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-tasks-toolbar-phone.png"))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_desktop_the_agent_tasks_toolbar_keeps_its_text_labels(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    session_id, _board, _asked_id = _agent_thread_with_ask(
+        base_url, db_uri, "Ship the desktop row?"
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    toolbar = page.get_by_test_id("agent-task-toolbar")
+    expect(toolbar.get_by_test_id("global-tasks-sort")).to_be_visible(timeout=60_000)
+    for label in ("Filter", "Sort", "Display"):
+        expect(toolbar.get_by_role("button", name=label, exact=True)).to_be_visible()
+        expect(toolbar.get_by_text(label, exact=True)).to_be_visible()
+    if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-tasks-toolbar-desktop.png"))

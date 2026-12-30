@@ -78,18 +78,17 @@ def _agent_thread_with_replies(base_url: str, name: str = "Pager investigator") 
     agent.raise_for_status()
     agent_body = agent.json()
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
-    )
-    created.raise_for_status()
-    thread_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{thread_id}",
-        json={
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={
             "project_id": agent_body["project_id"],
             "labels": {"omni_agent_thread": agent_body["id"]},
         },
-        timeout=20.0,
-    ).raise_for_status()
+        timeout=30.0,
+    )
+    created.raise_for_status()
+    thread_id = str(created.json()["session_id"])
     httpx.put(
         f"{base_url}/v1/omni-agents/{agent_body['id']}/thread",
         json={"conversation_id": thread_id},

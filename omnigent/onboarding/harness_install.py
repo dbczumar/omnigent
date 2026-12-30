@@ -36,6 +36,7 @@ when the credentials file is absent — see ``ambient._claude_login_detected``.)
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import json
 import logging
@@ -48,6 +49,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -830,6 +832,71 @@ def missing_harness_cli(harness: str, timeout: float | None = None) -> HarnessIn
     return spec
 
 
+# The version-range probes of one launch, keyed by binary signature: the version,
+# or None when ``--version`` failed to start, exited nonzero or printed no version.
+# A timeout removes the entry. Set only inside :func:`launch_probe_scope`.
+_LAUNCH_VERSION_PROBES: contextvars.ContextVar[dict[tuple[str, int, int], str | None] | None] = (
+    contextvars.ContextVar("launch_version_probes", default=None)
+)
+
+
+@contextlib.contextmanager
+def launch_probe_scope() -> Iterator[None]:
+    """Record a launch's CLI version probes for :func:`harness_cli_unusable_reason`.
+
+    ``asyncio.to_thread`` copies the context, so a probe in a worker thread the
+    launch starts is recorded here. Probes run elsewhere, such as the host's
+    background readiness checks, aren't, so a refusal never names their outcome.
+    """
+    token = _LAUNCH_VERSION_PROBES.set({})
+    try:
+        yield
+    finally:
+        _LAUNCH_VERSION_PROBES.reset(token)
+
+
+def harness_cli_unusable_reason(harness: str) -> str | None:
+    """Why the CLI *harness* needs can't be used, for a launch refusal.
+
+    Names the two causes :func:`missing_harness_cli` rejects a CLI for: the binary
+    isn't found, or its version is outside the supported range. It reads the
+    outcome of this launch's readiness probe of the same binary, recorded by
+    :func:`launch_probe_scope`, and never runs ``--version`` itself, so the
+    refusal isn't held past the launch deadline. A CLI whose probe timed out, or
+    that this launch didn't probe, gets no reason: its version is unknown rather
+    than wrong.
+
+    :param harness: An executor harness identifier or alias, e.g.
+        ``"claude-native"`` or ``"devin"``.
+    :returns: E.g. ``"claude was not found"`` or ``"claude 1.0.3 is outside the
+        supported range >=2.1.0"``; ``None`` when the harness needs no CLI, the
+        CLI is usable, or its version is unknown, so the refusal has another cause.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+
+    # An alias (``devin`` → ``devin-native``) needs the same CLI as its canonical id.
+    harness = canonicalize_harness(harness) or harness
+    spec = required_cli_for_harness(harness)
+    key = _all_harness_name_to_key().get(harness)
+    if spec is None or key is None:
+        return None
+    binary = harness_cli_binary(key)
+    if binary is None:
+        return f"{spec.binary} was not found"
+    if spec.min_version is None and spec.max_version_exclusive is None:
+        return None
+    sig = _binary_signature(binary)
+    probes = _LAUNCH_VERSION_PROBES.get()
+    if sig is None or probes is None or sig not in probes:
+        return None
+    version = probes[sig]
+    if version is None:
+        return f"{spec.binary} --version failed or printed no usable version"
+    if _version_in_range(spec, version):
+        return None
+    return f"{spec.binary} {version} is outside the supported range {_version_range_str(spec)}"
+
+
 def harness_setup_hint(harness: str | None) -> str:
     """Return actionable remediation when *harness* can't launch on a machine.
 
@@ -1007,7 +1074,26 @@ def _harness_cli_version_satisfies(
     """
     if spec.min_version is None and spec.max_version_exclusive is None:
         return True
-    version = _harness_cli_version_string(spec, binary, timeout, raise_on_timeout=raise_on_timeout)
+    probes = _LAUNCH_VERSION_PROBES.get()
+    sig = _binary_signature(binary) if probes is not None else None
+    try:
+        version = _harness_cli_version_string(spec, binary, timeout, raise_on_timeout=True)
+    except subprocess.TimeoutExpired:
+        if probes is not None and sig is not None:
+            probes.pop(sig, None)
+        if raise_on_timeout:
+            raise
+        return False
+    if probes is not None and sig is not None:
+        probes[sig] = version
+    return _version_in_range(spec, version)
+
+
+def _version_in_range(spec: HarnessInstallSpec, version: str | None) -> bool:
+    """Whether *version*, from ``--version``, is inside *spec*'s declared range.
+
+    :param version: The parsed version, e.g. ``"2.1.0"``; ``None`` is never in range.
+    """
     if version is None:
         return False
     if spec == _HARNESS_INSTALL[OPENCODE_KEY] and opencode_version_check_skipped():
@@ -1492,10 +1578,18 @@ def install_harness_cli(key: str) -> bool:
     return try_install_harness_cli(key).installed
 
 
-def harness_cli_logged_in(
+# Plain-text sign-out from a CLI that has no JSON status (e.g. Claude's "Not logged in").
+_SIGNED_OUT_TEXT = re.compile(r"not logged in", re.IGNORECASE)
+
+
+def harness_cli_sign_in_state(
     key: str, timeout: float = _DEFAULT_CLI_PROBE_TIMEOUT_S, *, isolated_agy: bool = False
-) -> bool:
-    """Return whether the harness CLI itself reports a usable login.
+) -> bool | None:
+    """Return the harness CLI's sign-in verdict, or ``None`` when no verdict was reached.
+
+    Same probe as :func:`harness_cli_logged_in`, but a probe that could not run (timeout,
+    spawn failure, unexpected non-JSON output) reads as ``None`` instead of "not signed in",
+    so a caller can fail open rather than mark a working host unusable.
 
     Asks the CLI's own status command (``claude auth status`` /
     ``codex login status`` / ``agy models``) instead of reading a credential
@@ -1571,7 +1665,7 @@ def harness_cli_logged_in(
                 cwd=probe_cwd,
             )
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
     # Dispatch is explicit per spec: a harness that publishes a JSON status
     # object names its boolean field in ``login_status_key`` (Claude
     # ``loggedIn`` / Cursor ``isAuthenticated``). When that key is unset the
@@ -1579,7 +1673,7 @@ def harness_cli_logged_in(
     # exit code is authoritative and stdout is never parsed — output that merely
     # happens to be JSON can't flip the verdict.
     status_key = spec.login_status_key
-    logged_in = result.returncode == 0
+    logged_in: bool | None = result.returncode == 0
     if status_key is not None:
         try:
             payload = json.loads(result.stdout)
@@ -1587,12 +1681,28 @@ def harness_cli_logged_in(
             payload = None
         if isinstance(payload, dict) and status_key in payload:
             logged_in = bool(payload[status_key])
+        elif _SIGNED_OUT_TEXT.search(f"{result.stdout}\n{result.stderr or ''}"):
+            # A plain-text sign-out is a verdict, not a probe failure.
+            logged_in = False
+        elif result.returncode != 0:
+            # Neither a JSON verdict, a sign-out line, nor a success exit: no answer.
+            logged_in = None
     if logged_in:
         with _PROBE_CACHE_LOCK:
             if len(_LOGIN_PROBE_CACHE) >= _PROBE_CACHE_MAX_ENTRIES:
                 _LOGIN_PROBE_CACHE.clear()
             _LOGIN_PROBE_CACHE[cache_key] = time.monotonic() + _LOGIN_PROBE_CACHE_TTL_S
     return logged_in
+
+
+def harness_cli_logged_in(
+    key: str, timeout: float = _DEFAULT_CLI_PROBE_TIMEOUT_S, *, isolated_agy: bool = False
+) -> bool:
+    """Return whether the harness CLI reports a usable login; an unanswered probe is ``False``.
+
+    See :func:`harness_cli_sign_in_state` for the probe itself.
+    """
+    return harness_cli_sign_in_state(key, timeout, isolated_agy=isolated_agy) is True
 
 
 def harness_login(key: str) -> bool:

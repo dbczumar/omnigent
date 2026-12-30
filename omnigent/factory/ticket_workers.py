@@ -46,9 +46,13 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store import (
+    PROJECT_IDENTITY_LABEL_KEY,
+    SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -135,6 +139,19 @@ def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str
     return {session.id for session, _involvement in _workers(factory, project, ticket_id)}
 
 
+def first_worker_at(factory: FactoryRuntime, project: Project, ticket_id: str) -> float | None:
+    """When the ticket's first worker was made, or ``None`` before it has had one.
+
+    A task held until the person said go gets its first worker then, not when it was filed.
+    """
+    times = [
+        session.created_at
+        for session, involvement in _workers(factory, project, ticket_id)
+        if not _reviews(involvement)
+    ]
+    return min(times) if times else None
+
+
 def _reviews(involvement: str | None) -> bool:
     """Whether a link is a review session's rather than a worker's."""
     return involvement in _REVIEW_INVOLVEMENTS
@@ -195,6 +212,22 @@ def ticket_worker_id(
         factory, project, ticket_id, identity_id, include_archived=True, review=review
     )
     return session.id if session is not None else None
+
+
+def worker_still_on(
+    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str
+) -> bool:
+    """Whether the role's newest worker for the ticket was started on it and never let go.
+
+    Archived or not: a worker that died is still on its ticket until the ticket ends it. One
+    archived to be replaced or moved still counts, since its replacement's start failed.
+    """
+    for session, involvement in _workers(factory, project, ticket_id):
+        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id and not _reviews(
+            involvement
+        ):
+            return involvement != _ENDED
+    return False
 
 
 def open_ticket_worker(
@@ -374,9 +407,10 @@ def _task_placement(
     """The online host, and folder, a task's sessions start on when nothing saves one.
 
     That's the chat that recorded the task; else, as for a task filed from the Tasks page,
-    the board Lead's; else the least busy of the owner's online hosts, in the agent's own
-    folder. With a *harness*, that last pick skips hosts that report it not ready, sign-in
-    included, since no person is there to sign in for a worker.
+    the host the agent's own latest chat runs on; else the board Lead's; else the least
+    busy of the owner's online hosts, in the agent's own folder. With a *harness*, the
+    last two picks skip hosts that report it not ready, sign-in included, since no person
+    is there to sign in for a worker.
     """
     from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
     from omnigent.omni_agents import agent_block
@@ -392,6 +426,14 @@ def _task_placement(
     chat = _recording_chat(factory, project, ticket) if ticket is not None else None
     if chat is not None and chat.host_id and usable(chat.host_id):
         return chat.host_id, chat.workspace
+    from omnigent.omni_agents.folders import chat_folder
+
+    owned = _owner_placement_hosts(app, project.user_id, harness) if project.user_id else []
+    # The person's own chats show which host is the agent's: its folder and repos are
+    # there, and an otherwise quiet host the person never uses would win on load alone.
+    own = _agent_chat_host(factory, project, {host.host_id for host in owned})
+    if own is not None:
+        return own[0], own[1] or chat_folder(project)
     roles = factory.identities.list_identities(project.id, limit=IDENTITY_PAGE_MAX).items
     router_id = effective_router(factory_settings(project.config), [role.id for role in roles])
     lead = next((role for role in roles if role.id == router_id), None)
@@ -409,60 +451,165 @@ def _task_placement(
         and usable(session.host_id)
     ):
         return session.host_id, session.workspace
-    if not project.user_id:
-        return None
-    from omnigent.omni_agents.folders import chat_folder
-    from omnigent.server.host_placement import host_runs_harness
-    from omnigent.stores.host_store import host_is_live
-
-    # Most recently active first; a server-managed sandbox isn't the owner's machine.
-    owned = [
-        host
-        for host in hosts.list_hosts(project.user_id)
-        if host.sandbox_provider is None
-        and host_is_live(host)
-        and host_runs_harness(host.configured_harnesses, harness, unattended=True)
-    ]
     if not owned:
         return None
-    target = _least_busy_owned_host(
-        app, factory, project, {host.host_id for host in owned}, harness
-    )
+    target = _least_busy_owned_host(app, factory, owned, harness)
     # The host makes the agent's own folder at launch, as it does for its chats.
     return (target or owned[0].host_id), chat_folder(project)
 
 
-def _least_busy_owned_host(
-    app: Any, factory: FactoryRuntime, project: Project, owned: set[str], harness: str | None
-) -> str | None:
-    """The least busy of *owned* connected to this replica, or ``None`` when none is.
+#: Most recently active sessions read on an agent's board to find its own chat's host.
+#: Its role sessions list too, so a busy board needs room for a chat among them.
+_AGENT_CHAT_SCAN = 60
+#: Sessions a schedule started: their host was placed for them, as a role session's was.
+_SCHEDULED_SESSION_LABEL_KEYS = (SCHEDULED_TASK_ORIGIN_LABEL_KEY, SCHEDULED_TASK_RUN_LABEL_KEY)
 
-    The registry only holds this replica's connections, so ``None`` leaves the caller its
-    most-recently-active pick, which also covers a host another replica holds. A pick is only
-    a lookup: :meth:`TicketWorkers._start` records it once a worker really starts there.
+
+def _agent_chat_host(
+    factory: FactoryRuntime, project: Project, usable: Collection[str]
+) -> tuple[str, str | None] | None:
+    """The host, and folder, of the owner's latest chat with the agent, if it's in *usable*.
+
+    Role sessions, sub-agents and sessions an agent or a schedule started don't count:
+    their host was itself a placement, not the person's choice.
     """
-    from omnigent.server.host_placement import pick_placement_host
+    from omnigent.stores.conversation_store import is_agent_created
 
-    registry = getattr(app.state, "host_registry", None)
-    if registry is None:
+    sessions = factory._sessions
+    if sessions is None or not usable or not project.user_id or not project.name:
         return None
+    try:
+        page = sessions.list_conversations(
+            limit=_AGENT_CHAT_SCAN,
+            kind="default",
+            owned_by=project.user_id,
+            project=project.name,
+            sort_by="updated_at",
+            order="desc",
+        )
+    except Exception:
+        _logger.warning("Could not read the agent's chats for placement", exc_info=True)
+        return None
+    for session in page.data:
+        labels = session.labels or {}
+        if (
+            session.project_id == project.id
+            and session.parent_conversation_id is None
+            and PROJECT_IDENTITY_LABEL_KEY not in labels
+            and not is_agent_created(labels)
+            and not any(key in labels for key in _SCHEDULED_SESSION_LABEL_KEYS)
+            and session.host_id is not None
+            and session.host_id in usable
+        ):
+            return session.host_id, session.workspace
+    return None
+
+
+def _owner_placement_hosts(app: Any, owner: str, harness: str | None) -> list[Any]:
+    """The owner's live hosts that can run *harness* unattended, most recently active first.
+
+    A server-managed sandbox isn't the owner's machine, so it's left out. The store is the
+    source for every replica, so a host whose tunnel lives on another replica is included.
+    """
+    from omnigent.server.host_placement import host_runs_harness
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None:
+        return []
+    return [
+        host
+        for host in hosts.list_hosts(owner)
+        if host.sandbox_provider is None
+        and host_is_live(host)
+        and host_runs_harness(host.configured_harnesses, harness, unattended=True)
+    ]
+
+
+def _least_busy_owned_host(
+    app: Any,
+    factory: FactoryRuntime,
+    owned: list[Any],
+    harness: str | None,
+    *,
+    exclude: Collection[str] = (),
+) -> str | None:
+    """The least busy of *owned*, load from any replica, or ``None`` when none can be ranked.
+
+    Ranking uses this replica's live sample for a host it holds and the sample each host
+    stored on its heartbeat for the rest, so the choice doesn't depend on which replica
+    answers. A pick is only a lookup: :meth:`TicketWorkers._start` records it once a worker
+    really starts there.
+    """
+    from omnigent.server.host_placement import rank_owned_hosts
+
     workers = getattr(app.state, "ticket_workers", None)
     try:
-        online = set(registry.online_host_ids())
-        target = pick_placement_host(
-            registry=registry,
+        ranked = rank_owned_hosts(
+            owned,
+            registry=getattr(app.state, "host_registry", None),
             conversations=factory._sessions,
-            owner=project.user_id,
             harness=harness,
-            # Sandbox and offline hosts stay out even when this replica still holds them.
-            exclude=online - owned,
+            exclude=exclude,
             pending=workers.pending_placements() if workers is not None else None,
             unattended=True,
         )
     except Exception:
         _logger.warning("Could not rank the owner's hosts; using the most recent", exc_info=True)
         return None
-    return target
+    return ranked[0] if ranked else None
+
+
+#: The start of the Stuck reason for a task no owned host can run the worker's harness on.
+NO_HARNESS_HOST_REASON_PREFIX = "No online host of yours has "
+
+
+def _is_placement_stuck_reason(value: object) -> bool:
+    """Whether a Stuck flag's value is one a task's placement sets, so placement may clear it."""
+    from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
+
+    return value == OWN_WORK_NO_HOST_REASON or (
+        isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
+    )
+
+
+def _runs_on_owned_hosts(project: Project) -> bool:
+    """Whether a project's workers are placed on the owner's own hosts."""
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE
+    from omnigent.omni_agents import agent_block
+
+    config = project.config
+    return (
+        agent_block(config) is not None
+        and config.get("host_type") != "managed"
+        and config.get("host_id") != SANDBOX_HOST_CHOICE
+    )
+
+
+def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> str | None:
+    """Why no owned host can run *harness*, in the person's words, or ``None`` when one can.
+
+    ``None`` too when the owner has no live host at all: that case keeps the usual start path.
+    """
+    from omnigent.native.native_coding_agents import native_coding_agent_for_harness
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None or harness is None or not project.user_id:
+        return None
+    live = [
+        host
+        for host in hosts.list_hosts(project.user_id)
+        if host.sandbox_provider is None and host_is_live(host)
+    ]
+    if not live or any(_host_runs_harness(host, harness) for host in live):
+        return None
+    native = native_coding_agent_for_harness(harness)
+    name = native.display_name if native is not None else harness
+    return (
+        f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
+        "Set it up on a host, then restart the task."
+    )
 
 
 #: The start of the Stuck reason for a task no owned host can run the worker's harness on.
@@ -854,6 +1001,9 @@ class TicketWorkers:
                 await self._archive(project, ticket, session, involvement)
         if ended:
             return None
+        if current is None and held_for_go(ticket.labels):
+            # The person said not to start it yet; removing the wait starts it.
+            role_id = None
         worker = (
             await self._reconcile_one(project, ticket, role_id, current, review=None)
             if role_id is not None
@@ -1157,7 +1307,6 @@ class TicketWorkers:
     ) -> tuple[str, str | None, str] | None:
         from omnigent.factory.session_overlay import uses_sandbox_placement
         from omnigent.omni_agents.folders import chat_folder
-        from omnigent.server.host_placement import pick_placement_host
         from omnigent.server.performance_metrics import (
             record_replacement_without_host,
             record_worker_replacement,
@@ -1174,17 +1323,22 @@ class TicketWorkers:
             or uses_sandbox_placement(identity.session_overrides, project.config)
         ):
             return None
+        # A worker with no harness override runs the agent's own harness, which
+        # any host can take here; the launch refuses a host that can't run it.
+        owned = (
+            await asyncio.to_thread(
+                _owner_placement_hosts, self._app, project.user_id, worker.harness_override
+            )
+            if project.user_id is not None
+            else []
+        )
         target = await asyncio.to_thread(
-            pick_placement_host,
-            registry=self._app.state.host_registry,
-            conversations=self._factory._sessions,
-            owner=project.user_id,
-            # A worker with no harness override runs the agent's own harness, which
-            # any host can take here; the launch refuses a host that can't run it.
-            harness=worker.harness_override,
+            _least_busy_owned_host,
+            self._app,
+            self._factory,
+            owned,
+            worker.harness_override,
             exclude={old_host, *moved_from},
-            pending=self.pending_placements(),
-            unattended=True,
         )
         if target is None:
             record_replacement_without_host()
@@ -1260,7 +1414,7 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
-    ) -> str | None:
+    ) -> str:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.omni_agents.scope import is_task

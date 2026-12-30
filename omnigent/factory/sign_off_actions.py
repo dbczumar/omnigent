@@ -350,9 +350,10 @@ def approve_sign_off(
             if settled.cleared_by is not None:
                 payload["cleared_by"] = settled.cleared_by
         payload["changes"] = {"labels": labels}
+        line = f"{'Withdrew' if withdraw else 'Gave'} {key} sign-off"
         return TicketChange(
             labels=labels,
-            latest_update=f"{'Withdrew' if withdraw else 'Gave'} {key} sign-off",
+            latest_update=None if tickets._is_real_update(ticket.latest_update) else line,
             payload=payload,
         )
 
@@ -374,6 +375,7 @@ def approve_sign_off(
         project_id=caller.project.id,
         user_id=None if caller.source_session_id else caller.user_id,
         session_id=caller.source_session_id,
+        author=caller.author_kind,
         subject_id=result[0].id,
         props={
             "action": "withdraw" if withdraw else "approve",

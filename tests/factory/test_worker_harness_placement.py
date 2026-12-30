@@ -40,7 +40,8 @@ def _factory() -> SimpleNamespace:
     return SimpleNamespace(
         identities=SimpleNamespace(
             list_identities=lambda project_id, limit=None: SimpleNamespace(items=[])
-        )
+        ),
+        _sessions=None,
     )
 
 

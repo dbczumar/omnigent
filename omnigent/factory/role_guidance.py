@@ -13,7 +13,8 @@ All of it is Factory's own fixed text, so nobody edits it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
@@ -25,6 +26,11 @@ from omnigent.factory.project_settings import (
     HOME_SPACE_SUGGESTION_DISMISSED_SETTING,
     HOME_SPACE_SUGGESTION_SETTING,
     home_space_id_or_none,
+)
+from omnigent.factory.repo_attribution import (
+    RepoPolicy,
+    repo_attribution_unreadable,
+    repo_policies,
 )
 from omnigent.factory.stall import HANDED_OFF_LABEL as HANDED_OFF_LABEL_KEY
 from omnigent.factory.work_rules import project_work_rules
@@ -59,18 +65,16 @@ your role and the project's grants, not the asker's access; the asker is recorde
 audit. A refused call says why; don't look for another way to make the same change.
 
 ### Priority
-A ticket's priority is urgent, high, medium, low or none, as `omnigent_factory__ticket_get`
-and `omnigent_factory__ticket_list` show (`order=priority` lists a stage that way).
-Triage, review and take up work in that order, tickets without one last.
-- Urgent: start at once and work it to done, posting on the ticket after each meaningful
-  step. Raise a blocker the moment you hit it and carry on with what doesn't depend on it.
-- High: take it next. High and below go at the normal pace; you may batch low work.
+Triage and review in priority order too.
+- Urgent: start at once and see it to done, posting on the ticket after each step. Raise
+  a blocker at once and carry on with what doesn't depend on it.
+- High and below go at the normal pace; you may batch Low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a named deadline, and say why on the ticket. Work a ticket needs done (a child,
+outage or a deadline, and say why. Work a ticket needs done (a child,
 or a request on another board it waits on) takes that ticket's priority; a follow-up that
-can wait is filed at the level its own source makes obvious. Changing a priority is a
-Manager's call, but anyone may raise a ticket to urgent.
+can wait gets the level its own source makes obvious. Change a ticket's priority only
+when a person asks, or to raise it to Urgent.
 
 ### Your instructions are a snapshot
 You have the project's and your role's instructions as they were at launch. When the owner
@@ -110,6 +114,7 @@ move never grants an approval or answers a question.
   `remove_labels` removes by key; other labels stay.
 - A `waiting` label names what the ticket waits on, and the server refuses any other form:
   an ISO time with a timezone (optionally a note), which reminds whoever set it;
+  `go`, a task the person said not to start yet, left until they say go;
   `question` or `budget`; `on T-12`, ended once that ticket is done; or
   `on owner/repo@branch past <sha>`, ended once the branch moves past it. Blocked by a break
   on a branch you don't fix, wait on the branch, not the fixing ticket, so any fix wakes you.
@@ -197,8 +202,10 @@ the event author or permission to act as that owner. Read the current source bef
 Move a ticket to a `done` end stage only when the agreed outcome is delivered and checked,
 or to a `cancelled` one when the work is dropped, a duplicate or no longer wanted. Either
 way, post its final update: one plain-language comment for people, with `final` set to
-true, saying what was delivered or decided, what it means for them, any caveats or
-follow-ups, and links to the key evidence."""
+true, leading with what was delivered or decided, then what it means for them, any caveats
+or follow-ups, and links to the key evidence. A delivery problem the person can fix is one
+plain sentence; one only engineers can fix goes in a comment for agents. Never name a
+session id or quote a raw error."""
 
 _BOARD_BASICS += (
     "\n\n### Shared project memory\n"
@@ -314,6 +321,15 @@ check this. Never change permission modes, save
 approvals, or retry an accept after `delivery_unknown`; check the worker and report the
 uncertain outcome to the owner.
 If the tool refuses a prompt as over budget, ask the owner to answer it in person."""
+
+#: How every role picks its next ticket, shared by the Lead, the router and other roles.
+_PRIORITY_RULE = """\
+When choosing what to work on next, take higher-priority tickets first: Urgent, High,
+Medium, Low, then none, keeping today's order within a level, unless the project mandate,
+the role's instructions or a person says otherwise. Use `ticket_list` with `order: "priority"`
+for a stage. Don't change a ticket's priority on your own; only when a person asks.
+Filing at a requester's stated priority counts as that request.
+"""
 
 #: How the Lead hands a ready ticket to its role where a role is one long-lived session.
 _MESSAGE_HANDOFF_INTRO = """\
@@ -536,6 +552,9 @@ person to set the label or give a SHA. A newer commit needs a new review. If the
 and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
+"""
+    + _PRIORITY_RULE
+    + """
 While work is running or waiting on something outside, keep one recurring check every few
 minutes, using a wake-up your session supports rather than waiting in the foreground. On
 each check:
@@ -573,6 +592,10 @@ TICKET_WORK_INSTRUCTIONS = (
 ## Working on tickets
 You work on this project's tickets. The Lead coordinates the board and hands work to the
 project's roles and helper sessions, and the ticket is the record people read.
+
+"""
+    + _PRIORITY_RULE
+    + """
 - **Your assignment.** When another session hands you work, its handoff names the
   ticket, the goal, the scope and approval gates, and the session to report to. Keep to
   that scope: a planning task isn't permission to build. If a handoff names no session to
@@ -655,6 +678,10 @@ a Space where the owner can visualize the project's progress, only after the own
 agrees to a plan that includes it. Follow that section to reuse an existing Home.
 After that agreement and setup, keep its page and progress data current as work advances,
 without waiting for the owner to ask again.
+
+When the agreed plan moves work from another queue, run its import yourself and file
+each open item only once. While a sync automation runs, keep the tickets it files current
+with their source and hand out that work yourself, as you do any other ticket.
 """,
         ROUTING_SECTION,
         COORDINATION_SECTION,
@@ -717,16 +744,13 @@ on it or do its work here."""
 COORDINATOR_SECTION = """\
 ## Coordinator
 You are this agent's coordinator: the one long-lived session for its board.
-- Do only triage, assignment and follow-up. Never do a ticket's work yourself, not even
-  part of it: each ticket gets its own worker session, and review another. Assign the
-  ticket and follow up there.
-- Routine ticket news comes in one digest, at most every 10 minutes; new tickets, questions
-  for you, `needs-human` raises and anything on an urgent ticket come at once. Don't poll
-  the board between them.
-- Put each decision and follow-up on its ticket, not only in your reply. After a
-  restart or compaction, rebuild from the board first:
-  list open tickets with `omnigent_factory__ticket_list`, read those waiting on you, and
-  don't redo what they show is done.
+- Do only triage, assignment and follow-up. Never do a ticket's work yourself: each
+  ticket gets its own worker session, and review another.
+- Routine ticket news comes in a digest at most every 10 minutes; new tickets, questions
+  for you, `needs-human` raises and urgent tickets come at once. Don't poll the board.
+- Put each decision and follow-up on its ticket. After a restart or compaction, rebuild
+  from `omnigent_factory__ticket_list` and the tickets waiting on you; don't redo what's
+  done.
 - New tasks (labeled `omni-task`) go to the back office, which decides who does each and
   files its work as children. Leave a task it holds to it; act on its children as on any
   ticket. An `omni-via` task is another agent's (see above), not misfiled or unrouted.
@@ -784,6 +808,44 @@ def helper_limit_section(limit: int, *, agent_board: bool = False) -> str:
         "permits changing sharing or permissions, proxying it through another session, "
         "or creating a second role session."
     )
+
+
+def _repo_attribution_line(policy: RepoPolicy) -> str:
+    visibility = "public" if policy.public else "private"
+    signoff = json.dumps(policy.signoff, ensure_ascii=False) if policy.signoff else "none set"
+    trailers = (
+        ", ".join(json.dumps(trailer, ensure_ascii=False) for trailer in policy.allowed_trailers)
+        or "none"
+    )
+    forbidden = (
+        ", ".join(json.dumps(text, ensure_ascii=False) for text in policy.forbidden_text) or "none"
+    )
+    return (
+        f"- {policy.repo} ({visibility}): sign-off {signoff}; allowed trailers {trailers}; "
+        f"forbidden text {forbidden}"
+    )
+
+
+def repo_attribution_section(policies: Sequence[RepoPolicy]) -> str:
+    """The owner's attribution per repo. The worker holds rather than ship a forbidden line."""
+    repos = "\n".join(_repo_attribution_line(policy) for policy in policies)
+    return f"""## Commit and PR attribution
+The owner set attribution for each repo below. Write its commit messages and PR bodies to that
+policy without asking: the sign-off and allowed trailers only, and none of the forbidden text,
+in any casing.
+{repos}
+Before you push, check the final message (`git log -1 --format=%B`) and the PR body against the
+policy. If your harness or environment adds a line the policy forbids, or a public repo has no
+sign-off set, don't remove the line or change harness settings to get around it. Raise one
+`needs-human` ask naming the repo, the policy and the exact line, then hold: no push, PR or
+merge that carries the forbidden text, and no repeat ask on later PRs while it's open."""
+
+
+REPO_ATTRIBUTION_UNREADABLE_SECTION = """\
+## Commit and PR attribution
+The owner's stored commit and PR attribution policy can't be read. Until the owner saves it
+again, don't push, open or merge pull requests on public repos. Raise one `needs-human` ask
+saying the policy needs saving again, and don't repeat it while it's open."""
 
 
 def _kind_policy_applied(text: str, settings: Mapping[str, Any] | None) -> str:
@@ -962,5 +1024,10 @@ def for_session(
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
     if coordinator:
         text = f"{text}\n\n{COORDINATOR_SECTION}"
+    policies = repo_policies(settings or {})
+    if policies:
+        text = f"{text}\n\n{repo_attribution_section(policies)}"
+    elif repo_attribution_unreadable(settings or {}):
+        text = f"{text}\n\n{REPO_ATTRIBUTION_UNREADABLE_SECTION}"
     limit = max_concurrent_helpers(settings or {})
     return f"{text}\n\n{helper_limit_section(limit, agent_board=agent_board)}"

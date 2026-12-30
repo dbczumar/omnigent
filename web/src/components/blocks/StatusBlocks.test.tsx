@@ -155,15 +155,14 @@ describe("ErrorBanner", () => {
     expect(screen.queryByText("Expand for details")).toBeNull();
   });
 
-  it("offers to resume a session whose terminal the host's process limit killed", () => {
-    render(
-      <ErrorBanner
-        message="The host ran out of processes"
-        source="execution"
-        code="host_process_limit"
-        onRetry={vi.fn()}
-      />,
-    );
+  it.each([
+    ["host_process_limit", "The host ran out of processes"],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version",
+    ],
+  ])("offers to resume a session whose terminal exited with %s", (code, message) => {
+    render(<ErrorBanner message={message} source="execution" code={code} onRetry={vi.fn()} />);
     expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
       "h-6",
       // 44px tall on a phone; desktop keeps h-6.
@@ -395,6 +394,8 @@ describe("ErrorBanner", () => {
     expect(pill.style.background).toContain("color-mix");
     expect(pill.style.border).toContain("color-mix");
     expect(pill.parentElement).toHaveClass("items-center", "px-[16px]", "mb-[24px]");
+    // A phone drops the side inset so the headline gets the column's full width.
+    expect(pill.parentElement).toHaveClass("max-md:px-0");
     const dashedRule = pill.parentElement!.querySelector('[aria-hidden="true"]');
     expect(dashedRule).toHaveClass("pointer-events-none", "top-[20px]", "h-px");
     expect((dashedRule as HTMLElement).style.background).toContain("repeating-linear-gradient");
@@ -500,6 +501,10 @@ describe("ErrorBanner", () => {
     [
       "host_process_limit",
       "The agent stopped because the host ran out of processes, so this turn never ran.",
+    ],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
     ],
     [
       "transient_upstream_error",
@@ -1946,12 +1951,24 @@ describe("TaskNotice", () => {
     fireEvent.click(toggle);
 
     const detail = screen.getByTestId("task-notice-detail");
+    // Expanded, the line drops its preview: the result below says it in full.
+    expect(screen.getByRole("note")).toHaveTextContent(/^The export task is done Hide result/);
     expect(detail.querySelector("h2")).toHaveTextContent("What changed");
     expect(detail).toHaveTextContent("Each writer gets its own folder.");
     expect(detail.querySelectorAll("li")).toHaveLength(2);
     expect(detail).not.toHaveTextContent("**");
     fireEvent.click(screen.getByRole("button", { name: "Hide result" }));
     expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The export task is done: What changed Each writer gets its own folder…",
+    );
+  });
+
+  it("keeps a stuck line whole while its result is expanded", () => {
+    const text = "The import task is stuck: the copy is done: the check still fails.";
+    render(<TaskNotice text={text} detail="The check fails on row 3." />);
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByRole("note")).toHaveTextContent(text);
   });
 
   it("offers no result toggle on a line without one", () => {

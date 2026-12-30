@@ -1,21 +1,26 @@
-"""A wait on a GitHub branch's head ends when any merge moves that branch."""
+"""A wait on a GitHub branch's head ends when any merge moves that branch past it."""
 
 from __future__ import annotations
 
 from collections import Counter
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from omnigent.db.db_models import DEFAULT_WORKSPACE_ID, workspace_scope
 from omnigent.factory import tickets
-from omnigent.factory.board_scan import SCAN_LEASE
+from omnigent.factory.board_scan import (
+    ACTIVE_BOARDS_PER_TICK,
+    CATCH_UP_BOARDS_PER_TICK,
+    SCAN_LEASE,
+)
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_branch
 from omnigent.factory.ticket_store import NOTIFICATION_QUEUED
 from omnigent.server import github_pr_status
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory import test_board_scan
-from tests.factory.test_board_scan import _owner_account, _ticket, _worker
+from tests.factory.test_board_scan import _owner_account, _reminders, _ticket, _worker
 from tests.factory.test_notifications import OWNER
 
 # The board scan's fixtures, shared by name.
@@ -24,6 +29,8 @@ github = test_board_scan.github
 
 OLD = "7d5c73dcd4" + "0" * 30
 NEW = "1a2b3c4d5e" + "f" * 30
+#: A head the branch had before OLD, which a lagging read can still return.
+EARLIER = "420add4763" + "e" * 30
 
 
 class _Branches:
@@ -33,11 +40,38 @@ class _Branches:
         self.heads: dict[str, str | None] = {"omni-agents": OLD}
         self.failing: int | None = None
         self.reads: Counter[str] = Counter()
+        # The branch's commits, oldest first; any other commit is on another line.
+        self.history = [EARLIER, OLD, NEW]
+        self.compare_failing: int | None = None
+        self.compares: Counter[tuple[str, str]] = Counter()
+
+    def _place(self, commit: str) -> int | None:
+        return next(
+            (at for at, sha in enumerate(self.history) if sha.startswith(commit.lower())), None
+        )
+
+    def _compare(self, base: str, head: str) -> httpx.Response:
+        self.compares[(base, head)] += 1
+        if self.compare_failing is not None:
+            return httpx.Response(self.compare_failing, json={"message": "unavailable"})
+        since, now = self._place(base), self._place(head)
+        if since is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        if now is None:
+            status = "diverged"
+        else:
+            status = "ahead" if now > since else "behind" if now < since else "identical"
+        return httpx.Response(200, json={"status": status})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         parts = request.url.path.strip("/").split("/")
         if len(parts) == 3:  # repos/<owner>/<repo>
             return httpx.Response(200, json={"full_name": f"{parts[1]}/{parts[2]}"})
+        if parts[3] == "compare":
+            # Past the first page, so the changed files never come back.
+            assert request.url.params.get("page") == "2"
+            base, head = parts[4].split("...")
+            return self._compare(base, head)
         branch = httpx.URL(request.url).path.split("/branches/", 1)[1]
         self.reads[branch] += 1
         if self.failing is not None:
@@ -200,6 +234,9 @@ async def test_a_lease_handoff_resumes_the_rotation_to_a_waiting_board(scan_boar
     fake = _Branches()
     fake.heads["omni-agents"] = NEW
     servers = [_scanner(board, clock, fake), _scanner(board, clock, fake)]
+    for server in servers:
+        # Past the startup catch-up, which would reach every board in its first tick.
+        server._board_scan._catch_up.done = True
 
     ended_at = None
     for tick in range(3):
@@ -414,3 +451,171 @@ async def test_a_wait_on_a_board_with_its_factory_off_still_ends(scan_board, git
     assert f"No longer waiting: dbczumar/omnigent@omni-agents moved to {NEW[:12]}" in _texts(
         board, project, ticket
     )
+
+
+@pytest.mark.asyncio
+async def test_a_stale_read_of_an_older_head_never_ends_the_wait(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    # A lagging read still returns the head the branch had before the wait's commit.
+    fake.heads["omni-agents"] = EARLIER
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) == value
+    assert not any("No longer waiting" in text for text in _texts(board, project, ticket))
+
+    # The read catches up to a merge past the wait's commit: the wait ends then.
+    fake.heads["omni-agents"] = NEW
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "case"),
+    [
+        # A force-push drops the wait's commit, so no later head would descend from it.
+        ("on dbczumar/omnigent@omni-agents past 7d5c73d", "rewritten"),
+        # GitHub doesn't know the commit, say one the worker never pushed.
+        ("on dbczumar/omnigent@omni-agents past 0badc0de", "unknown commit"),
+    ],
+)
+async def test_a_head_no_later_head_could_pass_ends_the_wait(scan_board, github, value, case):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = "9" * 40 if case == "rewritten" else NEW
+    server = _scanner(board, clock, fake)._board_scan
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 500])
+async def test_a_failed_compare_keeps_the_wait_and_reads_it_again(scan_board, github, status):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    fake.compare_failing = status
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) == value
+    failed = fake.compares[("7d5c73d", NEW)]
+    assert failed
+
+    # A failed compare isn't kept: the next tick asks again.
+    fake.compare_failing = None
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+    assert fake.compares[("7d5c73d", NEW)] > failed
+
+
+@pytest.mark.asyncio
+async def test_a_pair_of_commits_is_compared_once(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = EARLIER
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    role = board.role(project, "Engineer")
+    for _ in range(2):
+        _waiting(board, project, role, value)
+
+    for _ in range(3):
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+    assert fake.compares[("7d5c73d", EARLIER)] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_wait_set_before_a_restart_ends_within_two_ticks(scan_board, github):
+    # Set through the server before a deploy, so the new one never noted it. Its board is
+    # thirteenth in the rotation, several ticks away at the normal rate.
+    board, clock = scan_board
+    _boards_ahead(board, 12)
+    behind = board.project("c" * 32)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, behind, board.role(behind, "Engineer"), value)
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    restarted = _scanner(board, clock, fake)._board_scan
+
+    for _ in range(2):
+        clock.now += 61
+        await restarted.maybe_scan(leased=True)
+    assert _wait_of(board, behind, ticket) is None
+
+
+@pytest.mark.asyncio
+async def test_a_timed_wait_set_before_a_restart_wakes_on_time(scan_board, github):
+    board, clock = scan_board
+    _boards_ahead(board, 12)
+    behind = board.project("c" * 32)
+    role = board.role(behind, "Engineer")
+    ticket = _ticket(board, behind, role)
+    until = datetime.fromtimestamp(clock() + 90, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(behind, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": WAITING_LABEL, "value": until}],
+    )
+    restarted = _scanner(board, clock, _Branches())._board_scan
+
+    clock.now += 61
+    await restarted.maybe_scan(leased=True)
+    assert _reminders(board, behind, ticket) == []
+    # Due now. The first tick's catch-up read the board, so the due pass wakes it.
+    clock.now += 61
+    await restarted.maybe_scan(leased=True)
+    assert len(_reminders(board, behind, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_catch_up_rate_ends_after_one_round(scan_board, github):
+    board, clock = scan_board
+    _boards_ahead(board, 40)
+    server = _scanner(board, clock, _Branches())._board_scan
+
+    active = []
+    for _ in range(5):
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+        active.append(server._tick_counts["active"])
+    # Round once at the catch-up rate, then back to the normal one.
+    assert active == [CATCH_UP_BOARDS_PER_TICK] * 2 + [8] + [ACTIVE_BOARDS_PER_TICK] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_round_ended_by_another_lease_holder_ends_the_catch_up(scan_board, github):
+    # Two servers restarted together hand the lease back and forth, so each sees the rotation
+    # reach the end on the other's tick.
+    board, clock = scan_board
+    _boards_ahead(board, 40)
+    servers = [_scanner(board, clock, _Branches())._board_scan for _ in range(2)]
+
+    active = []
+    for tick in range(6):
+        server = servers[tick % 2]
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+        with workspace_scope(DEFAULT_WORKSPACE_ID):
+            board.factory.beta.release_lease(SCAN_LEASE, server._holder)
+        active.append(server._tick_counts["active"])
+    assert active[4:] == [ACTIVE_BOARDS_PER_TICK] * 2

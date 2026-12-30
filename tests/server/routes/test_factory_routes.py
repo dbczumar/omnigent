@@ -982,7 +982,7 @@ async def test_factory_enable_requires_runtime_defaults_but_disable_recovers(
 async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     server: Any, db_uri: str
 ) -> None:
-    """Only newly added projects owned by the caller must have Factory enabled."""
+    """Reader saves need current access, while saved owned plain readers stay removable."""
     client, _, app = await server("factory")
     project = await _project(client, db_uri)
     reader = await _project(client, db_uri, opted_in=False)
@@ -997,7 +997,9 @@ async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     settings = app.state.factory.settings
     settings.update(reader, actor_user_id=ALICE, changes={"enabled": True})
     missing = uuid.uuid4().hex
-    saved = await client.patch(url, json={"board_readers": [reader, missing]}, headers=AS_ALICE)
+    refused = await client.patch(url, json={"board_readers": [missing]}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    saved = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
     assert saved.status_code == 200, saved.text
     settings.update(reader, actor_user_id=ALICE, changes={"enabled": False})
     retained = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
@@ -1008,10 +1010,28 @@ async def test_board_readers_refuse_plain_additions_but_keep_saved_readers(
     assert markers[project] is True and markers[reader] is False
     other = await client.post("/v1/projects", json={"name": "Other reader"}, headers=AS_BOB)
     assert other.status_code == 200, other.text
-    readers = [reader, other.json()["id"]]
+    shared_reader = other.json()["id"]
+    settings.update(shared_reader, actor_user_id=BOB, changes={"enabled": True})
+    readers = [reader, shared_reader]
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    assert (await client.get(f"/v1/projects/{project}/factory", headers=AS_ALICE)).json()[
+        "board_readers"
+    ] == [reader]
+    share_url = f"/v1/projects/{shared_reader}/factory/shares/{ALICE}"
+    granted = await client.put(share_url, json={"level": "viewer"}, headers=AS_BOB)
+    assert granted.status_code == 200, granted.text
     accepted = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["board_readers"] == readers
+    revoked = await client.delete(share_url, headers=AS_BOB)
+    assert revoked.status_code == 204, revoked.text
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
+    cleared = await client.patch(url, json={"board_readers": [reader]}, headers=AS_ALICE)
+    assert cleared.status_code == 200, cleared.text
+    refused = await client.patch(url, json={"board_readers": readers}, headers=AS_ALICE)
+    assert refused.status_code == 404, refused.text
 
 
 @pytest.mark.asyncio
@@ -1035,7 +1055,7 @@ async def test_the_mandate_takes_a_manager_in_person_and_board_readers_the_owner
     assert view["mandate"] == ("Ship weekly." if status == 200 else "")
     assert view["permission_level"] == level and "board_readers" not in view
     assert "home_space_id" not in view
-    other = uuid.uuid4().hex
+    other = await _project(client, db_uri)
     # The default stages' review stage, until the owner names another.
     assert view["review_stage"] == "review"
     # The helper limit defaults to ten until someone with the level sets it.
@@ -2281,3 +2301,38 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
     ):
         refused = await sign(await ticket_in_review(*urls))
         assert refused.status_code == 409 and words in refused.text, refused.text
+
+
+@pytest.mark.asyncio
+async def test_the_repo_attribution_policy_is_saved_and_shown_to_the_owner_only(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, _app = await server("factory")
+    project_id = await _project(client, db_uri)
+    _share(db_uri, project_id, LEVEL_MANAGE)
+    url = f"/v1/projects/{project_id}/factory/settings"
+    policy = {
+        "repo": "example-org/example-repo",
+        "public": True,
+        "signoff": "Jane Example <jane@example.com>",
+        "forbidden_text": ["Example Assistant"],
+    }
+    saved = await client.patch(
+        url, json={"repo_attribution": {"repos": [policy]}}, headers=AS_ALICE
+    )
+    assert saved.status_code == 200, saved.text
+    shown = saved.json()["repo_attribution"]["repos"]
+    assert [(entry["repo"], entry["signoff"]) for entry in shown] == [
+        (policy["repo"], policy["signoff"])
+    ]
+    assert "repo_attribution_error" not in saved.json()
+    managed = (await client.get(f"/v1/projects/{project_id}/factory", headers=AS_BOB)).json()
+    assert "repo_attribution" not in managed
+    refused = await client.patch(url, json={"repo_attribution": {"repos": []}}, headers=AS_BOB)
+    assert refused.status_code in (403, 404), refused.text
+    contradictory = {**policy, "signoff": "Example Assistant <jane@example.com>"}
+    refused = await client.patch(
+        url, json={"repo_attribution": {"repos": [contradictory]}}, headers=AS_ALICE
+    )
+    assert refused.status_code == 422, refused.text
+    assert "contains forbidden text" in refused.text

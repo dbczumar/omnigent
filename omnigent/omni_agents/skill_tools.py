@@ -72,6 +72,27 @@ NO_ACCESS_SKILL = (
 )
 
 
+#: Beside a chat's save card the model tends to restate the card ("it needs your OK below"),
+#: which reads wrong once the card is answered, so the result spells out how to reply.
+#: The card is the `ask` block the model writes, so the rule has to keep it.
+CHAT_REPLY_RULE = (
+    "Answer anything else they asked first. For this change, say only `reply`, then end "
+    "your reply with `ask` exactly: it shows the card. Don't say it needs their OK, isn't "
+    "saved yet, or what happens once they approve: the card shows their answer and your "
+    "words don't update."
+)
+
+
+def _chat_reply(change: SkillChange) -> str:
+    """The lead-in a chat writes just above the save card.
+
+    The card names the skill, says what it does and shows the person's answer, so the
+    lead-in only points at it: any outcome or description here repeats the card, and reads
+    wrong once the person discards it.
+    """
+    return f"Here's the {change.name} skill:"
+
+
 class SkillSource(BaseModel):
     """What a worker's skill cites, as a shared memory fact does.
 
@@ -120,8 +141,8 @@ _SCHEMAS = [
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
-            "for, the change waits for that person's OK, and the result says so; on a "
-            "task, a `source` shares it at once."
+            "for, the change waits for that person's OK; on a task, a `source` shares it "
+            "at once. Tell them with the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -158,7 +179,8 @@ _SCHEMAS = [
         "name": DELETE_TOOL,
         "description": (
             "Delete one of this agent's skills. It's gone: there's no history. In a "
-            "person's chat, or on a task, it waits for that person's OK."
+            "person's chat, or on a task, it waits for that person's OK. Tell them with the "
+            "result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -257,20 +279,14 @@ class OmniSkillTools:
                 session_id=conversation.id,
                 delete=delete,
             )
-            shared = (
-                f"The skill `{change.name}` is shared with everyone who uses this agent, "
-                "so it's deleted once you OK it."
-                if delete
-                else f"The skill `{change.name}` will be shared with everyone who uses "
-                "this agent, so it's saved once you OK it."
-            )
             return _result(
                 {
                     "status": "needs_ok",
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": shared,
+                    "reply": _chat_reply(change),
+                    "how_to_reply": CHAT_REPLY_RULE,
                 }
             )
         project = self._factory.project(project_id, refresh_gate=False)

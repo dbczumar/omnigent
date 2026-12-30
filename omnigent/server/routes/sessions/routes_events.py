@@ -142,7 +142,12 @@ from omnigent.server.failed_status_diagnostics import (
 from omnigent.server.feature_flags import Feature
 from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
 from omnigent.server.message_sender import session_sender_context
+from omnigent.server.omni_agent_naming import schedule_naming_at_send
 from omnigent.server.project_session_cleanup import guarded_launch_read
+from omnigent.server.routes._auth_helpers import (
+    SessionAccess,
+    require_access_and_level_sync,
+)
 from omnigent.server.routes._auth_helpers import (
     attribution_user as _attribution_user,
 )
@@ -219,6 +224,7 @@ from omnigent.server.routes._sessions.common import (
     _SNAPSHOT_RUNNER_TIMEOUT_S,
     _STOP_SESSION_TYPE,
     _SUBAGENT_STATUS_TYPE,
+    _approval_held_sessions,
     _intentional_stop_sessions,
     _interrupt_fence_runners,
     _interrupt_fenced_sessions,
@@ -346,6 +352,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
     _recover_side_chat_runner_via_source,
+    _release_approval_hold,
     _resolve_elicitation,
     _runner_live_on_another_replica_from_conversations,
     _session_is_moving,
@@ -660,6 +667,24 @@ async def _let_hook_verdicts_land(session_id: str, stopped_turn_id: str | None) 
         ):
             return
         await asyncio.sleep(_HOOK_VERDICT_POLL_S)
+
+
+def _held_prompt_ids(session_id: str) -> list[str]:
+    """Prompts a session held for its lost runner still waits on, which a stop must settle.
+
+    The runner that parked them is gone, so the server settles them itself. The hold is
+    released only once that has happened, so a stop that fails keeps the card answerable.
+
+    :param session_id: Session being stopped, e.g. ``"conv_abc123"``.
+    :returns: Outstanding prompt ids, empty when the session was not held.
+    """
+    if session_id not in _approval_held_sessions:
+        return []
+    return [
+        str(event["elicitation_id"])
+        for event in pending_elicitations.snapshot_for(session_id)
+        if event.get("elicitation_id")
+    ]
 
 
 async def _cancel_elicitations_for_interrupt(
@@ -3340,6 +3365,9 @@ def register_events_routes(
                 # marked only if the interrupt lands, else the turn may still run them.
                 queued_pending_ids = pending_inputs.pending_ids(session_id)
                 stopped_elicitation_ids = _turn_bound_elicitation_ids(session_id)
+                stopped_elicitation_ids = list(
+                    dict.fromkeys([*stopped_elicitation_ids, *_held_prompt_ids(session_id)])
+                )
                 # Captured before the forward: by the time the runner answers, a
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
@@ -3463,6 +3491,7 @@ def register_events_routes(
                     agent_store,
                     created_by,
                 )
+            _release_approval_hold(session_id, conversation_store)
             if stop_codex_side_chat:
                 await asyncio.to_thread(
                     conversation_store.set_labels,
@@ -3505,6 +3534,18 @@ def register_events_routes(
             # non-2xx / unreachable runner (503) rather than swallowing
             # it, letting the web UI show the stop didn't land instead
             # of closing the dialog as if it succeeded.
+            held_prompt_ids = _held_prompt_ids(session_id)
+            if held_prompt_ids:
+                await _cancel_elicitations_for_interrupt(
+                    session_id,
+                    held_prompt_ids,
+                    conv,
+                    runner_router,
+                    conversation_store,
+                    agent_store,
+                    created_by,
+                )
+                _release_approval_hold(session_id, conversation_store)
             try:
                 if require_confirmed_stop:
                     stop_delivered = await _stop_session_via_runner(
@@ -5770,6 +5811,16 @@ def register_events_routes(
             from omnigent.server.child_questions import require_child_question_wake
 
             require_child_question_wake(session_id, body.question_wake)
+        if user_authored:
+            # Before the dispatch, which can wait on a starting runner: the naming waits
+            # for one itself, and the header shouldn't wait on the message's delivery.
+            schedule_naming_at_send(
+                factory=factory,
+                runner_router=runner_router,
+                conversation=conv,
+                event=body,
+                sender_user_id=user_id,
+            )
         dispatch = await _dispatch_session_event_to_runner(
             session_id,
             conv,
@@ -5892,6 +5943,95 @@ def register_events_routes(
 
     # ── GET /sessions/{session_id}/stream ────────────────────────
 
+    def _open_stream_access(
+        user_id: str | None, session_id: str
+    ) -> tuple[SessionAccess, Callable[[], Awaitable[bool]] | None]:
+        """The stream's open check, and the recheck that ends a lost viewer's stream.
+
+        Access follows the session's root. A recheck exists only while Factory may be on, for
+        a filed root the viewer may not own and a viewer who isn't an admin. It reads only
+        while the flag is on for the owner of the project the root was last read in, or the
+        viewer's own if no project was read, and ends the stream only while the root's current
+        project is a live Factory project.
+        """
+        from omnigent.server.permissions import check_session_access
+        from omnigent.server.session_sharing import (
+            factory_session_policy_enabled,
+            factory_session_policy_enabled_for,
+            project_policy_read_scope,
+        )
+
+        # Read once: with Factory off, opening checks access without collecting ancestry.
+        gated = factory_session_policy_enabled()
+        ancestry: dict[str, Conversation | None] | None = {} if gated else None
+        # This one check's project reads name the owner whose flag gates the recheck.
+        with project_policy_read_scope():
+            access = require_access_and_level_sync(
+                user_id,
+                session_id,
+                LEVEL_READ,
+                permission_store,
+                conversation_store,
+                ancestry=ancestry,
+            )
+            root = access.conversation
+            # An admin's open returns no row, and a top-level owner can't lose access.
+            if (
+                ancestry is None
+                or permission_store is None
+                or root is None
+                or (root.parent_conversation_id is None and access.level == LEVEL_OWNER)
+            ):
+                return access, None
+            while root is not None and root.parent_conversation_id is not None:
+                root = ancestry.get(root.parent_conversation_id)
+            if root is None or root.project_id is None:
+                return access, None
+            project = permission_store.session_policy_project(root.project_id)
+        flag_user_id = user_id if project is None else project.user_id
+        root_id = root.id
+
+        def readable() -> bool:
+            nonlocal flag_user_id
+            # Fresh reads each pass, so another request's opt-out or refiling shows on the next.
+            rows: dict[str, Conversation | None] = {}
+            with project_policy_read_scope(fresh=True):
+                allowed = check_session_access(
+                    user_id,
+                    root_id,
+                    LEVEL_READ,
+                    permission_store,
+                    conversation_store,
+                    label_keys=(),
+                    ancestry=rows,
+                )
+                current = rows.get(root_id)
+                # An admin passes before any row is read; a deleted root ends the stream.
+                if current is None:
+                    return allowed
+                # The project the root is filed in now decides, and its owner gates the next pass.
+                live = (
+                    {}
+                    if allowed or current.project_id is None
+                    else permission_store.factory_projects([current.project_id])
+                )
+                project = (
+                    None
+                    if current.project_id is None
+                    else permission_store.session_policy_project(current.project_id)
+                )
+            flag_user_id = user_id if project is None else project.user_id
+            # Outside a live Factory project, a lost viewer keeps streaming.
+            return allowed or not live
+
+        async def recheck() -> bool:
+            # Read the flag live each pass, so turning it off stops the reads.
+            return not factory_session_policy_enabled_for(flag_user_id) or await asyncio.to_thread(
+                readable
+            )
+
+        return access, recheck
+
     # Live-tail only. Clients reconnect via GET /v1/sessions/{id}
     # for snapshot, then open a new stream; events that fire
     # between are deduped client-side by item id (see API.md).
@@ -5951,9 +6091,7 @@ def register_events_routes(
         :raises OmnigentError: 404 if no session exists.
         """
         user_id = _get_user_id(request, auth_provider)
-        access = await _require_access_and_level(
-            user_id, session_id, LEVEL_READ, permission_store, conversation_store
-        )
+        access, still_readable = await asyncio.to_thread(_open_stream_access, user_id, session_id)
         conv = access.conversation
         if conv is None:
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
@@ -6091,6 +6229,7 @@ def register_events_routes(
                     auth_provider=auth_provider,
                     permission_store=permission_store,
                 ),
+                still_readable=still_readable,
                 item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",

@@ -491,26 +491,33 @@ export function sessionTaskList(
   return { plan: null, progress, native: true };
 }
 
-/** An idle plan whose agent answered and now waits for the user's next message. */
+/** An idle plan whose agent asked a question the person hasn't answered yet. */
 export const WAITING_ON_YOU = "Waiting on you";
 
 /** Why an idle list isn't moving: see {@link pausedLabel}. */
 export type PausedLabel = "Stopped" | "Run ended" | typeof WAITING_ON_YOU;
 
 /**
+ * What an idle list is waiting on: an unanswered question, or the agent's last
+ * reply. A reply ends the turn on the person's move, so it doesn't read Stopped.
+ */
+export type IdleWait = "question" | "reply";
+
+/**
  * What an idle list says when it has tasks the agent could run and none waits
  * for the user, so it never looks about to run: "Run ended" when an automation
- * run wrote the newest entry, "Waiting on you" when the agent's turn ended on a
- * reply, else "Stopped". Null while the session works.
+ * run wrote the newest entry, "Waiting on you" while a question is open, null
+ * after a reply (the next step is the person's to start), else "Stopped". Null
+ * while the session works.
  *
- * @param endedWithReply - Whether the latest turn finished on the agent's reply.
+ * @param idleWait - What the idle session is waiting on, from its blocks; null when neither.
  */
 export function pausedLabel(
   progress: readonly StepProgress[],
   entries: readonly JournalEntry[],
   sessionWorking: boolean,
   planRevision = planGraphRevision(entries),
-  endedWithReply = false,
+  idleWait: IdleWait | null = null,
 ): PausedLabel | null {
   if (
     sessionWorking ||
@@ -526,7 +533,8 @@ export function pausedLabel(
   );
   if (!runnable) return null;
   if (entries.at(-1)?.scheduled_task_run_id) return "Run ended";
-  return endedWithReply ? WAITING_ON_YOU : "Stopped";
+  if (idleWait === "question") return WAITING_ON_YOU;
+  return idleWait === "reply" ? null : "Stopped";
 }
 
 /**

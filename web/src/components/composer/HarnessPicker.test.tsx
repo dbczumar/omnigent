@@ -29,8 +29,10 @@ function PickerFixture({
   active = true,
   editable = true,
   modal,
+  summary = "Opus 4.8 (1M)",
 }: {
   modal?: boolean;
+  summary?: string;
   mobile?: boolean;
   disabled?: boolean;
   tooltipVariant?: "default" | "session-info";
@@ -49,7 +51,7 @@ function PickerFixture({
     <HarnessPickerEntry
       icon={<span>Icon</span>}
       label="Claude Code"
-      summary="Opus 4.8 (1M)"
+      summary={summary}
       active={active}
       editable={editable}
       isMobile={mobile}
@@ -414,6 +416,38 @@ describe("HarnessPicker", () => {
     vi.useRealTimers();
     fireEvent.keyDown(sibling, { key: "ArrowRight" });
     await waitFor(() => expect(screen.getByText("Model configuration")).toHaveFocus());
+  });
+
+  it.each(["Claude Opus 5.5", "Claude Opus 5.6"])(
+    "keeps an active row's whole harness label and wraps its model name %s",
+    (summary) => {
+      render(<PickerFixture summary={summary} />);
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Harness" }), { button: 0 });
+      const row = screen.getByTestId("entry");
+      const label = row.querySelector("[data-harness-menu-choice-label]");
+      expect(label).toHaveTextContent("Claude Code");
+      expect(label).not.toHaveClass("truncate");
+      const model = screen.getByTestId("model");
+      expect(model).toHaveTextContent(summary);
+      expect(model).toHaveClass("whitespace-normal", "break-words", "text-muted-foreground");
+      expect(model).not.toHaveClass("truncate");
+      // Label and summary share a wrapping line, so the summary drops below when both don't fit.
+      expect(model.parentElement).toHaveClass("flex-wrap");
+      expect(model.parentElement).toContainElement(label as HTMLElement);
+      expect(screen.getByTestId("edit")).toHaveTextContent("Edit");
+      expect(model.parentElement).not.toContainElement(screen.getByTestId("edit"));
+    },
+  );
+
+  it("keeps an inactive row's whole harness label beside its one-line hover summary", () => {
+    render(<PickerFixture active={false} />);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Harness" }), { button: 0 });
+    const label = screen.getByTestId("entry").querySelector("[data-harness-menu-choice-label]");
+    expect(label).toHaveTextContent("Claude Code");
+    expect(label).not.toHaveClass("truncate");
+    // Only the hover summary gives way, so the row keeps its height when it appears.
+    expect(screen.getByTestId("model")).toHaveClass("flex-1", "truncate");
+    expect(screen.getByTestId("model").parentElement).not.toHaveClass("flex-wrap");
   });
 
   it.each([false, true])("shares row geometry and config navigation on mobile=%s", (mobile) => {

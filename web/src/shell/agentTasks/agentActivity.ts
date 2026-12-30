@@ -2,6 +2,7 @@
 // watch a source for it, and the tasks those automations just filed.
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { Bubble } from "@/lib/renderItems";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { relativeTime } from "@/lib/relativeTime";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
@@ -19,11 +20,6 @@ import {
 export const TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker";
 /** How long a task an automation filed stays "just filed" in the tray. */
 export const JUST_FILED_MS = 24 * 60 * 60 * 1000;
-/**
- * Chips the tray shows at once, running ones first, then watches, then just-filed tasks. The
- * rest wait for the overflow ticket; this keeps one row from growing without bound.
- */
-export const TRAY_CHIP_LIMIT = 4;
 
 /** A session as the tray reads it: which board it belongs to and its labels. */
 interface SessionLabels {
@@ -299,4 +295,123 @@ export function tasksFiledByWatches(
     }
   }
   return filed;
+}
+
+/** A task a watch filed on the agent's board, as the chat's transcript shows its line. */
+export interface WatchFiledTask {
+  ticketId: string;
+  projectId: string;
+  title: string;
+  /** The source the watch reads, e.g. "Gmail" or "#bugs". */
+  source: string;
+  /** Epoch seconds the run that filed the task was scheduled. */
+  filedAt: number;
+}
+
+/**
+ * The tasks each watch's runs filed on its agent's board, oldest first. A run that only added to
+ * an open task, or whose task was deleted, files nothing here; a task made by hand has no run.
+ */
+export function watchFiledTasksOf(
+  watches: readonly ScheduledTask[],
+  runsByWatch: readonly (readonly ScheduledTaskRun[])[],
+): WatchFiledTask[] {
+  const filed = new Map<string, WatchFiledTask>();
+  watches.forEach((watch, index) => {
+    const source = watchSourceLabel(watch);
+    for (const run of runsByWatch[index] ?? []) {
+      const ticket = run.agentTicket;
+      if (!ticket || ticket.added || !ticket.title || ticket.projectId !== watch.omniAgentId) {
+        continue;
+      }
+      const earlier = filed.get(ticket.id);
+      if (earlier && earlier.filedAt <= run.scheduledAt) continue;
+      filed.set(ticket.id, {
+        ticketId: ticket.id,
+        projectId: ticket.projectId,
+        title: ticket.title,
+        source,
+        filedAt: run.scheduledAt,
+      });
+    }
+  });
+  return [...filed.values()].sort((a, b) => a.filedAt - b.filedAt);
+}
+
+/** When a transcript bubble was sent or started, in epoch seconds, or null when none is stamped. */
+function bubbleTimeS(bubble: Bubble): number | null {
+  if (
+    bubble.kind === "user" ||
+    bubble.kind === "assistant" ||
+    bubble.kind === "compaction_loading"
+  ) {
+    return bubble.createdAtS ?? null;
+  }
+  return null;
+}
+
+/**
+ * When the oldest loaded item was sent or started, in epoch seconds, or null when none is
+ * stamped. The chat's first block is the oldest loaded one, so this reads from the front.
+ */
+export function oldestStampedBlockS(
+  blocks: readonly { ctx: { createdAtS?: number; clientCreatedAtS?: number } }[],
+): number | null {
+  for (const block of blocks) {
+    const time = block.ctx.createdAtS ?? block.ctx.clientCreatedAtS;
+    if (time !== undefined) return time;
+  }
+  return null;
+}
+
+/**
+ * The transcript's bubbles with each task's line placed in time order: before the first bubble
+ * stamped later than the task was filed, else at the end, ahead of any trailing compaction
+ * indicator. While older history is unloaded, a line older than the oldest loaded bubble is left
+ * out, since it belongs with that history when its page loads. Returns the same array when no
+ * line is due.
+ */
+export function withFiledTaskBubbles(
+  bubbles: readonly Bubble[],
+  tasks: readonly WatchFiledTask[],
+  hasMoreHistory = false,
+): Bubble[] {
+  if (tasks.length === 0) return bubbles as Bubble[];
+  let oldestLoadedS: number | undefined;
+  if (hasMoreHistory) {
+    for (const bubble of bubbles) {
+      const time = bubbleTimeS(bubble);
+      if (time !== null) {
+        oldestLoadedS = time;
+        break;
+      }
+    }
+  }
+  const out = bubbles.slice();
+  let added = false;
+  for (const task of tasks) {
+    if (oldestLoadedS !== undefined && task.filedAt < oldestLoadedS) continue;
+    const line: Bubble = {
+      kind: "filed_task",
+      itemId: `filed_task:${task.ticketId}`,
+      ticketId: task.ticketId,
+      projectId: task.projectId,
+      title: task.title,
+      source: task.source,
+      filedAt: task.filedAt,
+    };
+    added = true;
+    const at = out.findIndex((bubble) => {
+      const time = bubbleTimeS(bubble);
+      return time !== null && time > task.filedAt;
+    });
+    if (at >= 0) {
+      out.splice(at, 0, line);
+      continue;
+    }
+    let end = out.length;
+    while (end > 0 && out[end - 1]!.kind === "compaction_loading") end--;
+    out.splice(end, 0, line);
+  }
+  return added ? out : (bubbles as Bubble[]);
 }

@@ -54,8 +54,8 @@ describe("RecoveryAnswers", () => {
       new Response(JSON.stringify({ status: "running" }), { status: 202 }),
     );
     const { onRow } = mount();
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("text-primary");
-    expect(screen.getByRole("button", { name: "Cancel task" })).toHaveClass("text-primary");
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("text-link");
+    expect(screen.getByRole("button", { name: "Cancel task" })).toHaveClass("text-link");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(screen.getByTestId("answer-sending-t-1")).toHaveTextContent("Retry…"),

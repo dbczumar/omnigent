@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import { ComposerConfigSections, type ComposerConfigSection } from "./ComposerConfigSections";
 
 type TriggerProps = ComponentProps<typeof ComposerHarnessTrigger> & { "data-testid"?: string };
+const ConfigFlyoutAlign = createContext<"start" | "end">("start");
 const PickerInteractionContext = createContext<{
   pointerInteraction: boolean;
   showInitialSelection: boolean;
@@ -84,6 +85,7 @@ function HarnessPickerContent({
   menuOpen,
   onInitialSelectionFocus,
   onFocus,
+  children,
   ...props
 }: ComponentProps<typeof DropdownMenuContent> & {
   configOpen: boolean;
@@ -94,11 +96,23 @@ function HarnessPickerContent({
 }) {
   const interactionProps = useMenuInteractionProps(configOpen);
   const initialFocusHandled = useRef(false);
+  const [menu, setMenu] = useState<HTMLDivElement | null>(null);
+  const [opensAbove, setOpensAbove] = useState(props.side === "top");
+  useLayoutEffect(() => {
+    if (!menu) return;
+    // Radix can flip the parent when the composer moves or the viewport resizes.
+    const syncSide = () => setOpensAbove(menu.dataset.side === "top");
+    syncSide();
+    const observer = new MutationObserver(syncSide);
+    observer.observe(menu, { attributes: true, attributeFilter: ["data-side"] });
+    return () => observer.disconnect();
+  }, [menu]);
   useEffect(() => {
     if (!menuOpen) initialFocusHandled.current = false;
   }, [menuOpen]);
   return (
     <DropdownMenuContent
+      ref={setMenu}
       {...props}
       {...interactionProps}
       onFocus={(event) => {
@@ -123,7 +137,11 @@ function HarnessPickerContent({
         if (content.ownerDocument.activeElement === selected) event.preventDefault();
         onInitialSelectionFocus?.();
       }}
-    />
+    >
+      <ConfigFlyoutAlign.Provider value={opensAbove ? "end" : "start"}>
+        {children}
+      </ConfigFlyoutAlign.Provider>
+    </DropdownMenuContent>
   );
 }
 
@@ -172,6 +190,24 @@ export function HarnessPickerSubContent({
   );
 }
 
+function HarnessConfigFlyout(props: ComponentProps<typeof HarnessPickerSubContent>) {
+  const align = useContext(ConfigFlyoutAlign);
+  return (
+    <HarnessPickerSubContent
+      align={align}
+      // The trigger row sits 9px inside the parent surface (8px padding and 1px border).
+      alignOffset={-9}
+      sideOffset={12}
+      className="composer-agent-menu composer-agent-config-menu max-h-[min(clamp(20rem,40vh,36rem),var(--radix-dropdown-menu-content-available-height))] w-[13.75rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
+      onFocusOutside={(event) => {
+        if (event.target instanceof Element && event.target.getAttribute("role") === "menu")
+          event.preventDefault();
+      }}
+      {...props}
+    />
+  );
+}
+
 function CyclePreview({ section, hint }: { section: ComposerConfigSection; hint?: string }) {
   const content = useRef<HTMLDivElement>(null);
   const selected = section.choices.find((choice) => choice.checked);
@@ -214,6 +250,7 @@ export function HarnessPicker({
   cyclePreviewHint,
   onDismissCyclePreview,
   children,
+  footer,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -233,8 +270,11 @@ export function HarnessPicker({
   cyclePreviewHint?: string;
   onDismissCyclePreview?: () => void;
   children: ReactNode;
+  /** Rows kept below the scrolling list, so they stay in view however long it gets. */
+  footer?: ReactNode;
 }) {
   const previewOnly = cyclePreview !== undefined && !open;
+  const pinnedFooter = previewOnly ? null : footer;
   const menuOpen = open || previewOnly;
   const previewFocus = useRef<HTMLElement | null>(null);
   const previewActive = useRef(previewOnly);
@@ -353,7 +393,12 @@ export function HarnessPicker({
           align={contentAlign}
           collisionPadding={12}
           avoidCollisions
-          className={cn(HARNESS_MENU_CLASS_NAME, COMPOSER_HARNESS_MENU_SIZE, contentClassName)}
+          className={cn(
+            HARNESS_MENU_CLASS_NAME,
+            COMPOSER_HARNESS_MENU_SIZE,
+            pinnedFooter != null && "flex flex-col overflow-hidden",
+            contentClassName,
+          )}
           data-testid={testId}
           onPointerDownOutside={interaction.onPointerInteraction}
           onInitialSelectionFocus={previewOnly ? undefined : onInitialSelectionFocus}
@@ -383,7 +428,20 @@ export function HarnessPicker({
             onDismissCyclePreview?.();
           }}
         >
-          {previewOnly ? <CyclePreview section={cyclePreview} hint={cyclePreviewHint} /> : children}
+          {previewOnly ? (
+            <CyclePreview section={cyclePreview} hint={cyclePreviewHint} />
+          ) : pinnedFooter != null ? (
+            <>
+              <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+              {/* Ruled off so a row clipped by the scroll doesn't read as overlapping it. */}
+              <div className="shrink-0">
+                <DropdownMenuSeparator />
+                {pinnedFooter}
+              </div>
+            </>
+          ) : (
+            children
+          )}
         </HarnessPickerContent>
       </DropdownMenu>
     </PickerInteractionContext.Provider>
@@ -541,19 +599,13 @@ export function HarnessPickerEntry({
               {content}
             </DropdownMenuSubTrigger>,
           )}
-          <HarnessPickerSubContent
+          <HarnessConfigFlyout
             focusSelected={focusConfig}
             onSelectedFocus={onConfigFocused}
-            className="composer-agent-menu composer-agent-config-menu max-h-[min(clamp(20rem,40vh,36rem),var(--radix-dropdown-menu-content-available-height))] w-[13.75rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
-            sideOffset={-4}
             data-testid={configTestId}
-            onFocusOutside={(event) => {
-              if (event.target instanceof Element && event.target.getAttribute("role") === "menu")
-                event.preventDefault();
-            }}
           >
             {configContent}
-          </HarnessPickerSubContent>
+          </HarnessConfigFlyout>
         </DropdownMenuSub>
       ) : (
         withTooltip(
@@ -671,17 +723,7 @@ export function HarnessPickerConfigRow({
       >
         {content}
       </DropdownMenuSubTrigger>
-      <HarnessPickerSubContent
-        className="composer-agent-menu composer-agent-config-menu max-h-[min(clamp(20rem,40vh,36rem),var(--radix-dropdown-menu-content-available-height))] w-[13.75rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-2"
-        sideOffset={-4}
-        data-testid={configTestId}
-        onFocusOutside={(event) => {
-          if (event.target instanceof Element && event.target.getAttribute("role") === "menu")
-            event.preventDefault();
-        }}
-      >
-        {children}
-      </HarnessPickerSubContent>
+      <HarnessConfigFlyout data-testid={configTestId}>{children}</HarnessConfigFlyout>
     </DropdownMenuSub>
   );
 }
@@ -698,7 +740,7 @@ export function HarnessPickerConfigPage({
   children: ReactNode;
 }) {
   return (
-    <div className="min-h-0 overflow-y-auto animate-in fade-in-0 slide-in-from-right-2 duration-150">
+    <div className="flex min-h-0 flex-col overflow-y-auto animate-in fade-in-0 slide-in-from-right-2 duration-150">
       <DropdownMenuItem
         data-testid={backTestId}
         className="mobile-touch-target items-center font-medium"
@@ -710,7 +752,9 @@ export function HarnessPickerConfigPage({
         <ChevronLeftIcon className="size-4 shrink-0 opacity-70" /> Back
       </DropdownMenuItem>
       <DropdownMenuSeparator />
-      <div data-testid={testId}>{children}</div>
+      <div className="flex min-h-0 flex-col" data-testid={testId}>
+        {children}
+      </div>
     </div>
   );
 }

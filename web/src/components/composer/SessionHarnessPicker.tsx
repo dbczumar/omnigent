@@ -216,11 +216,25 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     modelLabelOptions,
     modelLabelHostId,
   );
+  // Before Claude or Codex reports (e.g. right after a harness switch), the chip names the
+  // model the menu checks, so the two never disagree. Other vendors may run a model the
+  // session can't see, so their request isn't named as the model.
+  const checkedModelName =
+    showModels &&
+    pickerSelectedModel !== null &&
+    (modelPickerKind === "claude" || modelPickerKind === "codex")
+      ? (() => {
+          const option = modelOptions.find((model) => model.id === pickerSelectedModel);
+          return option ? nativeModelLabel(option) : pickerSelectedModel;
+        })()
+      : null;
   const modelSummary = modelLabelLoading
     ? "Loading model…"
     : modelLabelUnavailable
       ? "Model name unavailable"
-      : (modelLabel ?? (runsHarnessDefaultModel && showModels ? "Default" : null));
+      : (modelLabel ??
+        checkedModelName ??
+        (runsHarnessDefaultModel && showModels ? "Default" : null));
   const nativeAgent =
     nativeCodingAgentForHarness(sessionHarness) ??
     (modelPickerKind ? nativeCodingAgentForHarness(modelPickerKind + "-native") : undefined);
@@ -412,7 +426,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const modelSection: ComposerConfigSection | undefined = showModels
     ? {
         testId: "composer-agent-models",
-        header: "Models",
+        header: "Model",
         leading:
           (inferenceConfigured && inferenceError) || modelOptions.length === 0 ? (
             <div
@@ -497,7 +511,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     !isMobile && modelSection && effortSection
       ? {
           ...modelSection,
-          header: "Model",
           choices: modelSection.choices.map((choice) => {
             if (!choice.onSelect || choice.key === composerFusionOption?.id) return choice;
             const modelId = modelValueForKey(choice.key);
@@ -798,7 +811,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           {/* A phone sets effort in one tap from the top; the model list below it scrolls. */}
           {isMobile && effortSection && <EffortSegments section={effortSection} />}
           {/* Only the models scroll; the Harness row stays pinned below them. */}
-          <div className="min-h-0 shrink overflow-y-auto" data-testid="composer-agent-config-menu">
+          <div
+            className="flex min-h-0 shrink flex-col overflow-y-auto"
+            data-testid="composer-agent-config-menu"
+          >
             {renderConfigContent(!isMobile)}
           </div>
           <DropdownMenuSeparator className="shrink-0" />

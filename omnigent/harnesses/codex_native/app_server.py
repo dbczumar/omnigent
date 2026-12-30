@@ -2085,7 +2085,7 @@ def _probe_codex_home(config_overrides: Sequence[str]) -> Path:
     key = hashlib.sha256(
         "\n".join((str(source_home.resolve()), *config_overrides)).encode("utf-8")
     ).hexdigest()[:12]
-    home = Path.home() / ".omnigent" / "cache" / "codex-model-probe" / key
+    home = native_bridge_common.native_bridge_data_dir() / "cache" / "codex-model-probe" / key
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The bridge skips files that already exist, and config.toml is copied
     # (not symlinked), so drop the copy to re-read an edited source config.
@@ -2111,7 +2111,9 @@ def _probe_codex_home(config_overrides: Sequence[str]) -> Path:
     return home
 
 
-def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> list[_JsonObject]:
+def mark_launch_default(
+    rows: list[_JsonObject], pinned_model: str | None, *, configured: bool = False
+) -> list[_JsonObject]:
     """
     Reduce ``model/list`` rows to exactly one ``isDefault`` marker.
 
@@ -2124,16 +2126,27 @@ def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> li
 
     :param rows: Raw ``model/list`` rows.
     :param pinned_model: The model the session runs, or ``None``.
+    :param configured: *pinned_model* is one the user configured (``config.toml``), so the
+        marked row carries ``CONFIGURED_DEFAULT_KEY``, or every row names it under
+        ``CONFIGURED_HIDDEN_DEFAULT_KEY`` when none lists it.
     :returns: The rows with a single default marked.
     """
     from omnigent.models.codex_model_vocabulary import comparable_model_id
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
 
     codex_default_index: int | None = None
     pinned_index: int | None = None
     pinned_key = comparable_model_id(pinned_model) if pinned_model else None
     marked: list[_JsonObject] = []
     for index, row in enumerate(rows):
-        cleaned = {key: value for key, value in row.items() if key != "isDefault"}
+        cleaned = {
+            key: value
+            for key, value in row.items()
+            if key not in ("isDefault", CONFIGURED_DEFAULT_KEY, CONFIGURED_HIDDEN_DEFAULT_KEY)
+        }
         marked.append(cleaned)
         if codex_default_index is None and row.get("isDefault") is True:
             codex_default_index = index
@@ -2150,6 +2163,11 @@ def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> li
         default_index = codex_default_index
     if default_index is not None:
         marked[default_index]["isDefault"] = True
+        if configured and pinned_key is not None:
+            marked[default_index][CONFIGURED_DEFAULT_KEY] = True
+    elif configured and pinned_model:
+        for row in marked:
+            row[CONFIGURED_HIDDEN_DEFAULT_KEY] = pinned_model
     return marked
 
 
@@ -2192,17 +2210,25 @@ async def probe_codex_model_options(
         pinned_model = databricks.model
     codex_home = await asyncio.to_thread(_probe_codex_home, config_overrides)
     env["CODEX_HOME"] = str(codex_home)
+    # model/list may call the provider, so the probe starts Codex the way sessions do.
+    configured = await asyncio.to_thread(_configured_app_server_command)
+    executable, *launch_args = configured or (resolved_codex,)
     async with _discovery_app_server_client(
-        codex_path=resolved_codex,
+        codex_path=executable,
         env=env,
         cwd=codex_home,
         client_name="omnigent-codex-model-probe",
         config_overrides=config_overrides,
+        launch_args=launch_args,
     ) as client:
         rows = await list_codex_model_options(client)
+        configured = False
         if pinned_model is None:
+            # Only config.toml's model is the user's; a launch shape's model is the one
+            # Omnigent picked for the provider or workspace.
             pinned_model = await _read_codex_probe_default(client)
-    return mark_launch_default(rows, pinned_model)
+            configured = pinned_model is not None
+    return mark_launch_default(rows, pinned_model, configured=configured)
 
 
 async def prepare_codex_provider_config(
@@ -2322,6 +2348,8 @@ def codex_catalog_fingerprint(launch: NativeCodexLaunch, *, codex_path: str | No
     serving model names the previous release printed. The binary is
     resolved the same way the probe launches it. Databricks profile keys also
     include the locally configured host, so repointing a profile is a miss.
+    The configured app-server wrapper is part of the key too: the probe starts
+    Codex through it, and the wrapper can change what model/list returns.
 
     :param launch: The resolved launch (``resolve_native_codex_launch``).
     :param codex_path: Optional Codex executable override, matching the
@@ -2339,6 +2367,7 @@ def codex_catalog_fingerprint(launch: NativeCodexLaunch, *, codex_path: str | No
         launch.model,
         tuple(launch.config_overrides),
         binary_identity(codex_path or _find_codex_cli()),
+        _configured_app_server_command(),
     )
 
 

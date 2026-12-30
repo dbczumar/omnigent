@@ -36,6 +36,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from omnigent.automation_permissions import FACTORY_ROLE_AUTOMATION_KEY
 from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
 from omnigent.cli_invocation import cli_invocation
+from omnigent.codex_approval_modes import codex_permission_preset_from_launch_args
 from omnigent.db.db_models import current_workspace_id
 from omnigent.db.utils import (
     generate_agent_id,
@@ -129,7 +130,7 @@ from omnigent.policies.types import (
     PolicyResult,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, RUNNER_TUNNEL_TOKEN_HEADER
-from omnigent.runner.launch_failure import RUNNER_PROCESS_CRASH
+from omnigent.runner.launch_failure import RUNNER_PROCESS_CRASH, SERVER_RESTARTED_ERROR_CODE
 from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
@@ -277,6 +278,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _CLAUDE_NATIVE_UI_LABEL_VALUE,
     _CLAUDE_NATIVE_WRAPPER_LABEL_KEY,
     _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE,
+    _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY,
     _CODEX_NATIVE_MODEL,
     _CURSOR_NATIVE_WRAPPER_LABEL_VALUE,
     _EXTERNAL_SESSION_STATUS_TYPE,
@@ -295,6 +297,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
     _TURN_PERSON_STARTED_LABEL,
+    _approval_held_sessions,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -821,6 +824,8 @@ async def _publish_and_wait_for_harness_elicitation(
             parked.verdict = verdict
             return verdict
         settled = parked.resolved_elsewhere.is_set()
+        if settled:
+            request.state.elicitation_resolved_elsewhere = True
         return None
     finally:
         if not future.done():
@@ -1026,6 +1031,42 @@ async def _wait_for_event_unless_disconnected(
     return event.is_set()
 
 
+def _parked_on_pending_approval(session_id: str) -> bool:
+    """Whether the session's own turn waits on a tool permission prompt nobody has answered.
+
+    Forms, URL prompts and prompts mirrored from a child don't hold the turn this way.
+
+    :param session_id: Session to check, e.g. ``"conv_abc123"``.
+    """
+    for event in pending_elicitations.snapshot_for(session_id):
+        params = event.get("params")
+        if not isinstance(params, dict):
+            continue
+        if params.get("target_session_id") not in (None, session_id):
+            continue
+        if str(params.get("policy_name") or "").endswith("_native_permission"):
+            return True
+    return False
+
+
+def _release_approval_hold(session_id: str, conversation_store: ConversationStore | None) -> None:
+    """End a runner-loss hold and give its prompts the usual unanswered clear.
+
+    A prompt the returning runner still waits on re-parks within the grace and keeps its
+    card; one whose runner died with it (a cold resume asks again) is cleared.
+
+    :param session_id: Session whose hold ends, e.g. ``"conv_abc123"``.
+    :param conversation_store: Store used to mirror the clear into ancestor streams.
+    """
+    if session_id not in _approval_held_sessions:
+        return
+    _approval_held_sessions.discard(session_id)
+    for event in pending_elicitations.snapshot_for(session_id):
+        elicitation_id = event.get("elicitation_id")
+        if isinstance(elicitation_id, str) and elicitation_id not in _harness_elicitation_registry:
+            _schedule_deferred_elicitation_clear(session_id, elicitation_id, conversation_store)
+
+
 def _schedule_deferred_elicitation_clear(
     session_id: str,
     elicitation_id: str,
@@ -1068,6 +1109,10 @@ def _schedule_deferred_elicitation_clear(
         await asyncio.sleep(_facade._HARNESS_ELICITATION_REPARK_GRACE_S)
         if elicitation_id in _harness_elicitation_registry:
             # Re-parked — the new wait owns the eventual clear.
+            return
+        if session_id in _approval_held_sessions:
+            # The runner is gone and the turn waits on this prompt; the card is the only
+            # place left to answer it, so it stays until the runner returns or the session stops.
             return
         if native_delivery_attempt is not None:
             entry = pending_elicitations.lookup(elicitation_id, conversation_id=session_id)
@@ -6170,21 +6215,55 @@ def _drive_terminal_resolved_elicitation(session_id: str, persisted: Conversatio
     """
     data = persisted.data
     if persisted.type == "function_call" and isinstance(data, FunctionCallData):
-        _recent_mirrored_tool_calls[data.call_id] = _mirrored_tool_call(data)
+        _remember_mirrored_tool_call(session_id, data)
     elif persisted.type == "function_call_output" and isinstance(data, FunctionCallOutputData):
-        identity = _recent_mirrored_tool_calls.get(data.call_id)
-        if identity is not None:
-            _signal_terminal_resolved_harness_elicitation(
-                session_id, identity.tool_name, identity.tool_input
-            )
+        _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
 
 
-def _mirrored_tool_call(data: FunctionCallData) -> _MirroredToolCall:
+def _remember_mirrored_tool_call(session_id: str, data: FunctionCallData) -> None:
+    """
+    Cache a mirrored ``function_call``'s identity by session and ``call_id``.
+
+    A call whose result was already seen stays answered, so a re-mirrored
+    ``function_call`` cannot make it claimable again.
+
+    :param session_id: Session the call was mirrored into, e.g. ``"conv_abc123"``.
+    :param data: The mirrored call, e.g. ``name="Bash"`` with
+        ``arguments='{"command": "ls"}'``.
+    """
+    key = (session_id, data.call_id)
+    cached = _recent_mirrored_tool_calls.get(key)
+    if cached is not None and cached.answered:
+        return
+    _recent_mirrored_tool_calls[key] = _mirrored_tool_call(data, session_id)
+
+
+def _resolve_parked_prompt_for_mirrored_result(session_id: str, call_id: str) -> None:
+    """
+    Clear the oldest parked prompt in the session that matches a mirrored tool result.
+
+    Each call's result is claimed once, so a repeated or re-mirrored result
+    cannot clear a second, identical prompt.
+
+    :param session_id: Session the result was mirrored into, e.g. ``"conv_abc123"``.
+    :param call_id: The ``function_call_output``'s call id, e.g. ``"toolu_abc"``.
+    """
+    identity = _recent_mirrored_tool_calls.get((session_id, call_id))
+    if identity is None or identity.answered:
+        return
+    identity.answered = True
+    _signal_terminal_resolved_harness_elicitation(
+        session_id, identity.tool_name, identity.tool_input
+    )
+
+
+def _mirrored_tool_call(data: FunctionCallData, session_id: str) -> _MirroredToolCall:
     """
     Tool identity of a mirrored ``function_call``, as cached by ``call_id``.
 
     :param data: The mirrored call, e.g. ``name="Bash"`` with
         ``arguments='{"command": "ls"}'``.
+    :param session_id: Session the call was mirrored into, e.g. ``"conv_abc123"``.
     :returns: Its name and parsed arguments; ``{}`` when the arguments
         are absent or not a JSON object.
     """
@@ -6195,6 +6274,7 @@ def _mirrored_tool_call(data: FunctionCallData) -> _MirroredToolCall:
     return _MirroredToolCall(
         tool_name=data.name,
         tool_input=parsed if isinstance(parsed, dict) else {},
+        session_id=session_id,
     )
 
 
@@ -6227,7 +6307,7 @@ async def _drive_terminal_resolved_elicitation_from_store(
     data = persisted.data
     if persisted.type != "function_call_output" or not isinstance(data, FunctionCallOutputData):
         return
-    if data.call_id in _recent_mirrored_tool_calls:
+    if (session_id, data.call_id) in _recent_mirrored_tool_calls:
         return
     if not any(
         parked.session_id == session_id and not parked.resolved_elsewhere.is_set()
@@ -6250,11 +6330,8 @@ async def _drive_terminal_resolved_elicitation_from_store(
     for item in page.data:
         call = item.data
         if isinstance(call, FunctionCallData) and call.call_id == data.call_id:
-            identity = _mirrored_tool_call(call)
-            _recent_mirrored_tool_calls[data.call_id] = identity
-            _signal_terminal_resolved_harness_elicitation(
-                session_id, identity.tool_name, identity.tool_input
-            )
+            _remember_mirrored_tool_call(session_id, call)
+            _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
             return
 
 
@@ -6323,11 +6400,16 @@ async def _publish_runner_recovered_status_impl(
     # reconnect proves the runner is reachable again, which invalidates a
     # disconnect failure but says nothing about a genuine task error —
     # leave that one alone. Explicit rebinds skip this guard.
+    cleared_code: str | None = None
     if require_disconnect_code:
         conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
         last_error = _last_task_error_from_labels(conv.labels) if conv is not None else None
-        if last_error is None or last_error.get("code") != "runner_disconnected":
+        if last_error is None or last_error.get("code") not in {
+            "runner_disconnected",
+            SERVER_RESTARTED_ERROR_CODE,
+        }:
             return
+        cleared_code = last_error["code"]
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
         # INFO: a dropped edge can leave a chat showing a finished turn as running.
         _logger.info(
@@ -6352,11 +6434,9 @@ async def _publish_runner_recovered_status_impl(
         error=None,
     )
     session_stream.publish(session_id, event.model_dump())
-    if require_disconnect_code:
+    if cleared_code is not None:
         # Only a passive reconnect can show the same turn resuming on its own.
-        disconnect_outcome.note_disconnect_failure_cleared(
-            session_id, failure_code="runner_disconnected"
-        )
+        disconnect_outcome.note_disconnect_failure_cleared(session_id, failure_code=cleared_code)
     await _persist_session_status_error_labels(
         session_id, None, conversation_store, keep_run_interruption=require_disconnect_code
     )
@@ -6631,6 +6711,17 @@ async def _mark_runner_sessions_offline_once(
             fail_idle_top_level=fail_idle_top_level,
             error_code=error.code,
         ):
+            if _session_status_cache.get(
+                conv.id, conv.live_status
+            ) in _MID_TURN_STATUSES and _parked_on_pending_approval(conv.id):
+                # Held for its prompt rather than failed; the host still resumes it on return.
+                _approval_held_sessions.add(conv.id)
+                if host_session_recoverer is not None:
+                    await asyncio.to_thread(
+                        host_session_recoverer.record_interruption,
+                        conv,
+                        interrupted_at=interrupted_at,
+                    )
             continue
         recovery = None
         if host_session_recoverer is not None:
@@ -13078,6 +13169,9 @@ async def _runner_disconnect_requires_failure(
         decision = "handed_off"
     elif live in _MID_TURN_STATUSES and source != "cache" and _owned_by_parent_runtime(conv):
         decision = "subagent_unobserved"
+    elif live in _MID_TURN_STATUSES and _parked_on_pending_approval(session_id):
+        # The turn can only finish once its prompt is answered, so a lost runner holds it.
+        decision = "held_pending_approval"
     elif live in _MID_TURN_STATUSES:
         decision = "failed_mid_turn"
     elif source == "unknown":
@@ -13286,6 +13380,8 @@ async def _relay_runner_stream(
         """Record one ready-confirmed recovery for the active outage."""
         nonlocal outage_id, outage_started, outage_runner_id, outage_turn_id
         nonlocal outage_bound_elsewhere
+        # A ready runner, including a fresh relay's first one, ends any hold for a lost runner.
+        _release_approval_hold(session_id, conversation_store)
         if outage_id is None or outage_started is None:
             # The first ready heartbeat is ordinary relay startup, not recovery.
             return
@@ -13343,6 +13439,10 @@ async def _relay_runner_stream(
                 outage_turn_id = _session_active_response_cache.get(session_id)
                 outage_intake = _next_status_intake()
                 outage_generation = _relay_connection_generation(runner_client)
+                if not lost.intentional and _parked_on_pending_approval(session_id):
+                    # Keep the prompt's card up through the re-park grace; see
+                    # _clear_after_grace.
+                    _approval_held_sessions.add(session_id)
                 _logger.info(
                     "Relay: runner transport lost for session=%s (intentional=%s, grace=%.1fs)",
                     session_id,
@@ -13405,12 +13505,21 @@ async def _relay_runner_stream(
                 and await _relay_turn_held_for_host(outage_runner_id, session_id)
             ):
                 decision = "held_host_offline"
+            elif _parked_on_pending_approval(session_id):
+                # Held for the prompt the turn waits on; see _runner_disconnect_requires_failure.
+                decision = "held_pending_approval"
             elif await _runner_disconnect_requires_failure(
                 session_id, conversation_store, origin="runner_disconnected_mid_turn"
             ):
                 decision = "failed_mid_turn"
             else:
                 decision = "idle_no_failure"
+            if decision == "held_pending_approval" or (
+                decision == "held_host_offline" and _parked_on_pending_approval(session_id)
+            ):
+                _approval_held_sessions.add(session_id)
+            else:
+                _release_approval_hold(session_id, conversation_store)
             # One row per outage outcome: which branch below fired, how long the
             # runner was gone against the grace, and how many retries it got.
             _logger.warning(
@@ -13478,6 +13587,14 @@ async def _relay_runner_stream(
             elif decision == "held_host_offline":
                 # The disconnect task holds the turn; the reconnect restarts the relay.
                 pass
+            elif decision == "held_pending_approval":
+                # The turn waits on its prompt; the card stays until answered, stopped, or
+                # the runner returns.
+                _logger.info(
+                    "Relay: runner gone while session=%s waits on a prompt; holding the turn",
+                    session_id,
+                    extra={"session_id": session_id},
+                )
 
             elif decision == "idle_no_failure":
                 # No evidence of an interrupted turn. Liveness drives the
@@ -13508,6 +13625,12 @@ _RUNNER_DISCONNECT_ERROR = ErrorDetail(
     code="runner_disconnected",
     message="Runner disconnected unexpectedly.",
 )
+# A turn that started before this server process did was cut off by the restart, even
+# when its host also dropped: the restart is what the person can act on.
+_SERVER_RESTARTED_ERROR = ErrorDetail(
+    code=SERVER_RESTARTED_ERROR_CODE,
+    message="The app restarted for an update, so this turn stopped. Resume to pick it up.",
+)
 
 
 def _host_recovery_owns_turn(recovery: SessionRecovery | None, conv: Conversation) -> bool:
@@ -13520,9 +13643,84 @@ def _host_recovery_owns_turn(recovery: SessionRecovery | None, conv: Conversatio
     )
 
 
+def latest_user_turn_started_at(
+    conversation_store: ConversationStore, session_id: str
+) -> float | None:
+    """
+    Return when the turn a lost runner was running started, from its stored prompt.
+
+    A startup input that hasn't failed is the running turn's prompt until it is
+    stored as a message, so the earliest such input wins. Otherwise the latest stored
+    user message is the one it ran on. Agent turns store many assistant messages, so
+    the walk back pages until it reaches that prompt.
+
+    :returns: The prompt's epoch time, or ``None`` when the session has no prompt.
+    """
+    # A failed input is a leftover from an earlier turn, not the one that was running.
+    pending = [
+        item.created_at
+        for item in conversation_store.list_pending_inputs(session_id)
+        if item.status != "failed"
+    ]
+    if pending:
+        return float(min(pending))
+    after: str | None = None
+    while True:
+        page = conversation_store.list_items(
+            session_id, limit=100, after=after, order="desc", type="message"
+        )
+        for item in page.data:
+            if getattr(item.data, "role", None) == "user":
+                return float(item.created_at)
+        if not page.has_more or not page.data:
+            return None
+        after = page.last_id
+
+
+def turn_started_at_or_none(
+    conversation_store: ConversationStore, session_id: str
+) -> float | None:
+    """
+    Return the lost turn's start, or ``None`` when the store can't say.
+
+    A failed read must not stop the turn from being failed: an unknown start keeps the
+    runner-disconnect cause.
+    """
+    try:
+        return latest_user_turn_started_at(conversation_store, session_id)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not read the start of session %s's lost turn", session_id, exc_info=True
+        )
+        return None
+
+
+def _turn_lost_error(session_id: str, turn_started_at: float | None) -> ErrorDetail:
+    """
+    Name why a lost turn stopped: the app restarting, or the runner going away.
+
+    A turn that started before this process did, and that this process never saw
+    running, was cut off by the restart. A turn this process saw start is a host drop
+    even if it outlived a restart, since the replacement server re-adopts it.
+
+    :param turn_started_at: When the turn's prompt was stored, or ``None`` if unknown; an
+        unknown start keeps the runner-disconnect cause.
+    """
+    if (
+        turn_started_at is not None
+        and turn_started_at < shutdown_state.SERVER_STARTED_AT
+        and session_id not in _session_last_running_intake
+    ):
+        return _SERVER_RESTARTED_ERROR
+    return _RUNNER_DISCONNECT_ERROR
+
+
 def _publish_turn_lost_with_runner(
-    session_id: str, *, status_intake: int | None = None
-) -> tuple[int, str | None] | None:
+    session_id: str,
+    *,
+    status_intake: int | None = None,
+    turn_started_at: float | None = None,
+) -> tuple[int, str | None, ErrorDetail] | None:
     """
     Publish a failed status for a turn whose runner is gone, as a runner disconnect.
 
@@ -13530,7 +13728,8 @@ def _publish_turn_lost_with_runner(
     truncation.
 
     :param status_intake: The observation's intake, so newer edges still win.
-    :returns: The failure's intake and the turn it ended, or ``None`` if it didn't apply.
+    :param turn_started_at: The turn's start, to tell an app restart from a runner loss.
+    :returns: The failure's intake, its turn and its error, or ``None`` if it didn't apply.
     """
     if status_intake is None:
         status_intake = _next_status_intake()
@@ -13541,23 +13740,24 @@ def _publish_turn_lost_with_runner(
         # Newer status or activity supersedes this observation; it ends no turn.
         return None
     turn_id = _session_active_response_cache.get(session_id)
+    error = _turn_lost_error(session_id, turn_started_at)
     _publish_status(
         session_id,
         "failed",
-        _RUNNER_DISCONNECT_ERROR,
+        error,
         failure_origin="runner_disconnected_mid_turn",
         status_intake=status_intake,
     )
     if _session_status_cache.get(session_id) != "failed":
         return None
-    return status_intake, turn_id
+    return status_intake, turn_id, error
 
 
 async def _record_turn_lost_with_runner(
     session_id: str,
     conversation_store: ConversationStore,
     runner_id: str | None,
-    failure: tuple[int, str | None],
+    failure: tuple[int, str | None, ErrorDetail],
     *,
     conversation: Conversation | None = None,
 ) -> None:
@@ -13571,14 +13771,14 @@ async def _record_turn_lost_with_runner(
         label write wins over this delayed one.
     :param conversation: The session, when loaded; a root has no parent to tell.
     """
-    status_intake, turn_id = failure
+    status_intake, turn_id, error = failure
     if conversation is None or conversation.parent_conversation_id is not None:
         await record_subagent_activity(
             session_id, "returned", conversation_store, turn_id=turn_id, status="failed"
         )
     await _persist_session_status_error_labels(
         session_id,
-        _RUNNER_DISCONNECT_ERROR,
+        error,
         conversation_store,
         owner_runner_id=runner_id,
         status_intake=status_intake,
@@ -13600,7 +13800,15 @@ async def _fail_turn_lost_with_runner(
     status_intake: int | None = None,
 ) -> None:
     """Fail a turn whose runner is gone, as a runner disconnect, recording it if it applied."""
-    failure = _publish_turn_lost_with_runner(session_id, status_intake=status_intake)
+    # Allocate the intake before the read, so an edge applied during it still supersedes.
+    if status_intake is None:
+        status_intake = _next_status_intake()
+    turn_started_at = await asyncio.to_thread(
+        turn_started_at_or_none, conversation_store, session_id
+    )
+    failure = _publish_turn_lost_with_runner(
+        session_id, status_intake=status_intake, turn_started_at=turn_started_at
+    )
     if failure is not None:
         await _record_turn_lost_with_runner(session_id, conversation_store, runner_id, failure)
 
@@ -17832,6 +18040,17 @@ async def _create_session_from_existing_agent(
             )
             or {}
         )
+    elif selected_harness == "codex-native":
+        # Codex reports its preset only once it emits thread settings.
+        launch_preset = codex_permission_preset_from_launch_args(validated_launch_args)
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (initial_labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
+            initial_labels = {
+                **(initial_labels or {}),
+                _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+            }
 
     snapshot_kwargs: dict[str, Any] = (
         {"inference_snapshot": inference_snapshot} if inference_snapshot is not None else {}
@@ -18447,6 +18666,21 @@ def _create_session_from_bundle(
                 or {}
             }
         )
+    elif _spec_harness(spec) == "codex-native":
+        # Codex reports its preset only once it emits thread settings.
+        launch_preset = codex_permission_preset_from_launch_args(metadata.terminal_launch_args)
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (metadata.labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
+            metadata = metadata.model_copy(
+                update={
+                    "labels": {
+                        **(metadata.labels or {}),
+                        _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+                    }
+                }
+            )
 
     factory = getattr(request.app.state, "factory", None) if request is not None else None
     if agent_store is not None and metadata.parent_session_id is None:
@@ -18479,7 +18713,7 @@ def _create_session_from_bundle(
             agent_bundle_location,
         )
         raise
-    return _persist_stored_session_bundle(
+    result = _persist_stored_session_bundle(
         conversation_store,
         artifact_store,
         metadata,
@@ -18494,6 +18728,16 @@ def _create_session_from_bundle(
         created_by=created_by,
         **project_fence_options(factory, created_by),
     )
+    # Warm the runtime cache, which the first turn's harness lookup reads, only after
+    # the agent row commits, so a failed persist leaves no entry. Artifact reads can
+    # lag a successful write. Best-effort; a tenant bundle never expands ${VAR}.
+    try:
+        from omnigent.runtime import get_agent_cache
+
+        get_agent_cache().replace(agent_id, agent_bundle_location, bundle_bytes, expand_env=False)
+    except Exception:  # noqa: BLE001 — cache warming is best-effort and must not break a create
+        _logger.debug("bundled create: agent-cache warm failed", exc_info=True)
+    return result
 
 
 async def _child_session_summaries_from_conversations(
@@ -20252,8 +20496,12 @@ async def _get_session_snapshot(
             and cause_runner is not None
             and cause_runner != conv.runner_id
         )
+        held_for_prompt = conv.id in _approval_held_sessions and _parked_on_pending_approval(
+            conv.id
+        )
         if (
             exit_error is not None
+            and not held_for_prompt
             and (status != "idle" or not runner_ran)
             and (status != "failed" or last_task_error is None or stale_cause)
         ):
@@ -20605,6 +20853,7 @@ __all__ = [
     "_recover_subagent_status_forward_via_parent",
     "_register_policy_elicitation",
     "_relay_runner_stream",
+    "_release_approval_hold",
     "_resolve_elicitation",
     "_run_managed_launch",
     "_run_managed_wake",

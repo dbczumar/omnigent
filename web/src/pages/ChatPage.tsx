@@ -344,7 +344,12 @@ import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
 import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
-import { agentBoardOfSession } from "@/shell/agentTasks/agentActivity";
+import {
+  agentBoardOfSession,
+  oldestStampedBlockS,
+  type WatchFiledTask,
+} from "@/shell/agentTasks/agentActivity";
+import { useAgentFiledTasks } from "@/shell/agentTasks/useAgentWatchRuns";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -792,6 +797,10 @@ export function ChatPage() {
   // the hook is skipped on renders that hit the loading/error branches,
   // tripping React's "rendered fewer hooks than expected".
   const { session: activeSession, isLoading: sessionLoading } = useSession(sessionConvId ?? null);
+  // The agent's watches' filed tasks, read once here for the transcript. Reading back to the
+  // oldest loaded block keeps a line from a task filed before the newest runs.
+  const oldestLoadedS = useChatStore((s) => oldestStampedBlockS(s.blocks));
+  const filedTasks = useAgentFiledTasks(agentBoardOfSession(activeSession), oldestLoadedS);
   useReportConversationShown({
     conversationId: sessionConvId,
     loadedSessionId: activeSession?.id,
@@ -1142,6 +1151,7 @@ export function ChatPage() {
         return;
       }
       if (
+        hasPendingOwnElicitation(chat.blocks, chat.conversationId) ||
         shouldQueueSend(
           chat.conversationId,
           chat.status,
@@ -1357,6 +1367,7 @@ export function ChatPage() {
   const mainAgent = (
     <MainAgentSurface
       sessionUiKey={sessionUi.key}
+      filedTasks={filedTasks}
       conversationId={effectiveConvId ?? null}
       status={status}
       isWorking={isWorking}
@@ -1496,6 +1507,8 @@ function SessionLayout({ mainAgent }: SessionLayoutProps) {
 
 interface MainAgentSurfaceProps {
   sessionUiKey: number;
+  /** Tasks an agent's watches filed, shown as lines in its transcript. */
+  filedTasks: readonly WatchFiledTask[];
   onNewSession: () => void;
   /**
    * Active conversation id, or null when on the landing page. Forwarded
@@ -1705,6 +1718,7 @@ export function updateWarmTerminalSurfaces(
  */
 const MainAgentSurface = memo(function MainAgentSurfaceImpl({
   sessionUiKey,
+  filedTasks,
   conversationId,
   status,
   isWorking,
@@ -2079,6 +2093,7 @@ const MainAgentSurface = memo(function MainAgentSurfaceImpl({
             <EditSentMessageContext.Provider value={composerReadOnly ? null : editSentMessage}>
               <ApprovalAnswerableContext.Provider value={canAnswerApprovals}>
                 <Transcript
+                  filedTasks={filedTasks}
                   setConversationEl={setConversationEl}
                   containerEl={containerEl}
                   scroller={scroller}
@@ -2886,8 +2901,7 @@ function ComposerImpl(
   // the permission placeholder.
   const isReadOnly = isComposerReadOnly(permissionLevel, readOnlyReason, sendDisabledReason);
   // This session's own blocking card parks the turn, so a message sent now
-  // would sit unread: lock Send, but keep the textarea editable so focus and
-  // keystrokes aren't lost. Mirrored sub-agent and non-blocking cards don't lock it.
+  // queues until it's answered. Mirrored sub-agent and non-blocking cards don't hold it.
   const hasPendingElicitation = useChatStore((s) =>
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
@@ -2932,6 +2946,7 @@ function ComposerImpl(
     status,
     sessionStatus,
     queuedMessages,
+    hasPendingElicitation,
     conversationId,
     boundAgentId,
     unreachable,
@@ -3802,11 +3817,7 @@ function ComposerImpl(
   );
   const showInterruptButton =
     stopsQueue ||
-    (isWorking &&
-      (!hasDraft ||
-        hasPendingElicitation ||
-        isTempConvId(conversationId) ||
-        hasPendingInitialMessage));
+    (isWorking && (!hasDraft || isTempConvId(conversationId) || hasPendingInitialMessage));
   const interruptLabel = stopsQueue ? "Stop" : "Interrupt";
 
   // Drain externally-queued attachments (file viewer "Attach to agent") into
@@ -4775,11 +4786,6 @@ function ComposerImpl(
       sendDisabledReason !== null
     )
       return;
-    // A message sent now would sit unread behind the card, so the draft stays and Enter says why.
-    if (hasPendingElicitation) {
-      toast.info(PENDING_REQUEST_SEND_REASON);
-      return;
-    }
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
     if (sendBlockedReason !== null) {
       toast.error(sendBlockedReason);
@@ -4815,6 +4821,15 @@ function ComposerImpl(
       !usesNativeSideChatFork(sessionHarness) &&
       !sendsAsMessage &&
       (skill === null || skill.command === parts[0]);
+    // A message queues behind the card and goes once it's answered; a command would run now.
+    if (
+      hasPendingElicitation &&
+      (command !== undefined ||
+        ((skill !== null || isSlashCommandText(commandText)) && !sendsAsMessage))
+    ) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     if (
       opensGenericSideChat &&
       pendingSideChatSessionsRef.current.has(useChatStore.getState().conversationId ?? "")
@@ -5488,6 +5503,14 @@ function ComposerImpl(
           bottom corners when the surface below is at least as wide,
           otherwise page background shows and the tray floats detached. */}
       <div className={cn("mx-auto", COMPOSER_COLUMN_WIDTH)}>
+        {/* On desktop the activity row sits at the top of the stack. The queued and design
+            strips tuck onto whatever follows them, and a transparent row between them would leave
+            their flat bottom edge floating over the chips. A phone hides the bar, and the row's
+            page-background pseudo would paint over a tray placed beneath it, so there the row
+            stays under the trays. */}
+        {!isMobile && agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
+        )}
         {/* Design tool requests still on their way to this session. */}
         <DesignOutboxStrip conversationId={conversationId} widthClassName="mx-3 w-auto" />
         {/* Queued messages — peeks above the workspace bar like the
@@ -5531,8 +5554,7 @@ function ComposerImpl(
             suggested={suggested}
           />
         )}
-        {/* The agent's activity tray sits on the page above the workspace bar, outside the composer card. */}
-        {agentBoardId !== null && (
+        {isMobile && agentBoardId !== null && (
           <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
         )}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
@@ -5673,7 +5695,9 @@ function ComposerImpl(
                 : sendBlockedOffline && sendDisabledReason === null
                   ? offlinePlaceholder
                   : hasPendingElicitation
-                    ? "Respond to the pending request above to continue"
+                    ? showPhoneReplyHint
+                      ? "Reply…"
+                      : readyPlaceholder
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
                       : showPhoneReplyHint
@@ -6010,8 +6034,7 @@ function ComposerImpl(
                             disabled ||
                             isReadOnly ||
                             sendBlockedOffline ||
-                            sendDisabledReason !== null ||
-                            hasPendingElicitation
+                            sendDisabledReason !== null
                       }
                       title={
                         showInterruptButton

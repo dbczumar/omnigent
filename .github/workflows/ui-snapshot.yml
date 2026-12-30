@@ -63,9 +63,10 @@ permissions:
 
 concurrency:
   group: ui-snapshot-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.inputs.ref || github.ref }}
-  # omni-agents pushes queue instead: the newest pending run replaces older ones,
-  # so a busy branch still finishes a run on a recent head.
-  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/omni-agents') }}
+  # omni-agents runs queue instead: the newest pending run replaces older ones,
+  # so a busy branch still finishes a run on a recent head. A dispatch on the
+  # branch queues too, so it can't cancel the push run in progress.
+  cancel-in-progress: ${{ (github.event.inputs.ref || github.ref) != 'refs/heads/omni-agents' }}
 
 env:
   # No SPA build during `uv sync`: this workflow builds the bundle in a
