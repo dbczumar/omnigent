@@ -778,6 +778,118 @@ async def test_an_ask_on_a_board_the_viewer_cannot_reach_does_not_need_them(
     assert row["waiting_on"]["ticket_id"] == hand.receiver.id
 
 
+async def _hand_off_ask(
+    client: Any, omni_id: str, ticket_id: str, headers: dict[str, str] = HEADERS
+) -> Any:
+    """The question down the task's hand-off, as its panel reads it with its sub-tasks."""
+    read = await client.get(
+        f"/v1/projects/{omni_id}/tickets/{ticket_id}/sub-tasks", headers=headers
+    )
+    assert read.status_code == 200, read.text
+    return read.json()["hand_off_ask"]
+
+
+async def _asking_hand_off(client: Any, factory: Any, db_uri: str) -> tuple[str, str, Any]:
+    """A linked hand-off whose receiving ticket asks a question; returns both boards and it."""
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            {"key": ASKED_BY_LABEL, "value": hand.chat.id},
+            {"key": NEEDS_HUMAN_LABEL, "value": "Ship to production?"},
+        ],
+    )
+    return omni_id, builder_id, hand
+
+
+@pytest.mark.asyncio
+async def test_a_hand_offs_question_is_read_with_the_tasks_sub_tasks(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) == {
+        "project_id": builder_id,
+        "ticket_id": hand.receiver.id,
+        "number": hand.receiver.number,
+        "title": "Ship the fixes",
+        "project_name": "Builder",
+    }
+
+    # Answered, the receiver asks nothing, so neither does the task.
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[{"key": ASKED_BY_LABEL, "value": hand.chat.id}],
+    )
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_hand_offs_question_on_a_board_the_viewer_cannot_reach_is_not_shown(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+
+    shares.grant(projects.get(omni_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    assert await _hand_off_ask(client, omni_id, hand.sender.id, AS_BOB) is None
+
+    shares.grant(projects.get(builder_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    shown = await _hand_off_ask(client, omni_id, hand.sender.id, AS_BOB)
+    assert shown is not None and shown["ticket_id"] == hand.receiver.id
+
+
+@pytest.mark.asyncio
+async def test_an_unlinked_or_finished_task_reads_no_hand_off_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    plain = tickets.create_ticket(
+        omni_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[],
+    )
+    assert await _hand_off_ask(client, omni_id, plain.id) is None
+
+    tickets.update_ticket(omni_id, hand.sender.id, actor=EventActor(user_id=ALICE), stage_id=DONE)
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_receiver_leaves_the_tasks_sub_tasks_readable(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+
+    with patch(
+        "omnigent.omni_agents.hand_off_link.linked_receiver", side_effect=RuntimeError("down")
+    ):
+        assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
 @pytest.mark.asyncio
 async def test_the_receivers_ticket_folds_into_the_handed_off_row_across_boards(
     client_for: Any,  # noqa: F811

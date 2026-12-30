@@ -1230,6 +1230,88 @@ it("keeps the task's own question over a sub-task's", async () => {
   expect(screen.getAllByTestId("factory-ticket-decision")).toHaveLength(1);
 });
 
+function withAskingHandOff() {
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: null,
+    data: [],
+    hand_off_ask: {
+      project_id: "agent2",
+      ticket_id: "m2",
+      number: 21,
+      title: "Released",
+      project_name: "Deploys",
+    },
+  };
+  server.subtaskTickets = { "/v1/projects/agent2/tickets/m2": askingSubtask() };
+  server.subtaskBoardLevels = { agent2: LEVEL_EDIT };
+}
+
+it("shows the question asked down a task's hand-off, naming its board, and answers it there", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  withAskingHandOff();
+  const onOpenTask = vi.fn();
+  mount(
+    <TaskDetail
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      onBack={() => undefined}
+      onOpenTask={onOpenTask}
+    />,
+  );
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(card).toHaveAccessibleName("Question for you");
+  expect(within(card).getByTestId("factory-ticket-decision-asked-on")).toHaveTextContent(
+    "On T-21 in Deploys: Released",
+  );
+  expect(card).toHaveTextContent(LONG_SUBTASK_QUESTION);
+
+  const user = userEvent.setup();
+  await user.click(within(card).getByRole("button", { name: "Reply" }));
+  expect(onOpenTask).toHaveBeenCalledWith({
+    projectId: "agent2",
+    ticketId: "m2",
+    number: 21,
+    title: "Released",
+  });
+  await user.click(within(card).getByRole("button", { name: "Drop them now" }));
+  await waitFor(() =>
+    expect(server.subtaskComments).toEqual([
+      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Decision: Drop them now" },
+    ]),
+  );
+  expect(server.comments).toEqual([]);
+});
+
+it("keeps a sub-task's question over one asked down the task's hand-off", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  withAskingSubtask();
+  server.subtasks = {
+    ...server.subtasks,
+    hand_off_ask: {
+      project_id: "agent3",
+      ticket_id: "h1",
+      number: 5,
+      title: "Ship it",
+      project_name: "Deploys",
+    },
+  };
+  server.subtaskTickets = {
+    ...server.subtaskTickets,
+    "/v1/projects/agent3/tickets/h1": {
+      ...askingSubtask(),
+      id: "h1",
+      ask: { reason: "question", question: "Which region?", responders: [VIEWER] },
+    },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(within(card).getByTestId("factory-ticket-decision-asked-on")).toHaveTextContent(
+    "On sub-task T-21 Released",
+  );
+  expect(screen.getAllByTestId("factory-ticket-decision")).toHaveLength(1);
+});
+
 it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
   server.permissionLevel = 1;
   server.subtasks = {

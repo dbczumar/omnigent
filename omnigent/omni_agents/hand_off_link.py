@@ -25,11 +25,14 @@ and the record, not the label, is what keeps the link.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.access import FactoryCaller
+from omnigent.factory.asks import answers, needs_human
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL, system_event
-from omnigent.factory.sub_tasks import STUCK_LABEL
+from omnigent.factory.sub_tasks import STUCK_LABEL, task_ask
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
@@ -446,6 +449,67 @@ def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | Non
         if asking is not None:
             return asking
     return None
+
+
+def hand_off_waiting(
+    factory: FactoryRuntime,
+    asking: dict[str, str],
+    user_id: str | None,
+    levels: Mapping[str, int],
+) -> dict[str, Any] | None:
+    """The ticket asking down a hand-off, as an entry its sender's task waits on.
+
+    Only when the viewer answers its question, by *levels*: the viewer's level on each
+    project they can read. Answering writes to that ticket's board, so a board they can't
+    reach routes nothing to them, as for a sub-task.
+    """
+    level = levels.get(asking["project_id"])
+    if level is None:
+        return None
+    try:
+        board = factory.project(asking["project_id"], refresh_gate=False)
+        ticket = factory.tickets.get_ticket(asking["project_id"], asking["ticket_id"])
+        if board is None or ticket is None:
+            return None
+        ask = task_ask(factory, board, ticket)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # One unreadable ticket down a hand-off leaves its sender as it was, not the read broken.
+        _logger.warning("Could not read a hand-off's asking ticket (%s)", type(exc).__name__)
+        return None
+    if ask is None or not answers(FactoryCaller(user_id, board, level), ask):
+        return None
+    return {
+        **asking,
+        "number": ticket.number,
+        "title": ticket.title,
+        "ask": ask.view(owner=board.user_id),
+        "needs_human": needs_human(ticket.labels),
+    }
+
+
+def hand_off_question(
+    factory: FactoryRuntime,
+    sender: Ticket,
+    user_id: str | None,
+    level_on: Callable[[str], int | None],
+) -> dict[str, Any] | None:
+    """The question the ticket linked to *sender* asks the viewer, as :func:`hand_off_waiting`
+    reads it with its board's name, else ``None``. *level_on* is the viewer's level on a
+    project, ``None`` when they can't read it."""
+    try:
+        receiver = linked_receiver(factory, sender)
+        asking = asking_of(factory, receiver) if receiver is not None else None
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read a hand-off's receiving ticket (%s)", type(exc).__name__)
+        return None
+    if asking is None:
+        return None
+    level = level_on(asking["project_id"])
+    if level is None:
+        return None
+    waiting = hand_off_waiting(factory, asking, user_id, {asking["project_id"]: level})
+    board = factory.project(asking["project_id"], refresh_gate=False) if waiting else None
+    return {**waiting, "project_name": board.name} if waiting and board else None
 
 
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:

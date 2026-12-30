@@ -281,7 +281,7 @@ function FactoryTicketPanelBody({
       },
     [agent],
   );
-  const openSubtask = (subtask: Subtask) => {
+  const openSubtask = (subtask: AskingTicket) => {
     if (onOpenTicket)
       onOpenTicket({
         projectId: subtask.project_id,
@@ -293,7 +293,7 @@ function FactoryTicketPanelBody({
       setSearch(new URLSearchParams(projectTicketPanelSearch(subtask.ticket_id, search)));
     else if (subtask.number) navigate(factoryTicketPath(subtask.project_id, `T-${subtask.number}`));
   };
-  const canOpenSubtask = (subtask: Subtask) =>
+  const canOpenSubtask = (subtask: AskingTicket) =>
     Boolean(onOpenTicket) || subtask.project_id === projectId || Boolean(subtask.number);
   // A role chat can change data while ticket activity is paused.
   // Refresh the ticket, attachments, linked pull requests and statuses on return.
@@ -1180,10 +1180,14 @@ function AgentTaskSessionsLink({
   );
 }
 
+/** A ticket whose question a task's panel shows: a sub-task, or the one down its hand-off. */
+type AskingTicket = Pick<Subtask, "project_id" | "ticket_id" | "number" | "title">;
+
 /**
  * A sub-task's open question for the viewer, shown in its parent's panel while the parent
  * asks nothing itself, so it isn't left in a cut-off row preview where a Reply would answer
- * the parent. With several, the first in the task's order shows, as in the Tasks list.
+ * the parent. With several, the first in the task's order shows, as in the Tasks list. A
+ * question asked down the task's hand-off, on another agent's board, comes after them.
  */
 function SubtaskAskDecision({
   projectId,
@@ -1194,8 +1198,8 @@ function SubtaskAskDecision({
   projectId: string;
   ticketId: string;
   viewerId: string | null;
-  onOpen: (subtask: Subtask) => void;
-  canOpen: (subtask: Subtask) => boolean;
+  onOpen: (subtask: AskingTicket) => void;
+  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const client = useQueryClient();
   // The Sub-tasks section reads the same list, so this adds no request.
@@ -1205,25 +1209,40 @@ function SubtaskAskDecision({
   });
   // `needs_you` also covers sign-offs and asks the viewer may act on for others, so each
   // candidate's own ask decides, in order.
-  const candidates = (subtasks.data?.data ?? []).filter(
-    (subtask) => subtask.needs_you && !subtask.hidden,
-  );
+  const handOff = subtasks.data?.hand_off_ask;
+  const candidates: { asking: AskingTicket; askedOn: string }[] = [
+    ...(subtasks.data?.data ?? [])
+      .filter((subtask) => subtask.needs_you && !subtask.hidden)
+      .map((subtask) => ({
+        asking: subtask,
+        askedOn: `On sub-task ${subtask.number ? `T-${subtask.number} ` : ""}${subtask.title ?? ""}`,
+      })),
+    ...(handOff
+      ? [
+          {
+            asking: handOff,
+            askedOn: `On ${handOff.number ? `T-${handOff.number} in ` : ""}${handOff.project_name}: ${handOff.title}`,
+          },
+        ]
+      : []),
+  ];
   const tickets = useQueries({
-    queries: candidates.map((subtask) =>
-      factoryTicketQuery(client, subtask.project_id, subtask.ticket_id),
+    queries: candidates.map(({ asking }) =>
+      factoryTicketQuery(client, asking.project_id, asking.ticket_id),
     ),
   });
   const index = tickets.findIndex(({ data }) => {
     const ask = data?.ask;
     return ask?.reason === "question" && askNeedsViewer(ask, viewerId);
   });
-  const asking = candidates[index];
+  const candidate = candidates[index];
   const ask = tickets[index]?.data?.ask;
-  if (!asking || !ask) return null;
+  if (!candidate || !ask) return null;
   return (
     <SubtaskAsk
-      key={`${asking.project_id}:${asking.ticket_id}`}
-      subtask={asking}
+      key={`${candidate.asking.project_id}:${candidate.asking.ticket_id}`}
+      subtask={candidate.asking}
+      askedOn={candidate.askedOn}
       ask={ask}
       viewerId={viewerId}
       {...rest}
@@ -1233,16 +1252,18 @@ function SubtaskAskDecision({
 
 function SubtaskAsk({
   subtask,
+  askedOn,
   ask,
   viewerId,
   onOpen,
   canOpen,
 }: {
-  subtask: Subtask;
+  subtask: AskingTicket;
+  askedOn: string;
   ask: TicketAsk;
   viewerId: string | null;
-  onOpen: (subtask: Subtask) => void;
-  canOpen: (subtask: Subtask) => boolean;
+  onOpen: (subtask: AskingTicket) => void;
+  canOpen: (subtask: AskingTicket) => boolean;
 }) {
   const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
   // Answering is a comment on the sub-task's board, which needs Editor there.
@@ -1275,7 +1296,6 @@ function SubtaskAsk({
   );
   // Until the access is known, its answer controls would flash the wrong way.
   if (!settings.data) return null;
-  const reference = subtask.number ? `T-${subtask.number}` : null;
   const open = canOpen(subtask) ? () => onOpen(subtask) : undefined;
   return (
     <FactoryTicketDecision
@@ -1293,7 +1313,7 @@ function SubtaskAsk({
           : null)
       }
       onShowAsk={open && (() => open())}
-      askedOn={`On sub-task ${reference ? `${reference} ` : ""}${subtask.title ?? ""}`}
+      askedOn={askedOn}
     />
   );
 }
