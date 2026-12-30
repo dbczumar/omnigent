@@ -508,6 +508,37 @@ async def test_the_receiver_finishing_marks_the_chats_ticket_done(
     closed = _stages(db_uri, omni_id).get(finished.stage_id)
     assert closed.is_complete and closed.outcome != CANCELLED
     assert _lines(db_uri, omni_id, hand.sender.id) == ["Builder finished it."]
+    assert WAITING_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
+
+
+@pytest.mark.asyncio
+async def test_a_finished_handed_off_row_keeps_the_receiving_agents_avatar(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    builder_row = next(
+        entry
+        for entry in list_tasks(factory, ALICE, project_id=builder_id)["data"]
+        if entry["id"] == hand.receiver.id
+    )
+    done = _stages(db_uri, builder_id).end_stages[0]
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id, hand.receiver.id, actor=EventActor(user_id=ALICE), stage_id=done.id
+    )
+    _receiver_moved(factory, db_uri, builder_id, hand.receiver.id)
+
+    listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+    assert row["state"] == "done"
+    assert row["hand_off"]["agent_id"] == builder_id
+    assert row["hand_off"]["agent_icon"] == builder_row["agent_icon"] is not None
+    assert row["hand_off"]["started"] is None and row["hand_off"]["stalled"] is False
+    assert row["hand_off"]["asking"] is None
 
 
 @pytest.mark.asyncio
@@ -1345,6 +1376,7 @@ async def test_a_receiver_cancelled_closes_the_chats_ticket_as_cancelled(
     closed = _stages(db_uri, omni_id).get(stored.stage_id)
     assert closed.is_complete and closed.outcome == CANCELLED
     assert _lines(db_uri, omni_id, hand.sender.id) == ["Builder cancelled it."]
+    assert WAITING_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
 
 
 @pytest.mark.asyncio

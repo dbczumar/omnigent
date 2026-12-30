@@ -169,10 +169,11 @@ export function TaskFilterControls({
             size="sm"
             componentId={`${idPrefix}.filter`}
             data-testid={`${idPrefix}-filter`}
-            className={PHONE_TAP_HEIGHT}
+            className={cn(PHONE_TAP_HEIGHT, "mobile-touch-target")}
           >
             <FilterIcon className="size-3.5" />
-            Filter
+            {/* The phone row keeps one line: icon only there, name kept for screen readers. */}
+            <span className="max-md:sr-only">Filter</span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}>

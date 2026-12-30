@@ -4075,3 +4075,105 @@ async def test_a_refused_move_leaves_the_real_worker_to_the_lead_restart(
         for event in _watch_events(tickets, project_id, ticket_id)
     ]
     assert kinds == ["restart"]
+
+
+@pytest.mark.asyncio
+async def test_a_moved_worker_with_its_own_branch_leaves_a_work_lost_notice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    # The worker committed on its own branch in a worktree on a host that is gone, so that
+    # branch and any commit never pushed there stay behind when the worker moves.
+    branch = "omni/feature-login-4f2a9c"
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket", git_branch=branch)
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    workers = TicketWorkers(app, factory)
+
+    async def start(
+        project: Any, ticket: Any, role_id: str, *, placement_override: Any = None, **_: Any
+    ) -> str:
+        return "moved_session"
+
+    monkeypatch.setattr(workers, "_start", start)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == [
+        "restart",
+        "moved",
+        "lost",
+    ]
+    lost = lines[-1].payload["text"]
+    assert f"Work may be lost: branch `{branch}` stayed on host {OLD_HOST}" in lost
+    notices = [request.text for _, request in delivery.sent if "Work may be lost" in request.text]
+    assert len(notices) == 1
+    assert f"`{branch}`" in notices[0]
+
+
+@pytest.mark.asyncio
+async def test_a_moved_worker_without_a_branch_of_its_own_leaves_no_work_lost_notice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket")
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    workers = TicketWorkers(app, factory)
+
+    async def start(
+        project: Any, ticket: Any, role_id: str, *, placement_override: Any = None, **_: Any
+    ) -> str:
+        return "moved_session"
+
+    monkeypatch.setattr(workers, "_start", start)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, ticket_id)
+    ]
+    assert kinds == ["restart", "moved"]
+    assert all("Work may be lost" not in request.text for _, request in delivery.sent)

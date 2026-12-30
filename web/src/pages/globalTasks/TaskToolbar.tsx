@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { TaskShow } from "@/lib/globalTasksApi";
+import { cn } from "@/lib/utils";
 import { PHONE_TAP_HEIGHT } from "@/pages/globalTasks/TaskFilterMenu";
 import type { GroupBy } from "@/pages/globalTasks/taskGrouping";
 
@@ -92,12 +93,13 @@ export function TaskDisplayMenu({
         <Button
           variant="outline"
           size="sm"
-          className={PHONE_TAP_HEIGHT}
+          className={cn(PHONE_TAP_HEIGHT, "mobile-touch-target")}
           componentId={`${idPrefix}.display`}
           data-testid={`${idPrefix}-display`}
         >
           <SlidersHorizontalIcon className="size-3.5" />
-          Display
+          {/* The phone row keeps one line: icon only there, name kept for screen readers. */}
+          <span className="max-md:sr-only">Display</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
