@@ -11727,7 +11727,8 @@ def response_completed_at(event: Mapping[str, Any]) -> int | None:
     """When a ``response.completed`` event says the runner finished its turn, or ``None``.
 
     :param event: A runner SSE event, e.g. ``{"type": "response.completed", "response": {...}}``.
-    :returns: The response's ``completed_at`` epoch seconds, if the event carries them.
+    :returns: The response's ``completed_at`` epoch seconds, if the event carries them,
+        capped at the server's clock so a runner clock running ahead can't stamp the future.
     """
     if event.get("type") != "response.completed":
         return None
@@ -11735,7 +11736,7 @@ def response_completed_at(event: Mapping[str, Any]) -> int | None:
     completed_at = response.get("completed_at") if isinstance(response, Mapping) else None
     if isinstance(completed_at, bool) or not isinstance(completed_at, int) or completed_at <= 0:
         return None
-    return completed_at
+    return min(completed_at, int(time.time()))
 
 
 async def _flush_relay_text(
