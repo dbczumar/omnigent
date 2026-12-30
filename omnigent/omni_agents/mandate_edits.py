@@ -132,8 +132,9 @@ def over_target_note(mandate: str) -> str | None:
 #: A skill name set off as one, next to "skill": `notes` skill, "notes" skill, skill `notes`.
 #: The bounded name keeps the search linear in the text's length.
 _QUOTED_SKILL = re.compile(
-    r"[`\"\u201c*]{1,2}[a-z0-9][a-z0-9-]{0,63}[`\"\u201d*]{1,2}\s+skill\b"
-    r"|\bskill\s+(?:named\s+|called\s+)?[`\"\u201c*]{1,2}[a-z0-9][a-z0-9-]{0,63}[`\"\u201d*]",
+    r"[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}[`\"'\u2019\u201d*]{1,2}\s+skill\b"
+    r"|\bskill\s+(?:named\s+|called\s+)?[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}"
+    r"[`\"'\u2019\u201d*]",
     re.IGNORECASE,
 )
 _SKILL_WORD = re.compile(r"\bskills?\b", re.IGNORECASE)
@@ -153,13 +154,13 @@ def mentions_skills(text: str) -> bool:
 
 def names_a_skill(text: str, skill_names: Iterable[str] = ()) -> bool:
     """Whether *text*, which speaks of a skill, names one: any name set off as a skill's,
-    or one of *skill_names* in any case, its hyphens also written as spaces."""
+    or one of *skill_names* in any case, its hyphens also written as spaces or underscores."""
     if not mentions_skills(text):
         return False
     if _QUOTED_SKILL.search(text):
         return True
     for name in skill_names:
-        words = r"[-\s]+".join(re.escape(part) for part in name.split("-") if part)
+        words = r"[-_\s]+".join(re.escape(part) for part in name.split("-") if part)
         if words and re.search(rf"(?<![\w-]){words}(?![\w-])", text, re.IGNORECASE):
             return True
     return False

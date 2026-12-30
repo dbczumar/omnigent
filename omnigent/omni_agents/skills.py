@@ -35,6 +35,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.beta.store import PAGE_MAX
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.system_skills import refuse_system_skill
@@ -494,19 +495,25 @@ def ask_person(
     )
 
 
-#: Most pending saves read for their names when checking a rule for skill names.
-PENDING_NAMES_PAGE = 100
+#: Most pages of saves read for the names of those still waiting. Answered saves are
+#: kept and keys are random, so a waiting one can be on any page.
+PENDING_NAMES_PAGES = 50
 
 
 def skill_names(factory: FactoryRuntime, project_id: str) -> list[str]:
-    """The agent's saved skills' names, and those of one page of saves still waiting."""
+    """The agent's saved skills' names, and those of saves still waiting."""
     names = [skill.name for skill in read_skills(factory, project_id)]
-    page = factory.beta.list_docs(project_id, SAVE_KIND, limit=PENDING_NAMES_PAGE)
-    for doc in page.items:
-        change = doc.payload.get("change")
-        name = change.get("name") if isinstance(change, dict) else None
-        if doc.payload.get("answered") is None and isinstance(name, str):
-            names.append(name)
+    after: str | None = None
+    for _ in range(PENDING_NAMES_PAGES):
+        page = factory.beta.list_docs(project_id, SAVE_KIND, after=after, limit=PAGE_MAX)
+        for doc in page.items:
+            change = doc.payload.get("change")
+            name = change.get("name") if isinstance(change, dict) else None
+            if doc.payload.get("answered") is None and isinstance(name, str):
+                names.append(name)
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
     return names
 
 

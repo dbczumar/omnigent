@@ -366,6 +366,7 @@ def test_a_rule_naming_a_skill_is_spotted() -> None:
         'Follow the "release-notes" skill.',
         "Follow the **release-notes** skill.",
         "See skill `notes` first.",
+        "Follow the 'release-notes' skill.",
     ):
         assert names_a_skill(text), text
     # A skill the agent has, or is waiting to save, in any case or with spaces.
@@ -373,6 +374,7 @@ def test_a_rule_naming_a_skill_is_spotted() -> None:
         "Follow the release-notes skill every time.",
         "Follow the Release Notes skill.",
         "Run release-notes first; that skill has the steps.",
+        "Use the release_notes skill.",
     ):
         assert names_a_skill(text, ["release-notes"]), text
     # Ordinary prose isn't a skill's name.
