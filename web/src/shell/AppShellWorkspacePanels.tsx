@@ -194,7 +194,11 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
         >
           {sheetBoardId !== null ? (
             <RenderErrorBoundary name="agent tasks" resetKey={sheetBoardId}>
-              <AgentTasksPanel projectId={sheetBoardId} conversationId={conversationId} />
+              <AgentTasksPanel
+                projectId={sheetBoardId}
+                conversationId={conversationId}
+                shown={tasksPanelOpen}
+              />
             </RenderErrorBoundary>
           ) : (
             <RenderErrorBoundary name="tasks" resetKey={conversationId}>

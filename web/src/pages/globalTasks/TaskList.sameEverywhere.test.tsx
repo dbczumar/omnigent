@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -144,10 +144,20 @@ function mount(node: React.ReactNode) {
   );
 }
 
+/** A listed row's markup, as the list's own agent leaves it: no agent name in its cell or hover. */
+function rowWithoutAgent(id: string): string {
+  const row = screen.getByTestId(`global-task-${id}`).cloneNode(true) as HTMLElement;
+  const agent = row.querySelector(`[data-testid="task-row-agent-${id}"]`);
+  agent?.replaceChildren();
+  agent?.removeAttribute("title");
+  return row.outerHTML.replaceAll("Builder · ", "");
+}
+
 /** Each listed row's markup, keyed by task, with the list's grouping as headings. */
 async function listed(): Promise<{
   groups: string[];
   rows: Record<string, string>;
+  rowsWithoutAgent: Record<string, string>;
   recovery: string;
 }> {
   const list = await screen.findByTestId("global-tasks-list");
@@ -156,10 +166,11 @@ async function listed(): Promise<{
   const rows = Object.fromEntries(
     tasks.map((item) => [item.id, screen.getByTestId(`global-task-${item.id}`).outerHTML]),
   );
-  const recovery = stalled
-    .map((item) => screen.getByTestId(`global-task-${item.id}`).outerHTML)
-    .join("");
-  return { groups, rows, recovery };
+  const rowsWithoutAgent = Object.fromEntries(
+    tasks.map((item) => [item.id, rowWithoutAgent(item.id)]),
+  );
+  const recovery = stalled.map((item) => rowWithoutAgent(item.id)).join("");
+  return { groups, rows, rowsWithoutAgent, recovery };
 }
 
 afterEach(() => {
@@ -185,46 +196,50 @@ describe("one task list everywhere", () => {
     mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
     const panel = await listed();
 
+    // An unpicked task waits under To do, after the work in progress.
     expect(page.groups).toEqual([
       "global-tasks-needs-you",
       "global-tasks-group-in-progress",
-      "global-tasks-group-not-started",
+      "global-tasks-group-to-do",
     ]);
     expect(panel.groups).toEqual(page.groups);
     // Each stalled task is a Needs you row in every list, with the question and its answers.
     expect(project.recovery).toBe(page.recovery);
-    expect(panel.recovery.replaceAll("Builder · ", "")).toBe(
-      page.recovery.replaceAll("Builder · ", ""),
-    );
+    expect(panel.recovery).toBe(page.recovery);
     const needsYou = screen.getByTestId("global-tasks-needs-you");
     for (const item of stalled) {
       const row = within(needsYou).getByTestId(`global-task-${item.id}`);
-      expect(within(row).getByTestId(`task-row-subtitle-${item.id}`)).toHaveTextContent(
+      expect(within(row).getByTestId(`task-row-question-${item.id}`)).toHaveTextContent(
         /^It hasn't picked up new work in 5h\. Restart it\?$/,
       );
+      // The answers wait behind the row's Reply.
+      expect(within(row).queryByRole("button", { name: "Restart" })).toBeNull();
+      fireEvent.click(within(row).getByTestId(`task-row-reply-${item.id}`));
       expect(within(row).getByRole("button", { name: "Restart" })).toBeInTheDocument();
       expect(within(row).getByRole("button", { name: "Leave it" })).toBeInTheDocument();
     }
     // The agent's own tab doesn't name the agent on each row; otherwise the row is the same.
     for (const item of tasks)
-      expect(panel.rows[item.id]).toBe(page.rows[item.id].replaceAll("Builder · ", ""));
-    expect(page.rows["t-late"]).toContain("Builder · ");
+      expect(panel.rowsWithoutAgent[item.id]).toBe(page.rowsWithoutAgent[item.id]);
+    expect(page.rows["t-late"]).toContain('title="Builder"');
     expect(panel.rows["t-other"]).toBe(page.rows["t-other"]);
-    expect(screen.getByTestId("task-row-subtitle-t-other")).toHaveTextContent(
-      "Read the first draft. · Reviewer",
+    expect(screen.getByTestId("global-task-t-other")).toHaveAttribute(
+      "title",
+      "Read the first draft.",
     );
+    expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Reviewer");
     // The shared row carries every flag in both places, and none of them is Stuck.
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/stuck/i);
-    // The hand-off leads the gray line.
-    expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent(
-      /^Handed to Tester · started · /,
+    // The hand-off leads the hover, which holds the row's text that isn't on the line.
+    expect(screen.getByTestId("global-task-t-stuck").getAttribute("title")).toMatch(
+      /^Handed to Tester, working on it · /,
     );
     expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
-    // One gray line per row: the hand-off, the via and the date, never a progress count.
-    expect(screen.getByTestId("task-row-subtitle-t-stuck")).toHaveTextContent("via Tester");
+    // The row's line holds no progress count, and the via is in its hover.
+    expect(screen.getByTestId("global-task-t-stuck").getAttribute("title")).toContain("via Tester");
     expect(screen.getByTestId("global-task-t-stuck")).not.toHaveTextContent("1/3 done");
-    expect(screen.getByTestId("task-row-subtitle-t-ask")).toHaveTextContent("CSV or JSON?");
-    expect(screen.getByTestId("task-row-subtitle-t-ask")).not.toHaveTextContent("@me");
+    expect(screen.getByTestId("task-row-question-t-ask")).toHaveTextContent("CSV or JSON?");
+    expect(screen.getByTestId("task-row-question-t-ask")).not.toHaveTextContent("@me");
   });
 
   it("reads every list through the same endpoint, scoped by board for an agent or project", async () => {
@@ -249,12 +264,12 @@ describe("one task list everywhere", () => {
     ]);
   });
 
-  it("starts the viewer's question with its text on the Tasks page and in the agent's tab", async () => {
+  it("shows the viewer's question without its @address on the Tasks page and in the agent's tab", async () => {
     async function asked(node: React.ReactNode) {
       serve();
       mount(node);
       const row = await screen.findByTestId("global-task-t-ask");
-      expect(row).toHaveTextContent("CSV or JSON?");
+      expect(within(row).getByTestId("task-row-question-t-ask")).toHaveTextContent("CSV or JSON?");
       expect(row).not.toHaveTextContent("@me@example.com");
       cleanup();
     }

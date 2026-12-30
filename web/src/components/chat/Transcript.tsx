@@ -26,7 +26,13 @@ import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
-import { FAILURE_WATCH_ORIGIN, isSystemUserContent, parseSystemMessage } from "@/lib/systemMessage";
+import {
+  FAILURE_WATCH_ORIGIN,
+  isInterruptMarkerContent,
+  isSystemUserContent,
+  parseSystemMessage,
+} from "@/lib/systemMessage";
+import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
 import {
   type Bubble,
@@ -88,6 +94,12 @@ import {
   withUncommittedUserBubbles,
 } from "@/components/chat/chatBubbleParts";
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
+import { UnansweredTurnNotice } from "@/components/chat/UnansweredTurnNotice";
+import {
+  StoppedResponsesProvider,
+  StoppedTurnContinueProvider,
+  type StoppedTurnContinue,
+} from "@/components/chat/StoppedTurnLine";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
 import { SCROLL_RESTORE_BUDGET_MS } from "@/shell/useScrollRestore";
 
@@ -500,6 +512,16 @@ function TranscriptImpl({
     () => liveCandidateAssistantIndex(display.streamBubbles),
     [display.streamBubbles],
   );
+  const lastStreamBubble = display.streamBubbles.at(-1);
+  const lastStreamBubbleUserTurn =
+    lastStreamBubble && isUserTurnBubble(lastStreamBubble, hideSessionMessages)
+      ? lastStreamBubble
+      : null;
+  const hasPendingInput =
+    pendingUserMessages.length > 0 ||
+    failedUploads.length > 0 ||
+    failedInputs.length > 0 ||
+    queuedMessages.some((message) => message.conversationId === conversationId);
 
   // Message steps: the registry's chords with quick_pick_palette, which leave Ctrl+Alt+Shift+↑/↓
   // to session steps off macOS; otherwise any Cmd+Alt+↑/↓ (Ctrl+Alt on Windows and Linux).
@@ -521,6 +543,51 @@ function TranscriptImpl({
 
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
+  // Joined, so streaming deltas don't hand every bubble a new set and re-render it.
+  const stoppedResponseKey = useMemo(() => {
+    const ids: string[] = [];
+    display.streamBubbles.forEach((bubble, index) => {
+      const before = display.streamBubbles[index - 1];
+      if (
+        before?.kind === "assistant" &&
+        bubble.kind === "user" &&
+        isInterruptMarkerContent(bubble.content)
+      ) {
+        ids.push(before.responseId);
+      }
+    });
+    return ids.join("\n");
+  }, [display.streamBubbles]);
+  const stoppedResponses = useMemo(
+    () => new Set(stoppedResponseKey ? stoppedResponseKey.split("\n") : []),
+    [stoppedResponseKey],
+  );
+  const stoppedTurnContinue = useMemo<StoppedTurnContinue | null>(() => {
+    const id = display.conversationId;
+    if (
+      id === null ||
+      readOnly ||
+      sandboxFailed ||
+      sessionStatus !== "idle" ||
+      showWorkingIndicator ||
+      hasPendingInput ||
+      display.pendingElicitations.length > 0 ||
+      lastStreamBubble?.kind !== "user" ||
+      !isInterruptMarkerContent(lastStreamBubble.content)
+    ) {
+      return null;
+    }
+    return { itemId: lastStreamBubble.itemId, onContinue: () => continueFailedTurn(id) };
+  }, [
+    display.conversationId,
+    display.pendingElicitations.length,
+    hasPendingInput,
+    lastStreamBubble,
+    readOnly,
+    sandboxFailed,
+    sessionStatus,
+    showWorkingIndicator,
+  ]);
   const hasPinnedBanner = display.hasTasks;
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
@@ -602,20 +669,24 @@ function TranscriptImpl({
                 {display.loadingMoreHistory && <HistoryLoadingIndicator />}
                 <FactoryTicketLinksProvider sessionId={display.conversationId}>
                   <FactoryCardPinsProvider pins={factoryPins}>
-                    <VirtualBubbleList
-                      bubbles={display.streamBubbles}
-                      scrollEl={scroller?.el ?? null}
-                      lastAssistantIndex={lastAssistantIndex}
-                      showsWorking={display.showsWorking}
-                      sessionIdle={sessionStatus === "idle"}
-                      conversationId={display.conversationId}
-                      hasTasks={display.hasTasks}
-                      loadingMoreHistory={display.loadingMoreHistory}
-                      disableVirtualization={disableVirtualization}
-                      recoveryDisabled={readOnly}
-                      messageId={messageId}
-                      onGeometryChange={onGeometryChange}
-                    />
+                    <StoppedTurnContinueProvider value={stoppedTurnContinue}>
+                      <StoppedResponsesProvider value={stoppedResponses}>
+                        <VirtualBubbleList
+                          bubbles={display.streamBubbles}
+                          scrollEl={scroller?.el ?? null}
+                          lastAssistantIndex={lastAssistantIndex}
+                          showsWorking={display.showsWorking}
+                          sessionIdle={sessionStatus === "idle"}
+                          conversationId={display.conversationId}
+                          hasTasks={display.hasTasks}
+                          loadingMoreHistory={display.loadingMoreHistory}
+                          disableVirtualization={disableVirtualization}
+                          recoveryDisabled={readOnly}
+                          messageId={messageId}
+                          onGeometryChange={onGeometryChange}
+                        />
+                      </StoppedResponsesProvider>
+                    </StoppedTurnContinueProvider>
                     {/* The newest reply's waiting mandate proposal and team, pinned at its end. */}
                     <PinnedFactoryCards pins={factoryPins} />
                   </FactoryCardPinsProvider>
@@ -641,8 +712,19 @@ function TranscriptImpl({
                 ))}
                 {/* Working… shimmer, lit for the whole busy turn. */}
                 <WorkingIndicatorRow
-                  key={display.conversationId ?? "landing"}
+                  key={`working:${display.conversationId ?? "landing"}`}
                   show={showWorkingIndicator}
+                />
+                <UnansweredTurnNotice
+                  key={`unanswered:${display.conversationId ?? "landing"}`}
+                  conversationId={display.conversationId}
+                  readOnly={readOnly}
+                  sessionStatus={sessionStatus}
+                  lastBubble={lastStreamBubbleUserTurn}
+                  showsWorking={showWorkingIndicator}
+                  hasPendingElicitation={display.pendingElicitations.length > 0}
+                  hasPendingInput={hasPendingInput}
+                  loading={loadingConversation}
                 />
                 {/* Managed-sandbox launch status; only when Working is absent. */}
                 {!showWorkingIndicator && <RunnerStartingIndicator variant="row" />}

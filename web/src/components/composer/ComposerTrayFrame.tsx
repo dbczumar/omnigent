@@ -1,5 +1,5 @@
-// The tray that peeks above a composer, without the trays built on it, so a page that only
-// needs the frame doesn't pull in their dependencies.
+// The tray frame alone. Screens that only show a tray import this, not ComposerTray.tsx, whose
+// question tray pulls in a graph that leads back to the new-chat page.
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 

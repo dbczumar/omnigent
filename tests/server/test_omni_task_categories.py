@@ -8,12 +8,14 @@ import pytest
 from pydantic import ValidationError
 
 from omnigent.omni_agents.categories import (
+    CATEGORY_CHIP_CHARS,
     CATEGORY_MAX_CHARS,
     categories_in_use,
     settled_category,
 )
-from omnigent.omni_agents.guidance import OMNI_GUIDANCE, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import TASK_TOOL_NAME
 from omnigent.omni_agents.tools import TaskRecord
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -53,10 +55,14 @@ def test_record_takes_a_short_category_and_leaves_it_out_by_default() -> None:
 
 
 def test_guidance_has_the_agent_name_and_merge_categories_without_asking() -> None:
-    assert "give each task you record a `category`" in OMNI_GUIDANCE
-    assert "never ask the person to pick one" in OMNI_GUIDANCE
-    assert "name a new one only when a new kind of work shows up" in OMNI_GUIDANCE
-    assert "`add_labels` with key `category`" in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "give each task you record a `category`",
+        "never ask the person to pick one",
+        "name a new one only when none does",
+        f"at most {CATEGORY_CHIP_CHARS} characters",
+        "`add_labels` with key `category`",
+    )
 
 
 async def _tasks(client: Any, board: str, **params: str) -> list[dict[str, Any]]:

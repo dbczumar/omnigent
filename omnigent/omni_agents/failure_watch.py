@@ -62,6 +62,7 @@ from omnigent.factory.stall import (
     genuine_activity,
     parse_wait,
     stall_rules,
+    wait_branch,
     wait_ticket_number,
 )
 from omnigent.factory.ticket_card_status import _agent_state
@@ -75,7 +76,7 @@ from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
-from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE
 from omnigent.omni_agents.hand_off_delivery import (
     DELIVERY_NOTE_KIND,
     delivery_state,
@@ -147,6 +148,16 @@ _HOT_PROJECTS_MAX = 256
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
+#: The oldest open tasks whose lines are read for a board role's revives: its lines go on the
+#: oldest task not already flagged.
+_REVIVE_TICKETS_READ = 5
+#: Newest session items read for the worker's own activity; a run of a person's or this
+#: watch's messages longer than this reads as no activity, which errs toward a stall.
+_SESSION_ITEMS_READ = 20
+#: Item types only the worker's own turn writes.
+_WORKER_ITEM_TYPES = frozenset(
+    {"function_call", "function_call_output", "native_tool", "reasoning"}
+)
 SYSTEM_ACTOR_NAME = "failure-watch"
 #: How many paused lines the watch remembers writing; the chat's own dedupe backs it.
 _PAUSED_TOLD_MAX = 10_000
@@ -301,6 +312,25 @@ def lasting_failure(session: Conversation | None, *, now: float) -> str | None:
     return _LASTING_FAILURES.get(classify_native_turn_error(code, message))
 
 
+#: The start of the error a runner fails to start with when no host of the person's can run
+#: the role's harness; the Stuck line says so plainly instead of reviving it on a timer.
+_NO_HARNESS_HOST_PREFIX = "No online host of yours has "
+_RUNNER_FAILED_TO_START = "runner_failed_to_start"
+
+
+def runner_start_failure(session: Conversation | None) -> str | None:
+    """The error *session*'s runner failed to start with, or ``None`` when it didn't fail so.
+
+    A brief sent to such a session fails at once, so it's started afresh, not prompted.
+    """
+    if session is None or session.labels.get(_LAST_TASK_ERROR_CODE_LABEL_KEY) != (
+        _RUNNER_FAILED_TO_START
+    ):
+        return None
+    message = (session.labels.get(_LAST_TASK_ERROR_MESSAGE_LABEL_KEY) or "").strip()
+    return message or "its runner didn't start"
+
+
 def _lower_first(text: str) -> str:
     return text[:1].lower() + text[1:]
 
@@ -337,6 +367,17 @@ def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
 def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
     seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def _worker_item(item: Any) -> bool:
+    """An item the worker wrote itself: its tool calls, their output, reasoning and replies.
+
+    A person's message, and the prompt this watch sends on a restart, aren't the worker's
+    progress, so a silent worker stays silent however often it is nudged.
+    """
+    if item.type in _WORKER_ITEM_TYPES:
+        return True
+    return item.type == "message" and getattr(item.data, "role", None) == "assistant"
 
 
 def _minutes(waited: float) -> int:
@@ -433,6 +474,8 @@ class FailureWatch:
         self._revive_times: dict[tuple[str, str], list[float]] = {}
         # Board roles that keep stopping: flagged once, and not revived until seen live.
         self._gave_up: set[tuple[str, str]] = set()
+        # Board roles whose revives and flag were read back from their tickets since start.
+        self._revives_loaded: set[tuple[str, str]] = set()
         self._owner_scope = owner_scope
         self._owned_projects = owned_projects
         self._clock = clock
@@ -567,15 +610,22 @@ class FailureWatch:
             board = stages.stages
             rules = stall_rules(project.config, board)
             in_flight = [stage.id for stage in board[1:] if not stage.is_complete]
-            if not in_flight:
+            # An agent's router is what starts its new tasks, so tasks it hasn't started yet
+            # keep its roles up too; elsewhere the first stage is a backlog that waits.
+            role_stages = (
+                [stage.id for stage in board if not stage.is_complete]
+                if agent_block(project.config) is not None
+                else in_flight
+            )
+            if not role_stages:
                 return
             roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
             try:
-                roles = await self._keep_board_roles(workspace, project, roles, in_flight)
+                roles = await self._keep_board_roles(workspace, project, roles, role_stages)
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
-            if not rules.enabled:
+            if not rules.enabled or not in_flight:
                 return
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
@@ -1255,7 +1305,7 @@ class FailureWatch:
                 f"{watch_notice_header('Task paused')}\n"
                 f"{_reference(ticket)} is no longer stuck: the spend limit paused it. "
                 "The chat already shows the person a line saying so."
-                f"\n\n{{details}}\n\n{BUDGET_PAUSED_RULE} If you offered to do it here, "
+                f"\n\n{{details}}\n\n{BUDGET_PAUSED_NOTE} If you offered to do it here, "
                 "take that back in one line; don't repeat the paused line.",
                 f"omni-budget-paused:{ticket.id}:{written[1][-1].position}",
             )
@@ -1380,6 +1430,21 @@ class FailureWatch:
             self._conversations.get_conversation, session_id, label_keys=_SESSION_LABEL_KEYS
         )
 
+    async def _worker_seen(self, session_id: str) -> float | None:
+        """When the worker last wrote in its own session, or ``None`` when unreadable."""
+        try:
+            items = await asyncio.to_thread(
+                self._conversations.list_items,
+                session_id,
+                limit=_SESSION_ITEMS_READ,
+                order="desc",
+            )
+            mine = (float(item.created_at) for item in items.data if _worker_item(item))
+            return next(mine, None)
+        except Exception:
+            _logger.debug("Failure watch couldn't read a worker's session", exc_info=True)
+            return None
+
     async def _ticket(
         self,
         workspace: int,
@@ -1401,6 +1466,12 @@ class FailureWatch:
         progress = genuine_activity(events)
         last_progress = progress.created_at if progress is not None else ticket.created_at
         worker = await self._worker(project, ticket, role, roles)
+        if worker is not None:
+            # A worker that is busy in its session, opening a pull request or running tools,
+            # is making progress though it hasn't written on the ticket yet.
+            seen = await self._worker_seen(worker.id)
+            if seen is not None:
+                last_progress = max(last_progress, seen)
         now = self._clock()
         # A waiting or asked ticket's worker has no progress to make, so silence isn't a stall.
         found = assess_worker(
@@ -1657,17 +1728,34 @@ class FailureWatch:
                 self._gave_up.discard(key)
                 await self._clear_board_flag(project, identity_id, label, page.items)
                 continue
+            await self._load_revives(project, identity_id, session_id, page.items)
             if key in self._gave_up or self._cooling(*key):
                 continue
             try:
+                runner_error = runner_start_failure(session)
+                if runner_error is not None and runner_error.startswith(_NO_HARNESS_HOST_PREFIX):
+                    # No host can run it, so another start only fails the same way.
+                    await self._give_up(
+                        project,
+                        anchor,
+                        label,
+                        identity_id,
+                        f"can't start: no host can run this harness. {runner_error}",
+                    )
+                    continue
                 if self._revives_used(key, now) >= BOARD_REVIVES_PER_WINDOW:
+                    how = (
+                        f"and its runner never started: {runner_error}"
+                        if runner_error is not None
+                        else "and keeps stopping"
+                    )
                     await self._give_up(
                         project,
                         anchor,
                         label,
                         identity_id,
                         f"has been started again {BOARD_REVIVES_PER_WINDOW} times in an hour "
-                        "and keeps stopping",
+                        + how,
                     )
                     continue
                 cause = lasting_failure(session, now=now)
@@ -1675,10 +1763,12 @@ class FailureWatch:
                     # A restart would meet the same error again, so a person decides.
                     await self._give_up(project, anchor, label, identity_id, f"stopped: {cause}")
                     continue
-                # An idle session that stopped on one turn's error is prompted, not replaced.
+                # An idle session that stopped on one turn's error is prompted, not replaced;
+                # one whose runner never started can't take a prompt, so it's started afresh.
                 errored = (
                     session is not None
                     and not session.archived
+                    and runner_error is None
                     and _agent_state(session, int(now)) in ("error", "failed")
                 )
                 started = await self._revive(
@@ -1704,6 +1794,62 @@ class FailureWatch:
         revived_at, _ = self._revived.get((project_id, identity_id), (-math.inf, None))
         return self._clock() - revived_at < RESTART_COOLDOWN_S
 
+    async def _load_revives(
+        self,
+        project: Project,
+        identity_id: str,
+        session_id: str | None,
+        tickets: Sequence[Ticket],
+    ) -> None:
+        """Read a board role's revives in the window, and a flag it still has, off its tickets.
+
+        Counts live in memory, so without this each server restart would start the cap over and
+        flag another task. Done once per role; a revive line without a role is matched by session.
+        """
+        key = (project.id, identity_id)
+        if key in self._revives_loaded:
+            return
+        self._revives_loaded.add(key)
+        now = self._clock()
+        seen: list[float] = []
+        for ticket in sorted(tickets, key=lambda ticket: ticket.created_at)[:_REVIVE_TICKETS_READ]:
+            try:
+                events = await asyncio.to_thread(
+                    self._factory.tickets.list_events,
+                    project.id,
+                    ticket.id,
+                    newest_first=True,
+                    limit=_EVENTS_READ,
+                )
+            except Exception:
+                _logger.warning("Failure watch couldn't read a board role's lines", exc_info=True)
+                continue
+            newest_stuck = True
+            for event in events.items:
+                marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+                if not isinstance(marker, dict):
+                    continue
+                kind = marker.get("kind")
+                board = marker.get("cycle") == "board"
+                if kind == "stuck":
+                    # The newest flag on a still-Stuck task is the one standing.
+                    if newest_stuck and board and marker.get("identity") == identity_id:
+                        if has_label(ticket, STUCK_LABEL):
+                            self._gave_up.add(key)
+                    newest_stuck = False
+                    continue
+                role = marker.get("identity")
+                mine = role == identity_id or (
+                    role is None
+                    and session_id is not None
+                    and marker.get("session_id") == session_id
+                )
+                if kind == "revive" and board and mine:
+                    if now - event.created_at < BOARD_REVIVE_WINDOW_S:
+                        seen.append(float(event.created_at))
+        # Read before this watch revives the role, so nothing here is counted twice.
+        self._revive_times[key] = sorted([*seen, *self._revive_times.get(key, [])])
+
     def _revives_used(self, key: tuple[str, str], now: float) -> int:
         """How many times *key* was revived in the window, pruning older tries."""
         times = [at for at in self._revive_times.get(key, []) if now - at < BOARD_REVIVE_WINDOW_S]
@@ -1718,6 +1864,7 @@ class FailureWatch:
             await self._flag_role_down(project, ticket, "coordinator", None)
             return None
         key = (project.id, roles.router)
+        await self._load_revives(project, roles.router, roles.sessions.get(roles.router), [ticket])
         if self._cooling(*key):
             # Revived a moment ago, possibly by this pass: that session is the coordinator.
             _, started = self._revived[key]
@@ -1792,7 +1939,12 @@ class FailureWatch:
             f"revive:{started}:{attempt}",
             f"The {label} wasn't running, so it was started again.",
             actor,
-            session_id=started,
+            marker={
+                "kind": "revive",
+                "cycle": "board",
+                "session_id": started,
+                "identity": identity_id,
+            },
         )
         return started
 
@@ -2038,7 +2190,9 @@ def _ends_by_itself(ticket: Ticket) -> bool:
     """A ``waiting`` label on another ticket or a timestamp, which ends without a person."""
     raw = label_value(ticket, WAITING_LABEL)
     return raw is not None and (
-        parse_wait(ticket.labels) is not None or wait_ticket_number(raw) is not None
+        parse_wait(ticket.labels) is not None
+        or wait_ticket_number(raw) is not None
+        or wait_branch(raw) is not None
     )
 
 

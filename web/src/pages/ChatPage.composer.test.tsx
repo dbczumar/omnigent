@@ -11880,7 +11880,7 @@ describe("Composer config gear", () => {
     expect(textarea()).toHaveFocus();
   });
 
-  it("opens mobile model and effort settings on one page with Back navigation", async () => {
+  it("lists mobile model and effort settings on the menu's first page", async () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       ...originalMatchMedia(query),
@@ -11898,15 +11898,12 @@ describe("Composer config gear", () => {
         />,
       );
       fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
-      fireEvent.click(screen.getByTestId("composer-agent-edit"));
       const menu = await screen.findByTestId("composer-agent-menu");
       expect(within(menu).getByTestId("composer-agent-models")).toBeVisible();
       expect(within(menu).getByTestId("composer-agent-efforts")).toBeVisible();
       expect(screen.getAllByRole("menu")).toHaveLength(1);
-      fireEvent.click(screen.getByTestId("composer-agent-config-back"));
-      expect(screen.queryByTestId("composer-agent-models")).toBeNull();
-      expect(screen.queryByTestId("composer-agent-efforts")).toBeNull();
-      expect(screen.getByTestId("composer-agent-edit")).toBeVisible();
+      expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
+      expect(screen.queryByTestId("composer-agent-config-back")).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

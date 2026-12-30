@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure } from "@/lib/sendFailure";
+import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -820,6 +820,12 @@ export interface QueuedMessage {
    */
   waitingForHost?: boolean;
   /**
+   * Held because the server could not be reached (a restart, a gateway with no server behind it).
+   * Resent on a timer with its stable id, so a POST that did land is not stored twice; past the
+   * budget it fails for the user's Retry.
+   */
+  serverOutage?: true;
+  /**
    * Held while the sandbox starts: resent on a timer even if the host reads offline; fails
    * once `Date.now()` passes this (epoch ms).
    */
@@ -1013,6 +1019,13 @@ export interface ConversationState {
    * uses a cross-session preference as if it were an applied override.
    */
   sessionModelOverride: string | null;
+  /**
+   * The model the server moved this session to after its model's budget ran out,
+   * while the pane may still run the old one (``omni_agent.budget_moved_model``).
+   * The next message hands it to the pane, so the chip shows it until the harness
+   * reports a model. ``null`` once a pick since the move replaced it.
+   */
+  budgetMovedModel: string | null;
   /**
    * This session's effective reasoning effort from the server's persisted
    * ``reasoning_effort``. ``null`` when the harness has no effort control or
@@ -2044,6 +2057,38 @@ function snapshotModelPatch(
     : {};
 }
 
+// Mirrors the server's `budget_moved_model`: a later pick replaces the move.
+const BUDGET_MOVED_MODEL_LABEL = "omni_agent.budget_moved_model";
+
+/** The model a budget fallback moved `session` to that its pane hasn't taken yet. */
+function budgetMovedModelOf(session: Session): string | null {
+  const pending = session.labels?.[BUDGET_MOVED_MODEL_LABEL];
+  return pending && pending === session.modelOverride ? pending : null;
+}
+
+/** Adopt the model a budget fallback moved the session to; the stream doesn't carry it. */
+async function adoptBudgetMove(conversationId: string): Promise<void> {
+  const entry = conversationRegistry.peek(conversationId);
+  if (entry === undefined) return;
+  const before = entry.getState().sessionModelOverride;
+  let session: Session;
+  try {
+    session = await withReadTimeout((signal) => getSessionSlim(conversationId, { signal }));
+  } catch {
+    return;
+  }
+  if (entry.disposed) return;
+  const moved = budgetMovedModelOf(session);
+  if (moved === null) return;
+  // A pick made during the read wins: the snapshot may predate it.
+  if (confirmedLiveSettings.has(`${conversationId}:modelOverride`)) return;
+  entrySetter(entry)((s) =>
+    s.sessionModelOverride === before
+      ? { sessionModelOverride: moved, budgetMovedModel: moved }
+      : {},
+  );
+}
+
 /** Adopt the model a fresh session snapshot shows, in case this tab's stream missed it. */
 async function adoptSnapshotModel(conversationId: string): Promise<void> {
   const entry = conversationRegistry.peek(conversationId);
@@ -2790,6 +2835,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   loadingConversation: false,
   conversationLoadError: null,
   sessionModelOverride: null,
+  budgetMovedModel: null,
   sessionReasoningEffort: null,
   sessionModelSeeded: false,
   sessionHostId: null,
@@ -3241,6 +3287,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           },
           { holdWhenHostOffline: true, retryRateLimited: false },
         );
+        settleServerOutage(conversationId);
       })()
         .catch((err: unknown) => {
           if (err instanceof QueueHeldError) {
@@ -3837,6 +3884,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         });
       } else {
         endPlanStop();
+        settleServerOutage(sessionId);
         noteFirstInputAccepted(sessionId, text);
         // POST accepted: the server can now account for this message
         // (native: pending_inputs replay until the round-trip commits it;
@@ -3926,12 +3974,24 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // ahead of this conversation's others and send it once the host is back.
       const holdTarget = postedSessionId ?? submitConversationId;
       // Not an external send: its outbox keeps it, and this queue is the composer's.
-      const heldForHost =
+      // The POST may have reached the server before the connection dropped; resending it keeps the
+      // same stable id, so the server takes it once. Only a send whose POST started can be unsure.
+      const serverOutage =
         !opts?.external &&
-        err instanceof ApiError &&
-        (err.code === HOST_OFFLINE_CODE || sandboxStarting) &&
-        !sandboxHoldExpired &&
-        holdTarget !== null;
+        posting &&
+        isServerOutage(err) &&
+        holdTarget !== null &&
+        !opensSideChat &&
+        !compacts &&
+        !(initialDraft !== undefined && !initialDispatched) &&
+        (opts?.onError === undefined || opts?.rateLimitRetries !== undefined);
+      const heldForHost =
+        serverOutage ||
+        (!opts?.external &&
+          err instanceof ApiError &&
+          (err.code === HOST_OFFLINE_CODE || sandboxStarting) &&
+          !sandboxHoldExpired &&
+          holdTarget !== null);
       // Switching refusal reasons must not reset the sandbox's overall wait budget.
       const priorSandboxHold =
         opts?.sandboxStartDeadline === undefined
@@ -3967,6 +4027,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(files && files.length > 0 ? { files } : {}),
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
+          ...(serverOutage ? { serverOutage: true as const } : {}),
         });
       }
       // A 429 refused the POST before the session saw it, so a resend can't duplicate it: the
@@ -5592,8 +5653,15 @@ function holdSendForHost(
   notice: string,
   message: Omit<QueuedMessage, "queueId" | "conversationId">,
 ): void {
-  const code =
-    message.sandboxStartDeadline !== undefined ? SANDBOX_STARTING_CODE : HOST_OFFLINE_CODE;
+  const outage = message.serverOutage === true;
+  const code = outage
+    ? SERVER_OUTAGE_CODE
+    : message.sandboxStartDeadline !== undefined
+      ? SANDBOX_STARTING_CODE
+      : HOST_OFFLINE_CODE;
+  if (outage && !serverOutageSince.has(conversationId)) {
+    serverOutageSince.set(conversationId, Date.now());
+  }
   queueSeq += 1;
   const held: QueuedMessage = {
     ...message,
@@ -5620,17 +5688,105 @@ function holdSendForHost(
         {
           // The server's refusal promises no resend (not every client resends); this queue does.
           ...makeClientErrorBlock(
-            code === SANDBOX_STARTING_CODE ? SANDBOX_HOLD_NOTICE : notice,
+            code === SANDBOX_STARTING_CODE
+              ? SANDBOX_HOLD_NOTICE
+              : outage
+                ? SERVER_OUTAGE_NOTICE
+                : notice,
             code,
           ),
           level: "info",
-          title:
-            code === SANDBOX_STARTING_CODE ? SANDBOX_HOLD_NOTICE_TITLE : HOST_HOLD_NOTICE_TITLE,
+          title: outage
+            ? SERVER_OUTAGE_NOTICE_TITLE
+            : code === SANDBOX_STARTING_CODE
+              ? SANDBOX_HOLD_NOTICE_TITLE
+              : HOST_HOLD_NOTICE_TITLE,
         },
       ],
     };
   });
   if (code === SANDBOX_STARTING_CODE) scheduleSandboxHoldRetry(conversationId);
+  if (outage) scheduleServerOutageRetry(conversationId);
+}
+
+const SERVER_OUTAGE_CODE = "server_unreachable";
+const SERVER_OUTAGE_NOTICE_TITLE = "Reconnecting to the server";
+const SERVER_OUTAGE_NOTICE =
+  "Couldn't reach the server. Your message will be sent once it is back.";
+const SERVER_OUTAGE_GIVE_UP =
+  "Couldn't reach the server, so your message wasn't sent. Retry to send it again.";
+// A deploy restarts the server in well under this; past it the send waits for the user.
+const SERVER_OUTAGE_RETRY_MS = 3_000;
+const SERVER_OUTAGE_BUDGET_MS = 180_000;
+/** When each conversation's current run of server-outage holds began, by epoch ms. */
+const serverOutageSince = new Map<string, number>();
+const serverOutageRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Resend a conversation's server-held sends on a short timer, and fail them for Retry once the
+ * outage outlasts its budget. A resend that fails again holds the message anew (and re-arms).
+ */
+function scheduleServerOutageRetry(conversationId: string): void {
+  if (serverOutageRetryTimers.has(conversationId)) return;
+  const timer = setTimeout(() => {
+    serverOutageRetryTimers.delete(conversationId);
+    const store = useChatStore.getState();
+    const held = store.queuedMessages.some(
+      (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
+    );
+    if (!held) {
+      // Removed or sent since the hold: the next outage starts its own budget.
+      serverOutageSince.delete(conversationId);
+      return;
+    }
+    const since = serverOutageSince.get(conversationId) ?? Date.now();
+    if (Date.now() - since >= SERVER_OUTAGE_BUDGET_MS) {
+      failServerOutageSends(conversationId);
+      return;
+    }
+    store.releaseHostHeldMessages(conversationId);
+    if (conversationId === store.conversationId) store.maybeFlushQueuedHead();
+    else store.flushBackgroundQueues();
+  }, SERVER_OUTAGE_RETRY_MS);
+  serverOutageRetryTimers.set(conversationId, timer);
+}
+
+/**
+ * The server answered, so its outage is over. Its waiting line goes once no held send is left;
+ * a send still waiting keeps the line and its budget.
+ */
+function settleServerOutage(conversationId: string): void {
+  const stillHeld = useChatStore
+    .getState()
+    .queuedMessages.some(
+      (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
+    );
+  if (stillHeld) return;
+  serverOutageSince.delete(conversationId);
+  setterFor(conversationId)((s) => ({
+    blocks: s.blocks.filter((b) => b.type !== "error" || b.code !== SERVER_OUTAGE_CODE),
+  }));
+}
+
+/** Stop resending a conversation's server-held sends; each waits for the user's Retry. */
+function failServerOutageSends(conversationId: string): void {
+  serverOutageSince.delete(conversationId);
+  setActive((s) => ({
+    queuedMessages: s.queuedMessages.map((m) => {
+      if (m.conversationId !== conversationId || m.serverOutage !== true) return m;
+      const { waitingForHost: _held, serverOutage: _outage, ...rest } = m;
+      return { ...rest, requiresRetry: true };
+    }),
+  }));
+  setterFor(conversationId)((s) => ({
+    blocks: [
+      ...s.blocks.filter((b) => b.type !== "error" || b.code !== SERVER_OUTAGE_CODE),
+      {
+        ...makeClientErrorBlock(SERVER_OUTAGE_GIVE_UP, SERVER_OUTAGE_CODE),
+        title: "Message not sent",
+      },
+    ],
+  }));
 }
 
 /**
@@ -6696,6 +6852,7 @@ function sessionBindingPatch(
     | "llmModel"
     | "sessionModelOverride"
     | "sandboxActionDismissed"
+    | "budgetMovedModel"
   >,
   launchBeforeFetch: ConversationState["mcpStartupLaunch"] | undefined,
 ): Pick<
@@ -6708,6 +6865,7 @@ function sessionBindingPatch(
   | "llmModel"
   | "pendingModelChange"
   | "sessionModelOverride"
+  | "budgetMovedModel"
   | "sessionHarness"
   | "subAgentName"
   | "costControlModeOverride"
@@ -6743,6 +6901,7 @@ function sessionBindingPatch(
     sessionModelOverride: retainModelSeed
       ? state.sessionModelOverride
       : (session.modelOverride ?? null),
+    budgetMovedModel: retainModelSeed ? state.budgetMovedModel : budgetMovedModelOf(session),
     sessionHarness: session.harness ?? null,
     subAgentName: session.subAgentName ?? null,
     costControlModeOverride: session.costControlModeOverride ?? null,
@@ -11063,11 +11222,14 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // roles. The report also settles any
       // pending switch: whatever the harness says it runs now IS the
       // outcome of the ask.
-      applyToNamedConversation(event.conversationId, {
+      applyToNamedConversation(event.conversationId, (s) => ({
         llmModel: event.model,
         sessionModelSeeded: false,
         pendingModelChange: null,
-      });
+        // A re-report of the spent model (a relaunch) leaves the move pending, as on
+        // the server until a message hands the pane the new model.
+        ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+      }));
       return;
     case "error":
       if (event.error.code === "pi_compact_unavailable") settleLegacyPiCompact();
@@ -11504,6 +11666,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // claude-native session (chat clears/sets working instantly while
       // the sidebar dot stays stale).
       patchConversationStatusInCache(event.conversationId, event.status);
+      // The server moves a session off a model out of budget before it reports the
+      // failure; the chip shows the model the next turn uses, before any retry.
+      if (event.status === "failed" && event.error?.code === "budget_exhausted") {
+        void adoptBudgetMove(event.conversationId);
+      }
       // On turn completion, refresh the Agents-rail preview for this
       // conversation. A child (added agent) finishing a turn leaves a stale
       // last_message_preview in its parent's child-sessions list (the runner

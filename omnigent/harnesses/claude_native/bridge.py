@@ -360,6 +360,12 @@ _CONTEXT_FILE = "context.json"
 _RESUME_COST_BASELINE_FILE = "resume_cost_baseline.json"
 _USER_CLAUDE_SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 _MCP_SERVER_NAME = "omnigent"
+# Claude Code's tool-search override. Server-level true loads every tool of the server up
+# front; a tool's own false keeps it deferred. A tool's own true does nothing on its own.
+ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
+# Passed to serve-mcp when the launch config sets server-level alwaysLoad, so the tool
+# list marks every other tool false and only the tools a relay marks true load up front.
+SERVE_MCP_ALWAYS_LOAD_ARG = "--always-load"
 # Read by the static relay entry in an enterprise managed-mcp.json; see
 # docs/CLAUDE_MANAGED_MCP.md.
 MANAGED_MCP_RELAY_PYTHON_ENV = "OMNIGENT_MCP_RELAY_PYTHON"
@@ -2701,7 +2707,9 @@ def update_permission_hook_auth_headers(
     return True
 
 
-def build_mcp_config(bridge_dir: Path, *, python_executable: str | None = None) -> _JsonObject:
+def build_mcp_config(
+    bridge_dir: Path, *, python_executable: str | None = None, always_load: bool = False
+) -> _JsonObject:
     """
     Build the Claude Code MCP config for the Omnigent bridge server.
 
@@ -2709,24 +2717,36 @@ def build_mcp_config(bridge_dir: Path, *, python_executable: str | None = None) 
     :param python_executable: Python executable to run, e.g.
         ``"/path/to/.venv/bin/python"``. ``None`` uses
         :data:`sys.executable`.
+    :param always_load: Load this server's tools up front, except the ones the
+        relay leaves deferred; see :func:`_relay_mcp_tool_schemas`.
     :returns: JSON-serializable Claude MCP config.
     """
     return {
         "mcpServers": {
             _MCP_SERVER_NAME: _serve_mcp_entry(
-                python_executable or sys.executable, str(bridge_dir), str(_TRUSTED_PARENT)
+                python_executable or sys.executable,
+                str(bridge_dir),
+                str(_TRUSTED_PARENT),
+                always_load=always_load,
             )
         }
     }
 
 
 def _serve_mcp_entry(
-    python: str, bridge_dir: str, tmpdir: str, *, socket_dir: str | None = None
+    python: str,
+    bridge_dir: str,
+    tmpdir: str,
+    *,
+    socket_dir: str | None = None,
+    always_load: bool = False,
 ) -> _JsonObject:
     """One Claude Code MCP server entry that runs ``serve-mcp`` for a bridge directory.
 
     :param socket_dir: Directory for its control socket, or ``None`` for the shared
         harness socket root.
+    :param always_load: Set server-level alwaysLoad and tell serve-mcp to defer every
+        tool that isn't marked, since the flag alone would load the whole server.
     """
     from omnigent.runtime.harnesses.paths import HARNESS_TMP_PARENT_ENV_VAR
 
@@ -2738,7 +2758,7 @@ def _serve_mcp_entry(
     }
     if socket_dir is not None:
         env[HARNESS_TMP_PARENT_ENV_VAR] = socket_dir
-    return {
+    entry: _JsonObject = {
         "command": python,
         "args": [
             "-I",
@@ -2750,6 +2770,10 @@ def _serve_mcp_entry(
         ],
         "env": env,
     }
+    if always_load:
+        entry["args"].append(SERVE_MCP_ALWAYS_LOAD_ARG)
+        entry["alwaysLoad"] = True
+    return entry
 
 
 def managed_mcp_relay_entry() -> _JsonObject:
@@ -5115,7 +5139,11 @@ def augment_claude_args(
         if not managed_mcp_relay_configured():
             _logger.warning(MANAGED_MCP_RELAY_MISSING_WARNING)
     else:
-        mcp_config = build_mcp_config(bridge_dir, python_executable=python_executable)
+        # Always on: the relay lists every tool deferred unless it marks it, and
+        # Claude Code reads the server flag only at launch, before it knows the agent.
+        mcp_config = build_mcp_config(
+            bridge_dir, python_executable=python_executable, always_load=True
+        )
         args.extend(["--mcp-config", json.dumps(mcp_config, separators=(",", ":"))])
     args.extend(["--settings", str(settings_path)])
     args = _merge_append_system_prompt(args, append_system_prompt, bridge_dir=bridge_dir)
@@ -11309,7 +11337,7 @@ def main(argv: list[str] | None = None) -> None:
     """
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == "serve-mcp":
-        _serve_mcp(Path(args.bridge_dir))
+        _serve_mcp(Path(args.bridge_dir), always_load=args.always_load)
         return
     raise SystemExit(f"unknown command: {args.command}")
 
@@ -11326,16 +11354,24 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve-mcp")
     serve.add_argument("--bridge-dir", required=True)
+    serve.add_argument(SERVE_MCP_ALWAYS_LOAD_ARG, dest="always_load", action="store_true")
     return parser.parse_args(argv)
 
 
-def _serve_mcp(bridge_dir: Path) -> None:
+#: Set once by ``serve-mcp`` when its launch config sets server-level alwaysLoad.
+_SERVE_MCP_ALWAYS_LOAD = False
+
+
+def _serve_mcp(bridge_dir: Path, *, always_load: bool = False) -> None:
     """
     Run the MCP stdio server and the local control HTTP endpoint.
 
     :param bridge_dir: Bridge directory path.
+    :param always_load: Whether the launch config set server-level alwaysLoad.
     :returns: None when stdin closes.
     """
+    global _SERVE_MCP_ALWAYS_LOAD
+    _SERVE_MCP_ALWAYS_LOAD = always_load
     os.environ[BRIDGE_DIR_ENV_VAR] = str(bridge_dir)
     config = _read_json_file(bridge_dir / _CONFIG_FILE)
     if not isinstance(config, dict):
@@ -12622,7 +12658,7 @@ def _handle_mcp_request(
             ),
         }
     if method == "tools/list":
-        return {"tools": _relay_mcp_tool_schemas(bridge_dir)}
+        return {"tools": _relay_mcp_tool_schemas(bridge_dir, always_load=_SERVE_MCP_ALWAYS_LOAD)}
     if method == "tools/call":
         return _call_mcp_tool(params, bridge_dir)
     if method == "ping":
@@ -12630,19 +12666,42 @@ def _handle_mcp_request(
     return {}
 
 
-def _relay_mcp_tool_schemas(bridge_dir: Path) -> list[_JsonObject]:
+def _relay_mcp_tool_schemas(bridge_dir: Path, *, always_load: bool = False) -> list[_JsonObject]:
     """
     Return the active relay tools in MCP list shape.
 
     :param bridge_dir: Bridge directory path used to read
         ``tool_relay.json``.
+    :param always_load: The launch config set server-level alwaysLoad. Then every tool
+        gets an explicit flag: true only where the relay marked it, false elsewhere.
+        Without this, the server-level flag would load all of the relay's tools, and
+        a tool that had no flag would still count as loaded.
     :returns: MCP tool descriptors, one per named relay tool.
     """
-    return [
+    tools = [
         _mcp_tool_schema_from_spec(tool_spec)
         for tool_spec in _read_relay_tool_specs(bridge_dir)
         if isinstance(tool_spec.get("name"), str) and tool_spec.get("name")
     ]
+    if not always_load:
+        return tools
+    return [_with_explicit_always_load(tool) for tool in tools]
+
+
+def _with_explicit_always_load(descriptor: _JsonObject) -> _JsonObject:
+    """
+    Return a tool descriptor whose ``_meta`` states its alwaysLoad flag outright.
+
+    :param descriptor: MCP tool descriptor, e.g. ``{"name": "x", "_meta": {...}}``.
+    :returns: A copy with ``_meta[ALWAYS_LOAD_META_KEY]`` set to ``True`` only when the
+        relay marked the tool, and ``False`` otherwise.
+    """
+    meta = descriptor.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    return {
+        **descriptor,
+        "_meta": {**meta, ALWAYS_LOAD_META_KEY: meta.get(ALWAYS_LOAD_META_KEY) is True},
+    }
 
 
 def _mcp_tool_schema_from_spec(tool_spec: _JsonObject) -> _JsonObject:
@@ -12667,6 +12726,10 @@ def _mcp_tool_schema_from_spec(tool_spec: _JsonObject) -> _JsonObject:
         and tool_spec.get("annotations") == {"readOnlyHint": True}
     ):
         descriptor["annotations"] = {"readOnlyHint": True}
+    meta = tool_spec.get("_meta")
+    if isinstance(meta, dict) and meta:
+        # Claude Code reads this to keep the tool out of tool search.
+        descriptor["_meta"] = meta
     return descriptor
 
 
@@ -12965,6 +13028,9 @@ def _normalize_relay_tool_specs(
         }
         if name in managed_memory_tools and name in MEMORY_READ_TOOL_NAMES:
             spec["annotations"] = {"readOnlyHint": True}
+        meta = tool.get("_meta")
+        if isinstance(meta, dict) and meta:
+            spec["_meta"] = meta
         normalized.append(spec)
     return normalized
 

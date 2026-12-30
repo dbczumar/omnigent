@@ -141,19 +141,38 @@ def is_agent_project_id(project_id: str | None) -> bool:
     return is_agent_project(read_project(project_id))
 
 
+def _saved_for_project(project_id: str | None) -> tuple[str | None, str | None]:
+    return saved_launch_defaults(read_project(project_id))
+
+
 def _is_agent_session(conv: Conversation) -> bool:
     return conv.parent_conversation_id is None and is_agent_project_id(conv.project_id)
 
 
-def default_effort(harness: str) -> str | None:
-    """Medium when *harness* takes it, else ``None``."""
+def saved_launch_defaults(project: Any) -> tuple[str | None, str | None]:
+    """The model and effort an agent's owner saved as its defaults, from its project config.
+
+    Both are ``None`` when unset. They live at the top of the project's config, the
+    keys the board's session defaults use, so workers read them through the same path.
+    """
+    config = getattr(project, "config", None)
+    if not isinstance(config, Mapping):
+        return None, None
+    model, effort = config.get("model"), config.get("effort")
+    return (
+        model if isinstance(model, str) and model else None,
+        effort if isinstance(effort, str) and effort else None,
+    )
+
+
+def default_effort(harness: str, saved: str | None = None) -> str | None:
+    """The saved effort when *harness* takes it, else Medium when it does, else ``None``."""
     from omnigent.util.reasoning_effort import efforts_for_harness
 
-    return (
-        DEFAULT_AGENT_EFFORT
-        if DEFAULT_AGENT_EFFORT in (efforts_for_harness(harness) or ())
-        else None
-    )
+    levels = efforts_for_harness(harness) or ()
+    if saved is not None and saved in levels:
+        return saved
+    return DEFAULT_AGENT_EFFORT if DEFAULT_AGENT_EFFORT in levels else None
 
 
 def _names_a_default(row: Mapping[str, Any]) -> bool:
@@ -173,10 +192,20 @@ BUDGET_EXHAUSTED_SKIP_S = 6 * 60 * 60
 _budget_exhausted: dict[tuple[str, str, str], float] = {}
 
 
-def note_budget_exhausted(host_id: str | None, harness: str | None, model: str | None) -> None:
-    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it."""
+def note_budget_exhausted(
+    host_id: str | None,
+    harness: str | None,
+    model: str | None,
+    *,
+    failed_ago_s: float = 0.0,
+) -> None:
+    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it.
+
+    :param failed_ago_s: How long ago the failure happened. The skip window runs
+        from the failure, not from this call, so a reconnect doesn't extend it.
+    """
     if host_id and harness and model:
-        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic()
+        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic() - failed_ago_s
 
 
 def budget_exhausted_models(host_id: str | None, harness: str | None) -> frozenset[str]:
@@ -209,7 +238,7 @@ def note_model_unresponsive(host_id: str | None, harness: str | None, model: str
         _unresponsive[(host_id, harness, model.lower())] = time.monotonic()
 
 
-def _skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+def skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
     """The models a launch on *host_id* passes over: out of budget, or recently unresponsive."""
     if not host_id or not harness:
         return frozenset()
@@ -262,6 +291,46 @@ def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> s
         and not _is_exhausted(row, skip)
     ]
     return str(max(matches, key=_rank)["id"]) if matches else None
+
+
+def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> bool:
+    """Whether *model* runs a row the host skips, so a pick must move off it.
+
+    A row the host lists under the alias's own id decides for the alias. Otherwise
+    a family alias such as ``"opus"`` runs the newest row of its family, and a
+    concrete id counts as spent when any row naming it is.
+
+    :param rows: The host's model-options rows for the harness.
+    :param model: A concrete id or a family alias, in any case.
+    :param skip: Lowercased models to pass over.
+    """
+    from omnigent.models.claude_model_vocabulary import claude_model_alias
+
+    if not skip:
+        return False
+    if model.lower() in skip:
+        return True
+    # A suffixed alias such as "opus[1m]" names the same family as "opus".
+    key = _model_key(model)
+    mappings = [row for row in rows if isinstance(row, Mapping)]
+    # A row the host lists under the alias's own id decides for the alias.
+    own = [row for row in mappings if row.get("id") and _model_key(str(row["id"])) == key]
+    if own:
+        return any(_is_exhausted(row, skip) for row in own)
+    concrete = [
+        row
+        for row in mappings
+        if any(row.get(k) and _model_key(str(row[k])) == key for k in ("id", "model"))
+    ]
+    if concrete:
+        return any(_is_exhausted(row, skip) for row in concrete)
+    # Otherwise the alias runs the newest row of its family.
+    family = [
+        row
+        for row in mappings
+        if claude_model_alias(str(row.get("model") or row.get("id") or ""), env={}) == key
+    ]
+    return bool(family) and _is_exhausted(max(family, key=_rank), skip)
 
 
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
@@ -325,12 +394,21 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
     return [row for row in await model_options(harness) or () if usable(row)]
 
 
+def _lists(rows: list[Any], model: str) -> bool:
+    return any(
+        isinstance(row, Mapping)
+        and model in (str(row.get("id") or ""), str(row.get("model") or ""))
+        for row in rows
+    )
+
+
 async def default_model(
     harness: str,
     model_options: Callable[[str], Any],
     *,
     host_id: str | None = None,
     proven: str | None = None,
+    saved: str | None = None,
 ) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
@@ -338,10 +416,15 @@ async def default_model(
     :param host_id: The host, so a model recently out of budget there is skipped.
     :param proven: A concrete model known to answer (see :func:`answered_model`);
         it wins when the host lists it.
+    :param saved: The model the agent's owner saved as its default. It wins only when
+        the host lists it, so a retired pick or another harness's model doesn't fail
+        the launch; while the host lists nothing yet, the usual retry applies.
     """
     try:
         rows = await _usable_rows(harness, model_options)
-        skip = _skipped_models(host_id, harness)
+        if saved is not None and _lists(rows, saved):
+            return saved
+        skip = skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
@@ -397,6 +480,7 @@ async def _apply(
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
+    saved_model, saved_effort = await asyncio.to_thread(_saved_for_project, conv.project_id)
     model = (
         None
         if conv.model_override is not None
@@ -405,9 +489,13 @@ async def _apply(
             model_options,
             host_id=conv.host_id,
             proven=answered_model(conv.project_id),
+            saved=saved_model,
         )
     )
-    effort = default_effort(harness)
+    # A saved effort goes with the saved model; on another model it may not be offered.
+    effort = default_effort(
+        harness, saved=saved_effort if saved_model is None or model == saved_model else None
+    )
 
     def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.
@@ -564,7 +652,7 @@ async def _repin_retired(
 
     if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
         return None
-    skip = _skipped_models(conv.host_id, harness) | {retired.lower()}
+    skip = skipped_models(conv.host_id, harness) | {retired.lower()}
     target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
     if target is None:
         return None
@@ -660,6 +748,8 @@ async def move_sessions_off_budget_exhausted_models(
     conversation_store: ConversationStore,
     harness_of: Callable[[Conversation], str | None],
     model_options: Callable[[str], Any],
+    *,
+    host_id: str | None = None,
 ) -> tuple[int, bool]:
     """Move every session pinned to an out-of-budget model onto its harness's default.
 
@@ -673,6 +763,7 @@ async def move_sessions_off_budget_exhausted_models(
     :param exhausted: Model ids whose budget is used up, in any case.
     :param harness_of: Blocking lookup of a session's harness.
     :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param host_id: The host the sessions run on, so its out-of-budget picks are skipped.
     :returns: How many sessions moved, and whether every harness's default was read.
     """
     import asyncio
@@ -690,7 +781,7 @@ async def move_sessions_off_budget_exhausted_models(
             if harness is None:
                 continue
             if harness not in targets:
-                targets[harness] = await default_model(harness, model_options)
+                targets[harness] = await default_model(harness, model_options, host_id=host_id)
             target = targets[harness]
             if target is None or target.lower() in spent:
                 read_every_default = read_every_default and target is not None

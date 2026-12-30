@@ -9,6 +9,7 @@ replying from the card writes the answering comment to the ticket.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -194,7 +195,7 @@ _LONG_CHOICE = (
     ],
 )
 @pytest.mark.timeout(300)
-def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
+def test_a_long_answer_choice_keeps_its_row_inside_the_tasks_panel(
     page: Page, board_server: tuple[str, str], viewport: dict[str, int]
 ) -> None:
     base_url, db_uri = board_server
@@ -218,6 +219,10 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     else:
         scope = page
     waiting = scope.get_by_test_id("global-tasks-needs-you")
+    # The choices sit in the row's reply panel, which Reply opens in place.
+    reply = waiting.get_by_role("button", name="Reply", exact=True)
+    expect(reply).to_be_visible(timeout=60_000)
+    reply.click()
     choice = waiting.get_by_role("button", name=_LONG_CHOICE, exact=True)
     expect(choice).to_be_visible(timeout=60_000)
 
@@ -231,10 +236,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
         assert box["x"] + box["width"] <= list_box["x"] + list_box["width"] + 0.5, (
             f"{label!r} runs past the list's right edge"
         )
-    # It wraps onto more lines rather than being cut.
-    choice_box = choice.bounding_box()
-    assert choice_box is not None and choice_box["height"] > 30
-    assert choice.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert button.evaluate("el => el.scrollWidth <= el.clientWidth"), f"{label!r} is cut"
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))
@@ -295,25 +297,33 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     else:
         scope = page
     # ``has=`` matches inside the row, so it must not carry the drawer scope.
-    title_in_row = page.locator("[data-testid^='task-row-title-']", has_text=_LONG_TITLE)
+    title_in_row = page.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])",
+        has_text=_LONG_TITLE,
+    )
     row = scope.locator("[data-testid^='global-task-']", has=title_in_row)
-    title = row.locator("[data-testid^='task-row-title-']")
+    title = row.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])"
+    )
     expect(title).to_be_visible(timeout=60_000)
-    # The hand-off leads the row's one gray line.
-    chip = row.locator("[data-testid^='task-row-subtitle-'] > span").first
-    expect(chip).to_contain_text(f"Handed to {_LONG_AGENT}")
+    # The hand-off status is no longer a line of its own: it leads the row's hover.
+    expect(row).to_have_attribute("title", re.compile(rf"^Handed to {re.escape(_LONG_AGENT)}"))
 
-    row_box, title_box, chip_box = (locator.bounding_box() for locator in (row, title, chip))
-    assert row_box is not None and title_box is not None and chip_box is not None
-    # The title has the row's text column, not the sliver left beside the chip.
+    row_box, title_box = (locator.bounding_box() for locator in (row, title))
+    assert row_box is not None and title_box is not None
+    # The title has the row's text column, since nothing sits beside it.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
-    # At most two lines.
-    assert title_box["height"] <= 2 * 20 + 1, title_box
-    # The line sits under the title and stays inside the row, shortened, with the whole
-    # line in its tooltip.
-    assert chip_box["y"] >= title_box["y"] + title_box["height"] - 0.5, (chip_box, title_box)
-    assert chip_box["x"] + chip_box["width"] <= row_box["x"] + row_box["width"] + 0.5
-    assert (chip.get_attribute("title") or "").startswith(f"Handed to {_LONG_AGENT}")
+    # The whole title shows, however many lines it wraps to: none of it is clipped.
+    overflow = row.locator("[data-testid^='task-row-title-text-']").evaluate(
+        """el => ({
+            height: el.scrollHeight - el.clientHeight,
+            width: el.scrollWidth - el.clientWidth,
+            outer: el.getBoundingClientRect().bottom
+              - el.parentElement.getBoundingClientRect().bottom,
+        })"""
+    )
+    assert overflow["height"] <= 1 and overflow["width"] <= 1, overflow
+    assert overflow["outer"] <= 1, overflow
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))

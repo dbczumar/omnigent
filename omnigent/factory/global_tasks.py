@@ -5,9 +5,11 @@ A task is a ticket. Its state is read from the board it's on: Done in an end sta
 the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its sub-tasks
-(:mod:`omnigent.factory.sub_tasks`): they show in it rather than as tasks, its
-progress counts them, and a question on one the caller answers is the task's.
+limit is paused for the budget. An agent's unstarted tasks whose router has no session are
+stalled, asked about as recovery questions (:mod:`omnigent.factory.recovery_asks`). A task's
+child tickets are its sub-tasks (:mod:`omnigent.factory.sub_tasks`): they show in it rather
+than as tasks, its progress counts them, and a question on one the caller answers is the
+task's.
 Nothing new is stored.
 """
 
@@ -36,6 +38,7 @@ from omnigent.factory.assignees import (
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.sub_tasks import (
@@ -46,6 +49,7 @@ from omnigent.factory.sub_tasks import (
     progress_view,
     sub_task_needs,
     sub_task_progress,
+    task_ask,
 )
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
 from omnigent.omni_agents import agent_block
@@ -130,13 +134,19 @@ def _task_row(
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
-    ask = open_ask(
-        ticket.labels,
-        ask_event,
-        requested_by=ticket.requested_by,
-        owner=project.user_id,
-        stage_id=ticket.stage_id,
-        settings=settings,
+    # A finished task asks nothing: a flag raised before it finished, such as a role that
+    # was down, can outlive the work it was about.
+    ask = (
+        None
+        if done
+        else open_ask(
+            ticket.labels,
+            ask_event,
+            requested_by=ticket.requested_by,
+            owner=project.user_id,
+            stage_id=ticket.stage_id,
+            settings=settings,
+        )
     )
     caller = FactoryCaller(user_id, project, level)
     needs_you = ask is not None and answers(caller, ask)
@@ -179,12 +189,47 @@ def _task_row(
         # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
         # makes the row need them (``needs_you``), but its question isn't this one.
         "ask_needs_you": needs_you,
-        "needs_human": needs_human(ticket.labels),
+        "needs_human": None if done else needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
         "stuck": not done
         and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
         "stuck_reason": None if done else stuck_reason,
+    }
+
+
+def _hand_off_waiting(
+    factory: FactoryRuntime,
+    asking: dict[str, str],
+    user_id: str | None,
+    levels: dict[str, int],
+) -> dict[str, Any] | None:
+    """The ticket asking down a hand-off, as a waiting entry of the person's task.
+
+    Only when the viewer answers its question: answering writes to that ticket's board, so
+    a board they can't reach routes nothing to them, as for a sub-task.
+    """
+    level = levels.get(asking["project_id"])
+    if level is None:
+        return None
+    try:
+        board = factory.project(asking["project_id"], refresh_gate=False)
+        ticket = factory.tickets.get_ticket(asking["project_id"], asking["ticket_id"])
+        if board is None or ticket is None:
+            return None
+        ask = task_ask(factory, board, ticket)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # One unreadable ticket down a hand-off leaves its row as it was, not the list broken.
+        _logger.warning("Could not read a hand-off's asking ticket (%s)", type(exc).__name__)
+        return None
+    if ask is None or not answers(FactoryCaller(user_id, board, level), ask):
+        return None
+    return {
+        **asking,
+        "number": ticket.number,
+        "title": ticket.title,
+        "ask": ask.view(owner=board.user_id),
+        "needs_human": needs_human(ticket.labels),
     }
 
 
@@ -349,7 +394,7 @@ def _sub_task_rows(
             roles.get(project.id),
             False,
         )
-        ask = sub_task.ask
+        ask = sub_task.ask if row["state"] != "done" else None
         row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
         # The same test as a listed row's: the ask is one the viewer answers.
         row["needs_you"] = ask is not None and answers(
@@ -384,6 +429,35 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
     return (
         agent_icon(project.id, _builtin(block), block.get("icon")) if block is not None else None
     )
+
+
+def _receiving_agent(
+    factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
+) -> dict[str, str | None]:
+    """The avatar of the agent a task was handed to, so a row can show who has it."""
+    from omnigent.omni_agents import agent_name
+    from omnigent.omni_agents.hand_offs import hand_off_delivered
+
+    store = factory.conversation_store
+    thread_id = hand_off["session_id"]
+    board_id = receiver.project_id if receiver is not None else None
+    if board_id is None and thread_id is not None and store is not None:
+        thread = store.get_conversation(thread_id)
+        board_id = thread.project_id if thread is not None else None
+    board = factory.project(board_id, refresh_gate=False) if board_id else None
+    block = agent_block(board.config) if board is not None else None
+    if board is None or block is None:
+        return {"agent_icon": None, "agent_builtin": None}
+    # The thread label is writable from the board: the request the server sent there proves
+    # it, and before that its board is only taken when it's the agent the row names.
+    trusted = (
+        receiver is not None
+        or agent_name(board.name, board.config) == hand_off["agent"]
+        or hand_off_delivered(factory, ticket.id, thread_id)
+    )
+    if not trusted:
+        return {"agent_icon": None, "agent_builtin": None}
+    return {"agent_icon": _icon(board, block), "agent_builtin": _builtin(block)}
 
 
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
@@ -594,6 +668,7 @@ def list_tasks(
         },
     )
     receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
+    asked_down_hand_off: set[tuple[str, str]] = set()
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -619,6 +694,8 @@ def list_tasks(
         if receiver is not None:
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
             receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
+        if hand_off is not None:
+            hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver))
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -635,8 +712,30 @@ def list_tasks(
             user_id,
             levels,
         )
+        waiting = (
+            _hand_off_waiting(factory, hand_off["asking"], user_id, levels)
+            if hand_off is not None and hand_off["asking"] is not None
+            else None
+        )
+        if waiting is not None:
+            # The agent it was handed to asks the person, so their own task waits on them.
+            if not row["needs_you"]:
+                # Not the row's own state: repeats of one request still show as one row.
+                asked_down_hand_off.add((ticket.project_id, ticket.id))
+            ref = (waiting["project_id"], waiting["ticket_id"])
+            if all(
+                (entry["project_id"], entry["ticket_id"]) != ref for entry in row["waiting_on_all"]
+            ):
+                row["waiting_on_all"] = [*row["waiting_on_all"], waiting]
+            row["waiting_on"] = row["waiting_on"] or waiting
+            row["needs_you"] = True
+            row["mine"] = True
         # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
-        approval = approvals.get((ticket.project_id, ticket.id)) if row["ask"] is None else None
+        approval = (
+            approvals.get((ticket.project_id, ticket.id))
+            if row["ask"] is None and row["state"] != "done"
+            else None
+        )
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
@@ -670,6 +769,8 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
+    # Read over every row, shown or not, so each answer covers what the viewer may act on.
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -709,19 +810,29 @@ def list_tasks(
     rows = []
     claimed: set[tuple[str, str]] = set()
 
-    def own_state(row: dict[str, Any]) -> bool:
+    def own_state(key: tuple[str, str]) -> bool:
+        row = built[key]
         return bool(
             row["ask"] is not None
             or row["approval"] is not None
-            or row["needs_you"]
+            or (row["needs_you"] and key not in asked_down_hand_off)
             or row["stuck"]
         )
 
     own_targets = {
-        target for key, target in receiver_of.items() if key in emitted and own_state(built[key])
+        target for key, target in receiver_of.items() if key in emitted and own_state(key)
+    }
+    # The agent's own ticket for a handed-off task is part of that task's row, the way a
+    # sub-task is, so the person sees one row per thing they asked for.
+    folded = {
+        target
+        for key, target in receiver_of.items()
+        if key in emitted and target in emitted and target not in receiver_of
     }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
+        if key in folded:
+            continue
         if key in children:
             parent = families[key].parent
             assert parent is not None
@@ -732,7 +843,7 @@ def list_tasks(
             continue
         # One row per request: hand-offs whose receiving ticket another row shows are one task.
         target = receiver_of.get(key)
-        if target is not None and not own_state(built[key]):
+        if target is not None and not own_state(key):
             # A row with its own ask, approval or stuck flag is never dropped; a plain one is,
             # when another row of the same request is kept.
             if target in own_targets or target in claimed:
@@ -743,6 +854,7 @@ def list_tasks(
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
+    attached: set[tuple[str, str]] = set()
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
             sub_tasks.get((row["project_id"], row["id"]), []),
@@ -754,6 +866,13 @@ def list_tasks(
             stages,
             roles,
         )
+        target = receiver_of.get((row["project_id"], row["id"]))
+        if target is not None and target in folded and target not in attached:
+            attached.add(target)
+            receiver_row = {
+                key: value for key, value in built[target].items() if key != "sub_tasks"
+            }
+            row["sub_tasks"].append(copy.deepcopy(receiver_row))
     listed = [
         (project, level)
         for project, level in projects.values()
@@ -779,6 +898,7 @@ def list_tasks(
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": truncated,
+        "recovery_asks": recovery_asks,
     }
 
 

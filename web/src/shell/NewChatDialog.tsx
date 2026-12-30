@@ -3,22 +3,17 @@ import {
   updateNestedSessionDraft,
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
+import { PendingAgentTaskTray } from "./agentTasks/TaskFocusTray";
+import { peekNextAgentThreadFocus } from "@/store/taskFocus";
+import { withTaskFocusHint } from "@/lib/taskFocusHint";
 import {
   canChatWithOmniAgent,
   createOmniAgent,
   listOmniAgents,
-  claimOmniAgentTaskChat,
-  getOmniAgentTaskChat,
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
-  TASK_CHAT_PARAM,
 } from "@/lib/omniAgentsApi";
-import { getTicket } from "@/lib/factoryApi";
-import { type FocusedTaskRef, withTaskFocusHint } from "@/lib/taskFocusHint";
-import { openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
-import { openTasksTab } from "@/store/sessionTasksActions";
-import { ComposerTray } from "@/components/composer/ComposerTrayFrame";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
@@ -74,6 +69,7 @@ import {
   MobileHeaderControlPortal,
   HeaderTitlePortal,
   SessionControlPortal,
+  useOfferHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
 import {
@@ -146,7 +142,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   ListChecksIcon,
-  ListTodoIcon,
   PlusIcon,
   ShuffleIcon,
   WandSparklesIcon,
@@ -1493,6 +1488,7 @@ export function AgentHarnessPicker({
   onPrefetchEntries,
   curatedEntries,
   entriesFailed = false,
+  offerHeaderEntry = false,
 }: {
   appearance?: "composer" | "header";
   agentEntries: AvailableAgent[];
@@ -1587,6 +1583,8 @@ export function AgentHarnessPicker({
   /** Whether the roster could not be loaded, so an empty curated list is a
    *  failed fetch rather than the deployment's doing. */
   entriesFailed?: boolean;
+  /** Offers the menu to the phone header's ⋯, for a bar with no room for this trigger. */
+  offerHeaderEntry?: boolean;
 }) {
   // Controlled so picking a row can close the menu.
   const [internalOpen, setInternalOpen] = useState(false);
@@ -1598,6 +1596,13 @@ export function AgentHarnessPicker({
     },
     [onOpenChange],
   );
+  // Opened from the header's ⋯ menu: its own trigger is hidden there, so focus goes back to ⋯.
+  const headerReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (open || !headerReturnFocus.current) return;
+    headerReturnFocus.current.focus();
+    headerReturnFocus.current = null;
+  }, [open]);
   // Tracks the last-applied openNonce so the imperative-open effect (below,
   // after the drill-in state it drives) skips the initial value.
   const appliedOpenNonce = useRef(0);
@@ -2017,6 +2022,29 @@ export function AgentHarnessPicker({
     triggerTooltip || null
   );
 
+  const triggerDisabled =
+    disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated);
+  const headerEntryName = hasAgents ? agentLabel : "No agents";
+  useOfferHeaderHarnessEntry(
+    offerHeaderEntry
+      ? {
+          sessionId: null,
+          // A disabled picker names why, as its own trigger does.
+          label:
+            disabledLabel ??
+            (visibleModelText && visibleModelText !== headerEntryName
+              ? `${headerEntryName} · ${visibleModelText}`
+              : headerEntryName),
+          icon: triggerIcon,
+          disabled: triggerDisabled,
+          open: (returnFocusTo) => {
+            headerReturnFocus.current = returnFocusTo ?? null;
+            changeOpen(true);
+          },
+        }
+      : null,
+  );
+
   if (previewOnly && cachedPreview === null) {
     return (
       <NewChatPickerLoading
@@ -2036,8 +2064,7 @@ export function AgentHarnessPicker({
       onOpenChange={changeOpen}
       trigger={{
         appearance,
-        disabled:
-          disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated),
+        disabled: triggerDisabled,
         "aria-busy": loading || undefined,
         label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
         model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
@@ -2845,45 +2872,6 @@ function NewChatLandingContent({
   const resolvedProject: ProjectSummary | undefined = sharedAgent
     ? { id: sharedAgent.project_id, name: sharedAgent.name, omni_agent_id: sharedAgent.id }
     : ownedProject;
-  // A task's first open lands here to start the viewer's chat about it (`?task-chat=`).
-  const taskChatTicketId = projectParam !== "" ? searchParams.get(TASK_CHAT_PARAM) || null : null;
-  // Only for the agent the link names: a same-named project of the viewer's isn't it.
-  const linkedAgentId = searchParams.get("agent") || null;
-  const taskChatAgentId =
-    taskChatTicketId &&
-    resolvedProject?.omni_agent_id &&
-    (linkedAgentId === null || linkedAgentId === resolvedProject.omni_agent_id)
-      ? resolvedProject.omni_agent_id
-      : null;
-  // Back to this landing (history, another tab, a reload) after the chat was started opens
-  // that chat, so a message isn't sent into a chat the claim would then archive.
-  const { data: existingTaskChat } = useQuery({
-    queryKey: ["task-chat-landing-existing", taskChatAgentId, taskChatTicketId],
-    queryFn: () => getOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId!),
-    enabled: taskChatAgentId !== null,
-    staleTime: 0,
-    refetchOnMount: "always",
-  });
-  const existingTaskChatId = existingTaskChat?.conversation_id ?? null;
-  useEffect(() => {
-    if (existingTaskChatId)
-      navigate(`/c/${encodeURIComponent(existingTaskChatId)}`, { replace: true });
-  }, [existingTaskChatId, navigate]);
-  const { data: taskChatTicket } = useQuery({
-    queryKey: ["task-chat-landing", resolvedProject?.id, taskChatTicketId],
-    queryFn: () => getTicket(resolvedProject!.id, taskChatTicketId!),
-    enabled: taskChatAgentId !== null,
-    staleTime: 30_000,
-  });
-  const taskChatTask: FocusedTaskRef | null =
-    taskChatAgentId !== null && taskChatTicket && resolvedProject
-      ? {
-          projectId: resolvedProject.id,
-          ticketId: taskChatTicket.id,
-          number: taskChatTicket.number ?? null,
-          title: taskChatTicket.title,
-        }
-      : null;
   const configProjectId = projectParam !== "" ? (resolvedProject?.id ?? null) : null;
   const { data: storedProjectConfig, isLoading: projectConfigLoading } =
     useProjectConfig(configProjectId);
@@ -6876,12 +6864,9 @@ function NewChatLandingContent({
   );
   /** The prompt as the agent receives it, each tag replaced by its marker. */
   const outgoingPrompt = () =>
-    withTaskFocusHint(
-      withSessionMentionHint(
-        expandMentionTokens(sanitizeInitialPrompt(message), taggedMentions),
-        taggedMentions.some((m) => m.marker.startsWith("[Session: ")),
-      ),
-      taskChatTask,
+    withSessionMentionHint(
+      expandMentionTokens(sanitizeInitialPrompt(message), taggedMentions),
+      taggedMentions.some((m) => m.marker.startsWith("[Session: ")),
     );
   const highlight = useComposerHighlight({
     value: message,
@@ -7807,7 +7792,12 @@ function NewChatLandingContent({
       // from the marker; no upload happens. Folders carry a trailing "/".
       // Computed BEFORE the create so `smart_routing_message` classifies the
       // prompt the agent actually receives, not the raw textarea value.
-      const initialPrompt = outgoingPrompt();
+      // A task the agent's thread is about to open focused on rides in the first message, but
+      // only once its tray has shown it, so nothing goes out the person couldn't see or clear.
+      const initialPrompt = withTaskFocusHint(
+        outgoingPrompt(),
+        landingAgent !== null ? peekNextAgentThreadFocus(landingAgent.id) : null,
+      );
       // Native terminal agents open terminal-first: `omnigent.ui: terminal`
       // tells the UI to render the terminal wrapper, and `omnigent.wrapper`
       // selects which CLI bridge the runner launches — the values are the
@@ -7862,13 +7852,9 @@ function NewChatLandingContent({
         workspaceTrimmed === storedProjectConfig.workspace;
       const createLabels: Record<string, string> = { ...baseLabels, ...composerContextLabels };
       // A new chat in an agent's project becomes the viewer's thread with it; the
-      // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads,
-      // and neither is a chat about one task, which is claimed for it once created.
-      const claimsTaskChat =
-        !siblingSource && taskChatAgentId !== null && createProjectId === resolvedProject?.id;
+      // server keeps the oldest if one already existed. Sibling/nested sessions aren't threads.
       if (
         !siblingSource &&
-        !claimsTaskChat &&
         resolvedProject?.omni_agent_id &&
         createProjectId === resolvedProject.id
       )
@@ -8333,32 +8319,6 @@ function NewChatLandingContent({
       // Scope the recall entry to the new session id so ArrowUp surfaces it in
       // the freshly-opened chat. Sanitized text so recall reproduces what was sent.
       appendPromptHistoryEntry(initialPrompt, data.id);
-      if (claimsTaskChat && taskChatTicketId) {
-        const chatId = data.id;
-        const task = taskChatTask;
-        if (task) {
-          focusTask(chatId, task);
-          showTaskDetail(chatId);
-          openTasksTab(chatId);
-        }
-        // Another tab may have started the task's chat first; that one is kept and opened.
-        void claimOmniAgentTaskChat(taskChatAgentId!, taskChatTicketId, chatId)
-          .then(({ conversation_id: winner }) => {
-            // The server labels the chat as it claims it, after the chat's first reads.
-            void queryClient.invalidateQueries({ queryKey: ["session", chatId] });
-            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
-            if (!winner || winner === chatId) return;
-            if (task) {
-              focusTask(winner, task);
-              showTaskDetail(winner);
-              openTasksTab(winner);
-            }
-            navigate(sessionLocation(winner));
-          })
-          .catch(() => {
-            // Unclaimed, it stays an ordinary chat with the agent.
-          });
-      }
       // The session was created — drop any draft a detour back to this
       // screen stashed, so the next visit starts clean.
       if (submittedLinkedPrompt !== null) {
@@ -9180,6 +9140,12 @@ function NewChatLandingContent({
   ) : null;
 
   const agentLandingTitled = landingAgent !== null || newAgentLanding;
+  // Starter cards need the window's height: the greeting fills it from the top and scrolls
+  // above a composer docked at the bottom, as the home page's composer is.
+  const agentLandingDocked =
+    landingAgent !== null &&
+    !landingAgentNeedsHost &&
+    agentStarters(landingAgent.builtin).length > 0;
   const landing = (
     // The full-page home scrolls as one column; project and floating composers
     // keep their existing placement.
@@ -9193,9 +9159,9 @@ function NewChatLandingContent({
               (showNewSessionHome
                 ? "new-session-home min-h-0 flex-1 items-start justify-center overflow-y-auto"
                 : cn(
-                    "min-h-0 flex-1 items-stretch justify-center md:pb-24",
+                    "min-h-0 flex-1 items-stretch justify-center",
+                    !agentLandingDocked && "md:items-center md:pb-24",
                     // An agent's landing names it in the header, so it starts below that.
-                    "md:items-center",
                     agentLandingTitled && "md:pt-12",
                   )),
       )}
@@ -9217,7 +9183,8 @@ function NewChatLandingContent({
                 )
               : !onProjectHome &&
                 cn(
-                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))] md:pb-16",
+                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))]",
+                  agentLandingDocked ? "md:pt-0" : "md:pb-16",
                   // Fits the window, so a tall greeting scrolls above a composer that stays in view.
                   agentLandingTitled && "md:max-h-full",
                 ),
@@ -9232,8 +9199,12 @@ function NewChatLandingContent({
                 so the composer sits at the bottom; my-auto keeps a tall greeting scrollable, and the
                 top padding clears the header. */}
             <div
-              className="flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12"
+              className={cn(
+                "flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12",
+                agentLandingDocked && "md:flex-1",
+              )}
               data-testid="agent-landing-area"
+              data-docked={agentLandingDocked || undefined}
             >
               <div className="flex w-full flex-col items-center max-md:my-auto">
                 {landingAgentNeedsHost ? (
@@ -9387,23 +9358,7 @@ function NewChatLandingContent({
           }
           data-testid="new-chat-landing-composer-surface"
         >
-          {taskChatTask ? (
-            <ComposerTray
-              data-testid="composer-task-tray"
-              icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
-            >
-              <span className="flex min-w-0 items-baseline gap-1">
-                <span className="shrink-0 whitespace-nowrap">
-                  {taskChatTask.number
-                    ? `Chatting about T-${taskChatTask.number} ·`
-                    : "Chatting about task"}
-                </span>
-                <span className="min-w-0 truncate font-semibold" title={taskChatTask.title}>
-                  {taskChatTask.title}
-                </span>
-              </span>
-            </ComposerTray>
-          ) : null}
+          {landingAgent !== null && <PendingAgentTaskTray agentId={landingAgent.id} />}
           {!isMobileViewport && workspaceControls}
           <form
             onSubmit={(e) => {
@@ -10023,7 +9978,7 @@ function NewChatLandingContent({
                       </SessionControlPortal>
                     )}
                     <MobileHeaderControlPortal sessionId={null} popoverSlot="harness">
-                      <div className="flex min-w-0 items-center rounded-lg">
+                      <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                         {/* One trigger combines the harness glyph with model / effort;
                     the selected entry's submenu owns run configuration. */}
                         <AgentHarnessPicker
@@ -10101,6 +10056,8 @@ function NewChatLandingContent({
                           autoHarnessActive={smartRoutingHarnessSelected}
                           onSelectAutoHarness={handleSelectSmartRoutingHarness}
                           contentClassName={COMPOSER_HARNESS_MENU_SIZE}
+                          // An agent's bar keeps its room for the agent's name.
+                          offerHeaderEntry={isMobileViewport && landingAgent !== null}
                           triggerClassName="text-ui leading-5"
                         />
                       </div>

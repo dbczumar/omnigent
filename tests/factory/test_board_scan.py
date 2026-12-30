@@ -1183,6 +1183,7 @@ async def test_board_ownership_and_delivery(scan_board, github, monkeypatch, cas
     board, clock = scan_board
     foreign, project = (board.project(digit * 32) for digit in "12")
     lead = board.lead(project)
+    _ticket(board, foreign)  # The scan rotation only visits projects with tickets.
     role = board.role(project, "Engineer")
     retry_count = {"ten_retries": 10, "eleven_retries": 11}.get(case, 0)
     if retry_count:
@@ -1666,6 +1667,8 @@ async def test_project_read_failure_does_not_stall_other_projects(scan_board, ca
     board, clock = scan_board
     projects = [board.project(f"{number:x}" + "0" * 31) for number in range(1, 6)]
     broken, following, _, _, last = projects
+    for project in projects:
+        _ticket(board, project)  # The scan rotation only visits projects with tickets.
     board.lead(following)
     board.lead(last)
     role = board.role(following, "Engineer", running=False)
