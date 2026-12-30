@@ -2229,16 +2229,16 @@ async def test_claude_turn_waits_until_claude_connects_to_the_bridge(
             try:
                 await _launch_bridged(client, session_id)
                 # serve-mcp is up; Claude answers its first tools/list half a second later.
-                (bridge_dir / "server.json").write_text("{}")
+                (bridge_dir / "server.json").write_text('{"pid": 4242}')
                 asyncio.get_running_loop().call_later(
-                    0.5, (bridge_dir / "tools_listed.json").write_text, "{}"
+                    0.5, (bridge_dir / "tools_listed.json").write_text, '{"pid": 4242}'
                 )
                 await send_turn(client)
                 assert connected_at_delivery == [True]
 
                 # A restarted serve-mcp that Claude never connects to: one wait, then none.
                 await asyncio.sleep(0.01)
-                (bridge_dir / "server.json").write_text("{}")
+                (bridge_dir / "server.json").write_text('{"pid": 4343}')
                 assert not claude_connected_to_bridge(bridge_dir)
                 assert await send_turn(client) >= 2.0
                 assert await send_turn(client) < 1.0

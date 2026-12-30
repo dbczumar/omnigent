@@ -9311,6 +9311,15 @@ async def test_serve_mcp_marks_claude_connected_after_its_first_tools_list(
         terminate_process(proc, timeout_s=5)
 
 
+def test_a_marker_from_another_serve_mcp_does_not_count_as_connected(tmp_path: Path) -> None:
+    """A marker newer than ``server.json`` but written by another process isn't this server's."""
+    (tmp_path / "server.json").write_text('{"pid": 101}')
+    (tmp_path / "tools_listed.json").write_text('{"pid": 202}')
+    assert not claude_native_bridge.claude_connected_to_bridge(tmp_path)
+    (tmp_path / "tools_listed.json").write_text('{"pid": 101}')
+    assert claude_native_bridge.claude_connected_to_bridge(tmp_path)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", ["advertisement", "url", "token"])
 async def test_missing_relay_context_explains_restart_and_recovers(

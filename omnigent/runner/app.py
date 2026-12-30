@@ -5417,6 +5417,8 @@ def create_runner_app(
         _session_sub_agent_resolved.pop(session_id, None)
         if _binding := _session_comment_relays.pop(session_id, None):
             _binding.relay.close()
+        _relay_tools_listed.pop(session_id, None)
+        _claude_connect_waited.pop(session_id, None)
         _session_histories.pop(session_id, None)
         _last_server_item_id.pop(session_id, None)
         for pending in pending_elicitations.snapshot_for(session_id):

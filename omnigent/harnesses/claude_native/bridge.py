@@ -2231,6 +2231,7 @@ def prepare_bridge_dir(
             CLAUDE_INSTRUCTIONS_UPDATE_FILE,
             CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
             _SERVER_FILE,
+            _TOOLS_LISTED_FILE,
             _STATE_FILE,
             _HOOKS_FILE,
             OBSERVER_HOOK_STDERR_FILE,
@@ -12731,9 +12732,9 @@ def _mark_claude_connected(bridge_dir: Path) -> None:
     """
     if _claude_connected_marker_written.is_set():
         return
-    _claude_connected_marker_written.set()
     with contextlib.suppress(OSError):
         _write_json_file(bridge_dir / _TOOLS_LISTED_FILE, {"pid": os.getpid()})
+        _claude_connected_marker_written.set()
 
 
 def claude_bridge_configured(bridge_dir: Path) -> bool:
@@ -12764,15 +12765,19 @@ def claude_connected_to_bridge(bridge_dir: Path) -> bool:
     Whether Claude has connected to the ``serve-mcp`` process now serving *bridge_dir*.
 
     :param bridge_dir: Bridge directory of a Claude-native session.
-    :returns: True once that process has answered a tools/list. A marker from an
-        earlier ``serve-mcp`` (older than its ``server.json``) does not count.
+    :returns: True once that process has answered a tools/list. A marker another
+        ``serve-mcp`` wrote (a different pid, or older than ``server.json``) does not count.
     """
     started = serve_mcp_started_ns(bridge_dir)
     try:
         listed = (bridge_dir / _TOOLS_LISTED_FILE).stat().st_mtime_ns
     except OSError:
         return False
-    return started is not None and listed >= started
+    if started is None or listed < started:
+        return False
+    server_pid = _read_json_file(bridge_dir / _SERVER_FILE).get("pid")
+    marker_pid = _read_json_file(bridge_dir / _TOOLS_LISTED_FILE).get("pid")
+    return server_pid is not None and server_pid == marker_pid
 
 
 def _record_tools_listed(list_number: int) -> None:
