@@ -288,3 +288,50 @@ async def test_only_a_persons_message_in_the_agents_own_chat_starts_naming(
     schedule(conversation, _message())
     await asyncio.gather(*naming._tasks)
     assert started == [conversation.id]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_host_leaves_the_naming_to_the_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _StartingRunners:
+        """A session whose runner never comes up within the attempt."""
+
+        def client_for_existing_conversation(self, conversation_id: str) -> None:
+            return None
+
+    monkeypatch.setattr(naming, "NAMING_TIMEOUT_S", 0.2)
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        agent_id, thread = await _new_agent(client, db_uri)
+        conversation = SqlAlchemyConversationStore(db_uri).get_conversation(
+            thread[ORCHESTRATION_SOURCE_HEADER]
+        )
+        assert conversation is not None
+        naming.schedule_naming_at_send(
+            factory=client._transport.app.state.factory,
+            runner_router=_StartingRunners(),
+            conversation=conversation,
+            event=_message(),
+            sender_user_id=ALICE,
+        )
+        with caplog.at_level("INFO", logger=naming.__name__):
+            await asyncio.wait_for(asyncio.gather(*naming._tasks), timeout=5)
+        assert "outcome=timed_out" in caplog.text
+        assert (await _agent(client, agent_id))["unnamed"] is True
+        failed, receipt = await _call(
+            client,
+            thread,
+            INTRODUCE_TOOL_NAME,
+            name="Build Watch",
+            icon="rivet",
+            description="Watches builds.",
+        )
+        assert not failed and receipt["name"] == "Build Watch"
+    finally:
+        for stop in unregister:
+            stop()
