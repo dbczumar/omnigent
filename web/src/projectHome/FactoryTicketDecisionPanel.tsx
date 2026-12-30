@@ -152,6 +152,7 @@ export function FactoryTicketDecision({
   onShowAsk,
   linkedPullRequests = NO_PULL_REQUESTS,
   askedOn,
+  afterQuestion,
 }: {
   ask: TicketAsk;
   linkedPullRequests?: LoadedTicketPullRequests;
@@ -172,6 +173,8 @@ export function FactoryTicketDecision({
   onShowAsk?: (position: number) => void;
   /** Names the sub-task an ask comes from when its parent's panel shows it. */
   askedOn?: ReactNode;
+  /** A line under the question, such as a spend-limit ask's amounts. */
+  afterQuestion?: ReactNode;
 }) {
   // The ask a one-click answer went to; its buttons stay off until the ticket shows the next one.
   // An ask is known by where it was raised, when and what it asks; any of them may be absent.
@@ -218,7 +221,7 @@ export function FactoryTicketDecision({
         {forWhom && `${asker ? ", for" : "For"} ${forWhom}`}
         {typeof ask.raised_at === "number" && (
           <>
-            {" · "}
+            {(asker || forWhom) && " · "}
             <SessionUpdatedLabel updatedAt={ask.raised_at} />
           </>
         )}
@@ -244,6 +247,7 @@ export function FactoryTicketDecision({
           )
         }
       />
+      {afterQuestion}
       {!isQuestion && (
         <p className="text-sm text-muted-foreground">Required approval: {ask.reason}</p>
       )}
