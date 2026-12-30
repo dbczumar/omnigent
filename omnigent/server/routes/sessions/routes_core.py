@@ -12,6 +12,7 @@ import math
 import numbers
 import re
 import secrets
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -55,6 +56,7 @@ from omnigent.debug_logging import (
 
 if TYPE_CHECKING:
     from omnigent.server.scheduled.task_policies import LaunchTree
+    from omnigent.server.startup_inputs import ManagedStartupInputs
 
 from omnigent.entities import (
     Agent,
@@ -1175,6 +1177,11 @@ def register_core_routes(
     :returns: The claude-sdk ``/clear`` rotation the events route calls.
     """
 
+    def _initial_input_queue(request: Request) -> ManagedStartupInputs | None:
+        """Where a create saves its first input: a managed launch's queue, else the hosts'."""
+        state = request.app.state
+        return getattr(state, "startup_inputs", None) or getattr(state, "session_inputs", None)
+
     async def _check_initial_input(request: Request, event: SessionEventInput | None) -> None:
         """Refuse a malformed first input before the session exists."""
         from starlette.datastructures import UploadFile as FormUploadFile
@@ -1191,7 +1198,7 @@ def register_core_routes(
                     "initial_files requires initial_input", code=ErrorCode.INVALID_INPUT
                 )
             return
-        if getattr(request.app.state, "startup_inputs", None) is None:
+        if _initial_input_queue(request) is None:
             raise OmnigentError(
                 "durable initial input is not configured", code=ErrorCode.INVALID_INPUT
             )
@@ -1234,7 +1241,8 @@ def register_core_routes(
                     "messages",
                     code=ErrorCode.FORBIDDEN,
                 )
-        startup = request.app.state.startup_inputs
+        startup = _initial_input_queue(request)
+        assert startup is not None  # _check_initial_input refused a create without one
         form = (
             await request.form()
             if request.headers.get("content-type", "").startswith("multipart/form-data")
@@ -1276,6 +1284,29 @@ def register_core_routes(
         )
         if not first:
             await startup.deliver_pending(request.app, session_id)
+
+    async def _deliver_host_initial_input(
+        request: Request, session_id: str, *, launch_failed: bool
+    ) -> None:
+        """Send a host create's saved first input once its runner launched.
+
+        A failed launch marks the input failed, so the chat shows the error and a
+        retry rather than a message that waits forever.
+        """
+        startup = _initial_input_queue(request)
+        assert startup is not None  # _check_initial_input refused a create without one
+        if launch_failed:
+            await startup.record_launch_failure(
+                session_id, "The agent's machine couldn't start this chat."
+            )
+            return
+        try:
+            await startup.deliver_pending(request.app, session_id)
+        except Exception:
+            # Still saved: the host's reconnect scan or a retry delivers it.
+            _logger.warning(
+                "Couldn't start delivering session %s's first input", session_id, exc_info=True
+            )
 
     async def _list_session_grants(session_id: str) -> dict[str, int]:
         """Every grant on *session_id*, as grantee to level."""
@@ -3004,6 +3035,10 @@ def register_core_routes(
                         _publish_terminal_pending(resp.id, False)
                     resp.runner_id = runner_id
                     resp.host_id = launch_host_id
+                    if body.initial_input is not None and body.host_type != "managed":
+                        await _deliver_host_initial_input(
+                            request, resp.id, launch_failed=launch_failed
+                        )
                     if role_session is not None and conv is not None:
                         unreturned.runner_routing = dataclasses.replace(
                             conv, runner_id=runner_id, host_id=launch_host_id
@@ -3049,6 +3084,21 @@ def register_core_routes(
                 resp.labels.pop(PROJECT_IDENTITY_PENDING_LABEL_KEY, None)
             return resp
         except (Exception, asyncio.CancelledError):
+            if (
+                role_session is None
+                and body.initial_input is not None
+                and body.host_type != "managed"
+                # A caller who went away keeps the saved input for the host to deliver.
+                and not isinstance(sys.exc_info()[1], asyncio.CancelledError)
+            ):
+                # The caller sees a failed create and sends again, so the session this
+                # leaves must not also deliver the saved first input.
+                startup = _initial_input_queue(request)
+                if startup is not None:
+                    with contextlib.suppress(Exception):
+                        await startup.record_launch_failure(
+                            resp.id, "This chat couldn't start, so its first message wasn't sent."
+                        )
             if role_session is not None:
                 # Undo failed internal creates before a retry can make another session.
                 await _finish_undo(unreturned)
