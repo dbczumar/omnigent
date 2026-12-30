@@ -15,6 +15,7 @@ from omnigent.factory.repo_attribution import (
     RepoPolicy,
     commit_message,
     pr_body,
+    repo_attribution_unreadable,
     repo_policies,
     repo_policy,
     validate_repo_attribution,
@@ -74,7 +75,11 @@ def test_trailer_keys_are_case_insensitive_but_values_must_match() -> None:
     same_key_other_case = f"signed-off-by: {SIGNOFF}"
     assert violations(policy, f"Fix\n\nBody.\n\n{same_key_other_case}\n", kind="commit") == []
     other_value = "signed-off-by: Jane Example <jane@other.example.com>"
-    assert len(violations(policy, f"Fix\n\nBody.\n\n{other_value}\n", kind="commit")) == 1
+    problems = violations(policy, f"Fix\n\nBody.\n\n{other_value}\n", kind="commit")
+    assert problems == [
+        f'commit message for {REPO} has a trailer the policy does not allow: "{other_value}"',
+        f'commit message for {REPO} lacks "Signed-off-by: {SIGNOFF}"',
+    ]
 
 
 def test_forbidden_text_in_a_pr_body_is_reported_on_its_line() -> None:
@@ -241,3 +246,102 @@ def test_the_stored_size_is_bounded() -> None:
     with pytest.raises(OmnigentError) as refused:
         validate_repo_attribution({"repos": crowded})
     assert refused.value.code == ErrorCode.INVALID_INPUT
+
+
+def test_a_public_commit_missing_the_sign_off_is_reported() -> None:
+    message = "Fix the parser\n\nHandle empty input.\n"
+    assert violations(_policy(), message, kind="commit") == [
+        f'commit message for {REPO} lacks "Signed-off-by: {SIGNOFF}"'
+    ]
+
+
+def test_a_trailer_appended_with_no_blank_line_is_reported() -> None:
+    message = f"Fix the parser\n\nHandle empty input.\nSigned-off-by: {SIGNOFF}\n"
+    message += "Co-authored-by: Example Bot <bot@example.com>\n"
+    assert violations(_policy(), message, kind="commit") == [
+        f"commit message for {REPO} has a trailer the policy does not allow: "
+        '"Co-authored-by: Example Bot <bot@example.com>"'
+    ]
+
+
+@pytest.mark.parametrize(
+    "trailer",
+    [
+        "Co-authored-by:Example Bot <bot@example.com>",
+        "Co-authored-by : Example Bot <bot@example.com>",
+        "  Co-authored-by: Example Bot <bot@example.com>",
+    ],
+)
+def test_a_loosely_spaced_trailer_is_reported(trailer: str) -> None:
+    message = commit_message(_policy(), "Fix the parser", f"Body.\n\n{trailer}")
+    problems = violations(_policy(), message, kind="commit")
+    assert problems == [
+        f"commit message for {REPO} has a trailer the policy does not allow: "
+        '"Co-authored-by: Example Bot <bot@example.com>"'
+    ]
+
+
+def test_a_folded_trailer_is_read_whole() -> None:
+    message = commit_message(_policy(), "Fix the parser", "Body.").rstrip("\n")
+    message += "\nCo-authored-by: Example Bot\n <bot@example.com>\n"
+    assert violations(_policy(), message, kind="commit") == [
+        f"commit message for {REPO} has a trailer the policy does not allow: "
+        '"Co-authored-by: Example Bot <bot@example.com>"'
+    ]
+
+
+def test_a_folded_sign_off_still_counts_as_the_sign_off() -> None:
+    name, email = SIGNOFF.split(" <")
+    message = f"Fix the parser\n\nBody.\n\nSigned-off-by: {name}\n  <{email}\n"
+    assert violations(_policy(), message, kind="commit") == []
+
+
+@pytest.mark.parametrize("prose", ["Testing: ran the parser suite.", "Note: see the docs."])
+def test_pr_prose_that_looks_like_a_key_is_not_flagged(prose: str) -> None:
+    body = pr_body(f"## Summary\n\nChanged the parser.\n\n{prose}")
+    assert violations(_policy(), body, kind="pr") == []
+
+
+def test_a_co_author_line_anywhere_in_a_public_pr_body_is_reported() -> None:
+    body = pr_body(
+        "Changed the parser.\n\nCo-authored-by: Example Bot <bot@example.com>\n\nThanks."
+    )
+    assert violations(_policy(), body, kind="pr") == [
+        f"PR body for {REPO} has a trailer the policy does not allow: "
+        '"Co-authored-by: Example Bot <bot@example.com>"'
+    ]
+
+
+def test_a_private_repo_gets_only_the_forbidden_text_check() -> None:
+    policy = _policy(public=False)
+    message = "Fix\n\nCo-authored-by: Example Bot <bot@example.com>\n"
+    assert violations(policy, message, kind="commit") == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"signoff": "Example Assistant <jane@example.com>"},
+        {"allowed_trailers": ["Co-authored-by: Pat <pat@corp.example.com>"]},
+    ],
+)
+def test_a_policy_whose_own_lines_contain_forbidden_text_is_refused(change: dict) -> None:
+    stored = {"repos": [{**_policy().model_dump(mode="json"), **change}]}
+    with pytest.raises(OmnigentError, match="contains forbidden text"):
+        validate_repo_attribution(stored)
+
+
+def test_a_public_policy_with_no_sign_off_can_be_stored() -> None:
+    stored = {"repos": [_policy(signoff=None).model_dump(mode="json")]}
+    assert validate_repo_attribution(stored).repos[0].signoff is None
+
+
+@pytest.mark.parametrize("stored", ["oops", {"repos": [{"repo": "bad"}]}])
+def test_an_invalid_stored_document_is_unreadable(stored: object) -> None:
+    assert repo_attribution_unreadable({REPO_ATTRIBUTION_SETTING: stored})
+
+
+def test_an_unset_or_valid_document_is_readable() -> None:
+    assert not repo_attribution_unreadable({})
+    stored = {"repos": [_policy().model_dump(mode="json")]}
+    assert not repo_attribution_unreadable({REPO_ATTRIBUTION_SETTING: stored})

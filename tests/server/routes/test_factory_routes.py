@@ -2301,3 +2301,38 @@ async def test_owner_signs_off_a_pull_request_at_its_current_head(
     ):
         refused = await sign(await ticket_in_review(*urls))
         assert refused.status_code == 409 and words in refused.text, refused.text
+
+
+@pytest.mark.asyncio
+async def test_the_repo_attribution_policy_is_saved_and_shown_to_the_owner_only(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, _app = await server("factory")
+    project_id = await _project(client, db_uri)
+    _share(db_uri, project_id, LEVEL_MANAGE)
+    url = f"/v1/projects/{project_id}/factory/settings"
+    policy = {
+        "repo": "example-org/example-repo",
+        "public": True,
+        "signoff": "Jane Example <jane@example.com>",
+        "forbidden_text": ["Example Assistant"],
+    }
+    saved = await client.patch(
+        url, json={"repo_attribution": {"repos": [policy]}}, headers=AS_ALICE
+    )
+    assert saved.status_code == 200, saved.text
+    shown = saved.json()["repo_attribution"]["repos"]
+    assert [(entry["repo"], entry["signoff"]) for entry in shown] == [
+        (policy["repo"], policy["signoff"])
+    ]
+    assert "repo_attribution_error" not in saved.json()
+    managed = (await client.get(f"/v1/projects/{project_id}/factory", headers=AS_BOB)).json()
+    assert "repo_attribution" not in managed
+    refused = await client.patch(url, json={"repo_attribution": {"repos": []}}, headers=AS_BOB)
+    assert refused.status_code in (403, 404), refused.text
+    contradictory = {**policy, "signoff": "Example Assistant <jane@example.com>"}
+    refused = await client.patch(
+        url, json={"repo_attribution": {"repos": [contradictory]}}, headers=AS_ALICE
+    )
+    assert refused.status_code == 422, refused.text
+    assert "contains forbidden text" in refused.text

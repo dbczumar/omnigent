@@ -32,6 +32,7 @@ from omnigent.factory.role_guidance import (
     HANDED_OFF_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
+    REPO_ATTRIBUTION_UNREADABLE_SECTION,
     ROUTER_GUIDANCE,
     ROUTING_SECTION,
     TICKET_WORK_INSTRUCTIONS,
@@ -912,8 +913,27 @@ def test_the_attribution_section_reaches_each_role_only_when_a_repo_is_configure
         )
         in configured
     )
-    for settings in ({}, {REPO_ATTRIBUTION_SETTING: {"repos": []}}, {REPO_ATTRIBUTION_SETTING: 3}):
+    for settings in ({}, {REPO_ATTRIBUTION_SETTING: {"repos": []}}):
         assert ATTRIBUTION_HEADING not in for_session(identity, router_id=None, settings=settings)
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_an_unreadable_attribution_policy_holds_public_pushes(identity: SimpleNamespace) -> None:
+    text = for_session(identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: 3})
+    assert REPO_ATTRIBUTION_UNREADABLE_SECTION in text
+    assert text.count(ATTRIBUTION_HEADING) == 1
+
+
+def test_the_attribution_section_keeps_non_ascii_text_readable() -> None:
+    policy = RepoPolicy(
+        repo="example-org/example-repo",
+        public=True,
+        signoff="Zoë Müller <zoe@example.com>",
+        forbidden_text=["Assistant™"],
+    )
+    section = repo_attribution_section([policy])
+    assert "Zoë Müller" in section and "Assistant™" in section
+    assert "\\u" not in section
 
 
 def test_a_session_with_no_role_gets_no_attribution_section() -> None:

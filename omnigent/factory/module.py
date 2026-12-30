@@ -43,6 +43,7 @@ from omnigent.factory.project_settings import (
 from omnigent.factory.repo_attribution import (
     REPO_ATTRIBUTION_SETTING,
     RepoAttribution,
+    repo_attribution_unreadable,
     repo_policies,
 )
 from omnigent.factory.role_agents import mint_lead_agent
@@ -182,6 +183,8 @@ def settings_view(
         view[REPO_ATTRIBUTION_SETTING] = {
             "repos": [policy.model_dump(mode="json") for policy in repo_policies(settings)]
         }
+        if repo_attribution_unreadable(settings):
+            view["repo_attribution_error"] = "Stored repo_attribution is invalid. Save it again."
         home_space_id = settings.get(HOME_SPACE_SETTING)
         view["home_space_id"] = home_space_id if isinstance(home_space_id, str) else None
         view[HOME_SPACE_SUGGESTION_SETTING] = home_space_id_or_none(

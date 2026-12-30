@@ -42,6 +42,21 @@ _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 _SIGNOFF = re.compile(r"(?P<name>[^<>\r\n]+) <(?P<email>[^\s<>@]+@[^\s<>@]+)>")
 # A git trailer line: ``Key: value``, with the key a word and the value on the same line.
 _TRAILER = re.compile(r"(?P<key>[A-Za-z][A-Za-z0-9-]*): (?P<value>\S.*)")
+# Any line git or GitHub may read as a trailer, wherever it sits and however it's spaced.
+_LOOSE_TRAILER = re.compile(r"\s*(?P<key>[A-Za-z][A-Za-z0-9-]*)\s*:\s*(?P<value>.*)")
+# Trailers that credit a person or tool. Other ``Word: text`` lines are prose.
+_ATTRIBUTION_KEYS = frozenset(
+    {
+        "co-authored-by",
+        "signed-off-by",
+        "acked-by",
+        "helped-by",
+        "reported-by",
+        "reviewed-by",
+        "suggested-by",
+        "tested-by",
+    }
+)
 
 
 class RepoPolicy(BaseModel):
@@ -110,6 +125,12 @@ class RepoAttribution(BaseModel):
         names = [policy.repo.casefold() for policy in self.repos]
         if len(set(names)) != len(names):
             raise ValueError("each repo may be listed once")
+        for policy in self.repos:
+            # Otherwise commit_message builds text violations rejects, and workers hold forever.
+            if _forbidden_text_problems(policy, "\n".join(_policy_trailers(policy)), "policy"):
+                raise ValueError(
+                    f"{policy.repo}: the sign-off or an allowed trailer contains forbidden text"
+                )
         return self
 
     def document(self) -> dict[str, Any]:
@@ -162,6 +183,18 @@ def repo_policies(settings: Mapping[str, Any]) -> tuple[RepoPolicy, ...]:
         return ()
 
 
+def repo_attribution_unreadable(settings: Mapping[str, Any]) -> bool:
+    """Whether a stored policy exists but can't be read, so workers can't know the rules."""
+    stored = settings.get(REPO_ATTRIBUTION_SETTING)
+    if stored is None:
+        return False
+    try:
+        validate_repo_attribution(stored)
+    except OmnigentError:
+        return True
+    return False
+
+
 def repo_policy(settings: Mapping[str, Any], repo: str) -> RepoPolicy | None:
     """The policy for *repo*, compared case-insensitively, or ``None`` when it has none."""
     wanted = repo.casefold()
@@ -194,42 +227,62 @@ def pr_body(body: str) -> str:
     return body.strip() + "\n"
 
 
-def _trailer_identity(line: str) -> tuple[str, str] | None:
-    """The key (case-insensitive) and exact value of a trailer line, or ``None`` if not one."""
-    match = _TRAILER.fullmatch(line.strip())
-    return (match["key"].casefold(), match["value"].strip()) if match else None
-
-
-def _trailer_lines(text: str, kind: Literal["commit", "pr"]) -> list[str]:
-    """The trailer lines of *text*'s final paragraph, when every line in it is a trailer, as
-    git reads a trailer block; prose such as "Note: ..." stays prose. A commit's first
-    paragraph is its subject, so it never counts."""
-    paragraphs = [part for part in re.split(r"\n\s*\n", text.strip()) if part.strip()]
+def _attribution_lines(text: str, kind: Literal["commit", "pr"]) -> list[tuple[str, str]]:
+    """Every attribution trailer in *text* as (key as written, value), wherever it sits, with
+    folded continuation lines joined. A commit's subject line never counts."""
+    lines = text.strip().splitlines()
     if kind == "commit":
-        paragraphs = paragraphs[1:]
-    if not paragraphs:
-        return []
-    lines = [line.strip() for line in paragraphs[-1].splitlines() if line.strip()]
-    return lines if all(_trailer_identity(line) is not None for line in lines) else []
+        lines = lines[1:]
+    found: list[tuple[str, str]] = []
+    for index, line in enumerate(lines):
+        match = _LOOSE_TRAILER.fullmatch(line)
+        if match is None or match["key"].casefold() not in _ATTRIBUTION_KEYS:
+            continue
+        value = match["value"].strip()
+        for follow in lines[index + 1 :]:
+            if not follow[:1].isspace() or not follow.strip():
+                break
+            value = f"{value} {follow.strip()}"
+        found.append((match["key"], " ".join(value.split())))
+    return found
 
 
 def violations(policy: RepoPolicy, text: str, *, kind: Literal["commit", "pr"]) -> list[str]:
     """Plain-language problems with *text* against *policy*; none means it complies.
 
-    Forbidden text applies to every repo. A public repo also gets the trailer check, and a
-    public commit needs a sign-off identity set at all. Private repos get no trailer check.
+    Forbidden text applies to every repo. On a public repo, every attribution trailer
+    (Co-authored-by, Signed-off-by and the like, anywhere in the text) must be the sign-off
+    or an allowed trailer, and a commit must carry the sign-off. Private repos get no
+    trailer check.
     """
     label = "commit message" if kind == "commit" else "PR body"
     problems: list[str] = []
-    if policy.public and kind == "commit" and not policy.signoff:
-        problems.append(f"no sign-off identity is set for {policy.repo}")
     if policy.public:
-        allowed = {_trailer_identity(line) for line in _policy_trailers(policy)}
-        for line in _trailer_lines(text, kind):
-            if _trailer_identity(line) not in allowed:
+        if kind == "commit" and not policy.signoff:
+            problems.append(f"no sign-off identity is set for {policy.repo}")
+        allowed = {
+            (match["key"].casefold(), match["value"].strip())
+            for match in map(_TRAILER.fullmatch, _policy_trailers(policy))
+            if match
+        }
+        found = _attribution_lines(text, kind)
+        for key, value in found:
+            if (key.casefold(), value) not in allowed:
                 problems.append(
-                    f'{label} for {policy.repo} has a trailer the policy does not allow: "{line}"'
+                    f"{label} for {policy.repo} has a trailer the policy does not allow: "
+                    f'"{key}: {value}"'
                 )
+        signed = {(key.casefold(), value) for key, value in found}
+        if kind == "commit" and policy.signoff and ("signed-off-by", policy.signoff) not in signed:
+            problems.append(
+                f'commit message for {policy.repo} lacks "Signed-off-by: {policy.signoff}"'
+            )
+    return [*problems, *_forbidden_text_problems(policy, text, label)]
+
+
+def _forbidden_text_problems(policy: RepoPolicy, text: str, label: str) -> list[str]:
+    """One problem per forbidden term found in *text*, naming the first line it's on."""
+    problems: list[str] = []
     lines = text.splitlines()
     for term in policy.forbidden_text:
         folded = term.casefold()
