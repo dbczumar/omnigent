@@ -908,8 +908,7 @@ _SCROLLED_UP_PX = 300
 _PAGE_BACKGROUND = (255, 255, 255)
 _PAGE_BACKGROUND_TOLERANCE = 6
 
-# The scroller of the first reply, marked for the test. Its scroll is only measured once it has
-# settled: the transcript sticks to the bottom and re-renders, so a read taken mid-move misleads.
+# The scroller of the first reply, marked for the test.
 _MARK_SCROLLER_JS = """() => {
   const replies = document.querySelectorAll(
     '[data-testid="message-bubble"][data-role="assistant"]'
@@ -925,13 +924,6 @@ _MARK_SCROLLER_JS = """() => {
   }
   return false;
 }"""
-
-_SETTLED_FROM_BOTTOM_JS = """() => new Promise((resolve) =>
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const scroller = document.querySelector('[data-probe-scroller]');
-    const fromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-    resolve(fromBottom);
-  })))"""
 
 # The tray row's box, the gap points in it that no chip covers (relative to the row), what the
 # hit test returns at each, and the reply text whose line boxes sit inside the row.
@@ -958,7 +950,6 @@ _TRAY_GAPS_JS = """() => {
       gaps.push({
         x: x - row.left,
         y: y - row.top,
-        inTray: tray.contains(hit),
         hit: describe(hit),
       });
     }
@@ -1032,7 +1023,8 @@ def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
         }""",
         _SCROLLED_UP_PX,
     )
-    # Settled: still this far above the end after an animation frame has passed.
+    # The transcript sticks to the bottom and re-renders, so measure only once the scroll has
+    # stayed this far above the end across two animation frames.
     page.wait_for_function(
         f"""() => new Promise((resolve) => requestAnimationFrame(() =>
           requestAnimationFrame(() => {{
@@ -1047,9 +1039,7 @@ def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
     print(f"row={row} background={geometry['background']}")
     print(f"text under row: {geometry['textUnderRow']}")
     hits = geometry["gaps"]
-    for gap in hits:
-        if not gap["inTray"]:
-            print(f"hit outside the tray at {gap}")
+    assert hits, "no uncovered point in the tray row to sample"
     assert geometry["textUnderRow"], "no reply text sits behind the tray row; the probe is moot"
 
     # What the reader sees: the pixels between and past the chips must be the page background.
