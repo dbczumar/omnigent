@@ -19,6 +19,7 @@ import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
 import { useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import { FileViewerContext } from "@/shell/FileViewerContext";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
@@ -2039,7 +2040,12 @@ describe("TaskNotice result files", () => {
     } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
   });
 
-  function renderDoneLine(detail: string) {
+  function panelViewer(openProjectFile: () => void) {
+    return { openFile: () => undefined, openProjectFile, openGithubTab: () => undefined } as never;
+  }
+
+  function renderDoneLine(detail: string, openProjectFile?: () => void) {
+    const viewer = openProjectFile ? panelViewer(openProjectFile) : null;
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["session", "chat-1"], {
       id: "chat-1",
@@ -2050,7 +2056,9 @@ describe("TaskNotice result files", () => {
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <ConversationScopeContext.Provider value="chat-1">
-            <TaskNotice text="T-1 is done: shipped the report." detail={detail} />
+            <FileViewerContext.Provider value={viewer}>
+              <TaskNotice text="T-1 is done: shipped the report." detail={detail} />
+            </FileViewerContext.Provider>
           </ConversationScopeContext.Provider>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -2070,6 +2078,19 @@ describe("TaskNotice result files", () => {
     const viewer = await screen.findByTestId("project-file-viewer");
     expect(viewer).toHaveAttribute("data-project-id", PROJECT_ID);
     expect(viewer).toHaveAttribute("data-file-id", FILE_ID);
+  });
+
+  it("opens an attached file in the workspace panel when one hosts it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine(
+      "The final report is attached and ready for you to read: final-report.md.",
+      openProjectFile,
+    );
+
+    fireEvent.click(await screen.findByRole("link", { name: "final-report.md" }));
+
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
   });
 
   it("keeps a name that matches no attached file as plain text", async () => {

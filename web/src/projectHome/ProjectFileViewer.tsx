@@ -5,6 +5,7 @@ import { FileViewerContext } from "@/shell/FileViewerContext";
 import {
   ProjectFileScopeContext,
   isViewerLinkActivation,
+  parseProjectFileTabPath,
   projectFileScopeId,
 } from "./projectFileViewerScope";
 import { useWorkspaceDraftOwner } from "@/lib/workspaceDraftOwner";
@@ -29,7 +30,13 @@ import {
   useCallback,
   useContext,
 } from "react";
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -49,6 +56,7 @@ import {
   type ProjectFile,
 } from "@/lib/factoryApi";
 import { isProjectTextFile } from "@/lib/attachments";
+import { LEVEL_READ } from "@/lib/permissionsApi";
 import { classifyImage, mimeEssence } from "@/lib/imageSource";
 import { projectLinkHref } from "@/lib/projectLinkUrl";
 import {
@@ -822,6 +830,107 @@ function ProjectDocumentBody({
         {move.error && <FileError error={move.error} />}
       </ProjectFileScopeContext.Provider>
     </FileViewerContext.Provider>
+  );
+}
+
+/**
+ * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
+ * has no project permission of its own, so the file reads at the ticket-link level.
+ */
+export function ProjectFileTabViewer({
+  projectId,
+  fileId,
+  onClose,
+}: {
+  projectId: string;
+  fileId: string;
+  onClose: () => void;
+}) {
+  const file = useQuery({
+    queryKey: factoryKeys.file(projectId, fileId),
+    queryFn: () => getProjectFile(projectId, fileId),
+    retry: false,
+  });
+  const [readRevision, setReadRevision] = useState(0);
+  const retryRead = () => {
+    setReadRevision((revision) => revision + 1);
+    void file.refetch();
+  };
+  if (file.isPending)
+    return (
+      <p role="status" className="p-4">
+        Loading file…
+      </p>
+    );
+  if (file.isError || !file.data) {
+    return (
+      <div className="grid gap-3 p-4">
+        <FileError error={file.error} />
+        <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
+          Retry file
+        </Button>
+      </div>
+    );
+  }
+  if (file.data.type === "link")
+    return (
+      <div className="p-4">
+        <FileBody
+          projectId={projectId}
+          file={file.data}
+          level={LEVEL_READ}
+          onDeleted={onClose}
+          onReadDenied={file.refetch}
+          initialAction="view"
+          onClose={onClose}
+        />
+      </div>
+    );
+  return (
+    <ProjectDocumentBody
+      projectId={projectId}
+      file={file.data}
+      level={LEVEL_READ}
+      portalContainer={null}
+      onRetryRead={retryRead}
+      readRecoveryPending={false}
+      readRecoveryRevision={readRevision || undefined}
+      onClose={onClose}
+      onDeleted={onClose}
+      fullScreen={false}
+      onToggleFullScreen={() => undefined}
+      registerLeaveGuard={() => () => undefined}
+      onReadDenied={() => void file.refetch()}
+    />
+  );
+}
+
+/** Titles of the project files open as panel tabs, from the same cache the viewer reads. */
+export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<string, string> {
+  const refs = useMemo(
+    () =>
+      paths.flatMap((path) => {
+        const ref = parseProjectFileTabPath(path);
+        return ref ? [{ path, ...ref }] : [];
+      }),
+    [paths],
+  );
+  const results = useQueries({
+    queries: refs.map(({ projectId, fileId }) => ({
+      queryKey: factoryKeys.file(projectId, fileId),
+      queryFn: () => getProjectFile(projectId, fileId),
+      retry: false,
+    })),
+  });
+  return useMemo(
+    () =>
+      new Map(
+        refs.flatMap((ref, index) => {
+          const data = results[index]?.data;
+          return data ? [[ref.path, data.title || data.filename] as const] : [];
+        }),
+      ),
+    [refs, results],
   );
 }
 

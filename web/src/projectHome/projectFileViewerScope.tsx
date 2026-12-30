@@ -46,6 +46,18 @@ export function projectFileScopeId(projectId: string, fileId: string): string {
   return `temp:project-file:${projectId}:${fileId}`;
 }
 
+/** A project file open in a workspace panel: the path token its tab stores in place of a workspace path. */
+export function projectFileTabPath(projectId: string, fileId: string): string {
+  return projectFileScopeId(projectId, fileId);
+}
+
+export function parseProjectFileTabPath(
+  path: string,
+): { projectId: string; fileId: string } | null {
+  const match = /^temp:project-file:([^:]+):([^:]+)$/.exec(path);
+  return match ? { projectId: match[1]!, fileId: match[2]! } : null;
+}
+
 export function useProjectFileScope(id?: string | null): ProjectFileScope | null {
   const scope = useContext(ProjectFileScopeContext);
   return scope && id === projectFileScopeId(scope.projectId, scope.file.id) ? scope : null;

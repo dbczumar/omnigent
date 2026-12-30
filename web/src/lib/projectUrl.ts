@@ -3,6 +3,7 @@ import { SLICE_KEY_PARAM } from "./routingKey";
 import { projectNameFromHomePath } from "@/projectHome/projectHomeNavigation";
 
 const PROJECT_FILE_CONTENT = /^\/v1\/projects\/([^/]+)\/files\/[^/]+\/content$/;
+const PROJECT_FILE_CONTENT_TARGET = /^\/v1\/projects\/([^/]+)\/files\/([^/]+)\/content$/;
 
 /** The project id of a same-origin project-file content URL, or null for any other URL. */
 function projectFileProjectId(url: URL): string | null {
@@ -11,6 +12,25 @@ function projectFileProjectId(url: URL): string | null {
     if (!url.pathname.startsWith(base)) continue;
     const match = PROJECT_FILE_CONTENT.exec(url.pathname.slice(base.length));
     if (match) return decodeURIComponent(match[1]);
+  }
+  return null;
+}
+
+/** The project and file of a same-origin content URL with no other path, or null for any other URL. */
+export function projectFileContentTarget(
+  href: string,
+): { projectId: string; fileId: string } | null {
+  try {
+    const url = new URL(href, document.baseURI);
+    if (url.origin !== window.location.origin) return null;
+    for (const base of ["", getBasePath(), getApiBasePath()]) {
+      if (!url.pathname.startsWith(base)) continue;
+      const match = PROJECT_FILE_CONTENT_TARGET.exec(url.pathname.slice(base.length));
+      if (match)
+        return { projectId: decodeURIComponent(match[1]), fileId: decodeURIComponent(match[2]) };
+    }
+  } catch {
+    // A malformed href is not a project file.
   }
   return null;
 }

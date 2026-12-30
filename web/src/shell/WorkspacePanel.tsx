@@ -133,6 +133,8 @@ import { FilesPanel } from "./FilesPanel";
 import { resolveWorkspaceActiveView } from "./workspaceActiveView";
 import { ContentSearchPanel } from "./ContentSearchPanel";
 import { FileViewer } from "./FileViewer";
+import { ProjectFileTabViewer, useProjectFileTabTitles } from "@/projectHome/ProjectFileViewer";
+import { parseProjectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import { ResponsiveViewerSlot } from "./ResponsiveViewerSlot";
 import { AgentTasksPanel, useAgentTasksWaitingCount } from "./agentTasks/AgentTasksPanel";
 import { TasksPanel } from "./TasksPanel";
@@ -2283,6 +2285,10 @@ function WorkspacePanelImpl({
   const markPickerKeyboard = useCallback(() => {
     pickerInputRef.current = "keyboard";
   }, []);
+  // A project file's tab shows its title, and waits as "File" until the file loads.
+  const projectFileTitles = useProjectFileTabTitles(openFiles);
+  const fileTabLabel = (path: string) =>
+    parseProjectFileTabPath(path) ? (projectFileTitles.get(path) ?? "File") : path;
   const panelOptions = [
     ...[...visiblePermanentTabs, ...visibleOpenPanels].map((tab) => ({
       key: tab,
@@ -2298,7 +2304,7 @@ function WorkspacePanelImpl({
     })),
     ...openFiles.map((path) => ({
       key: `file:${path}`,
-      label: path,
+      label: fileTabLabel(path),
       active: selectedFilePath === path,
       select: () => openFileViewer(path),
       disabled: false,
@@ -2388,6 +2394,7 @@ function WorkspacePanelImpl({
   const scopeView = activeView.scope;
   const frontTerminalKey = activeView.terminalKey;
   const frontFilePath = activeView.filePath;
+  const frontProjectFile = frontFilePath === null ? null : parseProjectFileTabPath(frontFilePath);
   const fileViewerInFront = !pending && frontTerminalKey === null && frontFilePath !== null;
   // Stays mounted behind a file or shell to keep tree expansion, listing and scroll.
   const filesPanelMounted = showFilesPanel && !pending && scopeView === "files";
@@ -3094,26 +3101,33 @@ function WorkspacePanelImpl({
               />
             ) : frontFilePath !== null ? (
               <ResponsiveViewerSlot mobile={isMobile} mobileTarget={mobileFileTarget}>
-                <FileViewer
-                  syncUrl={!contained}
-                  agentId={agentId}
-                  mobileOverlay={isMobile}
-                  frameless
-                  open
-                  mediaActive={isMobile ? mobileFileTarget != null : open}
-                  conversationId={conversationId}
-                  path={frontFilePath}
-                  position={filePosition}
-                  onClose={isMobile && onMobileFileClose ? onMobileFileClose : onShowScopeView}
-                  onCloseTab={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
-                  onExitFullScreen={maximized && !isMobile ? onToggleMaximized : undefined}
-                  onNavigateTo={openFileViewer}
-                  permissionLevel={permissionLevel}
-                  onCommentsOpenChange={onCommentsOpenChange}
-                  onShare={onShareFile}
-                  shareDisabledReason={shareDisabledReason}
-                  sort={filesPanelSort}
-                />
+                {frontProjectFile ? (
+                  <ProjectFileTabViewer
+                    {...frontProjectFile}
+                    onClose={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
+                  />
+                ) : (
+                  <FileViewer
+                    syncUrl={!contained}
+                    agentId={agentId}
+                    mobileOverlay={isMobile}
+                    frameless
+                    open
+                    mediaActive={isMobile ? mobileFileTarget != null : open}
+                    conversationId={conversationId}
+                    path={frontFilePath}
+                    position={filePosition}
+                    onClose={isMobile && onMobileFileClose ? onMobileFileClose : onShowScopeView}
+                    onCloseTab={isMobile && onMobileFileClose ? onMobileFileClose : handleCloseTab}
+                    onExitFullScreen={maximized && !isMobile ? onToggleMaximized : undefined}
+                    onNavigateTo={openFileViewer}
+                    permissionLevel={permissionLevel}
+                    onCommentsOpenChange={onCommentsOpenChange}
+                    onShare={onShareFile}
+                    shareDisabledReason={shareDisabledReason}
+                    sort={filesPanelSort}
+                  />
+                )}
               </ResponsiveViewerSlot>
             ) : scopeView === "space" && spaceRail.selected !== null ? (
               // Phones show the space in its drawer; the hidden rail keeps only the

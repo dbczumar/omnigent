@@ -68,11 +68,14 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
-import { FilePathAwareMessageResponse, MarkdownLink } from "./ChatMarkdown";
+import { FilePathAwareMessageResponse, MarkdownLink, STREAMDOWN_LINK_CLASS } from "./ChatMarkdown";
+import { ProjectFileLink } from "./ProjectFileLink";
+import { FactoryTicketFileLink } from "@/projectHome/FactoryTicketFileLink";
+import { isViewerLinkActivation } from "@/projectHome/projectFileViewerScope";
+import { useProjectFileOpener } from "@/shell/FileViewerContext";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 import { factoryTicketAttachmentsOptions } from "@/projectHome/FactoryTicketAttachments";
-import { FactoryTicketFileLink } from "@/projectHome/FactoryTicketFileLink";
 
 interface ErrorBannerProps {
   itemId?: string | null;
@@ -1255,21 +1258,41 @@ function TaskNoticeLink(props: ComponentProps<"a"> & { node?: unknown }) {
   const match = props.href && attached.has(props.href) ? ATTACHED_FILE_HREF.exec(props.href) : null;
   if (!match) return <MarkdownLink {...props} />;
   const [, projectId = "", fileId = ""] = match;
+  const { node: _node, ...anchor } = props;
+  return (
+    <TaskNoticeFileLink
+      projectId={projectId}
+      fileId={fileId}
+      anchor={{ ...anchor, className: cn(STREAMDOWN_LINK_CLASS, anchor.className) }}
+    />
+  );
+}
+
+/**
+ * An attached file opens in the chat's workspace panel. Where no panel hosts it, the project
+ * file dialog opens instead.
+ */
+function TaskNoticeFileLink({
+  projectId,
+  fileId,
+  anchor,
+}: {
+  projectId: string;
+  fileId: string;
+  anchor: ComponentProps<"a">;
+}) {
+  const openInPanel = useProjectFileOpener();
+  if (openInPanel) return <ProjectFileLink projectId={projectId} fileId={fileId} anchor={anchor} />;
   return (
     <FactoryTicketFileLink
       projectId={projectId}
       fileId={fileId}
       renderTrigger={(open) => (
-        <MarkdownLink
-          {...props}
+        <a
+          {...anchor}
           onClick={(event) => {
-            if (
-              event.button !== 0 ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey
-            )
+            anchor.onClick?.(event);
+            if (event.defaultPrevented || !isViewerLinkActivation(event, event.currentTarget))
               return;
             event.preventDefault();
             open();
@@ -1277,7 +1300,7 @@ function TaskNoticeLink(props: ComponentProps<"a"> & { node?: unknown }) {
         />
       )}
     >
-      {props.children}
+      {anchor.children}
     </FactoryTicketFileLink>
   );
 }

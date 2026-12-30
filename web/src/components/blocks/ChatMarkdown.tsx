@@ -61,6 +61,7 @@ import { isRemoteVideoUrl, isVideoFile } from "@/lib/video";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { withBasePath } from "@/lib/basePath";
 import {
+  projectFileContentTarget,
   projectFileLinkWithoutSliceKey,
   projectViewerLinkWithoutSliceKey,
   withProjectSliceKey,
@@ -138,6 +139,7 @@ import {
 } from "@/shell/fileCommands/FilePathContextMenu";
 import { isOutputFilePath } from "@/shell/fileCommands/outputFilePath";
 import { usePullRequestMetadataSession } from "@/lib/pullRequestMetadata/react";
+import { ProjectFileLink } from "@/components/blocks/ProjectFileLink";
 
 // Streamdown hands each component override the source hast node alongside the
 // element's own props. Overrides here spread their props onto a DOM element, so
@@ -375,7 +377,7 @@ function WorkspacePathInlineCode({
 // slot replaces its link component wholesale, so both must be reproduced here:
 // index.css keys the pointer cursor and the table-cell `overflow-wrap` rule
 // (which stops a link-only table column collapsing to ~2ch) on the attribute.
-const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
+export const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
 /** What Streamdown marks its links with, which the chat's link styles select. */
 const STREAMDOWN_LINK_DATA = { "data-streamdown": "link" };
 
@@ -568,6 +570,29 @@ export function WorkspaceFileLink({
   const { root, home } = useChatLinkWorkspacePaths();
 
   if (!path) {
+    // A project file's content link opens in the workspace panel, as its file card does.
+    const projectFile = target ? projectFileContentTarget(target) : null;
+    if (projectFile && !props.download) {
+      const projectDestination = withBasePath(projectHref ?? target ?? "");
+      return (
+        <ProjectFileLink
+          projectId={projectFile.projectId}
+          fileId={projectFile.fileId}
+          anchor={{
+            ...props,
+            href: projectDestination,
+            className: cn(STREAMDOWN_LINK_CLASS, className),
+            title,
+            children,
+          }}
+          onOtherClick={
+            props.target === "_blank"
+              ? (event) => followLinkWithPopupFallback(event, projectDestination, conversationId)
+              : undefined
+          }
+        />
+      );
+    }
     const pullRequestRef = parsePullRequestRefHref(href);
     if (pullRequestRef) {
       return (
