@@ -51,6 +51,7 @@ import {
   bubbleKey,
   computeIsWorking,
   computeIsTurnActive,
+  joinTurnsSplitByApprovals,
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
   stripGatedSubagentRoutingChips,
@@ -114,6 +115,7 @@ import { useConversationEntryState } from "@/hooks/useConversationEntryState";
 import { useAutoGrowTextarea } from "@/hooks/useAutoGrowTextarea";
 import { useDictationInsert } from "@/hooks/useDictationInsert";
 import { useDismissOnEscape } from "@/hooks/useDismissOnEscape";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { useSession } from "@/hooks/useSession";
 import type { Session } from "@/lib/types";
 import { useChildSessions } from "@/hooks/useChildSessions";
@@ -559,6 +561,7 @@ export function SideChatPane({
   );
   const steerQueuedMessage = useChatStore((s) => s.steerMessage);
   const dequeueQueuedMessage = useChatStore((s) => s.dequeueMessage);
+  const agentThread = useIsOmniAgentThread(childId);
   const bubbles = useMemo<Bubble[]>(() => {
     const committed = stripGatedSubagentRoutingChips(
       reorderCommittedRequestElicitations(
@@ -577,7 +580,7 @@ export function SideChatPane({
     const author = getCurrentAuthorId();
     return [
       ...withUncommittedUserBubbles(
-        committed,
+        agentThread ? joinTurnsSplitByApprovals(committed) : committed,
         pendingUserMessages,
         failedInputs,
         author,
@@ -605,6 +608,7 @@ export function SideChatPane({
     dequeueQueuedMessage,
     subagentRoutingOverride,
     sessionStatus,
+    agentThread,
   ]);
   // A composer-only pane shows no transcript to pin cards in, and a message still sending,
   // failed or queued shows below the newest reply, so nothing pins under it.

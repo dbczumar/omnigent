@@ -39,6 +39,7 @@ import {
   buildUndeliveredBubbles,
   ConversationScrollRefBridge,
   containsMermaidDiagram,
+  joinTurnsSplitByApprovals,
   placeUndeliveredBubbles,
   reorderCommittedRequestElicitations,
   withUncommittedUserBubbles,
@@ -2922,6 +2923,111 @@ describe("AssistantBubble actions row without prose", () => {
   it("shows no actions or time under tool lines on a page that never heard the turn is running", () => {
     renderLiveBubble([toolItem], { lifecycle: "completed", sessionStatus: "idle" });
     expect(screen.queryByTestId("message-timestamp")).toBeNull();
+  });
+});
+
+describe("joinTurnsSplitByApprovals", () => {
+  type AssistantBubble = Extract<Bubble, { kind: "assistant" }>;
+  type Item = AssistantBubble["items"][number];
+  const text = (itemId: string, streamKey?: string): Item => ({
+    kind: "text",
+    itemId,
+    text: itemId,
+    final: true,
+    ...(streamKey ? { streamKey } : {}),
+  });
+  const card = (overrides: Partial<Extract<Item, { kind: "elicitation" }>> = {}): Item => ({
+    kind: "elicitation",
+    itemId: null,
+    elicitationId: "card",
+    message: "Approve?",
+    phase: "tool_call",
+    policyName: "policy",
+    contentPreview: "",
+    requestedSchema: {},
+    status: "responded",
+    response: { action: "accept" },
+    ...overrides,
+  });
+  const bubble = (
+    stableId: string,
+    items: Item[],
+    overrides: Partial<AssistantBubble> = {},
+  ): AssistantBubble => ({
+    kind: "assistant",
+    responseId: stableId,
+    stableId,
+    lifecycle: "completed",
+    error: null,
+    items,
+    itemIds: [`${stableId}_item`],
+    ...overrides,
+  });
+  const user: Bubble = { kind: "user", itemId: "u", content: [] };
+  const question = card({ askUserQuestion: { questions: [{ question: "Which?" }] } });
+  const ids = (bubbles: Bubble[]) =>
+    bubbles.map((b) => (b.kind === "assistant" ? b.itemIds?.join("+") : b.kind));
+
+  it("joins the work on both sides of every answered card, keeping the turn's identity", () => {
+    const [joined, ...rest] = joinTurnsSplitByApprovals([
+      bubble("a", [text("t1", "text#0")], { createdAtS: 103, workedForS: 3, continued: true }),
+      bubble("card1", [card()], { createdAtS: 104 }),
+      bubble("b", [text("t2", "text#0")], { createdAtS: 110, workedForS: 2 }),
+      bubble("card2", [card({ elicitationId: "card2" })], { createdAtS: 111 }),
+      bubble("c", [text("t3", "text#0")], {
+        createdAtS: 120,
+        lastActivityAtS: 121,
+        lifecycle: "streaming",
+      }),
+    ]);
+    expect(rest).toEqual([]);
+    expect(joined).toMatchObject({
+      stableId: "a",
+      responseId: "c",
+      lifecycle: "streaming",
+      itemIds: ["a_item", "card1_item", "b_item", "card2_item", "c_item"],
+      createdAtS: 120,
+      lastActivityAtS: 121,
+      workedForS: 20,
+    });
+    const items = (joined as AssistantBubble).items;
+    expect(items).toHaveLength(5);
+    // Each part restarts its stream keys, so the joined ones must not repeat.
+    expect(new Set(items.flatMap((i) => (i.kind === "text" ? [i.streamKey] : []))).size).toBe(3);
+    expect((joined as AssistantBubble).continued).toBeFalsy();
+  });
+
+  it("keeps the turn's own response while the answered card is the newest thing in it", () => {
+    const [joined] = joinTurnsSplitByApprovals([
+      bubble("a", [text("t1")]),
+      bubble("card1", [card()]),
+    ]);
+    expect(joined).toMatchObject({ responseId: "a", itemIds: ["a_item", "card1_item"] });
+  });
+
+  it("joins a card that opened the turn with the work after it, not the turn before", () => {
+    const request = bubble("card1", [card({ phase: "request" })]);
+    expect(
+      ids(joinTurnsSplitByApprovals([bubble("a", [text("t")]), request, bubble("b", [text("t")])])),
+    ).toEqual(["a_item", "card1_item+b_item"]);
+    expect(ids(joinTurnsSplitByApprovals([user, request, bubble("b", [text("t")])]))).toEqual([
+      "user",
+      "card1_item+b_item",
+    ]);
+  });
+
+  it.each<[string, Bubble[]]>([
+    ["no card", [bubble("a", [text("t")]), bubble("b", [text("t")])]],
+    ["a pending card", [bubble("a", [text("t")]), bubble("c", [card({ status: "pending" })])]],
+    ["an answered question", [bubble("a", [text("t")]), bubble("c", [question])]],
+    ["work after a question", [bubble("c", [question]), bubble("b", [text("t")])]],
+    [
+      "an interrupted turn",
+      [bubble("a", [text("t")], { lifecycle: "cancelled" }), bubble("c", [card()])],
+    ],
+    ["a message between them", [bubble("a", [text("t")]), user, bubble("c", [card()])]],
+  ])("returns the same bubbles for %s", (_case, bubbles) => {
+    expect(joinTurnsSplitByApprovals(bubbles)).toBe(bubbles);
   });
 });
 

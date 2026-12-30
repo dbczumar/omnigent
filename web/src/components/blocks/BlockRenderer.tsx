@@ -19,7 +19,7 @@
 //    folds narration too (Codex commentary, else all but the last message).
 //
 // `conversationOnly` (an Omni Agent chat) folds narration and messages to
-// other sessions into those same folds; an automation chip stays visible.
+// other sessions into one fold per turn; an automation chip stays visible.
 
 import type { ReactNode } from "react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -128,7 +128,7 @@ interface BlockRendererProps {
   foldNarration?: boolean;
   /**
    * Show only the conversation (an Omni Agent chat): narration and messages to
-   * other sessions fold with the work, in the same folds a plain session uses.
+   * other sessions fold with the work, all of it behind one row.
    */
   conversationOnly?: boolean;
 }
@@ -354,7 +354,8 @@ export function BlockRenderer({
 
   if (showFold) {
     const rendered: ReactNode[] = [];
-    const durations = workRunDurations(partition.segments, workedForS);
+    // A conversation-only turn has one row, which stands for the whole turn.
+    const durations = conversationOnly ? null : workRunDurations(partition.segments, workedForS);
     for (const segment of partition.segments) {
       if (segment.kind === "text") {
         rendered.push(
@@ -375,7 +376,7 @@ export function BlockRenderer({
       rendered.push(
         <TurnWorkedFold
           key={`worked:${segment.startIndex}`}
-          workedForS={durations.get(segment)}
+          workedForS={durations ? durations.get(segment) : workedForS}
           animateCollapse={animateCollapse}
           defaultOpen={defaultExpanded}
         >
@@ -569,7 +570,7 @@ function partitionTurn(
     if (previous?.kind === kind) previous.items.push(item);
     else built.push({ kind, items: [item], startIndex: i });
   }
-  const segments = foldNoticeRuns(built);
+  const segments = foldNoticeRuns(conversationOnly ? mergeWork(built) : built);
   if (wrapup.length > 0) {
     const lastWork = segments.findLast((segment) => segment.kind === "work");
     if (lastWork?.kind === "work") lastWork.items.push(...wrapup);
@@ -580,6 +581,22 @@ function partitionTurn(
       ? { items: items.slice(latestStart), startIndex: latestStart }
       : null;
   return { segments, latest };
+}
+
+/** Gather every work run into the first, so a chip or marker that stays visible
+ * can't split the turn's fold; later work then reads above it, inside the one row. */
+function mergeWork(segments: TurnSegment[]): TurnSegment[] {
+  const merged: TurnSegment[] = [];
+  let work: Extract<TurnSegment, { items: RenderItem[] }> | undefined;
+  for (const segment of segments) {
+    if (segment.kind === "work" && work) {
+      work.items.push(...segment.items);
+      continue;
+    }
+    if (segment.kind === "work") work = segment;
+    merged.push(segment);
+  }
+  return merged;
 }
 
 /**

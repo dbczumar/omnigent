@@ -92,6 +92,7 @@ import {
   reorderCommittedRequestElicitations,
   shouldShowWorkingIndicator,
   stripGatedSubagentRoutingChips,
+  joinTurnsSplitByApprovals,
   stripPendingElicitations,
   userMessageOrigin,
   buildRateLimitedBubbles,
@@ -429,16 +430,15 @@ function TranscriptImpl({
   const showsUncommitted = useMemo(() => showsUncommittedBelowReply(bubbles), [bubbles]);
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
-  const agentChat = useIsOmniAgentThread(conversationId);
-  const streamBubbles = useMemo(
-    () =>
-      visibleTranscriptBubbles(
-        pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
-        hideSessionMessages,
-        agentChat,
-      ),
-    [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
-  );
+  const agentThread = useIsOmniAgentThread(conversationId);
+  const streamBubbles = useMemo(() => {
+    const inline = pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles);
+    return visibleTranscriptBubbles(
+      agentThread ? joinTurnsSplitByApprovals(inline) : inline,
+      hideSessionMessages,
+      agentThread,
+    );
+  }, [bubbles, pendingElicitations.length, hideSessionMessages, agentThread]);
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
     for (const block of blocks) {
