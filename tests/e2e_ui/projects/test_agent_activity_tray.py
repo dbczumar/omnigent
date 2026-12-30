@@ -8,6 +8,7 @@ session on a live runner, which the test seeds in the store.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import time
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from PIL import Image
 from playwright.sync_api import Page, expect
 
 from omnigent.entities import MessageData, NewConversationItem
@@ -900,25 +902,94 @@ _LONG_REPLY = "\n\n".join(
     for number in range(1, 13)
 )
 
-# The tray row's own box, its computed background, and the box of the last message bubble.
-_TRAY_SURFACE_JS = """() => {
+# How far above the transcript's end the reader sits: the reply's lines pass under the tray row.
+_SCROLLED_UP_PX = 300
+# The page background in the light theme, which the tray row shows between its chips.
+_PAGE_BACKGROUND = (255, 255, 255)
+_PAGE_BACKGROUND_TOLERANCE = 6
+
+# The scroller of the first reply, marked for the test. Its scroll is only measured once it has
+# settled: the transcript sticks to the bottom and re-renders, so a read taken mid-move misleads.
+_MARK_SCROLLER_JS = """() => {
+  const replies = document.querySelectorAll(
+    '[data-testid="message-bubble"][data-role="assistant"]'
+  );
+  const reply = [...replies]
+    .find((bubble) => bubble.textContent.includes('Paragraph 1:'));
+  for (let node = reply?.parentElement; node; node = node.parentElement) {
+    const scrolls = ['auto', 'scroll'].includes(getComputedStyle(node).overflowY);
+    if (scrolls && node.scrollHeight > node.clientHeight) {
+      node.setAttribute('data-probe-scroller', '');
+      return true;
+    }
+  }
+  return false;
+}"""
+
+_SETTLED_FROM_BOTTOM_JS = """() => new Promise((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const scroller = document.querySelector('[data-probe-scroller]');
+    const fromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    resolve(fromBottom);
+  })))"""
+
+# The tray row's box, the gap points in it that no chip covers (relative to the row), what the
+# hit test returns at each, and the reply text whose line boxes sit inside the row.
+_TRAY_GAPS_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
-  const bubbles = document.querySelectorAll('[data-testid="message-bubble"]');
-  const t = tray.getBoundingClientRect();
-  const b = bubbles[bubbles.length - 1].getBoundingClientRect();
+  const row = tray.getBoundingClientRect();
+  // The row and its two groups are what show between the chips; a chip or its edge is not a gap.
+  const surfaces = [
+    tray,
+    ...tray.querySelectorAll(
+      '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+    ),
+  ];
+  const assistantReplies = () =>
+    document.querySelectorAll('[data-testid="message-bubble"][data-role="assistant"]');
+  const describe = (hit) => hit === null ? null
+    : `${hit.tagName.toLowerCase()}[${hit.getAttribute('data-testid') ?? ''}] ` +
+      String(hit.className).slice(0, 80);
+  const gaps = [];
+  for (let y = row.top + 2; y < row.bottom - 1; y += 4) {
+    for (let x = row.left + 1; x < row.right - 1; x += 4) {
+      const hit = document.elementFromPoint(x, y);
+      if (!surfaces.includes(hit)) continue;
+      gaps.push({
+        x: x - row.left,
+        y: y - row.top,
+        inTray: tray.contains(hit),
+        hit: describe(hit),
+      });
+    }
+  }
+  const textUnderRow = [];
+  const bubbles = assistantReplies();
+  for (const bubble of bubbles) {
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const box of range.getClientRects()) {
+        const overlaps = box.bottom > row.top && box.top < row.bottom;
+        if (overlaps && box.right > row.left && box.left < row.right) {
+          textUnderRow.push(node.textContent.slice(0, 40));
+        }
+      }
+    }
+  }
   return {
+    row: { left: row.left, top: row.top, width: row.width, height: row.height },
+    gaps,
+    textUnderRow,
     background: getComputedStyle(tray).backgroundColor,
-    trayTop: t.top,
-    trayBottom: t.bottom,
-    bubbleTop: b.top,
-    bubbleBottom: b.bottom,
   };
 }"""
 
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_tray_row_is_opaque_over_a_scrolled_long_reply(
+def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
     page: Page, tray_server: tuple[str, str]
 ) -> None:
     base_url, db_uri = tray_server
@@ -952,27 +1023,71 @@ def test_phone_tray_row_is_opaque_over_a_scrolled_long_reply(
     expect(tray.get_by_test_id("agent-activity-running-count")).to_have_text(
         f"{len(_MANY_TASK_TITLES)} running", timeout=60_000
     )
-    # Scroll up from the end, so the reply's lines pass under the tray row.
-    page.wait_for_timeout(1000)
+    expect(page.get_by_text("Paragraph 12:")).to_be_attached(timeout=60_000)
+    assert page.evaluate(_MARK_SCROLLER_JS), "no scrolling transcript holds the reply"
     page.evaluate(
-        """() => {
-          const last = [...document.querySelectorAll('[data-testid="message-bubble"]')].pop();
-          for (let n = last?.parentElement; n; n = n.parentElement) {
-            if (['auto', 'scroll'].includes(getComputedStyle(n).overflowY)) {
-              n.scrollTop = n.scrollHeight - n.clientHeight - 300;
-            }
-          }
-        }"""
+        """(offset) => {
+          const scroller = document.querySelector('[data-probe-scroller]');
+          scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - offset;
+        }""",
+        _SCROLLED_UP_PX,
     )
-    page.wait_for_timeout(500)
-    geometry = page.evaluate(_TRAY_SURFACE_JS)
-    print(f"tray_surface={geometry}")
-    # The reply's last bubble is behind the tray row, so the row must paint over it.
-    assert geometry["bubbleBottom"] > geometry["trayTop"] + 8, geometry
-    channels = re.findall(r"[\d.]+", geometry["background"])
-    assert geometry["background"] != "rgba(0, 0, 0, 0)" and (
-        len(channels) < 4 or float(channels[3]) == 1.0
-    ), geometry
+    # Settled: still this far above the end after an animation frame has passed.
+    page.wait_for_function(
+        f"""() => new Promise((resolve) => requestAnimationFrame(() =>
+          requestAnimationFrame(() => {{
+          const scroller = document.querySelector('[data-probe-scroller]');
+          const fromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+          resolve(Math.abs(fromBottom - {_SCROLLED_UP_PX}) <= 40);
+        }})))""",
+        timeout=15_000,
+    )
+    geometry = page.evaluate(_TRAY_GAPS_JS)
+    row = geometry["row"]
+    print(f"row={row} background={geometry['background']}")
+    print(f"text under row: {geometry['textUnderRow']}")
+    hits = geometry["gaps"]
+    for gap in hits:
+        if not gap["inTray"]:
+            print(f"hit outside the tray at {gap}")
+    assert geometry["textUnderRow"], "no reply text sits behind the tray row; the probe is moot"
+
+    # What the reader sees: the pixels between and past the chips must be the page background.
+    shot = Image.open(
+        io.BytesIO(
+            page.screenshot(
+                clip={
+                    "x": row["left"],
+                    "y": row["top"],
+                    "width": row["width"],
+                    "height": row["height"],
+                }
+            )
+        )
+    ).convert("RGB")
+    scale = shot.width / row["width"]
+    showing_text = [
+        (
+            gap,
+            shot.getpixel(
+                (
+                    min(int(gap["x"] * scale), shot.width - 1),
+                    min(int(gap["y"] * scale), shot.height - 1),
+                )
+            ),
+        )
+        for gap in hits
+    ]
+    bad = [
+        (gap, pixel)
+        for gap, pixel in showing_text
+        if any(
+            abs(channel - expected) > _PAGE_BACKGROUND_TOLERANCE
+            for channel, expected in zip(pixel, _PAGE_BACKGROUND, strict=True)
+        )
+    ]
+    print(f"gap points={len(hits)} not page background={len(bad)} first={bad[:3]}")
+    assert not bad, f"reply text shows in the tray row's gaps: {bad[:5]}"
 
 
 @pytest.mark.browser_context_args(
