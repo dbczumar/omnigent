@@ -11493,7 +11493,7 @@ async def test_later_workers_wait_on_an_open_question_and_one_answer_releases_th
             later,
             add_labels=[{"key": "needs-human", "value": "Commit attribution?"}],
         )
-    assert f"T-{number}: Which attribution do commits use?" in refused.value.message
+    assert f"T-{number}: Which attribution should commits use?" in refused.value.message
     assert f"on T-{number}'s question" in refused.value.message
     assert "needs-human" not in _labels(board, project, later)
 
@@ -11556,3 +11556,57 @@ def test_an_agent_marks_a_different_question_and_a_person_is_never_refused(board
         add_labels=[{"key": "needs-human", "value": "Which budget?"}],
     )
     assert _labels(board, project, own)["needs-human"] == "Which budget?"
+
+
+def test_a_question_wait_needs_an_open_question_and_filing_or_rewording_follows_the_rule(
+    board: _Board,
+) -> None:
+    project = board.project()
+    first, second = board.session(project), board.session(project)
+    asked, quiet, later = (board.ticket(project, first) for _ in range(3))
+    quiet_number = _number(board, project, quiet)
+    # A wait on a ticket that asks nothing would end at once, as though it were answered.
+    with pytest.raises(OmnigentError) as nothing_asked:
+        tickets.update_ticket(
+            board.factory,
+            board.agent(project, second),
+            later,
+            add_labels=[{"key": "waiting", "value": f"on T-{quiet_number}'s question"}],
+        )
+    assert f"T-{quiet_number} has no open question" in nothing_asked.value.message
+
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, first),
+        asked,
+        add_labels=[{"key": "needs-human", "value": "Which attribution?"}],
+    )
+    # Its own ask, reworded, is the same ask, not a new one.
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, first),
+        asked,
+        add_labels=[{"key": "needs-human", "value": "Which commit attribution?"}],
+    )
+    assert _labels(board, project, asked)["needs-human"] == "Which commit attribution?"
+
+    with pytest.raises(OmnigentError) as filed:
+        tickets.create_ticket(
+            board.factory,
+            board.agent(project, second),
+            title="Pick the attribution",
+            labels=[{"key": "needs-human", "value": "Commit attribution?"}],
+        )
+    assert f"on T-{_number(board, project, asked)}'s question" in filed.value.message
+    created = tickets.create_ticket(
+        board.factory,
+        board.agent(project, second),
+        title="Pick the region",
+        labels=[
+            {"key": "needs-human", "value": "Which region?"},
+            {"key": " separate-question ", "value": ""},
+        ],
+    )
+    labels = _labels(board, project, created["id"])
+    assert labels["needs-human"] == "Which region?"
+    assert not any(key.strip() == "separate-question" for key in labels)

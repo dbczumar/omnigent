@@ -417,6 +417,14 @@ def _finished_stage(event: TicketEvent) -> bool:
     return event.kind == "updated" and isinstance(stage, dict) and stage.get("is_complete") is True
 
 
+def _answered_ask(event: TicketEvent) -> bool:
+    """Whether *event* settled its ticket's ask: an answering comment, or a sign-off given or
+    withdrawn. A bare label removal isn't marked; the failure watch's timer ends those waits."""
+    return event.payload.get("cleared_needs_human") is True or bool(
+        event.payload.get("cleared_by")
+    )
+
+
 def _saved_notice_entries(event: TicketEvent | PendingNotification) -> Sequence[object]:
     if not isinstance(event, TicketEvent):
         return ()
@@ -958,7 +966,7 @@ class FactoryNotifications:
         from omnigent.factory.runtime import TicketActivityChange
 
         if not any(
-            _finished_stage(written) or written.payload.get("cleared_needs_human") is True
+            _finished_stage(written) or _answered_ask(written)
             for change in group
             for written in change.events
         ):

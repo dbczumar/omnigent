@@ -115,7 +115,12 @@ from omnigent.factory.stages import (
     project_stages,
     stage_settings_fingerprint,
 )
-from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
+from omnigent.factory.stall import (
+    WAITING_LABEL,
+    check_wait_value,
+    wait_question_number,
+    wait_ticket_number,
+)
 from omnigent.factory.system_actors import BUDGET_AGENT_ID, TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
@@ -305,7 +310,8 @@ def _wait_value(factory: FactoryRuntime, project: Project, value: str, own_id: s
         stored = check_wait_value(value)
     except ValueError as exc:
         raise _invalid(str(exc)) from exc
-    number = wait_ticket_number(stored)
+    asking = wait_question_number(stored)
+    number = asking if asking is not None else wait_ticket_number(stored)
     if number is None:
         return stored
     if not factory.tickets.ticket_numbers_ready():
@@ -324,6 +330,9 @@ def _wait_value(factory: FactoryRuntime, project: Project, value: str, own_id: s
     if stage is not None and stage.is_complete:
         outcome = "was cancelled" if stage.outcome == CANCELLED else "is already done"
         raise _invalid(f"T-{number} {outcome}, so there is nothing to wait on")
+    if asking is not None and needs_human(found.labels) is None:
+        # Its wait would end at once, as though the question had been answered.
+        raise _invalid(f"T-{number} has no open question, so there is nothing to wait on")
     return stored
 
 
@@ -1018,11 +1027,14 @@ def _settle(
     original_comment: str | None = None,
     original_labels: Sequence[Mapping[str, Any]] | None = None,
     filing: bool = False,
+    asked_elsewhere: Sequence[tuple[int, str]] = (),
 ) -> _Settled:
     """Check the sign-offs a write gives, and raise or answer an ask, from locked labels.
 
     :param explicit: The write itself adds or removes ``needs-human``, so it never
         answers an ask on its own.
+    :param asked_elsewhere: Questions other tickets put to a person, which refuse an
+        agent's new question (not a sign-off it raises, or a reword of its own ask).
     """
     owner = caller.project.user_id
     given = given_sign_offs(
@@ -1081,6 +1093,8 @@ def _settle(
                 else "A needs-human ask needs the exact question: put it in `comment`, "
                 "with an @mention of the person who decides."
             )
+        if asked_elsewhere and ask.reason == QUESTION and needs_human(before) is None:
+            _refuse_asked_elsewhere(asked_elsewhere)
         return _Settled(after, raised=ask, previous=current)
     acted = current is not None and answers(caller, current)
     if explicit or not acted:
@@ -1241,6 +1255,7 @@ def create_ticket(
     description = _scanned(
         caller, "description", _description(description), DESCRIPTION_MAX_CHARS, found
     )
+    labels, asked_elsewhere = _asked_elsewhere(factory, caller, None, labels)
     if escalation.applies(caller.project):
         escalation.check_filing(factory, caller, labels)
         labels = escalation.with_defaults(caller.project, labels)
@@ -1286,6 +1301,7 @@ def create_ticket(
             comment=None,
             explicit=True,
             original_labels=validated_labels,
+            asked_elsewhere=asked_elsewhere,
         )
         return [*_ask_events(settled), *linked]
 
@@ -1398,30 +1414,36 @@ def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
 SEPARATE_QUESTION_LABEL = "separate-question"
 
 
-def _check_duplicate_ask(
+def _asked_elsewhere(
     factory: FactoryRuntime,
     caller: FactoryCaller,
-    ticket_id: str,
-    add_labels: Sequence[Mapping[str, Any]],
-) -> list[Mapping[str, Any]]:
-    """*add_labels* without the override, refusing an agent's new ask while others are open.
+    ticket_id: str | None,
+    labels: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], list[tuple[int, str]]]:
+    """*labels* without the override, and the questions other tickets already put to a
+    person when an agent's write adds ``needs-human`` without it.
 
     Workers under different parents reach the same decision at different times, and each
-    asking it again puts the same question to a person several times.
+    asking it again puts the same question to a person several times. The list is read
+    before the write's lock, so two agents asking at once can both get through; a later
+    one still sees them.
     """
-    keys = {str(label.get("key", "")).strip() for label in add_labels}
-    kept = [label for label in add_labels if label.get("key") != SEPARATE_QUESTION_LABEL]
+    keys = {str(label.get("key", "")).strip() for label in labels}
+    kept = [
+        label for label in labels if str(label.get("key", "")).strip() != SEPARATE_QUESTION_LABEL
+    ]
     if (
         caller.source_session_id is None
         or NEEDS_HUMAN_LABEL not in keys
         or SEPARATE_QUESTION_LABEL in keys
     ):
-        return kept
+        return kept, []
     from omnigent.factory.waits import open_questions
 
-    asked = open_questions(factory, caller.project.id, _stages(caller.project), besides=ticket_id)
-    if not asked:
-        return kept
+    return kept, open_questions(factory, caller.project, besides=ticket_id)
+
+
+def _refuse_asked_elsewhere(asked: Sequence[tuple[int, str]]) -> None:
     listed = "; ".join(f"T-{number}: {question or 'a question'}" for number, question in asked)
     first = asked[0][0]
     raise _invalid(
@@ -1488,7 +1510,7 @@ def update_ticket(
         if description is not None
         else None
     )
-    add_labels = _check_duplicate_ask(factory, caller, ticket_key, add_labels)
+    add_labels, asked_elsewhere = _asked_elsewhere(factory, caller, ticket_key, add_labels)
     if escalation.applies(caller.project):
         escalation.check_edit(factory, caller, add_labels, {key.strip() for key in remove_labels})
     validated_labels = _labels(factory, caller.project, add_labels, ticket_id=ticket_key)
@@ -1562,6 +1584,7 @@ def update_ticket(
             choice_question=bool(options),
             original_comment=comment,
             original_labels=labels_after(ticket.labels, validated_labels, sorted(removed)),
+            asked_elsewhere=asked_elsewhere,
         )
         if options:
             # _settle recognizes a refreshed question from the unsanitized labels, so its

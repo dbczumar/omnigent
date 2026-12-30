@@ -3077,7 +3077,10 @@ async def test_board_action_filters_page_and_count_the_same_asks(
         "POST",
         title="Agent needle",
         user=_from_agent(db_uri, ALICE),
-        labels=[{"key": "needs-human", "value": "Please answer"}],
+        labels=[
+            {"key": "needs-human", "value": "Please answer"},
+            {"key": "separate-question", "value": ""},
+        ],
     )
     assert [row["id"] for row in (await call("GET", "?needs=you"))["data"]] == [agent_ask["id"]]
     board.factory.settings.update_stages(

@@ -20,8 +20,8 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.asks import needs_human
-from omnigent.factory.stages import CANCELLED, Stages
+from omnigent.factory.asks import ASK_EVENT, QUESTION, needs_human, open_ask
+from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.stall import (
     WAITING_LABEL,
     BranchWait,
@@ -54,22 +54,34 @@ def _waiting_value(labels: Sequence[dict[str, Any]]) -> str | None:
 
 
 def open_questions(
-    factory: FactoryRuntime, project_id: str, stages: Stages, *, besides: str, limit: int = 5
+    factory: FactoryRuntime, project: Project, *, besides: str | None, limit: int = 5
 ) -> list[tuple[int, str]]:
-    """Up to *limit* ``(number, question)`` pairs for open tickets in *project_id*, other
-    than *besides*, that wait on a person's answer."""
-    open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
+    """Up to *limit* ``(number, question)`` pairs for open tickets in *project*, other than
+    *besides*, whose open ask is a question for a person (not a sign-off they owe)."""
+    from omnigent.factory.project_settings import factory_settings
+
+    settings = factory_settings(project.config)
+    open_ids = [stage.id for stage in project_stages(settings).stages if not stage.is_complete]
     if not open_ids or not factory.tickets.ticket_numbers_ready():
         return []
     asked: list[tuple[int, str]] = []
     after = None
     for _ in range(_PAGES_PER_RELEASE):
-        page = factory.tickets.scan_ticket_page(project_id, open_ids, after=after)
+        page = factory.tickets.scan_ticket_page(project.id, open_ids, after=after)
         for ticket in page.items:
-            question = needs_human(ticket.labels)
-            if question is None or ticket.id == besides or ticket.number is None:
+            if needs_human(ticket.labels) is None or ticket.id == besides or ticket.number is None:
                 continue
-            asked.append((ticket.number, question))
+            ask = open_ask(
+                ticket.labels,
+                factory.tickets.latest_event(project.id, ticket.id, ASK_EVENT),
+                requested_by=ticket.requested_by,
+                owner=project.user_id,
+                stage_id=ticket.stage_id,
+                settings=settings,
+            )
+            if ask is None or ask.reason != QUESTION:
+                continue
+            asked.append((ticket.number, ask.question or needs_human(ticket.labels) or ""))
             if len(asked) >= limit:
                 return asked
         after = page.next_cursor
