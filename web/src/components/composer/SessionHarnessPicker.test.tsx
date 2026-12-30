@@ -268,6 +268,7 @@ function renderDesktopPicker({
   options = OPTIONS,
   agentAccess,
   costRoutingEligible = false,
+  effortLevels = ["low", "medium", "high", "xhigh", "max"],
 }: {
   hostId?: string | null;
   hosts?: Host[];
@@ -277,6 +278,7 @@ function renderDesktopPicker({
   /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
   agentAccess?: OmniAgent["access"];
   costRoutingEligible?: boolean;
+  effortLevels?: readonly string[];
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.mocked(listOmniAgents).mockResolvedValue(
@@ -299,7 +301,7 @@ function renderDesktopPicker({
           harnessLabel={harnessLabel}
           showModels
           showEffort
-          effortLevels={["low", "medium", "high", "xhigh", "max"]}
+          effortLevels={effortLevels}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
           codexModelOptions={options}
@@ -774,6 +776,30 @@ it("keeps a switch pending across closing the menu, and still reports its failur
   await waitFor(() =>
     expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
   );
+});
+
+it.each([
+  ["five levels share one even row", ["low", "medium", "high", "xhigh", "max"], "grid"],
+  [
+    "a longer ladder wraps",
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "flex-wrap",
+  ],
+])("on a phone, %s", async (_, levels, layout) => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "medium",
+  });
+  renderDesktopPicker({ effortLevels: levels });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const efforts = await screen.findByTestId("composer-agent-efforts");
+  const row = within(efforts).getByRole("group", { name: "Effort" });
+  expect(within(row).getAllByRole("menuitemradio")).toHaveLength(levels.length);
+  // Seven 44px segments can't share a phone menu's row without overlapping.
+  expect(row).toHaveClass(layout);
 });
 
 it("keeps the Effort section in the menu when the current model has no row of its own", async () => {

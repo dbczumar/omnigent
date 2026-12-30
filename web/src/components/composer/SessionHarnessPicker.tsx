@@ -822,20 +822,28 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   );
 });
 
+/** The most effort levels a phone menu fits in one even row of 44px tap targets. */
+const EVEN_EFFORT_ROW_MAX = 5;
+
 /**
  * The effort levels as one segmented row, so a phone changes effort in a single tap. Each
- * segment is a menu radio item, so arrow keys reach it like any other row in the menu. The
- * segments share the row evenly, as the shared segmented control's do.
+ * segment is a menu radio item, so arrow keys reach it like any other row in the menu. Up to
+ * five levels share one row evenly, as the shared segmented control's segments do; a longer
+ * ladder (Pi's has seven) can't fit a phone menu in one row, so it wraps instead.
  */
 function EffortSegments({ section }: { section: ComposerConfigSection }) {
   const label = typeof section.header === "string" ? section.header : "Effort";
+  const evenRow = section.choices.length <= EVEN_EFFORT_ROW_MAX;
   return (
     <div className="shrink-0 pb-1" data-testid={section.testId}>
       <PickerSectionHeader>{section.header}</PickerSectionHeader>
       <DropdownMenuPrimitive.RadioGroup
         aria-label={label}
         value={section.choices.find((choice) => choice.checked)?.key ?? ""}
-        className="mx-1 grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-muted p-0.5"
+        className={cn(
+          "mx-1 gap-0.5 rounded-lg bg-muted p-0.5",
+          evenRow ? "grid auto-cols-fr grid-flow-col" : "flex flex-wrap",
+        )}
       >
         {section.choices.map((choice) => (
           <DropdownMenuPrimitive.RadioItem
@@ -852,6 +860,7 @@ function EffortSegments({ section }: { section: ComposerConfigSection }) {
             }}
             className={cn(
               "mobile-touch-target flex min-h-8 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:text-foreground",
+              !evenRow && "min-w-fit flex-1",
               choice.checked && "bg-background text-foreground shadow-sm ring-1 ring-border",
             )}
           >
