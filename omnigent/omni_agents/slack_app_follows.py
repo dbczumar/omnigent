@@ -71,7 +71,9 @@ def _cancel_on_its_loop(task: asyncio.Task[None]) -> None:
     if loop is asyncio.get_running_loop():
         task.cancel()
     else:
-        loop.call_soon_threadsafe(task.cancel)
+        # The owning loop may close between the check above and this call.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(task.cancel)
 
 
 class AppThreadFollower:
