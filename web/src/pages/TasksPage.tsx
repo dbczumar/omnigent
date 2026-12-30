@@ -15,7 +15,7 @@
 
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ClockIcon, InfoIcon, Loader2Icon, SearchIcon, TriangleAlertIcon } from "lucide-react";
+import { ClockIcon, Loader2Icon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import {
   PAGE_COLUMN_MAX_WIDTH,
   PAGE_COLUMN_PADDING,
@@ -146,9 +146,6 @@ function filterAndSortTasks(
 export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }) {
   useDocumentTitle("Automations");
   const newTaskButtonRef = useRef<HTMLButtonElement>(null);
-  const introButtonRef = useRef<HTMLButtonElement>(null);
-  // The guide shows once by itself; each click on the info button reopens it.
-  const [introOpens, setIntroOpens] = useState(0);
   const [pointerTabInteraction, setPointerTabInteraction] = useState(false);
   const { trackClick, trackValueChange } = useOmnigentAnalytics();
   // A single shared, slowly-ticking clock for the whole list. Passing it down to
@@ -200,7 +197,6 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
     refetch,
   } = useScheduledTasks({
     active: view === "yours",
-    loadIfMissing: introOpens > 0,
   });
   const sharedQuery = useSharedScheduledTasks(sharedListAvailable && view === "shared");
   const requestedView = useRef<string>(view);
@@ -422,28 +418,11 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
       className="[scrollbar-gutter:stable]"
       contentClassName={PAGE_COLUMN_PADDING}
     >
-      {tasks !== undefined && (view === "yours" || introOpens > 0) && (
-        <AutomationsIntro
-          openCount={introOpens}
-          onClose={() => (introOpens > 0 ? introButtonRef : newTaskButtonRef).current?.focus()}
-        />
+      {tasks !== undefined && view === "yours" && (
+        <AutomationsIntro onClose={() => newTaskButtonRef.current?.focus()} />
       )}
       <PageHeader
         title="Automations"
-        titleAccessory={
-          <Button
-            ref={introButtonRef}
-            variant="ghost"
-            size="icon-xs"
-            aria-label="About automations"
-            data-testid="tasks-intro-button"
-            componentId="tasks.intro.open"
-            className="mobile-touch-target text-muted-foreground"
-            onClick={() => setIntroOpens((n) => n + 1)}
-          >
-            <InfoIcon className="size-4" />
-          </Button>
-        }
         subtitle="Work that runs on a schedule or when something happens."
         action={
           <PageHeaderNewButton
@@ -452,7 +431,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
             componentId="tasks.new"
             onClick={openManual}
           >
-            New
+            New automation
           </PageHeaderNewButton>
         }
       />
