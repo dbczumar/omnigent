@@ -2064,6 +2064,7 @@ function budgetMovedModelOf(session: Session): string | null {
 async function adoptBudgetMove(conversationId: string): Promise<void> {
   const entry = conversationRegistry.peek(conversationId);
   if (entry === undefined) return;
+  const before = entry.getState().sessionModelOverride;
   let session: Session;
   try {
     session = await withReadTimeout((signal) => getSessionSlim(conversationId, { signal }));
@@ -2073,7 +2074,13 @@ async function adoptBudgetMove(conversationId: string): Promise<void> {
   if (entry.disposed) return;
   const moved = budgetMovedModelOf(session);
   if (moved === null) return;
-  entrySetter(entry)({ sessionModelOverride: moved, budgetMovedModel: moved });
+  // A pick made during the read wins: the snapshot may predate it.
+  if (confirmedLiveSettings.has(`${conversationId}:modelOverride`)) return;
+  entrySetter(entry)((s) =>
+    s.sessionModelOverride === before
+      ? { sessionModelOverride: moved, budgetMovedModel: moved }
+      : {},
+  );
 }
 
 /** Adopt the model a fresh session snapshot shows, in case this tab's stream missed it. */
@@ -11098,12 +11105,14 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // roles. The report also settles any
       // pending switch: whatever the harness says it runs now IS the
       // outcome of the ask.
-      applyToNamedConversation(event.conversationId, {
+      applyToNamedConversation(event.conversationId, (s) => ({
         llmModel: event.model,
         sessionModelSeeded: false,
         pendingModelChange: null,
-        budgetMovedModel: null,
-      });
+        // A re-report of the spent model (a relaunch) leaves the move pending, as on
+        // the server until a message hands the pane the new model.
+        ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+      }));
       return;
     case "error":
       if (event.error.code === "pi_compact_unavailable") settleLegacyPiCompact();
