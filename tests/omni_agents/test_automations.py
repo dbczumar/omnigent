@@ -710,13 +710,33 @@ def test_a_run_that_couldnt_reach_its_source_fails_and_its_owner_hears_once(
 class _AlreadyEndedTaskStore(_BudgetTaskStore):
     """A store whose runs had already left ``succeeded``, so no flip applies."""
 
+    def __init__(self, run: ScheduledTaskRun) -> None:
+        super().__init__()
+        self.run = run
+
     def update_run(self, run_id: str, **fields: Any) -> object | None:
         super().update_run(run_id, **fields)
         return None
 
+    def get_run(self, run_id: str) -> ScheduledTaskRun | None:
+        return self.run if run_id == self.run.id else None
 
-def test_a_run_that_already_ended_gets_no_unchecked_notice(
-    db_uri: str, factory_app: Any, agent_project: Any
+
+@pytest.mark.parametrize(
+    ("ended_code", "notices"),
+    [
+        ("runner_disconnected", []),
+        (
+            "agent_reported_blocked",
+            [
+                "Check PagerDuty couldn't do its check: PagerDuty timed out. "
+                "Its run is marked failed; it tries again at its next run."
+            ],
+        ),
+    ],
+)
+def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
+    db_uri: str, factory_app: Any, agent_project: Any, ended_code: str, notices: list[str]
 ) -> None:
     store = SqlAlchemyConversationStore(db_uri)
     thread_id = _owner_thread(db_uri, agent_project)
@@ -725,7 +745,8 @@ def test_a_run_that_already_ended_gets_no_unchecked_notice(
     _say(db_uri, conversation_id, "assistant", "NOT CHECKED: PagerDuty timed out")
     run = _run(conversation_id)
     store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
-    hook = _unchecked_hook(store, _AlreadyEndedTaskStore(), factory_app, task, {run.id: run})
+    ended = replace(run, status="failed", error_code=ended_code)
+    hook = _unchecked_hook(store, _AlreadyEndedTaskStore(ended), factory_app, task, {run.id: run})
 
     hook(conversation_id)
     _join_outcomes(run.id)
@@ -733,7 +754,7 @@ def test_a_run_that_already_ended_gets_no_unchecked_notice(
     assert _outcome(store, conversation_id, run.id) == {
         outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"
     }
-    assert _budget_notices(db_uri, thread_id) == []
+    assert _budget_notices(db_uri, thread_id) == notices
 
 
 def test_a_run_whose_journal_ended_a_step_failed_fails_even_when_its_reply_reads_done(
