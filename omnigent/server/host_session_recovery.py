@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,58 @@ if TYPE_CHECKING:
     from omnigent.stores.host_store import HostStore
 
 _logger = logging.getLogger(__name__)
+
+
+# Claude Code's question card. A restart that cuts the call drops the card, and Claude
+# records the call as interrupted, so only the continuation can bring the question back.
+_QUESTION_TOOL = "AskUserQuestion"
+_REASK_PROMPT = (
+    "You had asked the user a question they had not answered yet, and the interruption "
+    "removed it from their screen. Ask it again now with {tool}, with the same options: "
+    "{questions}"
+)
+# How far back to look for the cut call; a parked question is the turn's last call.
+_REASK_SCAN_ITEMS = 50
+
+
+def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
+    """
+    The questions on the current turn's last question card, if it has no answer.
+
+    :param store: Store holding the session's transcript.
+    :param session_id: Session to read, e.g. ``"conv_abc123"``.
+    :returns: Each question's text, e.g. ``["Which color?"]``; empty when none is open.
+    """
+    answered: set[str] = set()
+    for item in store.list_items(session_id, limit=_REASK_SCAN_ITEMS, order="desc").data:
+        data = item.data
+        if item.type == "message" and getattr(data, "role", None) == "user":
+            break
+        if item.type == "function_call_output":
+            answered.add(data.call_id)
+        elif item.type == "function_call" and data.name == _QUESTION_TOOL:
+            if data.call_id in answered:
+                return []
+            try:
+                questions = json.loads(data.arguments).get("questions")
+            except (ValueError, AttributeError):
+                return []
+            if not isinstance(questions, list):
+                return []
+            return [
+                str(question["question"])
+                for question in questions
+                if isinstance(question, dict) and question.get("question")
+            ]
+    return []
+
+
+def with_reask(prompt: str, questions: list[str]) -> str:
+    """*prompt*, told to ask *questions* again when the cut turn was waiting on them."""
+    if not questions:
+        return prompt
+    listed = " ".join(json.dumps(question, ensure_ascii=False) for question in questions)
+    return f"{prompt}\n{_REASK_PROMPT.format(tool=_QUESTION_TOOL, questions=listed)}"
 
 
 def turn_evidence_host_id(conv: Conversation, runner_id: str) -> str | None:
@@ -610,7 +663,6 @@ class HostSessionRecoverer:
         from omnigent.server.child_session_recovery import _restorable
 
         fresh = await asyncio.to_thread(self.store.get_conversation, conv.id)
-        prompt = await asyncio.to_thread(self.prompt, connection.host_id)
         if (
             fresh is None
             or not await asyncio.to_thread(self.enabled, connection.host_id)
@@ -622,6 +674,9 @@ class HostSessionRecoverer:
             or fresh.live_status == "waiting"
         ):
             return
+        prompt = with_reask(
+            prompt, await asyncio.to_thread(unanswered_questions, self.store, conv.id)
+        )
         dispatch = replace(attempt, phase="dispatching", runner_id=conv.runner_id)
         if not await asyncio.to_thread(
             self.store.replace_session_recovery,

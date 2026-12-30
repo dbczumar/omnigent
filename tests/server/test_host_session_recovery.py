@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +14,13 @@ import httpx
 import pytest
 
 from omnigent.db.utils import generate_agent_id
-from omnigent.entities import ConversationItem, MessageData, NewConversationItem
+from omnigent.entities import (
+    ConversationItem,
+    FunctionCallData,
+    FunctionCallOutputData,
+    MessageData,
+    NewConversationItem,
+)
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.host.frames import (
     HARNESS_NOT_CONFIGURED_ERROR_CODE,
@@ -21,7 +28,12 @@ from omnigent.host.frames import (
     decode_host_frame,
 )
 from omnigent.runner.identity import token_bound_runner_id
-from omnigent.server.host_session_recovery import HostSessionRecoverer, record_turn
+from omnigent.server.host_session_recovery import (
+    HostSessionRecoverer,
+    record_turn,
+    unanswered_questions,
+    with_reask,
+)
 from omnigent.server.managed_hosts import ManagedSandboxConfig, ManagedSandboxDeployment
 from omnigent.server.routes._sessions.helpers import _launch_runner_on_host_impl
 from omnigent.server.startup_inputs import ManagedStartupInputs
@@ -226,6 +238,57 @@ async def test_host_recovery_claim_is_shared_between_replicas(
     )
     await service.recover(recovery.connection, ["new"])
     recovery.initializer.initialize.assert_awaited_once()
+
+
+def question_call(
+    store: SqlAlchemyConversationStore, session_id: str, *, answered: bool = False
+) -> None:
+    questions = [{"question": "Which color?", "header": "Color", "options": []}]
+    items = [
+        NewConversationItem(
+            response_id="turn-1",
+            type="function_call",
+            data=FunctionCallData(
+                agent="claude",
+                name="AskUserQuestion",
+                arguments=json.dumps({"questions": questions}),
+                call_id="call_q",
+            ),
+        )
+    ]
+    if answered:
+        items.append(
+            NewConversationItem(
+                response_id="turn-1",
+                type="function_call_output",
+                data=FunctionCallOutputData(call_id="call_q", output="Red"),
+            )
+        )
+    store.append(session_id, items)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_cut_on_an_unanswered_question_is_told_to_ask_it_again(
+    recovery: Any,
+) -> None:
+    question_call(recovery.store, recovery.conv.id)
+    await recovery.service.recover(recovery.connection, [])
+    recovery.initializer.initialize.assert_awaited_once()
+    assert recovery.initializer.initialize.call_args.kwargs["recovery_prompt"] == with_reask(
+        RECOVERY_PROMPT, ["Which color?"]
+    )
+
+
+@pytest.mark.parametrize("case", ["answered", "before_last_user_message", "none"])
+def test_only_the_current_turns_open_question_is_asked_again(recovery: Any, case: str) -> None:
+    store, session_id = recovery.store, recovery.conv.id
+    if case == "answered":
+        question_call(store, session_id, answered=True)
+    elif case == "before_last_user_message":
+        question_call(store, session_id)
+        user_input(store, session_id, "Never mind, do something else")
+    assert unanswered_questions(store, session_id) == []
+    assert with_reask(RECOVERY_PROMPT, []) == RECOVERY_PROMPT
 
 
 @pytest.mark.asyncio
