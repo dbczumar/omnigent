@@ -67,8 +67,9 @@ _THREAD_SCAN_MAX = 500
 # while another is still working would share its turn.
 MATCH_LABEL_PREFIX = "omni_agent.match:"
 MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
-# Like the per-minute cap on a task's ungrouped event runs.
-MAX_MATCH_RUNS = 10
+# A check's items each become a task with its own worker, so few run on their own; the
+# rest are named in the check's outcome for the person to pick up.
+MAX_MATCH_RUNS = 3
 
 _LABEL_VALUE_MAX_CHARS = 256
 _TITLE_MAX_CHARS = 160

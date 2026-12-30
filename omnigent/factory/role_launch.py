@@ -175,6 +175,51 @@ def role_observed_permission_args(
     return observed if ordered_modes.index(mode) < ordered_modes.index(stored_mode) else args
 
 
+#: Each role harness's modes, strictest first.
+_ROLE_MODE_ORDER: dict[str, tuple[str, ...]] = {
+    "claude-native": ("plan", "default", "acceptEdits", "auto"),
+    "codex-native": ("read-only", "ask-for-approval", "approve-for-me"),
+}
+
+#: How much each mode concept lets run without asking.
+_CONCEPT_RANK = {
+    "deny": 0,
+    "read-only": 0,
+    "manual": 1,
+    "edit-automatic": 2,
+    "automatic": 3,
+    "full-access": 4,
+}
+
+
+def permission_mode_rank(mode: str | None) -> int:
+    """How much *mode*, of any harness, lets run unasked; unknown or unset counts as asking."""
+    from omnigent.native.permission_modes import PERMISSION_MODE_CONCEPTS
+
+    for concepts in PERMISSION_MODE_CONCEPTS.values():
+        if mode is not None and (concept := concepts.get(mode)) is not None:
+            return _CONCEPT_RANK[concept]
+    return _CONCEPT_RANK["manual"]
+
+
+def launch_args_within(
+    harness: str, args: list[str] | None, ceiling_mode: str
+) -> list[str] | None:
+    """*args*, or the loosest mode of *harness* no looser than *ceiling_mode* when they exceed it.
+
+    Args naming no known role mode count as exceeding it, so an unread setting never widens.
+    """
+    order = _ROLE_MODE_ORDER.get(harness)
+    if order is None:
+        return args
+    limit = permission_mode_rank(ceiling_mode)
+    current = next((mode for mode in order if PERMISSION_LAUNCH_ARGS[harness][mode] == args), None)
+    if current is not None and permission_mode_rank(current) <= limit:
+        return args
+    allowed = [mode for mode in order if permission_mode_rank(mode) <= limit]
+    return list(PERMISSION_LAUNCH_ARGS[harness][allowed[-1] if allowed else order[0]])
+
+
 def role_permission_harness(conversation: Conversation) -> str | None:
     """Resolve the harness without trusting client-writable provenance labels."""
     from omnigent.native.native_coding_agents import native_coding_agent_for_wrapper_label
