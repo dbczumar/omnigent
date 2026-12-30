@@ -608,8 +608,9 @@ export function TaskRow({
       </div>
       {question != null && (
         <div
-          // Under the start of the title: past the icon and the column gap.
-          className="ml-[25px] flex min-w-0 items-center gap-2 @max-[640px]:flex-col @max-[640px]:items-start"
+          // Under the start of the title: past the icon and the column gap. Reply sits on the
+          // question's first line, so it stays put when an open row wraps the question.
+          className="ml-[25px] flex min-w-0 items-start gap-2 @max-[640px]:flex-col"
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
@@ -628,7 +629,7 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-hit-area ml-auto shrink-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
               // Pressed for as long as the reply is open.
               replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
             )}
