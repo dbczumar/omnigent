@@ -7598,6 +7598,8 @@ def create_app(
             return "stale", None
         if fresh.labels.get(RUNNER_AUTO_RELAUNCH_LABEL_KEY) == runner_id:
             return "fail", None
+        if fresh.host_id is None:
+            return "fail", None
         host_conn = host_registry.get(fresh.host_id)
         host = (
             await asyncio.to_thread(host_store.get_host, fresh.host_id)
@@ -7635,7 +7637,7 @@ def create_app(
         except Exception:  # Never leave the session connecting past its bound.
             _logger.warning("Runner relaunch failed for session %s", conv.id, exc_info=True)
             current = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
-            if current is None or current.runner_id == runner_id:
+            if current is None or current.runner_id is None or current.runner_id == runner_id:
                 return "fail", None
             runner_connect_watchdog.disarm(current.runner_id)
             return "fail_relaunch", current.runner_id
