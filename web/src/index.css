@@ -1227,6 +1227,22 @@
   content: "";
 }
 
+/* An agent's round orb hangs 84px below the header (12px gap + 72px orb). The same frost
+   stays solid down to its bottom edge, then fades over 16px, so no scrolled text shows under it. */
+.session-header-glass:has(> [data-factory-lead-avatar="round"]):not(
+    :has(~ main[data-session-id] [data-chat-pane-body-host])
+  ) {
+  /* The variant sits on the header, not ::before: its desktop-app branch adds a :where() that
+     is invalid after a pseudo-element. */
+  @variant md {
+    &::before {
+      bottom: -100px;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
+}
+
 .dark .session-header-glass::before {
   background: linear-gradient(
     135deg,

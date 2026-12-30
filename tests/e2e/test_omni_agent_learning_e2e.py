@@ -9,7 +9,8 @@ each check reads what the next session's model is sent:
 - it stays in its lane: not in Bob's chat, nor in Alice's chat with another agent;
 - a request for something different this time saves nothing, and the preference lasts;
 - Alice's private remark never reaches Bob's chat, and a shared write waits for her OK;
-- a procedure taught once is a skill the next chat lists and loads.
+- a procedure taught once is a skill the next chat lists and loads, and every system
+  skill is listed with its description beside it.
 
 What the model does with that text is up to the model; these tests prove what it's given.
 
@@ -40,6 +41,7 @@ from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE, preferences_path
 from omnigent.omni_agents.preferences import PREFERENCES_HEADING, SORTING_HEADING
 from omnigent.omni_agents.skill_tools import WRITE_TOOL
 from omnigent.omni_agents.skills import SAVE_BLOCK
+from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES, system_skills
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, RUNNER_TUNNEL_TOKEN_HEADER
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -394,14 +396,27 @@ def test_a_taught_procedure_becomes_a_skill_used_next_time(stack: _Stack) -> Non
     )
     assert saved.status_code == 200 and saved.json()["status"] == "saved", saved.text
 
-    # The next chat is told about it, and loads it with Claude Code's Skill tool.
+    # The next chat lists it beside every system skill, each with its description, so
+    # Claude Code's listing budget hasn't dropped any of them to a bare name.
     nxt = stack.chat(_ALICE)
-    assert f"{name}: {description}" in stack.send(_ALICE, nxt, "Cut the release.")
+    listed = stack.send(_ALICE, nxt, "Cut the release.")
+    expected = [f"{name}: {description}"] + [
+        f"{skill.name}: {skill.description}" for skill in system_skills()
+    ]
+    assert sorted(SYSTEM_SKILL_NAMES) == [skill.name for skill in system_skills()]
+    missing = [line for line in expected if json.dumps(line)[1:-1] not in listed]
+    assert not missing, f"Listed without a description: {missing}"
+    # It loads it with Claude Code's Skill tool.
+    assert body in load_skill(stack, nxt, name)
+
+
+def load_skill(stack: _Stack, session_id: str, name: str) -> str:
+    """Have the chat's model load skill *name*; return what Claude Code sends back with it."""
     call_id = f"toolu_{uuid.uuid4().hex[:20]}"
     stack.send(
         _ALICE,
-        nxt,
-        "Cut the release.",
+        session_id,
+        f"Load {name}.",
         [
             {
                 "tool_calls": [
@@ -424,7 +439,6 @@ def test_a_taught_procedure_becomes_a_skill_used_next_time(stack: _Stack) -> Non
                     for block in content
                 ):
                     # Claude Code sends the loaded SKILL.md right after the tool result.
-                    assert body in json.dumps(messages[index:])
-                    return
+                    return json.dumps(messages[index:])
         time.sleep(0.5)
     raise AssertionError(f"Claude Code never answered the Skill call\n{stack.stack.log_tail()}")

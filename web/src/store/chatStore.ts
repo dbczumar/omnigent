@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure } from "@/lib/sendFailure";
+import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -819,6 +819,12 @@ export interface QueuedMessage {
    * resent on a timer).
    */
   waitingForHost?: boolean;
+  /**
+   * Held because the server could not be reached (a restart, a gateway with no server behind it).
+   * Resent on a timer with its stable id, so a POST that did land is not stored twice; past the
+   * budget it fails for the user's Retry.
+   */
+  serverOutage?: true;
   /**
    * Held while the sandbox starts: resent on a timer even if the host reads offline; fails
    * once `Date.now()` passes this (epoch ms).
@@ -3281,6 +3287,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           },
           { holdWhenHostOffline: true, retryRateLimited: false },
         );
+        settleServerOutage(conversationId);
       })()
         .catch((err: unknown) => {
           if (err instanceof QueueHeldError) {
@@ -3877,6 +3884,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         });
       } else {
         endPlanStop();
+        settleServerOutage(sessionId);
         noteFirstInputAccepted(sessionId, text);
         // POST accepted: the server can now account for this message
         // (native: pending_inputs replay until the round-trip commits it;
@@ -3966,12 +3974,24 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // ahead of this conversation's others and send it once the host is back.
       const holdTarget = postedSessionId ?? submitConversationId;
       // Not an external send: its outbox keeps it, and this queue is the composer's.
-      const heldForHost =
+      // The POST may have reached the server before the connection dropped; resending it keeps the
+      // same stable id, so the server takes it once. Only a send whose POST started can be unsure.
+      const serverOutage =
         !opts?.external &&
-        err instanceof ApiError &&
-        (err.code === HOST_OFFLINE_CODE || sandboxStarting) &&
-        !sandboxHoldExpired &&
-        holdTarget !== null;
+        posting &&
+        isServerOutage(err) &&
+        holdTarget !== null &&
+        !opensSideChat &&
+        !compacts &&
+        !(initialDraft !== undefined && !initialDispatched) &&
+        (opts?.onError === undefined || opts?.rateLimitRetries !== undefined);
+      const heldForHost =
+        serverOutage ||
+        (!opts?.external &&
+          err instanceof ApiError &&
+          (err.code === HOST_OFFLINE_CODE || sandboxStarting) &&
+          !sandboxHoldExpired &&
+          holdTarget !== null);
       // Switching refusal reasons must not reset the sandbox's overall wait budget.
       const priorSandboxHold =
         opts?.sandboxStartDeadline === undefined
@@ -4007,6 +4027,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(files && files.length > 0 ? { files } : {}),
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
+          ...(serverOutage ? { serverOutage: true as const } : {}),
         });
       }
       // A 429 refused the POST before the session saw it, so a resend can't duplicate it: the
@@ -5632,8 +5653,15 @@ function holdSendForHost(
   notice: string,
   message: Omit<QueuedMessage, "queueId" | "conversationId">,
 ): void {
-  const code =
-    message.sandboxStartDeadline !== undefined ? SANDBOX_STARTING_CODE : HOST_OFFLINE_CODE;
+  const outage = message.serverOutage === true;
+  const code = outage
+    ? SERVER_OUTAGE_CODE
+    : message.sandboxStartDeadline !== undefined
+      ? SANDBOX_STARTING_CODE
+      : HOST_OFFLINE_CODE;
+  if (outage && !serverOutageSince.has(conversationId)) {
+    serverOutageSince.set(conversationId, Date.now());
+  }
   queueSeq += 1;
   const held: QueuedMessage = {
     ...message,
@@ -5660,17 +5688,105 @@ function holdSendForHost(
         {
           // The server's refusal promises no resend (not every client resends); this queue does.
           ...makeClientErrorBlock(
-            code === SANDBOX_STARTING_CODE ? SANDBOX_HOLD_NOTICE : notice,
+            code === SANDBOX_STARTING_CODE
+              ? SANDBOX_HOLD_NOTICE
+              : outage
+                ? SERVER_OUTAGE_NOTICE
+                : notice,
             code,
           ),
           level: "info",
-          title:
-            code === SANDBOX_STARTING_CODE ? SANDBOX_HOLD_NOTICE_TITLE : HOST_HOLD_NOTICE_TITLE,
+          title: outage
+            ? SERVER_OUTAGE_NOTICE_TITLE
+            : code === SANDBOX_STARTING_CODE
+              ? SANDBOX_HOLD_NOTICE_TITLE
+              : HOST_HOLD_NOTICE_TITLE,
         },
       ],
     };
   });
   if (code === SANDBOX_STARTING_CODE) scheduleSandboxHoldRetry(conversationId);
+  if (outage) scheduleServerOutageRetry(conversationId);
+}
+
+const SERVER_OUTAGE_CODE = "server_unreachable";
+const SERVER_OUTAGE_NOTICE_TITLE = "Reconnecting to the server";
+const SERVER_OUTAGE_NOTICE =
+  "Couldn't reach the server. Your message will be sent once it is back.";
+const SERVER_OUTAGE_GIVE_UP =
+  "Couldn't reach the server, so your message wasn't sent. Retry to send it again.";
+// A deploy restarts the server in well under this; past it the send waits for the user.
+const SERVER_OUTAGE_RETRY_MS = 3_000;
+const SERVER_OUTAGE_BUDGET_MS = 180_000;
+/** When each conversation's current run of server-outage holds began, by epoch ms. */
+const serverOutageSince = new Map<string, number>();
+const serverOutageRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Resend a conversation's server-held sends on a short timer, and fail them for Retry once the
+ * outage outlasts its budget. A resend that fails again holds the message anew (and re-arms).
+ */
+function scheduleServerOutageRetry(conversationId: string): void {
+  if (serverOutageRetryTimers.has(conversationId)) return;
+  const timer = setTimeout(() => {
+    serverOutageRetryTimers.delete(conversationId);
+    const store = useChatStore.getState();
+    const held = store.queuedMessages.some(
+      (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
+    );
+    if (!held) {
+      // Removed or sent since the hold: the next outage starts its own budget.
+      serverOutageSince.delete(conversationId);
+      return;
+    }
+    const since = serverOutageSince.get(conversationId) ?? Date.now();
+    if (Date.now() - since >= SERVER_OUTAGE_BUDGET_MS) {
+      failServerOutageSends(conversationId);
+      return;
+    }
+    store.releaseHostHeldMessages(conversationId);
+    if (conversationId === store.conversationId) store.maybeFlushQueuedHead();
+    else store.flushBackgroundQueues();
+  }, SERVER_OUTAGE_RETRY_MS);
+  serverOutageRetryTimers.set(conversationId, timer);
+}
+
+/**
+ * The server answered, so its outage is over. Its waiting line goes once no held send is left;
+ * a send still waiting keeps the line and its budget.
+ */
+function settleServerOutage(conversationId: string): void {
+  const stillHeld = useChatStore
+    .getState()
+    .queuedMessages.some(
+      (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
+    );
+  if (stillHeld) return;
+  serverOutageSince.delete(conversationId);
+  setterFor(conversationId)((s) => ({
+    blocks: s.blocks.filter((b) => b.type !== "error" || b.code !== SERVER_OUTAGE_CODE),
+  }));
+}
+
+/** Stop resending a conversation's server-held sends; each waits for the user's Retry. */
+function failServerOutageSends(conversationId: string): void {
+  serverOutageSince.delete(conversationId);
+  setActive((s) => ({
+    queuedMessages: s.queuedMessages.map((m) => {
+      if (m.conversationId !== conversationId || m.serverOutage !== true) return m;
+      const { waitingForHost: _held, serverOutage: _outage, ...rest } = m;
+      return { ...rest, requiresRetry: true };
+    }),
+  }));
+  setterFor(conversationId)((s) => ({
+    blocks: [
+      ...s.blocks.filter((b) => b.type !== "error" || b.code !== SERVER_OUTAGE_CODE),
+      {
+        ...makeClientErrorBlock(SERVER_OUTAGE_GIVE_UP, SERVER_OUTAGE_CODE),
+        title: "Message not sent",
+      },
+    ],
+  }));
 }
 
 /**
@@ -6736,6 +6852,7 @@ function sessionBindingPatch(
     | "llmModel"
     | "sessionModelOverride"
     | "sandboxActionDismissed"
+    | "budgetMovedModel"
   >,
   launchBeforeFetch: ConversationState["mcpStartupLaunch"] | undefined,
 ): Pick<

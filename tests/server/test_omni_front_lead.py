@@ -14,7 +14,7 @@ import pytest
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
-    BUDGET_PAUSED_RULE,
+    BUDGET_PAUSED_NOTE,
     DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
     OMNI_GUIDANCE,
@@ -25,6 +25,7 @@ from omnigent.omni_agents.tools import TASK_LABEL_KEY, hand_off_line
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests._helpers.omni_guidance import assert_lives_in, flat, skill_text
 from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
     _agent_in,
@@ -37,15 +38,16 @@ GUIDANCE = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
 
 
 def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
-    here, _, rest = GUIDANCE.partition("**Hand off:**")
-    hand_off, _, _ = rest.partition("When unsure")
+    modes = flat(GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0])
+    assert "**Here:**" in modes and "load the `omni-quick-answers` skill" in modes
+    assert "**Hand off:**" in modes and "load the `omni-hand-off` skill" in modes
     # Quick read-only work stays in the chat, through a helper, with no task.
-    assert "**Here:**" in here
+    here = skill_text("omni-quick-answers")
     for kind in ("read-only", "a question", "a lookup", "a summary", "a draft"):
         assert kind in here
     assert "helper" in here and "Don't record a task" in here
-    assert "you did it here" in here
     # Work that others see, that takes long or that waits is filed first, then one line.
+    hand_off = skill_text("omni-hand-off").partition("When unsure")[0]
     for kind in ("pull request", "message", "another board", "few minutes", "wait on someone"):
         assert kind in hand_off
     assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
@@ -54,14 +56,20 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
 
 
 def test_guidance_lets_the_person_override_the_mode() -> None:
-    assert f'"{HERE_OVERRIDE}" means do it in the chat' in GUIDANCE
-    assert f'"{TRACK_OVERRIDE}" means record a task' in GUIDANCE
-    assert "wins over your own choice" in GUIDANCE
+    assert f'"{HERE_OVERRIDE}" keeps a big job in the chat' in flat(GUIDANCE)
+    assert f'"{TRACK_OVERRIDE}" makes a small one a task' in flat(GUIDANCE)
+    assert "Either wins over your own choice" in flat(GUIDANCE)
+    assert_lives_in(
+        "skill:omni-hand-off",
+        f'"{HERE_OVERRIDE}" means do it in the chat',
+        f'"{TRACK_OVERRIDE}" means record a task',
+        "wins over your own choice",
+    )
 
 
 def test_guidance_never_blocks_the_chat() -> None:
-    _, _, rules = GUIDANCE.partition("### Never block the chat")
-    rules, _, _ = rules.partition("###")
+    _, _, rules = GUIDANCE.partition("**Never block the chat.**")
+    rules = flat(rules.partition("\n- ")[0])
     assert "Don't open a blocking question, approval prompt or elicitation" in rules
     assert "permission prompt" in rules and "handed off" in rules
     assert "skips approvals" in rules
@@ -172,7 +180,7 @@ async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
             "It's paused for budget, so no work starts yet."
         )
         # The agent's own copy of the rule: the task stays paused in the chat too.
-        assert receipt["paused"] == BUDGET_PAUSED_RULE
+        assert receipt["paused"] == BUDGET_PAUSED_NOTE
         conversations = SqlAlchemyConversationStore(db_uri)
         paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
         assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")

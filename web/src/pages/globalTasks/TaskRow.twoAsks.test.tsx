@@ -239,7 +239,7 @@ it("shows the question left on the row while Reply is open, and says when it's r
   expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
 });
 
-it("marks its questions to wrap a long unbroken token, and its buttons for the phone tap height", () => {
+it("marks its questions to wrap a long unbroken token, and its buttons for the phone hit area", () => {
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const long = subtask("t-long", "Check the fix", `Has ${sha} reached the app yet?`);
   render(
@@ -254,12 +254,12 @@ it("marks its questions to wrap a long unbroken token, and its buttons for the p
   // A phone wraps the row's question instead of running it past the screen's edge.
   expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("@max-[640px]:wrap-anywhere");
   const reply = screen.getByTestId("task-row-reply-t-1");
-  // Drawn at the phone's 44px tap height, not just given an invisible hit area.
-  expect(reply).toHaveClass("mobile-touch-target");
-  expect(reply).not.toHaveClass("mobile-hit-area");
+  // Drawn at the desktop size on a phone, with an invisible 44px hit area around it.
+  expect(reply).toHaveClass("mobile-hit-area");
+  expect(reply).not.toHaveClass("mobile-touch-target");
   fireEvent.click(reply);
   expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("wrap-anywhere");
   expect(screen.getByTestId("task-ask-question-p-agent:t-long")).toHaveClass("wrap-anywhere");
   for (const send of screen.getAllByRole("button", { name: "Send" }))
-    expect(send).toHaveClass("mobile-touch-target");
+    expect(send).toHaveClass("mobile-hit-area");
 });

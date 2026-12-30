@@ -46,12 +46,7 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL
-from omnigent.omni_agents.categories import (
-    CATEGORY_MAX_CHARS,
-    RECENT_TICKETS,
-    categories_in_use,
-    ticket_category,
-)
+from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -519,16 +514,7 @@ def kickoff_text(
     elif shared_folder:
         text += f"\n{NO_WORKTREE_KICKOFF}"
     if categories is not None:
-        text += (
-            f"\nT-{number} has no category yet. Give it one with ticket_update (`add_labels` "
-            f"with key `category`): a short name, at most {CATEGORY_MAX_CHARS} characters, "
-            "for the kind of work it is"
-        )
-        text += (
-            f", reusing one this board uses when it fits: {', '.join(categories)}."
-            if categories
-            else "."
-        )
+        text += f"\n{category_ask(number, categories)}"
     return text
 
 
@@ -1057,11 +1043,8 @@ class TicketWorkers:
 
     def _board_categories(self, project: Project) -> list[str]:
         """The categories on *project*'s recent tasks; none when they can't be read."""
-        from omnigent.omni_agents.scope import is_task
-
         try:
-            page = self._factory.tickets.list_tickets(project.id, limit=RECENT_TICKETS)
-            return categories_in_use(ticket.labels for ticket in page.items if is_task(ticket))
+            return board_categories(self._factory.tickets, project.id)
         except Exception:
             _logger.warning("Couldn't read the categories on %s", project.id, exc_info=True)
             return []

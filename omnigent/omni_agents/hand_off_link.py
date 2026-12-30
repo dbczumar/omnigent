@@ -30,9 +30,9 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_NAMED_EVENT,
     HAND_OFF_THREAD_LABEL,
-    hand_off_delivered,
     hand_off_failure_reason,
     hand_off_named_item_id,
+    hand_off_sent,
     hand_off_stall_reason,
     open_hand_offs,
     sent_hand_offs,
@@ -107,7 +107,7 @@ def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str
     thread = store.get_conversation(thread_id)
     if thread is None or not thread.project_id:
         return None
-    if not hand_off_delivered(factory, sender.id, thread_id):
+    if not hand_off_sent(factory, sender, chat_id, thread_id):
         return None
     return chat_id, thread_id, thread.project_id
 

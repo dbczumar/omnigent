@@ -169,7 +169,10 @@ def test_claude_terminal_request_pins_launch_cwd(tmp_path, monkeypatch) -> None:
         "serve-mcp",
         "--bridge-dir",
         str(bridge_dir),
+        "--always-load",
     ]
+    # Server-level, so the relay can load the one tool it marks; it lists the rest deferred.
+    assert mcp_config["mcpServers"]["omnigent"]["alwaysLoad"] is True
     # The experimental Claude Channels flag is blocked at the org
     # policy layer — the wrapper must not pass it. Web-UI input now
     # goes through tmux send-keys.

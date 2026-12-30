@@ -661,6 +661,15 @@ export function TaskRow({
             data-testid={`task-row-when-${task.id}`}
           >
             {formatWhen(moved)}
+            {moreQuestions > 0 && !replyOpen && (
+              // A narrow row gives the question the full width; the count joins the date.
+              <span
+                className="hidden @max-[640px]:inline"
+                data-testid={`task-row-more-questions-meta-${task.id}`}
+              >
+                {" · "}+{moreQuestions} more
+              </span>
+            )}
           </span>
         </span>
       </div>
@@ -696,7 +705,8 @@ export function TaskRow({
                 className={
                   replyOpen
                     ? undefined
-                    : "truncate whitespace-nowrap @max-[640px]:whitespace-normal"
+                    : // A narrow row wraps, up to three lines: Reply opens the rest.
+                      "truncate whitespace-nowrap @max-[640px]:line-clamp-3 @max-[640px]:whitespace-normal"
                 }
               >
                 {question}
@@ -704,7 +714,7 @@ export function TaskRow({
             </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
-                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums @max-[640px]:hidden"
                 data-testid={`task-row-more-questions-${task.id}`}
               >
                 +{moreQuestions} more
@@ -714,7 +724,7 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-touch-target -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
               // Pressed for as long as the reply is open.
               replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
             )}
