@@ -30,7 +30,8 @@ _PHONE = pytest.mark.browser_context_args(
 
 def _expect_order(page: Page, suffix: str, titles: list[str]) -> None:
     """This test's tasks are listed in exactly this order."""
-    rows = page.locator('[data-testid^="task-row-title-"]').filter(has_text=suffix)
+    # The title text alone: the row's title wrapper also holds its priority mark.
+    rows = page.locator('[data-testid^="task-row-title-text-"]').filter(has_text=suffix)
     expect(rows).to_have_text([f"{title} {suffix}" for title in titles])
 
 
