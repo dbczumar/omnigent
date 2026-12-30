@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
+  PencilIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   SmilePlusIcon,
@@ -56,6 +57,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { RenameAgentDialog } from "./RenameAgentDialog";
 import { useArchiveAgent } from "./useArchiveAgent";
 import {
   PROJECT_MOVE_DESTINATIONS,
@@ -124,6 +126,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const [collapsed, setCollapsed] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   const [sharing, setSharing] = useState<OmniAgent | null>(null);
+  const [renaming, setRenaming] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
   // only while one of its agents is still new.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -276,6 +279,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                         onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                         {...rowActions(agent)}
                         onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                        onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                         hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                         caret={
                           children.length > 0
@@ -309,6 +313,9 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                                 onShare={
                                   canEditOmniAgent(child) ? () => setSharing(child) : undefined
                                 }
+                                onRename={
+                                  canEditOmniAgent(child) ? () => setRenaming(child) : undefined
+                                }
                               />
                             </li>
                           ))}
@@ -336,6 +343,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                       {...rowActions(agent)}
                       onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                      onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                     />
                   </li>
                 ))}
@@ -345,6 +353,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
+      {renaming && (
+        <RenameAgentDialog
+          agent={renaming}
+          open
+          onOpenChange={(next) => !next && setRenaming(null)}
+        />
+      )}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -416,6 +431,7 @@ function AgentRow({
   onOpenSettings,
   onPromote,
   onShare,
+  onRename,
   onArchive,
   onDelete,
 }: {
@@ -436,6 +452,8 @@ function AgentRow({
   onOpenSettings: () => void;
   onPromote?: () => void;
   onShare?: () => void;
+  /** Absent for Omni, which keeps its name, and when the caller can't edit the agent. */
+  onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
@@ -521,6 +539,7 @@ function AgentRow({
           onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
+          onRename={onRename}
           onArchive={onArchive}
           onDelete={onDelete}
         />
@@ -593,6 +612,7 @@ function AgentRowMenu({
   onChangeIcon,
   onPromote,
   onShare,
+  onRename,
   onArchive,
   onDelete,
 }: {
@@ -606,6 +626,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
+  onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
@@ -642,6 +663,12 @@ function AgentRowMenu({
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
             Promote
+          </DropdownMenuItem>
+        )}
+        {onRename && (
+          <DropdownMenuItem data-testid={`${testId}-rename`} onSelect={onRename}>
+            <PencilIcon />
+            Rename
           </DropdownMenuItem>
         )}
         <DropdownMenuItem data-testid={`${testId}-share`} disabled={!onShare} onSelect={onShare}>
