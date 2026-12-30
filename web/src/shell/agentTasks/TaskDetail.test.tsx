@@ -802,13 +802,14 @@ it("shows a spend-limit notice as a system note: no label, no cost, named for th
   );
   expect(panel).not.toHaveTextContent("You created");
   expect(panel).not.toHaveTextContent("omni-budget");
-  // A notice spends nothing, so its cost row is never read, let alone shown as $0.
+  // A notice spends nothing, so it has no cost row, not even $0. Its one spend read is
+  // for the ask's amounts line.
   await act(async () => {
     await new Promise((resolve) => {
       setTimeout(resolve, 20);
     });
   });
-  expect(server.spendReads).toBe(0);
+  expect(server.spendReads).toBe(1);
   expect(within(panel).queryByTestId("factory-ticket-task-cost")).toBeNull();
 });
 
