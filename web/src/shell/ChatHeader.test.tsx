@@ -1858,6 +1858,45 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(screen.queryByRole("menuitem", { name: "Side chats" })).toBeNull();
   });
 
+  it("leaves Side chats out of an agent chat's phone menu beside its spaces", () => {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      hasRailContent: false,
+      mobileMenu: {
+        ...mobileMenu,
+        showSideChats: true,
+        spaces: [{ key: "notes", label: "Notes", onSelect: () => {} }],
+      },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    expect(screen.getByRole("menuitem", { name: "Notes" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Side chats" })).toBeNull();
+  });
+
+  it("opens an agent chat's plan from its phone menu with nothing else in the rail", () => {
+    const onOpenTasks = vi.fn();
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      hasRailContent: false,
+      mobileMenu: { ...mobileMenu, showTasks: true, onOpenTasks },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    fireEvent.click(screen.getByTestId("mobile-tasks-action"));
+    expect(onOpenTasks).toHaveBeenCalled();
+  });
+
   it("heads an agent chat's phone menu with the agent, not the session's title", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [omniAgent({ id: "omni-id", name: "Omni" })]);

@@ -513,7 +513,7 @@ export function ChatHeader({
     !mobileMenu.sideChatsPanelOpen &&
     (sessionTabs
       ? hasRailContent || mobileMenu.debugMode
-      : (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
+      : mobileMenu.showTasks || (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
         {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
