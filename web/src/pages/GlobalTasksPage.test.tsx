@@ -293,6 +293,12 @@ describe("GlobalTasksPage", () => {
       .map((heading) => heading.textContent?.replace(/\d+$/, ""));
     expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)", "Done"]);
     expect(within(list).queryByText("In progress")).toBeNull();
+    // A project group mixes states, so its header shows the sidebar's folder, not a state icon.
+    for (const key of ["p-launch", "__no_project__"]) {
+      const toggle = within(list).getByTestId(`task-group-toggle-group-${key}`);
+      expect(toggle.querySelector("svg.lucide-folder")).not.toBeNull();
+      expect(within(toggle).queryByRole("img")).toBeNull();
+    }
     expect(
       within(screen.getByTestId("global-tasks-group-__no_project__")).getByText(
         "Answer the release question",
@@ -307,6 +313,9 @@ describe("GlobalTasksPage", () => {
         .map((heading) => heading.textContent?.replace(/\d+$/, "")),
     ).toContain("Omni");
     expect(within(list).queryByText("In progress")).toBeNull();
+    for (const toggle of within(list).getAllByTestId(/^task-group-toggle-group-/)) {
+      expect(within(toggle).queryByRole("img")).toBeNull();
+    }
   });
 
   it("offers Group by Project only when a task has a project", async () => {
