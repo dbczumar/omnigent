@@ -23,7 +23,6 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -101,6 +100,7 @@ import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useQuery } from "@tanstack/react-query";
 import { fetchSideChats, sideChatsQueryKey } from "@/lib/sideChatAnchors";
 import { MobilePanelDrawer } from "./MobilePanelDrawer";
+import { terminalViewChunk } from "./terminalViewChunk";
 import { InlineRenameInput } from "./InlineRenameInput";
 import { WorkspaceRailEdgeHandle } from "./WorkspaceRailResizeHandle";
 import { SUBAGENT_TAB_FALLBACK_LABEL, SubagentTabPane, useSubagentTabLabels } from "./SubagentTab";
@@ -158,10 +158,6 @@ import {
   useSpaceRailTabState,
 } from "@/spaces/ui/SpaceRailTabs";
 import { SpaceOpenSessionButton } from "@/spaces/ui/SpaceOpenSessionButton";
-
-const TerminalView = lazy(() =>
-  import("@/components/blocks/TerminalView").then((m) => ({ default: m.TerminalView })),
-);
 
 function WorkspaceMenuShortcut({
   keys,
@@ -1179,6 +1175,7 @@ export function RailTerminalView({
    *  chat composer. */
   autoFocus: boolean;
 }) {
+  const TerminalView = terminalViewChunk.useComponent();
   const { terminals } = useTerminals(conversationId);
   const { setTerminalConnectionState, markTerminalActive } = useTerminalStatuses(terminals);
   const terminal = terminals.find((t) => terminalTabKey(t) === terminalKey) ?? null;
