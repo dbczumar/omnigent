@@ -63,7 +63,7 @@ def test_phone_sidebar_rows_and_menus_are_touch_sized(page: Page, live_server: s
 
     page.get_by_role("button", name=f"{name} actions").click()
     agent_menu = page.get_by_role("menu")
-    expect(agent_menu.get_by_role("menuitem", name="Delete agent")).to_be_visible()
+    expect(agent_menu.get_by_role("menuitem", name="Delete", exact=True)).to_be_visible()
     _assert_touch_rows(agent_menu)
 
 

@@ -31,6 +31,15 @@ _executing_operation: ContextVar[tuple[str, str] | None] = ContextVar(
 MCP_OPERATION_ID_PARAM = "_omnigent_operation_id"
 RUNNER_MCP_EXECUTION_DETACHED_CODE = -32098
 RUNNER_MCP_EXECUTION_DETACHED_MESSAGE = "Runner MCP execution detached."
+# Error data on a detached response whose call never reached the runner: the
+# runner may then say the tool didn't run. Without it the outcome is unknown.
+RUNNER_MCP_EXECUTION_NOT_STARTED_DATA: JsonObject = {"executed": False}
+# Tool errors for a call that failed on the way to the runner. Agents repeat them
+# in replies, and their guidance quietly retries only the first wording.
+MCP_CALL_NOT_RUN_MESSAGE = "The call didn't go through, so nothing ran. Call it again."
+MCP_CALL_OUTCOME_UNKNOWN_MESSAGE = (
+    "The connection dropped during the call, so it may have run. Check before calling it again."
+)
 
 
 class McpExecutionConflict(RuntimeError):

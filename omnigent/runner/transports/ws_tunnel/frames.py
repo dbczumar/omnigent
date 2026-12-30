@@ -174,10 +174,13 @@ class PongFrame:
     :param keep_warm: Runner-to-server only. Whether the runner wants its managed
         sandbox kept warm (it is working, or within its idle timeout of the last
         work). ``None`` (omitted on the wire) means the runner does not report it.
+    :param host_load: Host-to-server only. The host's load sample, as a raw JSON
+        object (see :mod:`omnigent.host.host_load`). ``None`` when not reported.
     """
 
     ts: int
     keep_warm: bool | None = None
+    host_load: dict[str, object] | None = None
 
 
 @dataclass
@@ -357,6 +360,8 @@ def encode_frame(frame: Frame) -> str:
         pong: dict[str, object] = {"kind": FrameKind.PONG.value, "ts": frame.ts}
         if frame.keep_warm is not None:
             pong["keep_warm"] = frame.keep_warm
+        if frame.host_load is not None:
+            pong["host_load"] = frame.host_load
         return json.dumps(pong)
     if isinstance(frame, WSOpenFrame):
         return json.dumps(
@@ -482,9 +487,11 @@ def _decode_known_frame(kind: FrameKind, msg: _JsonObject) -> Frame:
             return PingFrame(ts=_required_int(msg, "ts"))
         case FrameKind.PONG:
             keep_warm = msg.get("keep_warm")
+            host_load = msg.get("host_load")
             return PongFrame(
                 ts=_required_int(msg, "ts"),
                 keep_warm=keep_warm if isinstance(keep_warm, bool) else None,
+                host_load=host_load if isinstance(host_load, dict) else None,
             )
         case FrameKind.WS_OPEN:
             return _decode_ws_open(msg)

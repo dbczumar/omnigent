@@ -7,11 +7,13 @@ from typing import Any
 import pytest
 
 from omnigent.factory import global_tasks
+from omnigent.factory.project_settings import SqlAlchemyFactorySettingsStore
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.server.omni_agents import OmniAgentService
+from omnigent.stores.project_store.access import MAX_LEVELS_BATCH
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -191,3 +193,74 @@ async def test_omnis_panel_flags_truncation_when_its_owners_other_boards_fill_th
     assert (await _tasks(client, omni_id, HEADERS))["truncated"] is True
     monkeypatch.setattr(global_tasks, "TASKS_READ_MAX", 3)
     assert (await _tasks(client, omni_id, HEADERS))["truncated"] is False
+
+
+async def test_an_owners_agents_past_their_first_200_projects_still_list_their_tasks(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that an owner's newest agents, made after more than a batch of projects, still
+    list their tasks on the Tasks page and in their creator's panel "via" them."""
+    client = client_for("factory")
+    store = SqlAlchemyProjectStore(db_uri)
+    # Low ids keep these first in the owner's list even when they share a created_at.
+    for index in range(MAX_LEVELS_BATCH + 1):
+        store.create(f"{index:032x}", name=f"Older board {index}", user_id=ALICE, config={})
+    service = OmniAgentService(store)
+    parent = service.create(ALICE, name="Release lead")
+    child = service.create(ALICE, name="Release helper")
+    for agent in (parent, child):
+        activated = await client.post(f"/v1/omni-agents/{agent.id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+    project = store.get(child.id, user_id=ALICE)
+    assert project is not None
+    config = dict(project.config)
+    config[OMNI_AGENT_CONFIG_KEY] = {**config[OMNI_AGENT_CONFIG_KEY], "created_by": parent.id}
+    assert store.update(child.id, user_id=ALICE, config=config) is not None
+    own = await _file(client, parent.id, "Plan the spring release")
+    handed = await _file(client, child.id, "Tag the spring release")
+
+    mine = await client.get("/v1/factory/tasks", params={"show": "mine"}, headers=HEADERS)
+    assert mine.status_code == 200, mine.text
+    assert {own, handed} <= {row["id"] for row in mine.json()["data"]}
+
+    for task_filter in ("mine", "all"):
+        panel = await client.get(
+            "/v1/factory/tasks",
+            params={"project": parent.id, "filter": task_filter},
+            headers=HEADERS,
+        )
+        assert panel.status_code == 200, panel.text
+        body = panel.json()
+        assert {row["id"]: row["via"] for row in body["data"]} == {
+            own: None,
+            handed: "Release helper",
+        }
+        assert [entry["id"] for entry in body["projects"]] == [parent.id]
+
+
+async def test_a_board_shared_past_the_first_shared_page_lists_its_tasks_when_asked_for(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the board a Tasks request names is read even when it's shared with the
+    caller after more boards than one shared page holds."""
+    client = client_for("factory")
+    store = SqlAlchemyProjectStore(db_uri)
+    shares = SqlProjectShareProvider(db_uri)
+    settings = SqlAlchemyFactorySettingsStore(db_uri)
+    # Shared pages run in project id order, so low ids fill the first one.
+    for index in range(MAX_LEVELS_BATCH + 1):
+        board = store.create(f"{index:032x}", name=f"Bob's board {index}", user_id=BOB, config={})
+        settings.update(board.id, actor_user_id=BOB, changes={"enabled": True})
+        shares.grant(board, ALICE, LEVEL_EDIT, actor=BOB)
+    last = store.create("f" * 32, name="Bob's release board", user_id=BOB, config={})
+    settings.update(last.id, actor_user_id=BOB, changes={"enabled": True})
+    shares.grant(last, ALICE, LEVEL_EDIT, actor=BOB)
+    created = await client.post(
+        f"/v1/projects/{last.id}/tickets", json={"title": "Ship the release"}, headers=_as(BOB)
+    )
+    assert created.status_code == 200, created.text
+
+    body = await _tasks(client, last.id, HEADERS)
+    assert [row["id"] for row in body["data"]] == [created.json()["id"]]

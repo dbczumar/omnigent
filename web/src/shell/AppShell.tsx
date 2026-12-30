@@ -209,7 +209,11 @@ import {
 } from "@/projectHome/useFactorySessionRole";
 import { LEAD_IDENTITY_ID } from "@/lib/factoryApi";
 import { apiRoleId } from "@/projectHome/factoryTicketLabels";
-import { MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
+import {
+  AGENT_LANDING_TASKS_WIDTH_PX,
+  MobileHeaderControlsProvider,
+  useHeaderLandingAgent,
+} from "./MobileHeaderControlsSlot";
 import type {
   FilePosition,
   OpenFileOptions,
@@ -684,6 +688,8 @@ function AppShellImpl() {
     gridId: string;
   }>();
   const headerConversationId = useWarmSwitchConversationId(conversationId);
+  // An agent's empty chat, which has no thread to set the header's right edge from.
+  const landingAgent = useHeaderLandingAgent();
   const location = useLocation();
   const navigateTo = useNavigate();
   const rebasePath = useRebasePath();
@@ -3704,7 +3710,10 @@ function AppShellImpl() {
   // below md the rail is a drawer.
   let headerRightOffset = "0px";
   if (workspacePanelVisible && !mobileViewport) headerRightOffset = `${inlinePanelWidth}px`;
-  else if (projectHomeName !== null && projectToolsWidth !== null) {
+  // An agent's empty chat sets its Tasks beside the greeting, so its header stops short of them.
+  else if (!headerConversationId && landingAgent?.tasksOpen && !mobileViewport) {
+    headerRightOffset = `${AGENT_LANDING_TASKS_WIDTH_PX}px`;
+  } else if (projectHomeName !== null && projectToolsWidth !== null) {
     headerRightOffset = projectToolsWidth;
   }
   // ⇧⌘F and its ⌘K row: a hidden workspace opens straight into full screen.

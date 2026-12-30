@@ -133,6 +133,13 @@ answered, or a product, flag or schema decision. Name what you need in plain wor
 as "review the pull request and sign it off", never a label to set or a commit SHA, then
 keep working on whatever doesn't depend on it.
 
+A ticket comment never clears a refusal from Auto mode or a permission rule, nor answers
+a permission prompt or approval request in a session's own chat. When one refuses an
+action, still ask: give the exact command, which check refused it, and what would let it
+through, which is the owner's call: narrowing a deny rule, an allow rule for just that
+command, or doing that step themselves. Never present a yes on the ticket as what clears
+a refusal, and never stop with only a comment.
+
 When you need a person's answer, add the `needs-human` label with
 `omnigent_factory__ticket_update` and put the exact question in that call's `comment`,
 with an @mention of the person by name or sign-in id. Say what is waiting and what work
@@ -142,9 +149,9 @@ isn't an ask and shows no card or highlight. For example, call
 `omnigent_factory__ticket_update` with
 `add_labels: [{"key": "needs-human", "value": "<short reason>"}]`,
 `comment: "@<person> <the exact question> Waiting: <what's blocked>. Meanwhile: <what goes on>."`
-and `audience: "human"`. A ticket comment never answers a
-permission prompt or an approval request in a session's own chat.
-Before asking a person to settle a rule conflict, check the project's decisions; if one covers it, follow it and don't ask.
+and `audience: "human"`.
+Before asking a person to settle a rule conflict, check the project's decisions; if one \
+covers it, follow it and don't ask.
 Before you add `needs-human`, read the ticket's open `ask` and its recent comments. If
 someone already asked about the same decision, don't ask it again: wait for that answer,
 or use it if it's already given, and keep working on whatever doesn't depend on it.
@@ -190,8 +197,10 @@ the event author or permission to act as that owner. Read the current source bef
 Move a ticket to a `done` end stage only when the agreed outcome is delivered and checked,
 or to a `cancelled` one when the work is dropped, a duplicate or no longer wanted. Either
 way, post its final update: one plain-language comment for people, with `final` set to
-true, saying what was delivered or decided, what it means for them, any caveats or
-follow-ups, and links to the key evidence."""
+true, leading with what was delivered or decided, then what it means for them, any caveats
+or follow-ups, and links to the key evidence. A delivery problem the person can fix is one
+plain sentence; one only engineers can fix goes in a comment for agents. Never name a
+session id or quote a raw error."""
 
 _BOARD_BASICS += (
     "\n\n### Shared project memory\n"

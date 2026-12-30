@@ -4,7 +4,9 @@ Every create saves the model and effort it launched with, picked or not. A plain
 chat then seeded from that saved value, so it opened on the host's own default
 (Haiku) or on whatever an earlier chat happened to launch with, at Default
 effort. Until the person picks, a new chat now shows, and runs, the strongest
-model the host offers at Medium; a model or effort they picked is kept.
+model the host offers at Medium; a model or effort they picked is kept. That holds
+while Claude Code runs only its own built-in default: one the user configured (a
+settings or launch pin) is kept instead, as the CLI would.
 
 The rig drives the real path: the real SPA on a spawned server and a real
 ``omnigent host`` whose Claude Code lists its models, so the send launches a real
@@ -76,6 +78,8 @@ def test_a_plain_chat_starts_on_the_strongest_model_at_medium_and_keeps_a_pick(
     rows = httpx.get(
         f"{base_url}/v1/hosts/{host_id}/harnesses/claude-native/model-options", timeout=60.0
     ).json()["models"]
+    # The rig's Claude Code has no settings or launch pin: only its built-in default.
+    assert not any(row.get("configuredDefault") for row in rows), rows
     # The host's default row means "Default" (no pin), so the pick is another concrete row.
     other = next(
         row["id"]

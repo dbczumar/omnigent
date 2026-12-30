@@ -5550,6 +5550,28 @@ class SqlAlchemyConversationStore(ConversationStore):
     # of the method no longer matches it.
     _startup_work_listing = list_host_conversation_ids
 
+    def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:
+        """Count each host's sessions that are running or waiting on it.
+
+        Reads the metadata table only: a session's archived flag lives in the
+        conversations table, which may be another database, so an archived session
+        counts until its live status settles.
+        """
+        if not host_ids:
+            return {}
+        active = [encode_session_live_status("running"), encode_session_live_status("waiting")]
+        with self._session("count_active_sessions_by_host") as session:
+            rows = session.execute(
+                select(SqlConversationMetadata.host_id, func.count())
+                .where(
+                    SqlConversationMetadata.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.host_id.in_(list(host_ids)),
+                    SqlConversationMetadata.live_status.in_(active),
+                )
+                .group_by(SqlConversationMetadata.host_id)
+            ).all()
+        return {str(host_id): int(count) for host_id, count in rows}
+
     def list_host_startup_work_page(
         self,
         host_id: str,

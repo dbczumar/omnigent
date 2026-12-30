@@ -21,6 +21,7 @@ from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
+from tests._helpers.host import isolated_host
 from tests._helpers.live_server import isolated_local_server
 from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT
 
@@ -125,10 +126,21 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
 @_PHONE
 @pytest.mark.timeout(300)
 def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
-    page: Page, board_server: tuple[str, str]
+    page: Page, board_server: tuple[str, str], tmp_path: Path
 ) -> None:
     base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
+    # Sending from the agent's composer needs a host to run it; the landing shows
+    # "Connect a host to start" until one is online.
+    with (
+        httpx.Client(base_url=base_url) as client,
+        isolated_host(tmp_path / "host", base_url) as host,
+    ):
+        host.wait_online(client, timeout=60)
+        _open_task_and_send(page, base_url, db_uri, suffix)
+
+
+def _open_task_and_send(page: Page, base_url: str, db_uri: str, suffix: str) -> None:
     agent = _post(base_url, "/v1/omni-agents", {"name": f"Helper {suffix}", "description": "x"})
     # Reading the thread first sets the agent's board up, as opening its chat does.
     httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}/thread", timeout=20.0).raise_for_status()
@@ -166,12 +178,14 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     # A phone's composer drops the agent's name from its hint; the header names the agent.
     page.get_by_placeholder("Ask anything…").fill("Start on this.")
-    page.get_by_role("button", name="Send", exact=True).click()
+    page.get_by_role("button", name="Start session", exact=True).click()
     expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
     expect(page.get_by_test_id("composer-task-tray")).to_have_text(
         re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
     )
-    expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("dialog", name=title).get_by_test_id("task-detail")).to_be_visible(
+        timeout=60_000
+    )
 
 
 @_DESKTOP
@@ -388,3 +402,148 @@ def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned
     assert abs(chip["x"] + chip["width"] + 10 - agent["x"]) < 1.5, (chip, agent)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))
+
+
+def _seed_needs_you_ask(base_url: str, db_uri: str, question: str) -> str:
+    """Files a ticket for this user, raises an agent's ask on it, and returns its title.
+
+    ``question`` may name the user as ``{me}``, as an ask routed to them does.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    title = f"Merge the fix {suffix}"
+    board = _board(base_url, f"merge-{suffix}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": title})
+    me = str(asked["requested_by"])
+    ask = Ask(QUESTION, (me,), question.format(me=me))
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "merge"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    return title
+
+
+_MERGE_QUESTION = "Nothing has been merged or pushed. @{me} Do you approve merging the branch?"
+
+
+def _merge_card_text(title: str) -> re.Pattern[str]:
+    """A Needs you card's whole text: its title, time, the asking sentence, and Reply.
+
+    The card shows only the sentence that asks, so the lead-up is left to the task.
+    """
+    # The parts sit in flex items, so their text meets without a space.
+    return re.compile(
+        rf"^\s*{re.escape(title)}\s*\d{{1,2}}:\d{{2}}\s*[AP]M\s*"
+        r"Do you approve merging the branch\?\s*Reply\s*$"
+    )
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-desktop.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-phone.png"))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_a_task_with_sub_tasks_shows_its_count_and_opens_them_underneath(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"subtasks-{uuid.uuid4().hex[:6]}")
+    parent = str(
+        _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Launch the export"})["id"]
+    )
+    subs = [
+        str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": title})["id"])
+        for title in ("Draft the notes", "Cut the build", "Tell support")
+    ]
+    for sub in subs:
+        httpx.put(
+            f"{base_url}/v1/projects/{board}/tickets/{parent}/children",
+            json={"child_ticket_id": sub, "child_project_id": board},
+            timeout=20.0,
+        ).raise_for_status()
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id(f"task-row-sub-task-count-{parent}")).to_have_text(
+        "0/3", timeout=60_000
+    )
+    toggle = page.get_by_test_id(f"task-row-sub-tasks-toggle-{parent}")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    for sub in subs:
+        expect(page.get_by_test_id(f"global-task-{sub}")).to_be_visible()
+
+    def left(test_id: str) -> float:
+        found = page.get_by_test_id(test_id).bounding_box()
+        assert found is not None, test_id
+        return found["x"]
+
+    # Each sub-task sits one step in from its task, in the same agent column.
+    for sub in subs:
+        assert abs(left(f"task-row-title-{sub}") - left(f"task-row-title-{parent}") - 22) < 1.5
+        assert abs(left(f"task-row-agent-{sub}") - left(f"task-row-agent-{parent}")) < 1
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_on_a_phone_the_sub_task_arrow_sits_on_the_state_icons_line(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"subtask-arrow-{uuid.uuid4().hex[:6]}")
+    # Long enough to wrap over several lines at phone width, so the row is tall.
+    title = "Prepare the quarterly export, check every column against last quarter and send it on"
+    parent = str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": title})["id"])
+    sub = str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check columns"})["id"])
+    httpx.put(
+        f"{base_url}/v1/projects/{board}/tickets/{parent}/children",
+        json={"child_ticket_id": sub, "child_project_id": board},
+        timeout=20.0,
+    ).raise_for_status()
+
+    page.goto(f"{base_url}/inbox")
+    toggle = page.get_by_test_id(f"task-row-sub-tasks-toggle-{parent}")
+    expect(toggle).to_be_visible(timeout=60_000)
+    line = page.get_by_test_id(f"task-row-line-{parent}")
+    icon = line.locator("svg[role=img]").first
+    title_box = page.get_by_test_id(f"task-row-title-text-{parent}").bounding_box()
+    arrow = toggle.bounding_box()
+    state = icon.bounding_box()
+    assert title_box is not None and arrow is not None and state is not None
+    assert title_box["height"] > 2 * state["height"], title_box
+    arrow_mid = arrow["y"] + arrow["height"] / 2
+    state_mid = state["y"] + state["height"] / 2
+    assert abs(arrow_mid - state_mid) < 1.5, (arrow, state)
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-phone-sub-task-arrow.png"))

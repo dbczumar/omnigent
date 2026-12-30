@@ -26,6 +26,7 @@ from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
 from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -175,6 +176,15 @@ def _since_reopened(events: Sequence[TicketEvent]) -> list[TicketEvent]:
     return kept
 
 
+def _worktree_notice(text: str) -> bool:
+    """Whether *text* is the server's note on where a worker started, posted as the worker.
+
+    It says nothing about what was delivered. Matched on its opening words, which every
+    wording shares and the board's cut latest update keeps.
+    """
+    return text.strip().startswith(NO_WORKTREE_COMMENT.split(":", 1)[0])
+
+
 def _own_update(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
 ) -> str:
@@ -184,9 +194,13 @@ def _own_update(
     what was delivered, so none of those counts. With *full*, the latest update is the
     whole comment it was cut from.
     """
-    events = _since_reopened(
-        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    )
+    events = [
+        event
+        for event in _since_reopened(
+            factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+        )
+        if not (event.kind == "comment" and _worktree_notice(str(event.payload.get("text") or "")))
+    ]
     written = [
         str(event.payload["text"]).strip()
         for event in events
@@ -211,13 +225,74 @@ def _own_update(
         and event.payload.get("text")
     ]
     latest = (ticket.latest_update or "").strip()
+    if _worktree_notice(latest):
+        latest = ""
     if full and latest:
         # The board keeps only the start of a comment as the latest update.
-        latest = next((text for text in written if text.startswith(latest)), latest)
+        whole = next((text for text in written if text.startswith(latest)), None)
+        if whole is not None:
+            latest = whole
+        elif (note := _note_under_close(events, latest)) is not None:
+            latest = f"{latest}\n\n{note}"
+    from omnigent.factory.tickets import names_a_session
+
+    # A note naming a session is about delivery plumbing, for engineers: the result is
+    # the newest note that isn't.
+    for_people = [text for text in for_people if not names_a_session(text)]
+    written = [text for text in written if not names_a_session(text)]
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
-        if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
+        if (
+            text
+            and not _COUNT_BRIEF.match(text)
+            and not _BOARD_SUMMARY.match(text)
+            and not names_a_session(text)
+        ):
             return text
     return ""
+
+
+def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
+    """The note an agent left the person, when *latest* is its sub-tasks' close of the task.
+
+    That close only sums up what its sub-tasks said; what was delivered is the note.
+    """
+    from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
+
+    if _COUNT_BRIEF.match(latest) or _BOARD_SUMMARY.match(latest):
+        return None
+    close = next(
+        (
+            event
+            for event in events
+            if event.kind == "updated"
+            and isinstance(event.payload.get("changes"), dict)
+            and "stage_id" in event.payload["changes"]
+        ),
+        None,
+    )
+    marker = close.payload.get(MARKER_KEY) if close is not None else None
+    if (
+        close is None
+        or close.payload.get("system_actor") != SYSTEM_ACTOR_NAME
+        or not isinstance(marker, dict)
+        or marker.get("closed") is not True
+        or str(marker.get("said") or "").strip() != latest
+    ):
+        return None
+    note = next(
+        (
+            str(event.payload["text"]).strip()
+            for event in events
+            if event.kind == "comment"
+            and event.payload.get("text")
+            and event.payload.get("audience") == "human"
+            and not event.payload.get("system_actor")
+            # An agent's, not the person's own words back.
+            and event.actor.session_id is not None
+        ),
+        None,
+    )
+    return note if note and note not in latest else None
 
 
 def _final_update(
@@ -435,9 +510,8 @@ def _write_final_update(
     A worker often closes a task with an ordinary comment, which leaves the task's Final
     update empty. Written once per completion, as an activity entry that wakes no one.
     """
-    from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED
     from omnigent.factory.tickets import COMMENT_MAX_CHARS
-    from omnigent.planes.project_records import EventActor
+    from omnigent.planes.project_records import NOTIFICATION_SKIPPED, EventActor
 
     if not text.strip() or text == ticket.title:
         return

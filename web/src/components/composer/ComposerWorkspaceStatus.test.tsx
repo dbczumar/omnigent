@@ -36,6 +36,22 @@ describe("ComposerWorkspaceStatus", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("shows a given name for the folder and keeps its path for the tooltip and reader", () => {
+    render(
+      <ComposerWorkspaceStatus
+        {...base}
+        workspacePath="/home/alice/omni-agents/new-agent-a4d1f584"
+        workspaceName="Release Notes"
+      />,
+    );
+    const directory = screen.getByTestId("composer-workspace-dir");
+    expect(directory).toHaveTextContent("Release Notes");
+    expect(directory).not.toHaveTextContent("new-agent");
+    expect(directory).toHaveAccessibleName(
+      "Working directory: /home/alice/omni-agents/new-agent-a4d1f584",
+    );
+  });
+
   it("completely hides worktree information for folders not confirmed as GitHub repositories", () => {
     render(<ComposerWorkspaceStatus {...base} showWorktree={false} />);
     expect(screen.getByTestId("composer-workspace-dir")).toBeInTheDocument();

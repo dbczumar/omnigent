@@ -25,10 +25,12 @@ import {
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
+import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import {
   type GroupBy,
   hasProject,
@@ -39,6 +41,8 @@ import {
 import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import {
   briefForViewer,
+  latestUpdateMayBeCut,
+  plainBrief,
   questionForViewer,
   splitAskContext,
 } from "@/projectHome/factoryTicketLabels";
@@ -164,7 +168,6 @@ export function TaskList({
   groups: TaskGroups;
   /** How the groups were made; every section heads the same way whatever it is. */
   grouping: GroupBy;
-  doneDays: number;
   /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
   needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */
@@ -201,7 +204,7 @@ export function TaskList({
         >
           {needsYouLead?.content}
           {groups.needsYou.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -228,7 +231,7 @@ export function TaskList({
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -250,7 +253,7 @@ export function TaskList({
           onOpenChange={setDoneOpen}
         >
           {groups.done.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               onOpen={onOpen}
@@ -318,6 +321,59 @@ function TaskGroup({
   );
 }
 
+/**
+ * A task row with its sub-tasks under it while the arrow has them open. Each sub-task is a row
+ * of its own one step in, so it takes the same columns and opens the same way.
+ */
+function TaskRowWithSubTasks({
+  task,
+  lit = false,
+  onOpen,
+  context,
+}: {
+  task: GlobalTask;
+  lit?: boolean;
+  onOpen: (task: GlobalTask) => void;
+  context: TaskRowContext;
+}) {
+  const [subTasksOpen, setSubTasksOpen] = useState(false);
+  const count = subTaskCount(task);
+  // Close when the last live sub-task goes, so a later one doesn't reopen the list by itself.
+  if (count == null && subTasksOpen) setSubTasksOpen(false);
+  return (
+    <>
+      <TaskRow
+        task={task}
+        lit={lit}
+        onOpen={onOpen}
+        context={context}
+        leading={
+          count != null ? (
+            <SubTaskToggle task={task} open={subTasksOpen} onOpenChange={setSubTasksOpen} />
+          ) : null
+        }
+        titleAfter={
+          count != null ? <SubTaskCount task={task} done={count.done} total={count.total} /> : null
+        }
+      />
+      {count != null &&
+        subTasksOpen &&
+        (task.sub_tasks ?? [])
+          // Same rows the count covers, so "1/3" never opens onto four.
+          .filter((subTask) => !subTask.canceled)
+          .map((subTask) => (
+            <TaskRow
+              key={`${subTask.project_id}:${subTask.id}`}
+              task={subTask}
+              onOpen={onOpen}
+              context={context}
+              depth={1}
+            />
+          ))}
+    </>
+  );
+}
+
 /** Keeps a click on a link or file path inside the question from also opening the task. */
 function stopFromControl(event: {
   target: EventTarget;
@@ -373,9 +429,6 @@ export function questionSentence(text: string): string {
   }
   return source;
 }
-
-// "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
-const ABBREVIATION_END = /(\b[a-z]\.[a-z]\.|\b(?:etc|vs|cf|approx)\.)$/i;
 
 /** A task realized through a project links to its page; the nav calls it a project. */
 function ProjectLink({
@@ -491,9 +544,12 @@ function rowHover(
       ? task.stuck_reason
       : task.latest_update &&
         !isBoardBookkeeping(task.latest_update, task.stage.name) &&
-        briefForViewer(currentBriefWording(task.latest_update), viewerId, {
-          address: task.ask != null,
-        }));
+        plainBrief(
+          briefForViewer(currentBriefWording(task.latest_update), viewerId, {
+            address: task.ask != null,
+          }),
+          { cut: latestUpdateMayBeCut(task.latest_update) },
+        ));
   return [
     task.paused === "budget" && PAUSED_BUDGET_REASON,
     update,
@@ -610,7 +666,9 @@ export function TaskRow({
       <div className={cn("relative", TASK_ROW_GRID)} data-testid={`task-row-line-${task.id}`}>
         {leading != null && (
           <span
-            className="absolute top-1/2 -left-[22px] flex size-[18px] -translate-y-1/2 items-center justify-center"
+            // Placed in the state icon's cell, so a wrapped phone row centers it on that icon's
+            // line rather than on the whole row.
+            className="absolute top-1/2 -left-[22px] col-start-1 col-end-2 row-start-1 row-end-2 flex size-[18px] -translate-y-1/2 items-center justify-center"
             onClick={stop}
             onKeyDown={stop}
           >

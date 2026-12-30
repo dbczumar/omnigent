@@ -100,6 +100,7 @@ from omnigent.host.frames import (
     decode_imported_local_session_json,
     encode_host_frame,
 )
+from omnigent.host.host_load import parse_host_load
 from omnigent.host.identity import MANAGED_HOST_TOKEN_HEADER
 from omnigent.runner.transports.ws_tunnel.diagnostics import silence_source
 from omnigent.runner.transports.ws_tunnel.frames import (
@@ -1204,6 +1205,9 @@ async def _receive_loop(
                 continue
             if isinstance(runner_frame, PongFrame):
                 conn.diagnostics.app_pong_received(runner_frame.ts)
+                if runner_frame.host_load is not None:
+                    conn.host_load = parse_host_load(runner_frame.host_load)
+                    conn.host_load_at = time.time()
                 # Host-tunnel keepalive round-trip. DEBUG because pings are
                 # frequent — opt in via log level. ``ts`` is epoch-ms stamped
                 # when the server pinged, so now - ts is the daemon round-trip.

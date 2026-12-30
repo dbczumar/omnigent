@@ -95,7 +95,7 @@ async def test_small_inline_work_runs_in_the_foreground_without_meanwhile_narrat
         "skill:omni-quick-answers",
         "Do a small change here in the foreground, not as a background task",
         "don't narrate work running behind you",
-        "no \"Meanwhile I'll …\" or \"while that runs\" lines",
+        'no "Meanwhile I\'ll …" or "while that runs" lines',
         "Say what you did once it's done",
     )
     # The always-loaded guidance never invites a "meanwhile" line for chat work.

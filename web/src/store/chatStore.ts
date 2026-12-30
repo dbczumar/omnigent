@@ -192,7 +192,11 @@ import {
 // Re-exported below so existing `@/store/chatStore` importers keep working; the
 // pure helpers live in a leaf module so low-level session hooks can gate on temp
 // ids without an import cycle back to the store.
-import { isTempConvId, newTempConversation } from "@/lib/tempConversationId";
+import {
+  isTempConvId,
+  newTempConversation,
+  recordTempConvHydrated,
+} from "@/lib/tempConversationId";
 import { useTerminalActivityStore } from "./terminalActivity";
 import {
   isClosedDuringLaunch,
@@ -625,6 +629,7 @@ export function hydrateLocalConversation(
   // id, so no send is ever keyed under it — the hydrating `send` below enters
   // the chain under the real id directly.
   conversationRegistry.rekey(tempConvId, realId);
+  recordTempConvHydrated(tempConvId, realId);
   rekeyConvRow(tempConvId, realId, text, project);
   if (restoredDraft) {
     setterFor(realId)({ failedSendDraft: { ...restoredDraft, conversationId: realId } });

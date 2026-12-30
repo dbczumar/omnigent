@@ -528,6 +528,14 @@ async def test_ticket_moves_labels_assignees_and_final_updates(board: Any) -> No
         "canceled": 0,
     }
     await call("POST", ticket + "/comments", text="Too short", final=True, status=400)
+    relay_failure = await call(
+        "POST",
+        ticket + "/comments",
+        text=FINAL + " The send-back to session 2eb6e86c4f0a failed ('Not found').",
+        final=True,
+        status=400,
+    )
+    assert "comment for agents" in str(relay_failure)
     await call("POST", ticket + "/comments", text=FINAL, final=True)
     events = (await call("GET", ticket + "/events"))["data"]
     assert events[-1]["payload"]["final"] is True
