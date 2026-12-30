@@ -73,6 +73,7 @@ import {
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
 import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
+import { FiledTaskLine } from "@/components/chat/FiledTaskLine";
 import { TicketUpdatePreview } from "./TicketUpdateCards";
 import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
@@ -792,6 +793,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "task_notice") return `task_notice:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
+  if (bubble.kind === "filed_task") return `filed_task:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
 }
 
@@ -1193,6 +1195,17 @@ export const BubbleView = memo(
       return <TaskNotice text={bubble.text} detail={bubble.detail} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
+    }
+    if (bubble.kind === "filed_task") {
+      return (
+        <FiledTaskLine
+          ticketId={bubble.ticketId}
+          projectId={bubble.projectId}
+          title={bubble.title}
+          source={bubble.source}
+          filedAt={bubble.filedAt}
+        />
+      );
     }
     if (bubble.kind === "routing_decision") {
       return (

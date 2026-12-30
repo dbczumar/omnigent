@@ -15,7 +15,6 @@ import {
   runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
-  watchesOfAgent,
   watchSourceLabel,
   watchAccessibleName,
   watchSourceOf,
@@ -23,8 +22,8 @@ import {
   workerSessionsOf,
   workersToStop,
 } from "@/shell/agentTasks/agentActivity";
-import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
-import { listScheduledTaskRuns, type ScheduledTask } from "@/lib/scheduledTasksApi";
+import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import { useAgentWatchRuns } from "@/shell/agentTasks/useAgentWatchRuns";
 import { getSession, stopSession } from "@/lib/sessionsApi";
 import { useNavigate } from "@/lib/routing";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
@@ -101,20 +100,9 @@ export function AgentActivityTray({
     if (result.isError) return null;
     return result.data?.data.find((row) => row.id === id) ?? null;
   };
-  const watches = watchesOfAgent(boardId, useFiledAutomations(boardId).tasks);
-  const runs = useQueries({
-    queries: watches.map((watch) => ({
-      // A check that finished since the last read changes lastCheckedAt, which re-reads the runs.
-      queryKey: ["agent-activity-runs", watch.id, watch.lastCheckedAt ?? null],
-      queryFn: () => listScheduledTaskRuns(watch.id),
-    })),
-  });
+  const { watches, runsByWatch } = useAgentWatchRuns(boardId);
   const nowMs = useNow().getTime();
-  const filedIds = tasksFiledByWatches(
-    runs.map((query) => query.data ?? []),
-    boardId,
-    nowMs,
-  );
+  const filedIds = tasksFiledByWatches(runsByWatch, boardId, nowMs);
   const opened = useOpenedTaskIds();
 
   const running = newestStartedFirst(runningTasksOf(rows));

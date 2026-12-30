@@ -344,7 +344,12 @@ import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
 import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
-import { agentBoardOfSession } from "@/shell/agentTasks/agentActivity";
+import {
+  agentBoardOfSession,
+  oldestStampedBlockS,
+  type WatchFiledTask,
+} from "@/shell/agentTasks/agentActivity";
+import { useAgentFiledTasks } from "@/shell/agentTasks/useAgentWatchRuns";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -792,6 +797,10 @@ export function ChatPage() {
   // the hook is skipped on renders that hit the loading/error branches,
   // tripping React's "rendered fewer hooks than expected".
   const { session: activeSession, isLoading: sessionLoading } = useSession(sessionConvId ?? null);
+  // The agent's watches' filed tasks, read once here for the transcript. Reading back to the
+  // oldest loaded block keeps a line from a task filed before the newest runs.
+  const oldestLoadedS = useChatStore((s) => oldestStampedBlockS(s.blocks));
+  const filedTasks = useAgentFiledTasks(agentBoardOfSession(activeSession), oldestLoadedS);
   useReportConversationShown({
     conversationId: sessionConvId,
     loadedSessionId: activeSession?.id,
@@ -1358,6 +1367,7 @@ export function ChatPage() {
   const mainAgent = (
     <MainAgentSurface
       sessionUiKey={sessionUi.key}
+      filedTasks={filedTasks}
       conversationId={effectiveConvId ?? null}
       status={status}
       isWorking={isWorking}
@@ -1497,6 +1507,8 @@ function SessionLayout({ mainAgent }: SessionLayoutProps) {
 
 interface MainAgentSurfaceProps {
   sessionUiKey: number;
+  /** Tasks an agent's watches filed, shown as lines in its transcript. */
+  filedTasks: readonly WatchFiledTask[];
   onNewSession: () => void;
   /**
    * Active conversation id, or null when on the landing page. Forwarded
@@ -1706,6 +1718,7 @@ export function updateWarmTerminalSurfaces(
  */
 const MainAgentSurface = memo(function MainAgentSurfaceImpl({
   sessionUiKey,
+  filedTasks,
   conversationId,
   status,
   isWorking,
@@ -2080,6 +2093,7 @@ const MainAgentSurface = memo(function MainAgentSurfaceImpl({
             <EditSentMessageContext.Provider value={composerReadOnly ? null : editSentMessage}>
               <ApprovalAnswerableContext.Provider value={canAnswerApprovals}>
                 <Transcript
+                  filedTasks={filedTasks}
                   setConversationEl={setConversationEl}
                   containerEl={containerEl}
                   scroller={scroller}

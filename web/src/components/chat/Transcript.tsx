@@ -24,6 +24,7 @@ import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
 import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
+import { withFiledTaskBubbles, type WatchFiledTask } from "@/shell/agentTasks/agentActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
@@ -131,7 +132,11 @@ export interface TranscriptProps {
   spacerMeasureRef: React.RefObject<(() => void) | null>;
   /** Hides approval verdict actions on pending elicitations (read-only sessions). */
   readOnly?: boolean;
+  /** Tasks an agent's watches filed, each shown as a line in the transcript. */
+  filedTasks?: readonly WatchFiledTask[];
 }
+
+const NO_FILED_TASKS: readonly WatchFiledTask[] = [];
 
 function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
@@ -325,6 +330,7 @@ function TranscriptImpl({
   sandboxLaunching,
   spacerMeasureRef,
   readOnly = false,
+  filedTasks = NO_FILED_TASKS,
 }: TranscriptProps) {
   const blocks = useChatStore((s) => s.blocks);
   const loadedItemIds = useChatStore((s) => s.loadedItemIds);
@@ -378,17 +384,21 @@ function TranscriptImpl({
   // were sent.
   const bubbleCacheRef = useRef<BubbleCache>(createBubbleCache());
   const bubbles = useMemo<Bubble[]>(() => {
-    const committed = stripGatedSubagentRoutingChips(
-      reorderCommittedRequestElicitations(
-        buildBubbles(
-          blocks,
-          activeResponse,
-          bubbleCacheRef.current,
-          interruptedResponseIds,
-          computeIsWorking(sessionStatus),
+    const committed = withFiledTaskBubbles(
+      stripGatedSubagentRoutingChips(
+        reorderCommittedRequestElicitations(
+          buildBubbles(
+            blocks,
+            activeResponse,
+            bubbleCacheRef.current,
+            interruptedResponseIds,
+            computeIsWorking(sessionStatus),
+          ),
         ),
+        subagentRoutingOverride,
       ),
-      subagentRoutingOverride,
+      filedTasks,
+      hasMoreHistory,
     );
     const author = getCurrentAuthorId();
     return [
@@ -412,6 +422,8 @@ function TranscriptImpl({
     loadedItemIds,
     activeResponse,
     interruptedResponseIds,
+    filedTasks,
+    hasMoreHistory,
     pendingUserMessages,
     noteBubble,
     failedUploads,
@@ -1333,8 +1345,9 @@ export function VirtualBubbleList({
   // fade on every page) and react-virtual keeps the measured height.
   // Undelivered copies can stay at the top across history prepends, so they
   // cannot identify the first historical row.
+  // A filed-task line is not history, so a line landing above the first row is not a prepend.
   const firstHistoricalIndex = bubbles.findIndex(
-    (bubble) => bubble.kind !== "user" || !bubble.undelivered,
+    (bubble) => bubble.kind !== "filed_task" && (bubble.kind !== "user" || !bubble.undelivered),
   );
   const firstBubbleKey =
     firstHistoricalIndex < 0 ? undefined : bubbleKey(bubbles[firstHistoricalIndex]!);
