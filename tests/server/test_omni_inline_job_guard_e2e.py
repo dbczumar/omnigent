@@ -11,12 +11,14 @@ in the chat keeps it there.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from typing import Any
 
 import pytest
 
 from omnigent.entities.conversation import MessageData, NewConversationItem
+from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD
 from omnigent.omni_agents.inline_jobs import INLINE_JOB_MESSAGE, INLINE_JOB_WRITE_LIMIT_S
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.activity_logging import install_server_activity_observer
@@ -63,13 +65,25 @@ def _age_turn(db_uri: str, session_id: str, seconds: float) -> None:
     store.set_labels(session_id, {_TURN_PERSON_STARTED_LABEL: f"{kind}:{started - seconds}"})
 
 
+def _later(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Run the guard's clock *seconds* ahead, as if the turn had run that long."""
+    from omnigent.omni_agents import inline_jobs
+
+    real = time.time
+    monkeypatch.setattr(
+        inline_jobs, "time", type("Clock", (), {"time": staticmethod(lambda: real() + seconds)})
+    )
+
+
 async def _person_says(client: Any, db_uri: str, chat_id: str, text: str) -> None:
     await _forward(client, db_uri, chat_id, person=True)
     if text:
         # _forward sends a fixed request; record the person's words as the latest message.
         content = [{"type": "input_text", "text": text}]
         item = NewConversationItem(
-            type="message", response_id="resp-1", data=MessageData(role="user", content=content)
+            type="message",
+            response_id="resp-1",
+            data=MessageData(role="user", content=content, user_authored=True),
         )
         SqlAlchemyConversationStore(db_uri).append(chat_id, [item])
 
@@ -77,6 +91,7 @@ async def _person_says(client: Any, db_uri: str, chat_id: str, text: str) -> Non
 async def test_a_long_running_write_in_a_persons_turn_becomes_a_task_with_its_done_work(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = client_for("factory")
     unregister = _register(client)
@@ -91,7 +106,7 @@ async def test_a_long_running_write_in_a_persons_turn_becomes_a_task_with_its_do
         # Early in the turn, a quick change writes freely.
         assert (await _evaluate(client, chat, _EDIT))["result"] == "POLICY_ACTION_ALLOW"
 
-        _age_turn(db_uri, chat_id, INLINE_JOB_WRITE_LIMIT_S + 5)
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
         for write in (_EDIT, _COMMIT):
             refused = await _evaluate(client, chat, write)
             assert refused == {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_MESSAGE}
@@ -136,6 +151,7 @@ async def test_a_long_running_write_in_a_persons_turn_becomes_a_task_with_its_do
 async def test_a_person_who_asked_for_it_here_keeps_the_work_in_the_chat(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = client_for("factory")
     unregister = _register(client)
@@ -146,7 +162,7 @@ async def test_a_person_who_asked_for_it_here_keeps_the_work_in_the_chat(
         chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
         _native(db_uri, chat_id)
         await _person_says(client, db_uri, chat_id, "Just do it here, please.")
-        _age_turn(db_uri, chat_id, INLINE_JOB_WRITE_LIMIT_S + 5)
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
 
         assert (await _evaluate(client, chat, _EDIT))["result"] == "POLICY_ACTION_ALLOW"
         await asyncio.sleep(0)
@@ -175,6 +191,62 @@ async def test_a_turn_a_person_didnt_start_is_never_refused(
         store = SqlAlchemyConversationStore(db_uri)
         store.set_labels(chat_id, {_TURN_PERSON_STARTED_LABEL: f"pending:{time.time() - 3600}"})
         assert (await _evaluate(client, chat, _EDIT))["result"] == "POLICY_ACTION_ALLOW"
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_mark_a_stopped_turn_left_doesnt_time_the_persons_next_request(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        await _forward(client, db_uri, chat_id, person=True)
+        # The turn was stopped without clearing its mark; ten minutes later the person
+        # asks for something new.
+        _age_turn(db_uri, chat_id, 600)
+        await _person_says(client, db_uri, chat_id, "Rename the heading in the guide.")
+        assert (await _evaluate(client, chat, _EDIT))["result"] == "POLICY_ACTION_ALLOW"
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_reused_allow_in_a_persons_turn_ends_at_the_limit(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.server.routes import sessions as session_routes
+
+    caps = session_routes.get_caps()
+    monkeypatch.setattr(
+        session_routes,
+        "get_caps",
+        lambda: dataclasses.replace(caps, native_hook_allow_cache_seconds=lambda: 300.0),
+    )
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        await _forward(client, db_uri, chat_id, person=True)
+        _later(monkeypatch, 100)
+
+        read = await _evaluate(client, chat, _READ)
+        assert read["result"] == "POLICY_ACTION_ALLOW"
+        assert 0 < read[ALLOW_CACHE_FIELD] <= INLINE_JOB_WRITE_LIMIT_S - 100
+
+        _later(monkeypatch, 200)
+        assert ALLOW_CACHE_FIELD not in await _evaluate(client, chat, _READ)
     finally:
         for undo in unregister:
             undo()

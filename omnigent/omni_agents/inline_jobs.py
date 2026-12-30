@@ -41,20 +41,25 @@ OVERRIDDEN = "overridden"
 _FILE_WRITE_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch"})
 _SHELL_TOOLS = frozenset({"Bash", "shell", "exec_command"})
 _SHELL_WRITE = re.compile(
-    r"\bgit\b(?:\s+-[Cc]\s+\S+)*\s+(?:commit|push|merge|rebase|cherry-pick|am|apply"
-    r"|checkout\s+-[bB]|switch\s+-[cC]|stash)\b"
+    r"\bgit\b(?:\s+-[Cc]\s+\S+)*\s+(?:"
+    r"(?:commit|push|merge|rebase|cherry-pick|am|apply|restore|rm|mv)(?![\w-])"
+    r"|reset\s+--hard|checkout\s+(?:-[bB]\b|--\s)|switch\s+-[cC]\b"
+    r"|stash(?!\s+(?:list|show)\b))"
+    r"|(?:^|[;&|(]\s*|\s)(?:cp|mv|rm|mkdir|touch|ln|truncate)\s"
     r"|\bsed\s+(?:-\w+\s+)*-i"
     r"|\btee\b"
-    r"|(?<![\d&>])>>?\s*(?!&|/dev/null)[\w./~\"'-]"
+    r"|(?<![\d&>=-])&?>>?\s*(?!&|/dev/null)[\w./~\"'-]",
+    re.MULTILINE,
 )
 #: A person asking for the work in the chat: "just do it here", "do it in this chat".
 _HERE = re.compile(
-    r"\b(?:do|keep|run|work on|handle|make)\b[^.?!\n]{0,40}"
-    r"\b(?:here|in (?:this|the) chat|right now in chat)\b"
+    r"\b(?:do|keep|run|handle|make|finish|fix)\s+(?:it|this|that|them|all of it|everything)"
+    r"(?:\s+(?:right|yourself|now))?\s+(?:here|in (?:this|the) chat)\b"
     r"|\b(?:don'?t|do not|no need to) (?:make|create|record|file|open) (?:a |it as a )?task\b",
     re.IGNORECASE,
 )
-_MESSAGES_READ = 20
+#: Messages read back for the person's latest one.
+_MESSAGES_READ = 100
 
 
 def writes_files(name: str, arguments: object) -> bool:
@@ -74,15 +79,24 @@ def asks_for_the_chat(text: str) -> bool:
     return _HERE.search(text) is not None
 
 
-def _latest_person_text(store: ConversationStore, conversation_id: str) -> str | None:
+def _latest_person_message(
+    store: ConversationStore, conversation_id: str
+) -> tuple[str, float] | None:
+    """The text and time of the latest message a person typed in the chat, if one is read."""
     from omnigent.entities.conversation import MessageData
     from omnigent.server.routes._sessions.helpers import _message_text
 
     page = store.list_items(conversation_id, limit=_MESSAGES_READ, order="desc", type="message")
     for item in page.data:
         data = item.data
-        if isinstance(data, MessageData) and data.role == "user" and not data.is_meta:
-            return _message_text(data.content) or ""
+        if (
+            isinstance(data, MessageData)
+            and data.role == "user"
+            and data.user_authored
+            and data.origin is None
+            and not data.is_meta
+        ):
+            return _message_text(data.content) or "", float(item.created_at)
     return None
 
 
@@ -101,9 +115,13 @@ def allow_window(
     except Exception:
         _logger.warning("Couldn't read the turn mark of %s", conversation_id, exc_info=True)
         return 0.0
+    if mark is None:
+        return seconds
+    # A chat with an agent: a window opened before a person's turn must still end
+    # by the time that turn could reach the limit.
     started = marked_at(mark)
     if not person_started(mark) or started is None:
-        return seconds
+        return min(seconds, INLINE_JOB_WRITE_LIMIT_S)
     left = started + INLINE_JOB_WRITE_LIMIT_S - (time.time() if now is None else now)
     return max(0.0, min(seconds, left))
 
@@ -119,8 +137,10 @@ def inline_job_verdict(
     """:data:`REFUSED` or :data:`OVERRIDDEN` for a write late in a person's turn, else ``None``.
 
     Only a turn a person's own message started in their chat with an agent is marked,
-    so other sessions, and turns an automation or another agent started, pass. Fails
-    open: a label or message that can't be read leaves the call alone.
+    so other sessions, and turns an automation or another agent started, pass. The clock
+    runs from the person's latest message when that is newer than the mark, which a
+    stopped turn can leave behind. Fails open: a label or message that can't be read
+    leaves the call alone.
     """
     if not isinstance(name, str) or not writes_files(name, arguments):
         return None
@@ -131,13 +151,19 @@ def inline_job_verdict(
         started = marked_at(mark)
         if not person_started(mark) or started is None:
             return None
-        if (time.time() if now is None else now) - started < INLINE_JOB_WRITE_LIMIT_S:
+        now = time.time() if now is None else now
+        if now - started < INLINE_JOB_WRITE_LIMIT_S:
             return None
-        text = _latest_person_text(store, conversation_id)
+        latest = _latest_person_message(store, conversation_id)
     except Exception:
         _logger.warning("Couldn't check a long chat turn in %s", conversation_id, exc_info=True)
         return None
-    if text is not None and asks_for_the_chat(text):
-        return OVERRIDDEN
+    if latest is not None:
+        text, sent_at = latest
+        # A mark a stopped turn left behind doesn't time the person's next request.
+        if now - max(started, sent_at) < INLINE_JOB_WRITE_LIMIT_S:
+            return None
+        if asks_for_the_chat(text):
+            return OVERRIDDEN
     _logger.info("Refused a late write in the person's turn in %s", conversation_id)
     return REFUSED
