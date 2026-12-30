@@ -3837,7 +3837,7 @@ function AppShellImpl() {
             data-android-native={isAndroidShell() ? "true" : undefined}
           >
             {/* The first Tab stop, so a keyboard needn't pass every sidebar row to reach the page. */}
-            <div className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:top-2 focus-within:left-2 focus-within:z-50">
+            <div className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:top-2 focus-within:left-2 focus-within:z-[51]">
               <Button asChild variant="outline" size="sm">
                 <a
                   href="#main-content"

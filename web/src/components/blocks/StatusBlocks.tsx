@@ -60,6 +60,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -1153,7 +1154,17 @@ const NOTICE_QUERY_CLIENT = new QueryClient();
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
+export function TaskNotice({
+  text,
+  detail,
+  resolved,
+}: {
+  text: string;
+  detail?: string;
+  resolved?: string;
+}) {
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1196,6 +1207,31 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
           <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
             {resolved}
           </span>
+        )}
+        {detail && (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto shrink-0 p-0 text-xs"
+              aria-expanded={showDetail}
+              aria-controls={showDetail ? detailId : undefined}
+              data-testid="task-notice-detail-toggle"
+              onClick={() => setShowDetail((value) => !value)}
+            >
+              {showDetail ? "Hide result" : "Show result"}
+            </Button>
+            {showDetail && (
+              <div
+                id={detailId}
+                className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
+                data-testid="task-notice-detail"
+              >
+                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+              </div>
+            )}
+          </>
         )}
       </span>
     </div>

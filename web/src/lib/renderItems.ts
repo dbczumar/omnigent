@@ -304,6 +304,7 @@ export type Bubble =
       text: string;
       outcome?: string;
       ticketId?: string;
+      detail?: string;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
     }
@@ -1133,6 +1134,7 @@ function walkBubbles(
         text: b.text,
         outcome: b.outcome,
         ticketId: b.ticketId,
+        detail: b.detail,
       });
       i += 1;
       continue;
@@ -1257,6 +1259,7 @@ function walkBubbles(
           text: nb.text,
           outcome: nb.outcome,
           ticketId: nb.ticketId,
+          detail: nb.detail,
         });
       }
     }
@@ -2317,7 +2320,12 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "task_notice" && b.kind === "task_notice") {
-    return a.itemId === b.itemId && a.text === b.text && a.resolved === b.resolved;
+    return (
+      a.itemId === b.itemId &&
+      a.text === b.text &&
+      a.detail === b.detail &&
+      a.resolved === b.resolved
+    );
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.

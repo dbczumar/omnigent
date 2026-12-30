@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.mentions import person_display_name
 from omnigent.omni_agents.scope import _root, front_lead_scope
+from omnigent.runner.launch_failure import short_model_name
 from omnigent.server.auth import LEVEL_MANAGE, RESERVED_USER_LOCAL, RESERVED_USER_PUBLIC
 
 if TYPE_CHECKING:
@@ -64,7 +65,7 @@ def task_visibility_notice_text(viewers: list[str]) -> str:
 
 def budget_stop_notice_text(automation: str, model: str | None) -> str:
     """The notice that an automation stopped because the model's budget ran out."""
-    budget = f"the model's budget ({model})" if model else "the model's budget"
+    budget = f"the model's budget ({short_model_name(model)})" if model else "the model's budget"
     return f"{automation} stopped: {budget} is used up. Pick another model for it to keep going."
 
 
