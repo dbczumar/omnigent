@@ -48,11 +48,24 @@ export function TaskDetail({
     queryFn: ({ signal }) => listTasks(agentBoardScope(projectId), signal),
     enabled: !!agent,
   });
+  // A big board's list can take seconds, and until it answers the Tasks page's row the person
+  // just opened says whether anyone has started. Only until then: an unwatched Tasks page list
+  // isn't refetched, so afterwards it could hide fresher state, such as a new question.
+  const tasksPageLists =
+    agent && mine.isPending
+      ? queryClient
+          .getQueriesData<GlobalTaskList>({
+            queryKey: globalTaskKeys.all,
+            predicate: ({ queryKey }) => queryKey.length === 3,
+          })
+          .map(([, data]) => data)
+      : [];
   const listedTask = [
     mine.data,
     ...queryClient
       .getQueriesData<GlobalTaskList>({ queryKey: ["global-tasks", "board", projectId] })
       .map(([, data]) => data),
+    ...tasksPageLists,
   ]
     .flatMap((list) => list?.data ?? [])
     .find((task) => task.id === ticketId);
