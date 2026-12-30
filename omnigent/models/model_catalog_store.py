@@ -28,6 +28,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+#: Row key on the default a harness's catalog marks when the user configured it (a
+#: ``config.toml`` or settings model, or a launch pin), not the CLI's built-in default.
+#: A plain new chat keeps such a default rather than starting on the strongest model.
+CONFIGURED_DEFAULT_KEY = "configuredDefault"
+
 _logger = logging.getLogger(__name__)
 
 

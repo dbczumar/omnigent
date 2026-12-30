@@ -1077,6 +1077,7 @@ def build_native_controls(
                 resolve_native_codex_launch,
             )
             from omnigent.models import model_catalog_store
+            from omnigent.models.model_catalog_store import CONFIGURED_DEFAULT_KEY
 
             spec = await _resolve_session_agent_spec(session_id)
             if spec is None:
@@ -1084,12 +1085,13 @@ def build_native_controls(
             launch = await asyncio.to_thread(resolve_native_codex_launch, model=None, spec=spec)
             fingerprint = codex_catalog_fingerprint(launch)
             stored = model_catalog_store.read_catalog("codex-native", fingerprint)
-            stored_default = next(
-                (row.get("id") for row in stored or [] if row.get("isDefault") is True),
-                None,
-            )
+            stored_row = next((row for row in stored or [] if row.get("isDefault") is True), None)
+            stored_default = stored_row.get("id") if stored_row is not None else None
             shaped = mark_launch_default(
-                rows, stored_default if isinstance(stored_default, str) else None
+                rows,
+                stored_default if isinstance(stored_default, str) else None,
+                configured=stored_row is not None
+                and stored_row.get(CONFIGURED_DEFAULT_KEY) is True,
             )
             await asyncio.to_thread(
                 model_catalog_store.write_catalog, "codex-native", fingerprint, shaped

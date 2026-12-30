@@ -459,9 +459,44 @@ async def test_catalog_uses_cli_managed_picker_for_every_launch_config(
     config = (
         claude_native.ClaudeNativeUcodeConfig(env={}, model="gateway-opus") if configured else None
     )
+    # A launch pin is the user's default, so the row says so.
+    flag = {model_catalog_store.CONFIGURED_DEFAULT_KEY: True} if configured else {}
     assert await claude_native.claude_model_catalog(config) == [
-        {"id": "gateway-opus", "model": "gateway-opus", "displayName": "Opus", "isDefault": True}
+        {
+            "id": "gateway-opus",
+            "model": "gateway-opus",
+            "displayName": "Opus",
+            "isDefault": True,
+            **flag,
+        }
     ]
+
+
+@pytest.mark.parametrize("pin", [None, "settings", "settings-env", "env"])
+async def test_catalog_flags_a_default_the_users_settings_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pin: str | None
+) -> None:
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    if pin == "settings":
+        (config_dir / "settings.json").write_text(json.dumps({"model": "opus"}))
+    elif pin == "settings-env":
+        (config_dir / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "opus"}}))
+    elif pin == "env":
+        monkeypatch.setenv("ANTHROPIC_MODEL", "opus")
+    _stub_picker(
+        monkeypatch,
+        [{"value": "opus", "resolvedModel": "claude-opus-5", "displayName": "Opus 5"}],
+    )
+
+    rows = await claude_native.claude_model_catalog(None)
+
+    assert [row.get("isDefault") for row in rows] == [True]
+    # Claude Code's own default carries no flag, so a plain chat may start stronger.
+    flagged = rows[0].get(model_catalog_store.CONFIGURED_DEFAULT_KEY) is True
+    assert flagged is (pin is not None)
 
 
 @pytest.mark.parametrize("failure", [None, "unsupported", "exit", "timeout"])

@@ -1398,11 +1398,17 @@ def create_hosts_router(
 
         The strongest model the host offers for *harness*, at Medium when the harness
         takes it: the same ranking an agent's first chat uses. The new-session page
-        sends both pinned at create, so the chip shows what the first turn runs.
+        sends both pinned at create, so the chip shows what the first turn runs. When the
+        user configured the CLI's default, both are ``None``: the chat keeps that default,
+        as the CLI itself would.
 
         :raises HTTPException: as ``model-options``.
         """
-        from omnigent.omni_agents.launch_defaults import default_effort, default_model
+        from omnigent.omni_agents.launch_defaults import (
+            cli_states_configured_default,
+            default_effort,
+            default_model,
+        )
 
         user_id = require_user(request, auth_provider)
         host = await asyncio.to_thread(host_store.get_host, host_id)
@@ -1423,8 +1429,20 @@ def create_hosts_router(
             models = result.get("models") if result.get("status") == "ok" else None
             return models if isinstance(models, list) else []
 
+        try:
+            rows = await model_options(canonical)
+        except Exception:
+            # As before, an unreachable listing leaves the chat on its saved model.
+            _logger.debug("chat-defaults: model options unavailable", exc_info=True)
+            rows = []
+        if cli_states_configured_default(canonical, rows):
+            return {"model": None, "effort": None}
+
+        async def listed(_launch_harness: str) -> list[Any]:
+            return rows
+
         return {
-            "model": await default_model(canonical, model_options, host_id=host.host_id),
+            "model": await default_model(canonical, listed, host_id=host.host_id),
             "effort": default_effort(canonical),
         }
 
