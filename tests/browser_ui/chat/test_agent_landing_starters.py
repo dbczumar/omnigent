@@ -66,6 +66,22 @@ def _open_omni_landing(page: Page, chat: ChatSessionContract) -> None:
     page.goto(f"{chat.base_url}/?project=Omni&agent=omni_proj")
     expect(page.get_by_test_id("agent-starter")).to_have_count(4)
     expect(page.get_by_test_id("new-chat-landing-input")).to_be_visible()
+    # Late rows (the workspace chip, header lookups) can still resize the area, so measure only
+    # once its box and the composer's have held still for a few frames.
+    page.wait_for_function(
+        """() => {
+          const ids = ["agent-landing-area", "new-chat-landing-input"];
+          const key = ids
+            .map((id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect())
+            .map((r) => (r ? [r.y, r.height].join(",") : "none"))
+            .join("|");
+          const state = (window.__landingLayout ??= { key: "", frames: 0 });
+          state.frames = state.key === key ? state.frames + 1 : 0;
+          state.key = key;
+          return state.frames >= 10;
+        }""",
+        polling="raf",
+    )
 
 
 def _screenshot(page: Page, name: str) -> None:
