@@ -1217,6 +1217,8 @@ def _end_conflict_waits(
     The write that closed it is already committed, so a failure here is logged, not raised.
     """
     outcome = "answered" if answered else "closed"
+    if ticket.number is None:
+        return
     try:
         release_waits_on_ticket(
             factory,
