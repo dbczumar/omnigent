@@ -48,7 +48,11 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store import (
+    PROJECT_IDENTITY_LABEL_KEY,
+    SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -378,9 +382,10 @@ def _task_placement(
     """The online host, and folder, a task's sessions start on when nothing saves one.
 
     That's the chat that recorded the task; else, as for a task filed from the Tasks page,
-    the board Lead's; else the least busy of the owner's online hosts, in the agent's own
-    folder. With a *harness*, that last pick skips hosts that report it not ready, sign-in
-    included, since no person is there to sign in for a worker.
+    the host the agent's own latest chat runs on; else the board Lead's; else the least
+    busy of the owner's online hosts, in the agent's own folder. With a *harness*, the
+    last two picks skip hosts that report it not ready, sign-in included, since no person
+    is there to sign in for a worker.
     """
     from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
     from omnigent.omni_agents import agent_block
@@ -391,6 +396,14 @@ def _task_placement(
     chat = _recording_chat(factory, project, ticket) if ticket is not None else None
     if chat is not None and chat.host_id and hosts.is_online(chat.host_id):
         return chat.host_id, chat.workspace
+    from omnigent.omni_agents.folders import chat_folder
+
+    owned = _owner_placement_hosts(app, project.user_id, harness) if project.user_id else []
+    # The person's own chats show which host is the agent's: its folder and repos are
+    # there, and an otherwise quiet host the person never uses would win on load alone.
+    own = _agent_chat_host(factory, project, {host.host_id for host in owned})
+    if own is not None:
+        return own[0], own[1] or chat_folder(project)
     roles = factory.identities.list_identities(project.id, limit=IDENTITY_PAGE_MAX).items
     router_id = effective_router(factory_settings(project.config), [role.id for role in roles])
     lead = next((role for role in roles if role.id == router_id), None)
@@ -408,16 +421,57 @@ def _task_placement(
         and hosts.is_online(session.host_id)
     ):
         return session.host_id, session.workspace
-    if not project.user_id:
-        return None
-    from omnigent.omni_agents.folders import chat_folder
-
-    owned = _owner_placement_hosts(app, project.user_id, harness)
     if not owned:
         return None
     target = _least_busy_owned_host(app, factory, owned, harness)
     # The host makes the agent's own folder at launch, as it does for its chats.
     return (target or owned[0].host_id), chat_folder(project)
+
+
+#: Most recently active sessions read on an agent's board to find its own chat's host.
+#: Its role sessions list too, so a busy board needs room for a chat among them.
+_AGENT_CHAT_SCAN = 60
+#: Sessions a schedule started: their host was placed for them, as a role session's was.
+_SCHEDULED_SESSION_LABEL_KEYS = (SCHEDULED_TASK_ORIGIN_LABEL_KEY, SCHEDULED_TASK_RUN_LABEL_KEY)
+
+
+def _agent_chat_host(
+    factory: FactoryRuntime, project: Project, usable: Collection[str]
+) -> tuple[str, str | None] | None:
+    """The host, and folder, of the owner's latest chat with the agent, if it's in *usable*.
+
+    Role sessions, sub-agents and sessions an agent or a schedule started don't count:
+    their host was itself a placement, not the person's choice.
+    """
+    from omnigent.stores.conversation_store import is_agent_created
+
+    sessions = factory._sessions
+    if sessions is None or not usable or not project.user_id or not project.name:
+        return None
+    try:
+        page = sessions.list_conversations(
+            limit=_AGENT_CHAT_SCAN,
+            kind="default",
+            owned_by=project.user_id,
+            project=project.name,
+            sort_by="updated_at",
+            order="desc",
+        )
+    except Exception:
+        _logger.warning("Could not read the agent's chats for placement", exc_info=True)
+        return None
+    for session in page.data:
+        labels = session.labels or {}
+        if (
+            session.project_id == project.id
+            and session.parent_conversation_id is None
+            and PROJECT_IDENTITY_LABEL_KEY not in labels
+            and not is_agent_created(labels)
+            and not any(key in labels for key in _SCHEDULED_SESSION_LABEL_KEYS)
+            and session.host_id in usable
+        ):
+            return session.host_id, session.workspace
+    return None
 
 
 def _owner_placement_hosts(app: Any, owner: str, harness: str | None) -> list[Any]:
