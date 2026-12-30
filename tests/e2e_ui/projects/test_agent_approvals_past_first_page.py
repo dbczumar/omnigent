@@ -33,17 +33,34 @@ _NEWER_SESSIONS = 31
 _COMMAND = "git push origin release-candidate"
 
 
+def _agent_board(base_url: str) -> str:
+    """A new agent's board, set up as opening its chat does.
+
+    The agent-thread label is kept only on an agent's own board.
+    """
+    agent = _post(base_url, "/v1/omni-agents", {"name": f"agent-{uuid.uuid4().hex[:6]}"})
+    board = str(agent["project_id"])
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
+    return board
+
+
 def _agent_session(base_url: str, board: str, labels: dict[str, str] | None = None) -> str:
+    """A session on *board*; the server-owned thread label can only be set at creation."""
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, **({"labels": labels} if labels else {})},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, **({"labels": labels} if labels else {})},
-        timeout=20.0,
-    ).raise_for_status()
+    if labels and _AGENT_THREAD_LABEL in labels:
+        httpx.put(
+            f"{base_url}/v1/omni-agents/{board}/thread",
+            json={"conversation_id": session_id},
+            timeout=20.0,
+        ).raise_for_status()
     return session_id
 
 
@@ -54,16 +71,7 @@ def test_an_approval_behind_a_full_page_of_newer_sessions_waits_on_you(
     board_server: tuple[str, str],  # noqa: F811
 ) -> None:
     base_url, _db_uri = board_server
-    board = str(
-        _post(
-            base_url,
-            "/v1/projects",
-            {"name": f"agent-{uuid.uuid4().hex[:6]}", "config": {"host_type": "managed"}},
-        )["id"]
-    )
-    httpx.put(
-        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    board = _agent_board(base_url)
 
     workers: list[threading.Thread] = []
     waiting = _agent_session(base_url, board)

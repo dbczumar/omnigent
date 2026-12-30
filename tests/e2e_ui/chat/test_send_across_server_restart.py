@@ -62,19 +62,14 @@ def _stop_server(base_url: str) -> None:
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_message_sent_during_a_server_restart_is_answered_once(
     page: Page,
-    seeded_session: tuple[str, str],
+    seeded_agent_thread: tuple[str, str],
     mock_llm_server_url: str,
     viewport: tuple[int, int],
 ) -> None:
-    base_url, session_id = seeded_session
+    base_url, session_id = seeded_agent_thread
     restart_server = _server_state.get("restart_server")
     if not callable(restart_server):
         pytest.skip("requires the locally spawned restartable server")
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"labels": {"omni_agent_thread": "agent-board"}},
-        timeout=20.0,
-    ).raise_for_status()
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
     configure_mock_llm(mock_llm_server_url, [_REPLY], match=_MARKER)
     page.goto(f"{base_url}/c/{session_id}")
@@ -118,19 +113,14 @@ def test_a_message_sent_during_a_server_restart_is_answered_once(
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_message_sent_during_a_long_server_restart_is_answered_once(
     page: Page,
-    seeded_session: tuple[str, str],
+    seeded_agent_thread: tuple[str, str],
     mock_llm_server_url: str,
     viewport: tuple[int, int],
 ) -> None:
-    base_url, session_id = seeded_session
+    base_url, session_id = seeded_agent_thread
     restart_server = _server_state.get("restart_server")
     if not callable(restart_server):
         pytest.skip("requires the locally spawned restartable server")
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"labels": {"omni_agent_thread": "agent-board"}},
-        timeout=20.0,
-    ).raise_for_status()
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
     configure_mock_llm(mock_llm_server_url, [_REPLY], match=_MARKER)
     page.goto(f"{base_url}/c/{session_id}")

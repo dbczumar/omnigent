@@ -54,15 +54,14 @@ def _unnamed_agent_with_thread(base_url: str) -> tuple[dict[str, object], str]:
     created.raise_for_status()
     agent = dict(created.json())
     session = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": agent["project_id"], "labels": {"omni_agent_thread": agent["id"]}},
+        timeout=30.0,
     )
     session.raise_for_status()
     thread_id = str(session.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{thread_id}",
-        json={"project_id": agent["project_id"], "labels": {"omni_agent_thread": agent["id"]}},
-        timeout=20.0,
-    ).raise_for_status()
     httpx.put(
         f"{base_url}/v1/omni-agents/{agent['id']}/thread",
         json={"conversation_id": thread_id},
