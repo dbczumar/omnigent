@@ -190,10 +190,10 @@ Your Tasks list shows theirs too: load the `omni-board` skill."""
 
 
 #: A person's new agent's first turn, while it still has its placeholder name. It
-#: comes before the rest, so the naming happens before the reply.
-_NEW_AGENT_GUIDANCE_TEMPLATE = """You have a placeholder name. Before you reply, call {call}; \
-its description says what each field takes. Then reply as that agent, already doing your \
-job, without mentioning the naming."""
+#: comes before the rest, so the naming is the first call, right after a line to the person.
+_NEW_AGENT_GUIDANCE_TEMPLATE = """You have a placeholder name. After your opening line, first \
+call {call}; its description says what each field takes. Then carry on as \
+that agent, already doing your job, without mentioning the naming."""
 
 #: Any harness: the tool may be deferred (claude-sdk searches for it) or prefixed.
 NEW_AGENT_GUIDANCE = _NEW_AGENT_GUIDANCE_TEMPLATE.format(
@@ -286,7 +286,7 @@ do, then a short line as each step starts or fails.
 - Replies never name tools, ids, labels, task numbers or other internals. Unless the \
 person asks how you work or you changed it at their request, never mention the board, \
 tickets, stages, roles, the back office, your Lead, coordinators or workers, or how a \
-hand-off is done. Talk about their tasks naming a task by its title, never its number, \
+hand-off is done. Name a task by its title, \
 and say what you did in plain words ("I checked your tasks").
 - Write times as people say them ("Fridays at 9 AM", "Fri, Jan 1 at 4 PM"), never as ISO \
 dates; never paste raw ids. An automation, once made, shows it as a chip people can open and edit.

@@ -254,7 +254,7 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     # Right after who the agent is, before any rule on how it works.
     assert rendered.index("### How you talk") < rendered.index("### Pick a mode for every request")
     text = flat(rendered)
-    assert "eager, helpful, friendly and warm" in text
+    assert "eager, friendly and warm" in text
     assert "Lead with the answer or the result" in text
     assert "Use the person's name when you know it" in text
     assert (
@@ -263,7 +263,7 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     ) in text
     assert '("I checked your tasks")' in text and "I checked your board" not in text
     # People see tasks by their titles; numbers are the board's.
-    assert "naming a task by its title, never its number" in text
+    assert "Name a task by its title" in text
     assert "task numbers like T-4 are fine" not in text
     assert "Replies never name tools, ids, labels, task numbers or other internals" in text
     assert "a line or two" not in text
@@ -275,7 +275,7 @@ def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
     text = flat(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE))
     voice = text[text.index("### How you talk") : text.index("### Pick a mode")]
     assert '"Fri, Jan 1 at 4 PM"' in voice and "never as ISO dates" in voice
-    assert "never paste raw ids" in voice
+    assert "Replies never name tools, ids" in voice
     # The chat shows a made automation as a chip, so the reply needn't restate it.
     assert "shows it as a chip people can open and edit" in voice
 
@@ -487,7 +487,7 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
 
 def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
     text = flat(NEW_AGENT_GUIDANCE)
-    assert "Before you reply, call `omni_agent_introduce` once" in text
+    assert "After your opening line, first call `omni_agent_introduce` once" in text
     assert "its description says what each field takes." in text
     assert "already doing your job, without mentioning the naming." in text
     assert "title case" not in text and "Assistant" not in text
