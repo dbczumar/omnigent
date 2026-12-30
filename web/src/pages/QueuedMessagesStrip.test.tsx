@@ -357,6 +357,26 @@ describe("QueuedMessagesStrip", () => {
     );
   });
 
+  it("labels a send held for a server outage as waiting for the server", () => {
+    render(
+      <TooltipProvider>
+        <QueuedMessagesStrip
+          messages={[
+            { ...msg("q_1", "outage"), waitingForHost: true, serverOutage: true },
+            { ...msg("q_2", "host"), waitingForHost: true },
+          ]}
+          onDelete={vi.fn()}
+          onEdit={vi.fn()}
+          onSteer={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getAllByText(/^Waiting for (server|host)$/).map((el) => el.textContent)).toEqual([
+      "Waiting for server",
+      "Waiting for host",
+    ]);
+  });
+
   it("leaves a rate-limited send to the transcript and holds the queue behind it", () => {
     render(
       <TooltipProvider>

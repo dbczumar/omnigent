@@ -99,11 +99,28 @@ it("shows the thread's harness, model, effort, mode, host and status", async () 
   expect(api.getOmniAgentThread).toHaveBeenCalledWith("builder", { peek: true });
   expect(card).toHaveTextContent("Builds the feature branches");
   await waitFor(() =>
-    expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/claude-opus-5-5 · Medium$/),
+    expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/Claude Opus 5\.5 · Medium$/),
   );
   expect(screen.getByTestId("agent-card-mode")).toHaveTextContent("Auto");
   expect(screen.getByTestId("agent-card-host")).toHaveTextContent("Dev laptop");
   expect(screen.getByTestId("agent-card-status")).toHaveTextContent("Idle");
+});
+
+it("names a native harness and a workspace model id the way the composer does, in full", async () => {
+  thread.session = session({
+    harness: "claude-native",
+    labels: {},
+    llmModel: "ws_catalog.default.claude-opus-5-5",
+    reasoningEffort: "high",
+  });
+  renderCard(agent());
+  fireEvent.focus(screen.getByTestId("trigger"));
+  const model = await screen.findByTestId("agent-card-model");
+  await waitFor(() =>
+    expect(model).toHaveTextContent(/^Model\s*Claude Code · Claude Opus 5\.5 · High$/),
+  );
+  // The line wraps rather than cutting off the effort.
+  expect(model.querySelector(".truncate")).toBeNull();
 });
 
 it("names the viewer's own agent without an Owner row", async () => {

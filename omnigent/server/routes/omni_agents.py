@@ -992,6 +992,9 @@ def create_omni_agents_router(
                 # The router may have picked it up since the question was read.
                 if ticket is None or ticket.stage_id != first:
                     continue
+                # Cancel is offered only on a board with a cancelled stage, and the answer
+                # was checked against the question as read just now.
+                assert stage is not None
                 await run_write(
                     background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
                 )

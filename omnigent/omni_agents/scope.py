@@ -101,7 +101,7 @@ def _is_role(conversation: Conversation) -> bool:
 
 def _is_back_office(factory: FactoryRuntime, conversation: Conversation) -> bool:
     """Whether *conversation* is the back office, or a helper it started."""
-    from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, identity_key
+    from omnigent.planes.project_records import BACK_OFFICE_IDENTITY_UUID, identity_key
 
     role = _labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY) or _labels(
         _root(factory, conversation)

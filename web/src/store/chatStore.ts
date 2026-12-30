@@ -2941,9 +2941,14 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   },
 
   dequeueMessage: (queueId) => {
+    const removed = get().queuedMessages.find((m) => m.queueId === queueId);
     setActive((s) => ({
       queuedMessages: s.queuedMessages.filter((m) => m.queueId !== queueId),
     }));
+    // Removing the last held outage send ends the outage's waiting line with it.
+    if (removed?.serverOutage === true) {
+      settleServerOutage(removed.conversationId);
+    }
   },
 
   releaseHostHeldMessages: (conversationId) => {
@@ -5723,6 +5728,18 @@ const serverOutageSince = new Map<string, number>();
 const serverOutageRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
+ * Whether a transcript block is the waiting line for a send held by a server outage. The
+ * line is the outage's one status: the working indicator and the restart toast stand down.
+ */
+export function isServerOutageNotice(block: AnyBlock): boolean {
+  return (
+    block.type === "error" &&
+    block.code === SERVER_OUTAGE_CODE &&
+    block.title === SERVER_OUTAGE_NOTICE_TITLE
+  );
+}
+
+/**
  * Resend a conversation's server-held sends on a short timer, and fail them for Retry once the
  * outage outlasts its budget. A resend that fails again holds the message anew (and re-arms).
  */
@@ -5737,6 +5754,7 @@ function scheduleServerOutageRetry(conversationId: string): void {
     if (!held) {
       // Removed or sent since the hold: the next outage starts its own budget.
       serverOutageSince.delete(conversationId);
+      settleServerOutage(conversationId);
       return;
     }
     const since = serverOutageSince.get(conversationId) ?? Date.now();
@@ -6851,6 +6869,7 @@ function sessionBindingPatch(
     | "sessionModelSeeded"
     | "llmModel"
     | "sessionModelOverride"
+    | "budgetMovedModel"
     | "sandboxActionDismissed"
     | "budgetMovedModel"
   >,

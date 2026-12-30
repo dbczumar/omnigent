@@ -451,3 +451,35 @@ it("times out an embedded health probe that ignores abort", async () => {
   expect(screen.getByText("Current data")).toBeVisible();
   client.clear();
 });
+
+it("stands down while a held send's reconnect line shows, and returns with no held send", async () => {
+  const { useChatStore } = await import("@/store/chatStore");
+  const { SERVER_RESTART_EVENT } = await import("@/lib/serverRestart");
+  vi.stubGlobal("fetch", async () => new Response("Before restart"));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ServerRestartBanner />
+    </QueryClientProvider>,
+  );
+  await act(async () => {
+    for (let i = 0; i < 3; i += 1) window.dispatchEvent(new Event(SERVER_RESTART_EVENT));
+  });
+  expect(screen.getByRole("status")).toHaveTextContent("Omnigent is restarting");
+
+  const reconnectLine = {
+    type: "error" as const,
+    ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "", itemId: null },
+    message: "Couldn't reach the server.",
+    source: "",
+    code: "server_unreachable",
+    level: "info" as const,
+    title: "Reconnecting to the server",
+  };
+  act(() => useChatStore.setState({ blocks: [reconnectLine] }));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+  act(() => useChatStore.setState({ blocks: [] }));
+  expect(screen.getByRole("status")).toHaveTextContent("Omnigent is restarting");
+  client.clear();
+});
