@@ -722,6 +722,20 @@ describe("GlobalTasksPage", () => {
     });
   }
 
+  it("keeps a row's time and Reply at 4.5:1: the link pink, and the title's color when shaded", async () => {
+    renderPage({ list: () => ({ ...listing, data: [gatedTask()] }) });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(row).toHaveClass("group/task-row", "hover:bg-muted");
+    expect(screen.getByTestId("task-row-when-t-gated")).toHaveClass(
+      "text-muted-foreground",
+      "group-hover/task-row:text-foreground",
+      "group-data-open/task-row:text-foreground",
+    );
+    const reply = screen.getByTestId("task-row-reply-t-gated");
+    expect(reply).toHaveClass("bg-link", "text-primary-foreground");
+    expect(reply).not.toHaveClass("bg-primary");
+  });
+
   it("approves a task's permission prompt from its row, and the row leaves Needs you", async () => {
     vi.mocked(sessionsApi.getSession)
       .mockResolvedValueOnce(snapshot([gitCheckoutPrompt()]))

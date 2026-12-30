@@ -563,7 +563,7 @@ export function TaskRow({
       data-lit={lit || undefined}
       data-open={replyOpen || undefined}
       className={cn(
-        "flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
+        "group/task-row flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
         // The slow fade is for a lit row's highlight; opening shades the row at once.
         replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
@@ -655,7 +655,8 @@ export function TaskRow({
             )}
           </span>
           <span
-            className="text-right text-sm whitespace-nowrap text-muted-foreground tabular-nums"
+            // A shaded row darkens its time as it does the title, so it stays at 4.5:1.
+            className="text-right text-sm whitespace-nowrap text-muted-foreground tabular-nums group-hover/task-row:text-foreground group-data-open/task-row:text-foreground"
             title={formatWhenFull(moved) || undefined}
             data-testid={`task-row-when-${task.id}`}
           >
@@ -713,7 +714,7 @@ export function TaskRow({
             </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
-                className="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums @max-[640px]:hidden"
+                className="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums group-hover/task-row:text-foreground group-data-open/task-row:text-foreground @max-[640px]:hidden"
                 data-testid={`task-row-more-questions-${task.id}`}
               >
                 +{moreQuestions} more
@@ -723,9 +724,10 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              // The theme's link pink, not its primary: white on primary is under 4.5:1.
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-link text-primary-foreground hover:bg-link/90",
               // Pressed for as long as the reply is open.
-              replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
+              replyOpen && "translate-y-px bg-link ring-2 ring-link/30",
             )}
             aria-expanded={replyOpen}
             componentId="global-tasks.reply-open"
