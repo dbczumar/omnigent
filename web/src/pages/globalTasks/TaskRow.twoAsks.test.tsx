@@ -68,7 +68,8 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveTextContent(/^\+1 more$/);
   // Answers stay out of the row until its Reply opens them.
   expect(screen.queryByTestId("answer-t-colours")).toBeNull();
   fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
@@ -82,6 +83,11 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   );
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
     "Approve the project?",
+  );
+  // Each listed question reads like the closed row's question, not like muted update text.
+  expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveClass(
+    "text-ui",
+    "text-foreground",
   );
   // A refresh that names the other sub-task first moves nothing.
   view.rerender(
