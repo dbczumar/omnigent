@@ -30,17 +30,11 @@ def _server_status(base_url: str, session_id: str) -> str | None:
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_stopped_turn_ends_on_a_stopped_line_that_survives_a_reload(
     page: Page,
-    seeded_session: tuple[str, str],
+    seeded_agent_thread: tuple[str, str],
     mock_llm_server_url: str,
     viewport: tuple[int, int],
 ) -> None:
-    base_url, session_id = seeded_session
-    # An agent's thread shows only the conversation, the view people stop turns from.
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"labels": {"omni_agent_thread": "agent-board"}},
-        timeout=20.0,
-    ).raise_for_status()
+    base_url, session_id = seeded_agent_thread
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
     configure_mock_llm(mock_llm_server_url, [_HELD_REPLY] * 3, match=_MARKER)
     page.goto(f"{base_url}/c/{session_id}")

@@ -20,7 +20,6 @@ from playwright.sync_api import Page, expect
 from tests._helpers.host import isolated_host
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.conftest import _build_hello_world_bundle
-from tests.e2e_ui.sessions._sidebar_helpers import patch_session
 
 _DESKTOP = {"width": 1280, "height": 800}
 _PHONE = {"width": 390, "height": 844}
@@ -31,9 +30,9 @@ _CATALOG = [
 
 
 def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
-    page: Page, seeded_session: tuple[str, str]
+    page: Page, live_server: str
 ) -> None:
-    base_url, thread_id = seeded_session
+    base_url = live_server
     tag = uuid.uuid4().hex[:6]
     old_name, new_name = f"Settings agent {tag}", f"Renamed agent {tag}"
     created = httpx.post(
@@ -43,12 +42,15 @@ def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
     )
     created.raise_for_status()
     agent = created.json()
-    patch_session(
-        base_url,
-        thread_id,
-        project_id=agent["project_id"],
-        labels={"omni_agent_thread": agent["id"]},
+    thread = post_session_bundle(
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": agent["project_id"], "labels": {"omni_agent_thread": agent["id"]}},
+        timeout=30.0,
     )
+    thread.raise_for_status()
+    thread_id = str(thread.json()["session_id"])
     httpx.put(
         f"{base_url}/v1/omni-agents/{agent['id']}/thread",
         json={"conversation_id": thread_id},
@@ -78,6 +80,7 @@ def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
     )
     row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent['id']}")
     expect(row).to_contain_text(new_name)
+    httpx.delete(f"{base_url}/v1/sessions/{thread_id}", timeout=10.0)
 
 
 def _screenshot(page: Page, name: str) -> None:
@@ -123,9 +126,7 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
     expect(page.get_by_role("heading", name="Workers", exact=True)).to_have_count(0)
     # The harness sits with the model and effort, so no Advanced section is left.
     expect(page.get_by_test_id("agent-settings-advanced")).to_have_count(0)
-    expect(page.get_by_test_id("agent-settings-model")).to_contain_text(
-        "Worker harness"
-    )
+    expect(page.get_by_test_id("agent-settings-model")).to_contain_text("Worker harness")
     # On a phone every control is a 44px tap target; desktop keeps its compact rows.
     controls = page.locator(".agent-settings-touch").evaluate(
         """root => [...root.querySelectorAll('button, a[href], input:not([type="hidden"])')]
@@ -231,17 +232,17 @@ def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
         httpx.post,
         f"{base_url}/v1/sessions",
         _build_hello_world_bundle(),
-        metadata={"host_id": host_id, "workspace": str(tmp_path), "title": "Agent chat"},
+        metadata={
+            "host_id": host_id,
+            "workspace": str(tmp_path),
+            "title": "Agent chat",
+            "project_id": agent["project_id"],
+            "labels": {"omni_agent_thread": agent["id"]},
+        },
         timeout=30.0,
     )
     assert response.is_success, response.text
     chat_id = response.json()["session_id"]
-    patch_session(
-        base_url,
-        chat_id,
-        project_id=agent["project_id"],
-        labels={"omni_agent_thread": agent["id"]},
-    )
     httpx.put(
         f"{base_url}/v1/omni-agents/{agent['id']}/thread",
         json={"conversation_id": chat_id},
