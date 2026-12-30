@@ -41,6 +41,8 @@ export interface GlobalTask {
   target_date: string | null;
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
+  /** The ticket's labels as its view shows them; omitted by older servers. */
+  labels?: TicketLabel[];
   created_at: number;
   updated_at: number;
   ask: TicketAsk | null;

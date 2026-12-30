@@ -855,3 +855,16 @@ it("reveals an agent row's menu on hover or focus, not at rest on desktop", asyn
     expect(menu).toHaveClass(cls);
   }
 });
+
+it("keeps Omni's spinner in the same column as other agents' spinners", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  // Omni has no menu, but its row keeps the menu's slot so the spinners line up.
+  const omniRow = await screen.findByTestId("sidebar-agent-omni");
+  const otherRow = screen.getByTestId("sidebar-agent-deploys");
+  for (const cls of ["pr-8", "max-md:pr-12"]) {
+    expect(omniRow).toHaveClass(cls);
+    expect(otherRow).toHaveClass(cls);
+  }
+});

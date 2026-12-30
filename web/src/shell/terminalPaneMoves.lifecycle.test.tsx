@@ -78,6 +78,8 @@ vi.mock("@/components/blocks/TerminalSession", async (importOriginal) => ({
     setTheme() {}
     setFont() {}
     setClipboardEnabled() {}
+    setInputEnabled() {}
+    setInputLabel() {}
     pasteCommand() {
       return () => {};
     }
