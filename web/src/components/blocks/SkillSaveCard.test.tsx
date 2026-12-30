@@ -58,6 +58,9 @@ describe("SkillSaveCard", () => {
     expect(screen.getByText("Steps before tagging a release")).toBeTruthy();
     expect(screen.getByText("Files: notes.md, old.md (removed)")).toBeTruthy();
     expect(screen.queryByText("raw block")).toBeNull();
+    for (const name of ["Save for everyone", "Discard"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass("max-md:h-11");
+    }
     expect(String(fetchMock.mock.calls[0][0])).toContain(
       `/v1/omni-agents/${AGENT}/skill-saves/${SAVE}`,
     );
@@ -122,6 +125,30 @@ describe("SkillSaveCard", () => {
     expect(await screen.findByText("No longer waiting.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    ["save", "saved", "Saved for everyone"],
+    ["delete", "deleted", "Deleted for everyone"],
+    ["save", "discarded", "Discarded"],
+  ])("still shows a %s answered %s after a reload", async (action, status, label) => {
+    fetchMock.mockResolvedValueOnce(
+      response({
+        id: SAVE,
+        name: "release-checklist",
+        action,
+        description: null,
+        instructions: null,
+        files: [],
+        removed_files: [],
+        status,
+      }),
+    );
+    renderBlock();
+    expect((await screen.findByRole("status")).textContent).toBe(label);
+    expect(screen.getByText("release-checklist")).toBeTruthy();
+    expect(screen.queryByText("No longer waiting.")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("offers no choice once the save isn't waiting, or isn't the viewer's", async () => {

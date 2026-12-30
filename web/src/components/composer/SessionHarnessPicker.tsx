@@ -1187,7 +1187,15 @@ function useResolvedComposerModel(
   const harness = useSessionField(targetSessionId, (s) => s.sessionHarness);
   const sessionModelOverride = useSessionField(targetSessionId, (s) => s.sessionModelOverride);
   const sessionModelSeeded = useSessionField(targetSessionId, (s) => s.sessionModelSeeded);
-  const llmModel = useSessionField(targetSessionId, (s) => s.llmModel);
+  const reportedModel = useSessionField(targetSessionId, (s) => s.llmModel);
+  const budgetMovedModel = useSessionField(targetSessionId, (s) => s.budgetMovedModel);
+  // A budget fallback the pane hasn't taken yet is the one request shown as the
+  // model: the server hands it to the pane with the next message, so it's what
+  // the next turn runs.
+  const llmModel =
+    budgetMovedModel !== null && budgetMovedModel === sessionModelOverride
+      ? budgetMovedModel
+      : reportedModel;
   const nativeVendorOwnsModel = useSessionField(targetSessionId, (s) => s.nativeVendorOwnsModel);
 
   // Native model pickers populate from the snapshot's runner-backed
