@@ -7777,17 +7777,31 @@ def create_runner_app(
             pending_mcp = remaining_mcp
 
             async def _advertise_remaining_mcp() -> None:
-                try:
-                    full = await pending_mcp
-                except asyncio.CancelledError:
-                    if pending_mcp.cancelled():
-                        return
-                    raise
-                # A newer publication owns the relay now and lists its own tools.
-                if _session_comment_relays.get(session_id) is not published:
-                    return
+                full = await pending_mcp
                 tools, memory_tools = _with_mcp(full)
-                relay.update_tools(tools, _relay_tool_executor, managed_memory_tools=memory_tools)
+                # A newer publication, or another session taking the bridge (a clear or
+                # fork), owns the advertisement now. Checked with no await before the write.
+                if (
+                    _session_comment_relays.get(session_id) is not published
+                    or not relay.advertised()
+                    or (
+                        bridge_owner_session_ids is not None
+                        and _bridge_names_other_session(bridge_dir, bridge_owner_session_ids)
+                    )
+                ):
+                    return
+                try:
+                    relay.update_tools(
+                        tools, _relay_tool_executor, managed_memory_tools=memory_tools
+                    )
+                except OSError:
+                    _logger.warning(
+                        "Couldn't advertise the remaining MCP tools: session=%s",
+                        session_id,
+                        exc_info=True,
+                        extra={"session_id": session_id},
+                    )
+                    return
                 await _notify_tools_changed()
 
             with scheduled_run_scope(None, session_id=session_id):

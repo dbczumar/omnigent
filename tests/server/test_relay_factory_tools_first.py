@@ -37,6 +37,7 @@ async def test_introduce_is_listed_before_the_session_route_answers(
     monkeypatch.setattr(session_helpers, "_MCP_RUNNER_RECONNECT_GRACE_S", SLOW_ROUTE_S)
     client = client_for("factory")
     unregister = _register(client)
+    runner_client = httpx.AsyncClient(transport=client._transport, base_url=client.base_url)
     try:
         created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
         assert created.status_code == 200, created.text
@@ -45,14 +46,8 @@ async def test_introduce_is_listed_before_the_session_route_answers(
         assert activated.status_code == 200, activated.text
         # The agent's session is bound to a runner that hasn't connected yet.
         session_id, token = _session_of(_agent_in(db_uri, agent_id))
-        runner_client = httpx.AsyncClient(
-            transport=client._transport,
-            base_url=client.base_url,
-            headers={
-                **HEADERS,
-                "X-Forwarded-Email": ALICE,
-                RUNNER_TUNNEL_TOKEN_HEADER: token,
-            },
+        runner_client.headers.update(
+            {**HEADERS, "X-Forwarded-Email": ALICE, RUNNER_TUNNEL_TOKEN_HEADER: token}
         )
         spec = AgentSpec(
             spec_version=1,
@@ -77,7 +72,7 @@ async def test_introduce_is_listed_before_the_session_route_answers(
         full = await asyncio.wait_for(remaining, timeout=SLOW_ROUTE_S * 4)
         assert monotonic() - started >= SLOW_ROUTE_S
         assert introduce in full.tool_names
-        await runner_client.aclose()
     finally:
+        await runner_client.aclose()
         for undo in unregister:
             undo()

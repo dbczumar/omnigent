@@ -277,8 +277,13 @@ class ProxyMcpManager:
         """
         listings = self._list_routes(spec)
         registry = [listing for route, listing in listings.items() if route is not None]
-        if registry:
-            await asyncio.wait(registry)
+        try:
+            if registry:
+                await asyncio.wait(registry)
+        except asyncio.CancelledError:
+            for listing in listings.values():
+                listing.cancel()
+            raise
         session = listings.get(None)
         if not registry or session is None or session.done():
             await asyncio.gather(*listings.values())
@@ -289,7 +294,10 @@ class ProxyMcpManager:
             return self._merged(listings)
 
         early = self._merged({route: listings[route] for route in listings if route is not None})
-        return early, asyncio.ensure_future(complete())
+        full = asyncio.ensure_future(complete())
+        # A caller that drops the full list stops the session route's request too.
+        full.add_done_callback(lambda done: session.cancel() if done.cancelled() else None)
+        return early, full
 
     def _list_routes(self, spec: AgentSpec) -> dict[str | None, asyncio.Future[McpSchemasResult]]:
         """Start listing every route at once, in exposure order (the session route first)."""

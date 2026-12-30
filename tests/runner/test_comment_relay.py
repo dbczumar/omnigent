@@ -1994,11 +1994,16 @@ async def test_native_relay_discovers_session_mcp_tools_through_gateway(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bridge_taken", [False, True], ids=["owned", "taken-by-clear"])
 async def test_native_relay_publishes_registry_tools_before_a_slow_session_route(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    bridge_taken: bool,
 ) -> None:
-    """A slow session route can't hold back the Factory tools a new agent needs first."""
+    """A slow session route can't hold back the Factory tools a new agent needs first.
+
+    Its late update never takes back a bridge another session's relay advertises now.
+    """
     session_route_answers = asyncio.Event()
     notified: list[str] = []
 
@@ -2042,9 +2047,23 @@ async def test_native_relay_publishes_registry_tools_before_a_slow_session_route
                 names = _relay_tool_names(relay_file)
                 assert "_omnigent_factory__omni_agent_introduce" in names
                 assert "docs__search" not in names
+                # The launch's own notice runs in the background; count only later ones.
+                for _ in range(200):
+                    if notified:
+                        break
+                    await asyncio.sleep(0.05)
                 first_notices = len(notified)
+                assert first_notices >= 1
 
+                if bridge_taken:
+                    newer = {**json.loads(relay_file.read_text()), "url": "http://127.0.0.1:1"}
+                    relay_file.write_text(json.dumps(newer))
                 session_route_answers.set()
+                if bridge_taken:
+                    await asyncio.sleep(1.0)
+                    assert json.loads(relay_file.read_text()) == newer
+                    assert len(notified) == first_notices
+                    return
                 for _ in range(200):
                     if "docs__search" in _relay_tool_names(relay_file):
                         break
