@@ -175,7 +175,10 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
     )
     assert "each new item it finds then becomes its own task, which its workers do" in ask
     assert "Report-only only when the person asks." in ask
-    assert "In a job, send in the person's name yourself, within any limit the person set" in ask
+    assert (
+        "In a job, send in the person's name yourself, unless their words, preferences or "
+        "your mandate limit it." in ask
+    )
     assert "Outside a job, nothing is sent as the person." in ask
     assert "Other outside writes wait for their OK" in ask
     assert (

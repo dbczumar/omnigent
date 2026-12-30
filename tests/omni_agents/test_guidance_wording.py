@@ -422,8 +422,9 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     rule = flat(
         text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
     )
-    assert "Only they limit to whom: in their words, preferences or the mandate." in rule
-    assert "With no limit, send." in rule
+    assert (
+        "Send to anyone it covers unless their words, preferences or the mandate limit it." in rule
+    )
 
 
 def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
