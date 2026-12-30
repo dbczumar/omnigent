@@ -4,7 +4,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CHUNK_RETRY_MS } from "@/components/BrowserPane/designTools/retryingChunk";
 import { ChunkLoadErrorBoundary } from "@/components/ChunkLoadErrorBoundary";
 
-import { TerminalPaneSurface } from "./TerminalPaneSurface";
+// Each test loads the surface afresh: the chunk's state is kept per module.
+async function loadSurface() {
+  vi.resetModules();
+  return (await import("./TerminalPaneSurface")).TerminalPaneSurface;
+}
 
 // The terminal's chunk can't load while the server is down.
 const chunk = vi.hoisted(() => ({ broken: true }));
@@ -31,6 +35,9 @@ it("keeps the page when the terminal's chunk fails, and shows the terminal once 
   const reload = vi.fn();
   vi.stubGlobal("location", { reload });
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+  chunk.broken = true;
+  const TerminalPaneSurface = await loadSurface();
   render(
     <ChunkLoadErrorBoundary>
       <p>Composer</p>
@@ -54,4 +61,32 @@ it("keeps the page when the terminal's chunk fails, and shows the terminal once 
   await act(() => vi.advanceTimersByTimeAsync(CHUNK_RETRY_MS));
   expect(screen.getByLabelText("terminal input")).toBeTruthy();
   expect(reload).not.toHaveBeenCalled();
+});
+
+it("reloads the page when the server answers but the terminal's chunk is gone after a deploy", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const reload = vi.fn();
+  vi.stubGlobal("location", { reload });
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  const fetchPage = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetchPage);
+  chunk.broken = true;
+  const TerminalPaneSurface = await loadSurface();
+  render(
+    <TerminalPaneSurface
+      conversationId="conv_deploy"
+      terminal={{ id: "terminal_main" }}
+      readOnly={false}
+      active={false}
+      focusOnConnect={() => false}
+    />,
+  );
+  await act(() => vi.advanceTimersByTimeAsync(CHUNK_RETRY_MS + 20));
+  expect(reload).not.toHaveBeenCalled();
+
+  // The server is back on a new build: its page answers, and the old chunk never will.
+  fetchPage.mockResolvedValue(Response.json({ server_started_at: 1_767_000_000 }));
+  await act(() => vi.advanceTimersByTimeAsync(2 * CHUNK_RETRY_MS + 20));
+  expect(reload).toHaveBeenCalledTimes(1);
 });

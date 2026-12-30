@@ -15,8 +15,9 @@ import { useWideTabsSidebar } from "./useTabsSidebar";
 // The panes view loads only where it shows, so its code stays out of the session page's bundle
 // with workspace_sidebar_v2 off. It can load while the surface is mounted hidden, so a failed
 // load is tried again later rather than reloading the page.
-const splitPanesChunk = retryingChunk<ComponentProps<typeof SplitPanesMainView>>(() =>
-  import("./SplitPanesMainView").then((module) => module.SplitPanesMainView),
+const splitPanesChunk = retryingChunk<ComponentProps<typeof SplitPanesMainView>>(
+  () => import("./SplitPanesMainView").then((module) => module.SplitPanesMainView),
+  { reloadOnStaleBuild: true },
 );
 
 export interface MainTerminalSurfaceProps extends ComponentProps<typeof MainTerminalView> {
