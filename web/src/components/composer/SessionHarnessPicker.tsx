@@ -26,6 +26,7 @@ import { MODEL_PICKER_KEYS } from "@/hooks/useModelPickerHotkey";
 import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useChatStore } from "@/store/chatStore";
+import { originalConvId } from "@/lib/tempConversationId";
 import { useOfferHeaderHarnessEntry } from "@/shell/MobileHeaderControlsSlot";
 import {
   NATIVE_CODING_AGENTS,
@@ -246,17 +247,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       ? catalogDefaultEffort
       : null;
   const shownEffort = selectedEffort ?? harnessDefaultEffort;
-  const summary = useSessionConfigSummary({
-    sessionId,
-    harnessLabel,
-    harnessDefaultEffort,
-    showModels,
-    showEffort,
-    codexModelOptions,
-    effectiveModel,
-    modelLabel: modelSummary,
-    costRoutingEligible,
-  });
   const configurable = hasSessionConfig({
     showModels,
     showEffort,
@@ -271,19 +261,54 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             modelSummary ?? nativeAgent?.displayName ?? harnessLabel ?? "Session",
           ),
         );
-  // A reload of the same model's label (on load, or after a send) keeps naming it.
-  // Any other change (chat, host, harness, model) starts over, so a stale name never
-  // stands in for a different model.
-  const labelScope = [conversationId, modelLabelHostId, sessionHarness, effectiveModel]
-    .map((part) => part ?? "")
-    .join("\u0000");
-  const lastLabelRef = useRef<{ scope: string; label: string } | null>(null);
+  // A reload of the same model's label (on load, or after a send) keeps naming it,
+  // as does a moment where the model or host isn't known yet. Any other change
+  // (chat, host, harness, model) starts over, so a stale name never stands in for a
+  // different model. A new chat's first send swaps its temp id for the real one;
+  // that is still the same chat.
+  const labelChatId = originalConvId(conversationId);
+  const lastLabelRef = useRef<{
+    chat: string | null;
+    host: string | null;
+    harness: string | null;
+    model: string | null;
+    label: string;
+    summary: string | null;
+  } | null>(null);
   if (!routingOn && !modelLabelLoading && !modelLabelUnavailable && modelLabel) {
-    lastLabelRef.current = { scope: labelScope, label: resolvedLabel ?? "" };
+    lastLabelRef.current = {
+      chat: labelChatId,
+      host: modelLabelHostId ?? null,
+      harness: sessionHarness,
+      model: effectiveModel,
+      label: resolvedLabel ?? "",
+      summary: modelSummary,
+    };
   }
   const lastLabel = lastLabelRef.current;
-  const label =
-    resolvedLabel ?? (lastLabel !== null && lastLabel.scope === labelScope ? lastLabel.label : "");
+  const keptLabel =
+    lastLabel !== null &&
+    lastLabel.chat === labelChatId &&
+    lastLabel.harness === sessionHarness &&
+    (lastLabel.host === null || modelLabelHostId == null || lastLabel.host === modelLabelHostId) &&
+    (effectiveModel === null || lastLabel.model === effectiveModel)
+      ? lastLabel
+      : null;
+  const showKeptLabel =
+    keptLabel !== null && !routingOn && (modelLabelLoading || effectiveModel === null);
+  const label = showKeptLabel ? keptLabel.label : (resolvedLabel ?? "");
+  const shownModelSummary = showKeptLabel ? keptLabel.summary : modelSummary;
+  const summary = useSessionConfigSummary({
+    sessionId,
+    harnessLabel,
+    harnessDefaultEffort,
+    showModels,
+    showEffort,
+    codexModelOptions,
+    effectiveModel,
+    modelLabel: shownModelSummary,
+    costRoutingEligible,
+  });
   useEffect(() => {
     if (!openNonce || openNonce === appliedOpenNonce.current) return;
     appliedOpenNonce.current = openNonce;
@@ -419,7 +444,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
             ? [
                 {
                   key: "__current__",
-                  label: `${modelSummary ?? "Default"} (current)`,
+                  label: `${shownModelSummary ?? "Default"} (current)`,
                   checked: !routingOn,
                   disabled: true,
                   className: "whitespace-normal break-words",
