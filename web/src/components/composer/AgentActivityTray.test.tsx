@@ -812,6 +812,47 @@ describe("AgentActivityTray", () => {
     expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
   });
 
+  it("shows a scheduled watch of a source beside an event watch", () => {
+    mockAutomations([
+      automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 }),
+      automation({
+        id: "s1",
+        name: "Weekday Slack watch",
+        prompt: "Check my Slack for work I need to do.",
+        sessionMode: "new",
+        rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0",
+        lastCheckedAt: null,
+        lastRunAt: NOW_S - 120,
+      }),
+    ]);
+    renderTray();
+    const watches = screen.getAllByTestId("agent-activity-watch");
+    expect(watches.map((watch) => watch.textContent)).toEqual(["Gmail4m", "Slack2m"]);
+    expect(screen.getByRole("img", { name: "Weekday Slack watch, checked 2m ago" })).toBe(
+      watches[1],
+    );
+  });
+
+  it("counts a scheduled watch in Watching N on a phone", () => {
+    vi.mocked(useIsMobileViewport).mockReturnValue(true);
+    mockAutomations([
+      automation({ id: "g1" }),
+      automation({
+        id: "s1",
+        name: "Weekday Slack watch",
+        prompt: "Check my Slack.",
+        sessionMode: "new",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        lastRunStatus: "running",
+      }),
+    ]);
+    // Too narrow for both source chips, so a phone merges them.
+    layOutTray(120);
+    renderTray();
+    const watching = screen.getByRole("button", { name: "Watching 2 sources, checking" });
+    expect(within(watching).getByTestId("running-dot")).toBeInTheDocument();
+  });
+
   it("leaves out watches of other agents and automations that aren't triggers", () => {
     mockAutomations([
       automation({ id: "other", name: "Elsewhere", omniAgentId: OTHER_BOARD }),

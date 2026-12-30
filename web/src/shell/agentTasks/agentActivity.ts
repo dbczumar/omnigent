@@ -12,6 +12,7 @@ import {
   slackChannels,
   slackTriggerChannels,
   TRIGGER_TEMPLATES,
+  type TriggerSource,
   triggerPromptSource,
   triggerServiceName,
 } from "@/components/scheduled/triggerTemplates";
@@ -44,15 +45,70 @@ export function isWatchAutomation(task: ScheduledTask): boolean {
   return task.sessionMode === "continue" && isTriggerPrompt(task.prompt);
 }
 
-/** The watches an agent's board files, from automations that may be the agent's or not. */
+/** Each source as a scheduled automation's name or prompt names it, e.g. "Slack". */
+const SOURCE_MENTIONS: readonly [TriggerSource, RegExp][] = (
+  Object.keys(TRIGGER_TEMPLATES) as TriggerSource[]
+).map((source) => {
+  const name = triggerServiceName(source).replace(" ", "\\s+");
+  // "linear" is also an everyday word, so only the capitalized name counts.
+  return [source, new RegExp(`\\b${name}\\b`, source === "linear" ? "" : "i")];
+});
+
+/** Whether a rule repeats, unlike a one-time COUNT=1 run. */
+function isRecurringRule(rrule: string | null | undefined): boolean {
+  return rrule != null && !/(^|;)COUNT=1(;|$)/i.test(rrule.replace(/^RRULE:/i, ""));
+}
+
+/**
+ * The source a scheduled watch checks: a recurring automation that isn't a trigger and names a
+ * source service, by its name first and then its prompt. Checking Slack on a schedule is
+ * watching it, as a trigger is. Null for any other automation.
+ */
+export function scheduledWatchSource(task: ScheduledTask): TriggerSource | null {
+  if (isTriggerPrompt(task.prompt) || !isRecurringRule(task.rrule)) return null;
+  for (const text of [task.name, task.prompt]) {
+    let first: { source: TriggerSource; at: number } | null = null;
+    for (const [source, mention] of SOURCE_MENTIONS) {
+      const at = text.search(mention);
+      if (at >= 0 && (first === null || at < first.at)) first = { source, at };
+    }
+    if (first !== null) return first.source;
+  }
+  return null;
+}
+
+/**
+ * The watches an agent's board files, from automations that may be the agent's or not: its
+ * trigger automations, and the scheduled automations filed on its board that check a source.
+ */
 export function watchesOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
-  return automations.filter((task) => task.omniAgentId === boardId && isWatchAutomation(task));
+  return automations.filter((task) =>
+    isWatchAutomation(task)
+      ? task.omniAgentId === boardId
+      : (task.omniAgentId === boardId || task.projectId === boardId) &&
+        scheduledWatchSource(task) !== null,
+  );
 }
 
 /** The source template a watch reads, or null for a prompt that names none. */
 export function watchSourceOf(task: ScheduledTask) {
-  const source = triggerPromptSource(task.prompt);
+  const source = triggerPromptSource(task.prompt) ?? scheduledWatchSource(task);
   return source === null ? null : TRIGGER_TEMPLATES[source];
+}
+
+/** When a watch last checked its source: a scheduled watch checks it each time it runs. */
+export function watchCheckedAt(task: ScheduledTask): number | null {
+  if (task.lastCheckedAt != null) return task.lastCheckedAt;
+  return isWatchAutomation(task) ? null : task.lastRunAt;
+}
+
+/** Whether a watch is checking its source now: a scheduled watch is while its run runs. */
+export function isWatchChecking(task: ScheduledTask): boolean {
+  if (task.checking === true) return true;
+  return (
+    !isWatchAutomation(task) &&
+    (task.lastRunStatus === "running" || task.lastRunStatus === "starting")
+  );
 }
 
 /** Most code points a watch chip's label shows, before it is cut short with an ellipsis. */
