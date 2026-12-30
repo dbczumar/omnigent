@@ -8200,6 +8200,54 @@ def _wrapped_launch_env(
     return env
 
 
+# Each tier alias and the env var that pins it; the 1M-context form shares the pin.
+_CLAUDE_TIER_ALIAS_ENVS: dict[str, str] = {
+    "fable": _ANTHROPIC_DEFAULT_FABLE_MODEL_ENV,
+    "opus": _ANTHROPIC_DEFAULT_OPUS_MODEL_ENV,
+    "sonnet": _ANTHROPIC_DEFAULT_SONNET_MODEL_ENV,
+    "haiku": _ANTHROPIC_DEFAULT_HAIKU_MODEL_ENV,
+}
+_CLAUDE_LONG_CONTEXT_SUFFIX = "[1m]"
+
+
+def claude_tier_row_model(alias: str, rows: Sequence[Mapping[str, object]] | None) -> str | None:
+    """
+    The concrete id a stored picker row resolved a tier alias to.
+
+    :param alias: A picker alias, e.g. ``"opus"`` or ``"sonnet[1m]"``.
+    :param rows: Stored catalog rows, or ``None`` on a store miss.
+    :returns: The row's model when it names a different id than the alias,
+        else ``None``. A failed probe stores ``model == id``, which resolves nothing.
+    """
+    if alias.removesuffix(_CLAUDE_LONG_CONTEXT_SUFFIX) not in _CLAUDE_TIER_ALIAS_ENVS:
+        return None
+    for row in rows or ():
+        model = row.get("model")
+        if row.get("id") == alias and isinstance(model, str) and model and model != alias:
+            return model
+    return None
+
+
+def runner_claude_tier_launch_model(
+    launch_model: str | None,
+    claude_config: Any,
+) -> str | None:
+    """
+    Launch a picker tier alias as the id its stored row resolved it to.
+
+    The runner process does not carry the host env that pins the tiers, so the
+    stored row (what the picker probed) is the only record of the pin.
+
+    :param launch_model: The model the launch passes, e.g. ``"opus"``.
+    :param claude_config: The resolved launch config, or ``None``.
+    :returns: The row's concrete id, or *launch_model* unchanged.
+    """
+    if not launch_model:
+        return launch_model
+    row_model = claude_tier_row_model(launch_model, stored_claude_catalog_rows(claude_config))
+    return row_model or launch_model
+
+
 def _host_pinned_alias_launch_args(
     claude_args: tuple[str, ...],
     *,
@@ -8209,37 +8257,49 @@ def _host_pinned_alias_launch_args(
     """
     Launch a tier alias as the concrete id its picker row resolved to.
 
-    A tier pin that exists only in the host process env is not carried to the
-    runner, so the terminal's ``--model <alias>`` would resolve without it and
-    run a different model than the row named. The probe resolved that row
-    under the host env, so its id is the one to launch. A pin the launch config
-    supplies is left alone: the terminal already resolves it. With no host pin
-    the alias passes through, so managed settings still resolve it.
+    The terminal's ``--model <alias>`` would otherwise resolve without a pin
+    that only the host env carries, and run a different model than the row
+    named. The stored row is preferred. Without one, the host env pin is used,
+    unless managed or user settings pin that tier: the CLI applies those itself,
+    and an env id here would override them. With no pin at all the alias passes
+    through.
 
     :param claude_args: Claude CLI args, e.g. ``("--model", "opus")``.
     :param config_env: The launch config's env, or ``{}`` for none.
     :param catalog_rows: The stored picker rows, or ``None`` on a store miss.
     :returns: The args with host-pinned tier aliases replaced by their ids.
     """
-    tier_envs = {
-        "fable": _ANTHROPIC_DEFAULT_FABLE_MODEL_ENV,
-        "opus": _ANTHROPIC_DEFAULT_OPUS_MODEL_ENV,
-        "sonnet": _ANTHROPIC_DEFAULT_SONNET_MODEL_ENV,
-        "haiku": _ANTHROPIC_DEFAULT_HAIKU_MODEL_ENV,
-    }
+
+    def _settings_pin(env_var: str) -> bool:
+        from omnigent.onboarding.ambient import (
+            read_claude_managed_settings,
+            read_claude_user_settings,
+        )
+
+        for settings in (
+            read_claude_managed_settings(_managed_settings_paths()),
+            read_claude_user_settings(),
+        ):
+            env = settings.get("env") if settings is not None else None
+            if isinstance(env, dict) and str(env.get(env_var) or "").strip():
+                return True
+        return False
 
     def _concrete(alias: str) -> str | None:
-        env_var = tier_envs.get(alias)
+        tier = alias.removesuffix(_CLAUDE_LONG_CONTEXT_SUFFIX)
+        env_var = _CLAUDE_TIER_ALIAS_ENVS.get(tier)
         if env_var is None or config_env.get(env_var):
             return None
-        host_pin = os.environ.get(env_var, "").strip()
-        if not host_pin:
+        row_model = claude_tier_row_model(alias, catalog_rows)
+        if row_model:
+            return row_model
+        if _settings_pin(env_var):
             return None
-        for row in catalog_rows or ():
-            model = row.get("model")
-            if row.get("id") == alias and isinstance(model, str) and model:
-                return model
-        return host_pin
+        pin = os.environ.get(env_var, "").strip()
+        if not pin:
+            return None
+        suffix = alias[len(tier) :]
+        return pin if not suffix or pin.endswith(suffix) else pin + suffix
 
     resolved: list[str] = []
     index = 0
