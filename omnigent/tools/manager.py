@@ -42,6 +42,7 @@ from omnigent.tools.builtins import (
     SysScheduledTaskCreateTool,
     SysScheduledTaskDeleteTool,
     SysScheduledTaskListTool,
+    SysScheduledTaskRunTool,
     SysScheduledTaskUpdateTool,
     SysSessionAnswerQuestionTool,
     SysSessionCloseTool,
@@ -246,6 +247,7 @@ class ToolManager:
             SysScheduledTaskListTool(),
             SysScheduledTaskUpdateTool(),
             SysScheduledTaskDeleteTool(),
+            SysScheduledTaskRunTool(),
             SysReminderSetTool(),
             SysTriggerSubscriptionUpdateTool(),
         ):

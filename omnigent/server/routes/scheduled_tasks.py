@@ -3879,10 +3879,41 @@ def create_scheduled_tasks_router(
         """
         owner, loaded = await _acting_owner(request, scheduled_task_id)
         owner_id = None if owner == RESERVED_USER_LOCAL else owner
+        # Bind an agent's call to its source session first, as an update does.
+        await asyncio.to_thread(
+            require_agent_origin,
+            request,
+            action=_AGENT_AUTOMATION_ACTION,
+            extra_label_keys=AUTOMATION_SOURCE_LABEL_KEYS,
+            owner=owner,
+            auth_provider=auth_provider,
+            conversation_store=conversation_store,
+            permission_store=permission_store,
+        )
         task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id, loaded=loaded)
         _refuse_timer(task)
         await _require_agent_task_manager(request, task, _project_owner(_owner(request)), "run")
-        restricted = await require_automation_scope(request, task.session_id, task.project_id)
+        automation_project = await asyncio.to_thread(
+            request.app.state.agent_session_scope.automation_project, request
+        )
+        _remember_project(request, automation_project)
+        # The same editing check an update makes on the task as stored.
+        restricted = await require_automation_scope(
+            request,
+            task.session_id,
+            task.project_id,
+            rrule=task.rrule,
+            session_mode=task.session_mode,
+            agent_id=task.agent_id,
+            source_session_id=task.source_session_id,
+            automation_project=automation_project,
+            existing_target=True,
+            editing=True,
+            load_session=_automation_session_loader(
+                full_session_id=task.session_id if task.session_mode == "continue" else None
+            ),
+            cache={},
+        )
         await asyncio.to_thread(manager_mutation_guard, request, task, "run")
         authorized_session = task.session_id if restricted else None
         if getattr(request.app.state, "scheduled_task_dispatch_enabled", False):

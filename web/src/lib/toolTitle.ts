@@ -129,6 +129,7 @@ const FORMATTERS: Record<string, ArgFormatter> = {
   sys_scheduled_task_update: (args) => automationTitle("Update automation", args),
   // Its only argument is an internal id.
   sys_scheduled_task_delete: () => verbOnly("Delete automation"),
+  sys_scheduled_task_run: () => verbOnly("Run automation"),
 
   // Terminal multiplexer.
   sys_terminal_launch: (args) => terminalTitle("Launch terminal", args),

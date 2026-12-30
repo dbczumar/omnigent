@@ -42,6 +42,7 @@ _ALL_NAMES = {
     "sys_scheduled_task_list",
     "sys_scheduled_task_update",
     "sys_scheduled_task_delete",
+    "sys_scheduled_task_run",
     "sys_reminder_set",
     "sys_trigger_subscription_update",
 }
@@ -1146,6 +1147,59 @@ async def test_delete_by_id(task_id: str, path_id: str) -> None:
         server_client=client,
     )
     assert client.calls[0] == ("DELETE", f"/v1/scheduled-tasks/{path_id}", None)
+
+
+@pytest.mark.asyncio
+async def test_run_starts_the_automation_through_the_run_route() -> None:
+    started = _Resp(
+        body={"triggered": True, "id": _TASK_ID, "run_id": "run_1", "name": "Daily check"}
+    )
+    client = _RecordingClient(started)
+    out = json.loads(
+        await _execute_scheduled_task_tool(
+            "sys_scheduled_task_run",
+            json.dumps({"scheduled_task_id": _TASK_ID.upper()}),
+            server_client=client,
+            conversation_id="chat_1",
+        )
+    )
+    # The same POST the web's Run now button makes, bound to the calling session.
+    assert client.calls[0] == ("POST", f"/v1/scheduled-tasks/{_TASK_ID}/run", None)
+    assert client.headers[0] == {ORCHESTRATION_SOURCE_HEADER: "chat_1"}
+    assert out == {
+        "started": True,
+        "scheduled_task_id": _TASK_ID,
+        "automation": "Daily check",
+        "run_id": "run_1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_refusal_starts_nothing() -> None:
+    """An unknown or non-editable automation comes back as the server's refusal, one call only."""
+    client = _RecordingClient(_Resp(status_code=404, body={"detail": "Scheduled task not found"}))
+    out = json.loads(
+        await _execute_scheduled_task_tool(
+            "sys_scheduled_task_run",
+            json.dumps({"scheduled_task_id": _TASK_ID}),
+            server_client=client,
+        )
+    )
+    assert out["error"] == "server returned 404"
+    assert [call[:2] for call in client.calls] == [("POST", f"/v1/scheduled-tasks/{_TASK_ID}/run")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["{}", json.dumps({"scheduled_task_id": "../x"})])
+async def test_run_without_a_valid_id_makes_no_call(arguments: str) -> None:
+    client = _RecordingClient()
+    out = json.loads(
+        await _execute_scheduled_task_tool(
+            "sys_scheduled_task_run", arguments, server_client=client
+        )
+    )
+    assert "scheduled_task_id" in out["error"]
+    assert client.calls == []
 
 
 @pytest.mark.asyncio
