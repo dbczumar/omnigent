@@ -543,8 +543,9 @@ function TranscriptImpl({
 
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
-  const stoppedResponses = useMemo(() => {
-    const ids = new Set<string>();
+  // Joined, so streaming deltas don't hand every bubble a new set and re-render it.
+  const stoppedResponseKey = useMemo(() => {
+    const ids: string[] = [];
     display.streamBubbles.forEach((bubble, index) => {
       const before = display.streamBubbles[index - 1];
       if (
@@ -552,11 +553,15 @@ function TranscriptImpl({
         bubble.kind === "user" &&
         isInterruptMarkerContent(bubble.content)
       ) {
-        ids.add(before.responseId);
+        ids.push(before.responseId);
       }
     });
-    return ids;
+    return ids.join("\n");
   }, [display.streamBubbles]);
+  const stoppedResponses = useMemo(
+    () => new Set(stoppedResponseKey ? stoppedResponseKey.split("\n") : []),
+    [stoppedResponseKey],
+  );
   const stoppedTurnContinue = useMemo<StoppedTurnContinue | null>(() => {
     const id = display.conversationId;
     if (
