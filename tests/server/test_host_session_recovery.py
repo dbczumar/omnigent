@@ -28,6 +28,8 @@ from omnigent.host.frames import (
     decode_host_frame,
 )
 from omnigent.runner.identity import token_bound_runner_id
+from omnigent.runtime import pending_elicitations
+from omnigent.server import session_live_state
 from omnigent.server.host_session_recovery import (
     HostSessionRecoverer,
     record_turn,
@@ -43,7 +45,7 @@ from omnigent.session_recovery import (
     RECOVERY_PROMPT,
 )
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
-from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID
+from omnigent.stores.conversation_store import PENDING_INPUT_RESPONSE_ID, RUNNER_LIVENESS_TTL_S
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, CLOSED_LABEL_VALUE
 
@@ -277,6 +279,61 @@ async def test_a_turn_cut_on_an_unanswered_question_is_told_to_ask_it_again(
     assert recovery.initializer.initialize.call_args.kwargs["recovery_prompt"] == with_reask(
         RECOVERY_PROMPT, ["Which color?"]
     )
+
+
+@pytest.fixture
+def live_state(recovery: Any) -> Any:
+    session_live_state.configure(recovery.store)
+    yield recovery
+    session_live_state.submit("test barrier", lambda: None).result(timeout=10)
+    session_live_state.configure(None)
+    pending_elicitations.reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["waiting", "running"])
+async def test_a_card_its_dead_runner_left_behind_does_not_block_recovery(
+    live_state: Any, status: str
+) -> None:
+    # As left by a server that restarted before its deferred card clear ran.
+    store, session_id = live_state.store, live_state.conv.id
+    question_call(store, session_id)
+    store.set_pending_elicitation_count(session_id, 1)
+    store.set_session_live_status(session_id, status)
+    live_state.clock[0] += RUNNER_LIVENESS_TTL_S + 1
+    await live_state.service.recover(live_state.connection, [])
+    live_state.initializer.initialize.assert_awaited_once()
+    assert live_state.initializer.initialize.call_args.kwargs["recovery_prompt"] == with_reask(
+        RECOVERY_PROMPT, ["Which color?"]
+    )
+    assert not store.get_conversation(session_id).pending_elicitation_count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holder", ["this_server", "live_runner", "online_runner", "closed"])
+async def test_a_card_that_can_still_be_answered_keeps_the_session_waiting(
+    live_state: Any, holder: str
+) -> None:
+    store, session_id = live_state.store, live_state.conv.id
+    store.set_pending_elicitation_count(session_id, 1)
+    store.set_session_live_status(session_id, "waiting")
+    live_runners = []
+    if holder == "this_server":
+        pending_elicitations.record_publish(
+            session_id, {"type": "response.elicitation_request", "elicitation_id": "card"}
+        )
+    elif holder == "live_runner":
+        live_runners = ["old"]
+    elif holder == "online_runner":
+        live_state.online.add("old")
+    else:
+        store.set_labels(session_id, {CLOSED_LABEL_KEY: CLOSED_LABEL_VALUE})
+    live_state.clock[0] += RUNNER_LIVENESS_TTL_S + 1
+    await live_state.service.recover(live_state.connection, live_runners)
+    live_state.initializer.initialize.assert_not_awaited()
+    conv = store.get_conversation(session_id)
+    assert conv.pending_elicitation_count == 1
+    assert conv.live_status == "waiting"
 
 
 @pytest.mark.parametrize("case", ["answered", "before_last_user_message", "none"])

@@ -23,7 +23,11 @@ from omnigent.session_recovery import (
     RECOVERY_RETRY_S,
     SessionRecovery,
 )
-from omnigent.stores.conversation_store import STARTUP_LABEL, runner_seen_is_fresh
+from omnigent.stores.conversation_store import (
+    RUNNER_LIVENESS_TTL_S,
+    STARTUP_LABEL,
+    runner_seen_is_fresh,
+)
 from omnigent.util.session_lifecycle import is_session_closed
 
 if TYPE_CHECKING:
@@ -435,6 +439,57 @@ class HostSessionRecoverer:
                 return
             after = ids[-1]
 
+    async def _settle_orphaned_cards(
+        self, conv: Conversation, live_runners: list[str]
+    ) -> Conversation | None:
+        """
+        Clear a stored card count and waiting status that nothing can still answer.
+
+        A card left by a dropped runner is cleared by a timer on the server that
+        published it, so a server restart loses that clear and the stored count
+        outlives the runner, blocking recovery for good. This replica holds the
+        host's connection and so its runners, so a card absent from its index has
+        no live server to be answered on.
+
+        :param conv: The session as read, bound to this replica's host.
+        :param live_runners: Runners the host reported alive when it connected.
+        :returns: The session as stored after any settlement.
+        """
+        from omnigent.runtime import pending_elicitations
+        from omnigent.server import session_live_state
+        from omnigent.server.routes.sessions import _publish_status
+
+        if (
+            conv.runner_id is None
+            or conv.runner_id in live_runners
+            or self.runners.runner_is_online(conv.runner_id)
+            or runner_seen_is_fresh(conv.runner_last_seen, now=now_epoch())
+            or pending_elicitations.count_for(conv.id)
+        ):
+            return conv
+        if conv.pending_elicitation_count:
+            repair = session_live_state.reconcile_pending_count(
+                conv.id, conv.pending_elicitation_count, runner_id=conv.runner_id
+            )
+            if repair is None:
+                return conv
+            await asyncio.wrap_future(repair)
+        fresh = await asyncio.to_thread(self.store.get_conversation, conv.id)
+        if fresh is None or fresh.pending_elicitation_count or fresh.live_status != "waiting":
+            return fresh
+        if not await asyncio.to_thread(
+            self.store.settle_orphaned_live_status,
+            conv.id,
+            now_epoch() - RUNNER_LIVENESS_TTL_S,
+        ):
+            return fresh
+        # A card published while the settle ran keeps its own status.
+        if not pending_elicitations.count_for(conv.id):
+            _publish_status(
+                conv.id, "idle", persist_live_status=False, settles_scheduled_run=False
+            )
+        return await asyncio.to_thread(self.store.get_conversation, conv.id)
+
     async def _recover_session(
         self, connection: HostConnection, session_id: str, live_runners: list[str]
     ) -> None:
@@ -454,14 +509,21 @@ class HostSessionRecoverer:
             or conv.host_id != connection.host_id
             or conv.parent_conversation_id is not None
             or not _restorable(conv)
-            or conv.pending_elicitation_count
-            or conv.live_status == "waiting"
             or is_session_closed(conv.labels, conv.title, conversation_id=conv.id)
         ):
             return
         owner = await asyncio.to_thread(self.store.get_session_owner, session_id, owner_only=True)
         if owner is not None and owner != connection.owner:
             return
+        if conv.pending_elicitation_count or conv.live_status == "waiting":
+            settled = await self._settle_orphaned_cards(conv, live_runners)
+            if (
+                settled is None
+                or settled.pending_elicitation_count
+                or settled.live_status == "waiting"
+            ):
+                return
+            conv = settled
         queued = await asyncio.to_thread(self.store.list_pending_inputs, session_id)
         if queued:
             await self._deliver_queued_input(conv, queued, live_runners)
