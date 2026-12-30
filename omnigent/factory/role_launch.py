@@ -175,10 +175,22 @@ def role_observed_permission_args(
     return observed if ordered_modes.index(mode) < ordered_modes.index(stored_mode) else args
 
 
-#: Each role harness's modes, strictest first.
+#: Each harness's modes that keep approval, strictest first.
 _ROLE_MODE_ORDER: dict[str, tuple[str, ...]] = {
     "claude-native": ("plan", "default", "acceptEdits", "auto"),
     "codex-native": ("read-only", "ask-for-approval", "approve-for-me"),
+    "cursor-native": ("plan", "default", "auto-review"),
+    "devin-native": ("normal", "accept-edits", "smart"),
+    "genie": ("ask-for-approval", "approve-for-me"),
+    "antigravity-native": ("default",),
+}
+
+#: Modes the shared concept table doesn't name.
+_EXTRA_MODE_CONCEPTS = {
+    "normal": "manual",
+    "accept-edits": "edit-automatic",
+    "smart": "automatic",
+    "dangerous": "full-access",
 }
 
 #: How much each mode concept lets run without asking.
@@ -196,7 +208,7 @@ def permission_mode_rank(mode: str | None) -> int:
     """How much *mode*, of any harness, lets run unasked; unknown or unset counts as asking."""
     from omnigent.native.permission_modes import PERMISSION_MODE_CONCEPTS
 
-    for concepts in PERMISSION_MODE_CONCEPTS.values():
+    for concepts in (*PERMISSION_MODE_CONCEPTS.values(), _EXTRA_MODE_CONCEPTS):
         if mode is not None and (concept := concepts.get(mode)) is not None:
             return _CONCEPT_RANK[concept]
     return _CONCEPT_RANK["manual"]
@@ -211,11 +223,15 @@ def launch_args_within(
     """
     order = _ROLE_MODE_ORDER.get(harness)
     if order is None:
+        # Pi only asks, and a harness with no modes has none to narrow.
         return args
     limit = permission_mode_rank(ceiling_mode)
     current = next((mode for mode in order if PERMISSION_LAUNCH_ARGS[harness][mode] == args), None)
     if current is not None and permission_mode_rank(current) <= limit:
         return args
+    if current is None:
+        # Unread args never get looser than asking.
+        limit = min(limit, _CONCEPT_RANK["manual"])
     allowed = [mode for mode in order if permission_mode_rank(mode) <= limit]
     return list(PERMISSION_LAUNCH_ARGS[harness][allowed[-1] if allowed else order[0]])
 

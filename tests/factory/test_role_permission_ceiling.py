@@ -28,6 +28,26 @@ _CODEX = PERMISSION_LAUNCH_ARGS["codex-native"]
         # Args that name no role mode never stay as they are.
         ("claude-native", None, "default", _CLAUDE["default"]),
         ("codex-native", [], "default", _CODEX["ask-for-approval"]),
+        ("claude-native", None, "auto", _CLAUDE["default"]),
+        # Other harnesses' automatic modes are held to the ceiling too.
+        (
+            "cursor-native",
+            PERMISSION_LAUNCH_ARGS["cursor-native"]["auto-review"],
+            "default",
+            PERMISSION_LAUNCH_ARGS["cursor-native"]["default"],
+        ),
+        (
+            "devin-native",
+            PERMISSION_LAUNCH_ARGS["devin-native"]["smart"],
+            "default",
+            PERMISSION_LAUNCH_ARGS["devin-native"]["normal"],
+        ),
+        (
+            "genie",
+            PERMISSION_LAUNCH_ARGS["genie"]["approve-for-me"],
+            "default",
+            PERMISSION_LAUNCH_ARGS["genie"]["ask-for-approval"],
+        ),
     ],
 )
 def test_a_worker_runs_no_looser_than_the_session_that_asked(
