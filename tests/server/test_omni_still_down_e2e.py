@@ -309,3 +309,66 @@ async def test_an_older_builds_label_chore_is_taken_back_and_sent_to_the_coordin
     told = board.notices("Workers still down")
     assert [target for target, _ in told] == [board.coordinator]
     assert f"T-{stored.number}" in told[0][1]
+
+
+async def test_a_coordinator_notice_that_fails_is_sent_on_the_next_pass(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board(client_for, db_uri)
+    ticket_id, _ = board.task("Renew the cert")
+    deliver = board.delivery.deliver
+    failing = [True]
+
+    async def flaky(session_id: str, request: Any) -> bool:
+        if failing[0] and "Workers still down" in request.text.splitlines()[0]:
+            raise RuntimeError("session plane unavailable")
+        return await deliver(session_id, request)
+
+    board.delivery.deliver = flaky  # type: ignore[method-assign]
+    await board.run_out_of_restarts()
+    assert STUCK_LABEL in board.labels(ticket_id)
+    assert board.notices("Workers still down") == []
+    lines = [
+        event.payload["text"] for event in _watch_events(board.tickets, *_ref(board, ticket_id))
+    ]
+    assert not any(line.startswith("Sent to the coordinator") for line in lines)
+
+    failing[0] = False
+    board.clock[0] += RESTART_COOLDOWN_S + 1
+    await board.watch.check_once()
+    assert [target for target, _ in board.notices("Workers still down")] == [board.coordinator]
+    lines = [
+        event.payload["text"] for event in _watch_events(board.tickets, *_ref(board, ticket_id))
+    ]
+    assert lines[-1] == "Sent to the coordinator to retry or cancel."
+    # Told once: later passes leave it.
+    await board.run_out_of_restarts()
+    assert len(board.notices("Workers still down")) == 1
+
+
+async def test_a_person_flagging_it_first_ends_the_urgent_ask_without_telling_the_coordinator(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board(client_for, db_uri)
+    ticket_id, _ = board.task("Rotate the signing key", priority=PRIORITY_URGENT)
+    board.clock[0] += RESTART_COOLDOWN_S + 1
+    await board.watch.check_once()
+    labels = board.labels(ticket_id)
+    assert "needs-human" in labels
+    # A person asks their own question on it before the restarts run out.
+    board.tickets.update_ticket(
+        board.project_id,
+        ticket_id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            *[{"key": k, "value": v} for k, v in labels.items() if k != "needs-human"],
+            {"key": "needs-human", "value": "Is the old key still in use?"},
+        ],
+    )
+
+    await board.run_out_of_restarts(URGENT_MAX_RESTARTS)
+
+    assert board.labels(ticket_id)["needs-human"] == "Is the old key still in use?"
+    assert board.notices("Workers still down") == []

@@ -481,6 +481,25 @@ def _restart_flag_event(events: Sequence[TicketEvent]) -> TicketEvent | None:
     return None
 
 
+def _flag_cycle(flag: TicketEvent) -> str:
+    return str(flag.payload[MARKER_KEY].get("cycle") or "")
+
+
+def _still_down_handled(ticket: Ticket, events: Sequence[TicketEvent], flag: TicketEvent) -> bool:
+    """Whether *flag* went to a person, or its coordinator was told about it."""
+    if has_label(ticket, STILL_DOWN_ASK_LABEL):
+        return True
+    for event in events:
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if (
+            event.position > flag.position
+            and isinstance(marker, dict)
+            and marker.get("kind") == "still_down_told"
+        ):
+            return True
+    return False
+
+
 def _asks_old_question(ticket: Ticket) -> bool:
     """*ticket* carries the question older builds asked a person with the restart flag."""
     return any(
@@ -674,6 +693,9 @@ class FailureWatch:
         project = await asyncio.to_thread(self._factory.project, project_id, refresh_gate=False)
         if project is None or not _watched(project):
             return
+        # What a pass gathers is sent at its end; one that broke off leaves its tickets for
+        # the next pass to find again, so nothing stale is sent.
+        self._still_down.pop(project.id, None)
         scope = await project_owner_scope(self._factory, project, self._owner_scope)
         with scope:
             if not await asyncio.to_thread(self._factory.project_active, project):
@@ -748,7 +770,6 @@ class FailureWatch:
                 after = page.next_cursor
                 if after is None:
                     break
-            # A pass that broke off sends what it gathered on the next one.
             await self._tell_still_down(workspace, project)
 
     async def _end_wait(self, project: Project, stages: Stages, ticket: Ticket) -> Ticket:
@@ -1570,6 +1591,9 @@ class FailureWatch:
                 )
             ):
                 await self._withdraw_restart_flag(project, ticket, actor, flag)
+            elif flag is not None and not _still_down_handled(ticket, events, flag):
+                # Telling the coordinator failed, or the server stopped before it could.
+                await self._pass_on_still_down(project, roles, ticket, role, worker, flag, actor)
             return
         if _ends_by_itself(ticket) and found.health == "dead":
             # A timed or "on" wait ends by itself, so its worker restarts then. Any other
@@ -1678,9 +1702,7 @@ class FailureWatch:
                 ),
             ):
                 if coordinator is not None:
-                    self._still_down.setdefault(project.id, []).append(
-                        _StillDown(ticket, cycle.key, found.reason, coordinator)
-                    )
+                    self._queue_still_down(project, ticket, cycle.key, coordinator, found.reason)
             return
         attempt = cycle.tries + 1
         if not await self._record(
@@ -1761,7 +1783,7 @@ class FailureWatch:
                 f"{found.reason}. {_ended_sentence(wait_ended)}Role id: `{role}`.\n\n{details}\n\n"
                 f"Restart it now with {FACTORY_MCP_SERVICE}__identity_session {how}, then "
                 f"tell it to pick {reference} back up. This is try {attempt} of "
-                f"{_restart_limit(ticket)}; after that it's flagged Stuck and comes back to you."
+                f"{_restart_limit(ticket)}; after that it's flagged Stuck."
             )
         try:
             await self._delivery.deliver(
@@ -2256,12 +2278,62 @@ class FailureWatch:
             return
         self._factory.ticket_events_written(written[0], written[1])
         if coordinator is not None:
-            stuck = label_value(ticket, STUCK_LABEL) or ""
-            cause = stuck.split("didn't help: ", 1)[-1]
-            cycle = str(flag.payload[MARKER_KEY].get("cycle") or "")
-            self._still_down.setdefault(project.id, []).append(
-                _StillDown(ticket, cycle, cause, coordinator)
+            self._queue_still_down(project, ticket, _flag_cycle(flag), coordinator)
+
+    def _queue_still_down(
+        self,
+        project: Project,
+        ticket: Ticket,
+        cycle: str,
+        coordinator: str,
+        cause: str | None = None,
+    ) -> None:
+        """Add *ticket* to the still-down notice this pass sends *coordinator*.
+
+        *cause* defaults to the one its Stuck flag gives.
+        """
+        if cause is None:
+            cause = (label_value(ticket, STUCK_LABEL) or "").split("didn't help: ", 1)[-1]
+        hits = self._still_down.setdefault(project.id, [])
+        if all(hit.ticket.id != ticket.id for hit in hits):
+            hits.append(_StillDown(ticket, cycle, cause, coordinator))
+
+    async def _pass_on_still_down(
+        self,
+        project: Project,
+        roles: Roles,
+        ticket: Ticket,
+        role: str,
+        worker: Conversation | None,
+        flag: TicketEvent,
+        actor: EventActor,
+    ) -> None:
+        """Tell the coordinator about a restart flag it never heard of, or else ask a person."""
+        coordinator = (
+            None if role == roles.router else await self._coordinator(project, roles, worker)
+        )
+        if coordinator is not None:
+            self._queue_still_down(project, ticket, _flag_cycle(flag), coordinator)
+            return
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not _restart_flagged(locked) or has_label(locked, STILL_DOWN_ASK_LABEL):
+                return TicketChange()
+            return TicketChange(
+                labels=[*locked.labels, {"key": STILL_DOWN_ASK_LABEL, "value": "a person"}],
+                payload={
+                    "text": "The coordinator isn't running, so a person is asked to retry or "
+                    "cancel.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "still_down_person", "cycle": _flag_cycle(flag)},
+                },
             )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
 
     async def _tell_still_down(self, workspace: int, project: Project) -> None:
         """Tell the coordinator about this pass's still-down tickets, one notice per cause.
@@ -2307,7 +2379,7 @@ class FailureWatch:
                     ),
                 )
             except Exception:
-                # The flag stands; the Tasks list asks a person once the coordinator is down.
+                # Its tickets have no "sent" line, so the next pass tries again.
                 _logger.warning("Failure watch could not tell the coordinator", exc_info=True)
                 continue
             others = count - 1
@@ -2391,6 +2463,7 @@ class FailureWatch:
 
         Returns whether the flag was written by this call.
         """
+        flagged = False
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
             # Under the ticket's lock, so concurrent passes flag it once. An Urgent ticket's
@@ -2406,6 +2479,10 @@ class FailureWatch:
             if any(label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in labels):
                 # Someone asked their own question since: it stands, and the ask just ends.
                 return TicketChange(labels=labels)
+            nonlocal flagged
+            flagged = True
+            # Who answers is this flag's to say, not one left from an earlier one.
+            labels = [label for label in labels if label.get("key") != STILL_DOWN_ASK_LABEL]
             labels += [
                 {"key": STUCK_LABEL, "value": reason[:200]},
                 *([{"key": NEEDS_HUMAN_LABEL, "value": question[:200]}] if question else []),
@@ -2425,8 +2502,7 @@ class FailureWatch:
         )
         if written is not None and written[1]:
             self._factory.ticket_events_written(written[0], written[1])
-            return True
-        return False
+        return flagged and written is not None and bool(written[1])
 
     async def _record(
         self,

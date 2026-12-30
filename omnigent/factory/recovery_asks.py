@@ -153,7 +153,7 @@ def _for_a_person(row: Mapping[str, Any], *, router_down: bool) -> bool:
     The coordinator is told and retries or cancels it. A person is asked when there's no
     coordinator to tell, or when the work is Urgent and can't wait on one.
     """
-    if router_down or row["priority"] == "Urgent":
+    if router_down or row["priority"] == "urgent":
         return True
     if str(row["stuck_reason"]).startswith("urgent, and "):
         return True
@@ -161,16 +161,24 @@ def _for_a_person(row: Mapping[str, Any], *, router_down: bool) -> bool:
 
 
 def still_down_ask(
-    project: Project,
-    stuck: Sequence[Mapping[str, Any]],
-    tasks: Sequence[Mapping[str, Any]],
+    project: Project, pairs: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]
 ) -> dict[str, Any]:
-    """The question for an agent's *stuck* tickets, shown on the *tasks* they belong to.
+    """The question for an agent's stuck tickets, each paired with the task it belongs to.
 
-    A stuck sub-task is answered on its task, the row the person sees. Try again acts on the
-    stuck tickets themselves; Cancel cancels the tasks. Its time is the oldest task's.
+    A stuck sub-task is answered on its task, the row the person sees, which may be on
+    another agent's board. Try again acts on the stuck tickets themselves. Cancel cancels
+    the tasks on this board, and stuck work under another board's task on its own, since
+    that task isn't this agent's to end. Its time is the oldest task's.
     """
-    covered = sorted(tasks, key=lambda row: row["created_at"])
+
+    def ref(row: Mapping[str, Any]) -> dict[str, str]:
+        return {"project_id": row["project_id"], "ticket_id": row["id"]}
+
+    def unique(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        seen = {(row["project_id"], row["id"]): row for row in rows}
+        return sorted(seen.values(), key=lambda row: row["created_at"])
+
+    covered = unique([task for _stuck, task in pairs])
     count = len(covered)
     options = [{"id": RETRY, "label": "Try again"}]
     if cancel_stage(project) is not None:
@@ -181,10 +189,13 @@ def still_down_ask(
         "id": still_down_ask_id(project.id),
         "question": f"{project.name} couldn't keep its work running, so {count} {noun} stopped.",
         "options": options,
-        "ticket_ids": [{"project_id": project.id, "ticket_id": row["id"]} for row in covered],
-        "retry_ticket_ids": [
-            {"project_id": project.id, "ticket_id": row["id"]}
-            for row in sorted(stuck, key=lambda row: row["created_at"])
+        "ticket_ids": [ref(row) for row in covered],
+        "retry_ticket_ids": [ref(row) for row in unique([stuck for stuck, _task in pairs])],
+        "cancel_ticket_ids": [
+            ref(row)
+            for row in unique(
+                [task if task["project_id"] == project.id else stuck for stuck, task in pairs]
+            )
         ],
         "raised_at": covered[0]["created_at"],
         "cause": {
@@ -222,9 +233,11 @@ def not_started_asks(
     down_by_board: dict[str, list[tuple[Mapping[str, Any], Mapping[str, Any]]]] = {}
     for key, row in built.items():
         if is_still_down(row):
-            task = built.get(parents.get(key, key)) if key in children else row
-            if task is not None and task["state"] != "done":
-                down_by_board.setdefault(key[0], []).append((row, task))
+            # One whose task isn't listed or is done is asked about on its own.
+            task = built.get(parents[key]) if key in children and key in parents else None
+            if task is None or task["state"] == "done":
+                task = row
+            down_by_board.setdefault(key[0], []).append((row, task))
             continue
         if key in children or not is_unstarted(row) or row["created_at"] > cutoff:
             continue
@@ -254,6 +267,5 @@ def not_started_asks(
             asks.append(ask)
         asked = [pair for pair in down if _for_a_person(pair[0], router_down=router_down)]
         if asked:
-            tasks = {pair[1]["id"]: pair[1] for pair in asked}
-            asks.append(still_down_ask(project, [pair[0] for pair in asked], list(tasks.values())))
+            asks.append(still_down_ask(project, asked))
     return asks
