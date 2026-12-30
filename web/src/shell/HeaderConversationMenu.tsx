@@ -198,6 +198,7 @@ export function HeaderConversationMenu({
   const previousConversationId = useRef(conversation.id);
   // Set when the harness item is picked: the harness menu opens once this one has closed.
   const harnessPicked = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const isPinned = isSessionPinned(conversation);
   const canPin = !isIndentedSibling(conversation);
   // A Factory role's current session pins on its team, and Stop pauses it instead of Archive.
@@ -649,6 +650,7 @@ export function HeaderConversationMenu({
       >
         <DropdownMenuTrigger asChild>
           <MobileHeaderButton
+            ref={triggerRef}
             type="button"
             variant="ghost"
             size={isMobile ? "icon" : "icon-xs"}
@@ -660,12 +662,15 @@ export function HeaderConversationMenu({
           </MobileHeaderButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
+          onOpenAutoFocus={() => {
+            harnessPicked.current = false;
+          }}
           onCloseAutoFocus={(event) => {
             if (!harnessPicked.current) return;
             harnessPicked.current = false;
             // Focus going back to ⋯ would land outside the harness menu and close it.
             event.preventDefault();
-            harnessEntry?.open();
+            harnessEntry?.open(triggerRef.current);
           }}
           align={isMobile ? "end" : "start"}
           collisionPadding={isMobile ? 16 : undefined}

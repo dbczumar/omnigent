@@ -148,6 +148,13 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
 }) {
   const isMobile = useIsMobileViewport();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Opened from the header's ⋯ menu: its own trigger is hidden there, so focus goes back to ⋯.
+  const harnessReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (menuOpen || !harnessReturnFocus.current) return;
+    harnessReturnFocus.current.focus();
+    harnessReturnFocus.current = null;
+  }, [menuOpen]);
   const [configOpen, setConfigOpen] = useState(false);
   // On a phone, rows open pages in the same menu: the config page or the harness page.
   const [harnessOpen, setHarnessOpen] = useState(false);
@@ -651,7 +658,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           sessionId: conversationId,
           label: label ? `${harnessRowLabel} · ${label}` : harnessRowLabel,
           icon: <ComposerAgentIcon agent={iconAgent} />,
-          open: () => {
+          open: (returnFocusTo) => {
+            harnessReturnFocus.current = returnFocusTo ?? null;
             cancelCycle();
             setConfigOpen(false);
             setHarnessOpen(false);

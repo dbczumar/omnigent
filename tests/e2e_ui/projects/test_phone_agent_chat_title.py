@@ -349,5 +349,7 @@ def test_phone_agent_chat_switches_harness_from_its_menu(
         codex.click()
     assert switched.value.ok, switched.value.text()
     expect(page.get_by_test_id("composer-agent-menu")).to_be_hidden(timeout=10_000)
+    # The picker's own button is hidden in this bar, so focus goes back to ⋯.
+    expect(menu).to_be_focused()
     after = httpx.get(f"{base_url}/v1/sessions/{thread_id}", timeout=20.0).json()["agent_id"]
     assert after != before

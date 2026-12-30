@@ -57,7 +57,8 @@ export interface HeaderHarnessEntry {
   /** Names the current harness and model, e.g. "Claude Code · Opus 5.5". */
   label: string;
   icon: ReactNode;
-  open: () => void;
+  /** Opens the harness menu; focus goes back to *returnFocusTo* when it closes. */
+  open: (returnFocusTo?: HTMLElement | null) => void;
 }
 
 const HeaderHarnessEntryContext = createContext<{
@@ -259,8 +260,7 @@ export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
   const setEntry = useContext(HeaderHarnessEntryContext)?.setEntry;
   const sessionId = entry?.sessionId ?? null;
   const label = entry?.label ?? null;
-  // The latest icon and opener: each render makes new ones, and the label already
-  // changes with the harness and model they show.
+  // The icon and opener are read when used, so the offer is only renewed for a new label.
   const latest = useRef(entry);
   latest.current = entry;
   useEffect(() => {
@@ -268,8 +268,10 @@ export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
     const offered: HeaderHarnessEntry = {
       sessionId,
       label,
-      icon: latest.current?.icon ?? null,
-      open: () => latest.current?.open(),
+      get icon() {
+        return latest.current?.icon ?? null;
+      },
+      open: (returnFocusTo) => latest.current?.open(returnFocusTo),
     };
     setEntry(() => offered);
     return () => setEntry((current) => (current === offered ? null : current));
