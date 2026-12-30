@@ -44,6 +44,7 @@ from omnigent.entities import (
 from omnigent.entities.conversation import (
     FAILURE_WATCH_ORIGIN,
     RUNTIME_MESSAGE_ORIGIN,
+    SIDE_CHAT_INFO_ORIGIN,
     parse_item_data,
     without_failure_watch_origin,
     without_runtime_origin,
@@ -354,6 +355,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_external_session_usage,
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
+    _persist_side_chat_info,
     _recover_side_chat_runner_via_source,
     _release_approval_hold,
     _resolve_elicitation,
@@ -2709,6 +2711,12 @@ def register_events_routes(
             origin = body.data.get("origin")
             # A saved input replays from the server itself, after this check let it be saved.
             replayed = isinstance(request, StartupInputContext)
+            if origin == SIDE_CHAT_INFO_ORIGIN and not replayed:
+                # Only the server stores a side chat's summary, which starts no turn.
+                raise OmnigentError(
+                    f"origin {SIDE_CHAT_INFO_ORIGIN!r} is reserved for the server",
+                    code=ErrorCode.FORBIDDEN,
+                )
             if origin == FAILURE_WATCH_ORIGIN and not runner_post and not replayed:
                 # Chats show it as the app's own status line, so nobody else may claim it.
                 raise OmnigentError(
@@ -2941,10 +2949,19 @@ def register_events_routes(
                     await startup.deliver_pending(request.app, session_id)
                     return {**result, "queued": True}
             return result
+        # A side chat's summary to its main chat is information only: it is stored, never
+        # queued behind startup, wakes the chat or starts a turn.
+        side_chat_info = (
+            peer_source is not None
+            and _side_chat_source_id(peer_source) == session_id
+            # A Codex side chat's message is relayed on its parent's thread, not stored here.
+            and _codex_side_chat_thread_id(peer_source) is None
+        )
         # Refuse input the session's saved provider can't serve before saving it.
-        if (
-            body.type == "message" and body.data.get("role", "user") == "user"
-        ) or body.type == _SLASH_COMMAND_TYPE:
+        if not side_chat_info and (
+            (body.type == "message" and body.data.get("role", "user") == "user")
+            or body.type == _SLASH_COMMAND_TYPE
+        ):
             from omnigent.server.routes.sandbox_inference import validate_saved_selection
 
             await validate_saved_selection(cast("Request", request), conv, conv.model_override)
@@ -2953,6 +2970,7 @@ def register_events_routes(
         may_wait_for_startup = (
             not isinstance(request, (StartupInputContext, _RunnerEventContext))
             and startup is not None
+            and not side_chat_info
             and (
                 (body.type == "message" and body.data.get("role") == "user")
                 or (body.type == _SLASH_COMMAND_TYPE and body.data.get("kind") == "skill")
@@ -3226,6 +3244,21 @@ def register_events_routes(
             # persist or relay to the harness (which rejects
             # ``function_call`` as an unknown inbound event type).
             return {"verdict": "allow"}
+
+        if side_chat_info:
+            item_id = await _persist_side_chat_info(
+                session_id, body, conversation_store, created_by=created_by
+            )
+            activity.attributes["outcome"] = "accepted"
+            return {
+                "queued": False,
+                "delivered": True,
+                "detail": (
+                    "Shown in the main chat as information from a side chat. It starts no turn "
+                    "there, and nothing needs resending."
+                ),
+                "item_id": item_id,
+            }
 
         if body.question_wake is not None:
             from omnigent.server.child_questions import require_child_question_wake

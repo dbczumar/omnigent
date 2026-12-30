@@ -277,6 +277,11 @@ import { toast } from "sonner";
 export interface SendOptions {
   /** Compact is a control event, not a user-message turn. */
   command?: "compact";
+  /**
+   * Hidden instruction for the agent, not the person's message: no bubble here, and the
+   * server stores it as meta, so the transcript never shows it while the agent still reads it.
+   */
+  hidden?: boolean;
   /** Client-only quote provenance, retained if the composer needs to retry. */
   replyDraft?: StoredReplyDraft;
   /**
@@ -820,6 +825,8 @@ export interface QueuedMessage {
   stableId?: string;
   /** A failed send stays queued until the user explicitly retries or edits it. */
   requiresRetry?: boolean;
+  /** A hidden instruction (see `SendOptions.hidden`): resent hidden, shown in no queue row. */
+  hidden?: boolean;
   /**
    * Held for the session's host: sent once it reconnects (or, with `sandboxStartDeadline`,
    * resent on a timer).
@@ -3305,7 +3312,12 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           conversationId,
           {
             type: "message",
-            data: { role: "user", content, stable_id: head.stableId },
+            data: {
+              role: "user",
+              content,
+              stable_id: head.stableId,
+              ...(head.hidden === true ? { is_meta: true } : {}),
+            },
           },
           { holdWhenHostOffline: true, retryRateLimited: false },
         );
@@ -3559,7 +3571,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     if (opensSideChat) {
       useChatStore.setState({ awaitingSideChatFor: pinnedId ?? get().conversationId });
     }
-    const skipPendingBubble = opensSideChat || compacts;
+    const skipPendingBubble = opensSideChat || compacts || opts?.hidden === true;
     const initialDraft =
       opts?.reusePendingTempId != null
         ? targetState?.pendingUserMessages.find((p) => p.tempId === opts.reusePendingTempId)
@@ -3869,6 +3881,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
               role: "user",
               content: serverContent,
               stable_id: stableId,
+              ...(opts?.hidden === true ? { is_meta: true } : {}),
             },
           },
           // A 429 requeues the message, which resends on its own (`requeueRateLimited`).
@@ -4052,6 +4065,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
           ...(serverOutage ? { serverOutage: true as const } : {}),
+          ...(opts?.hidden === true ? { hidden: true as const } : {}),
         });
       }
       // A 429 refused the POST before the session saw it, so a resend can't duplicate it: the
@@ -4079,6 +4093,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
             ...(files && files.length > 0 ? { files } : {}),
             ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
             ...(sentOnScreen ? {} : { offScreen: true }),
+            ...(opts?.hidden === true ? { hidden: true as const } : {}),
           },
           err,
           opts?.rateLimitRetries,
@@ -4099,6 +4114,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(files && files.length > 0 ? { files } : {}),
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
+          ...(opts?.hidden === true ? { hidden: true as const } : {}),
         });
       }
       // Its rate-limit budget ran out while it waited: it stays queued for the user's Retry.
@@ -4117,6 +4133,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
             ...(files && files.length > 0 ? { files } : {}),
             ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
             ...(sentOnScreen ? {} : { offScreen: true }),
+            ...(opts?.hidden === true ? { hidden: true as const } : {}),
           },
           spentRateLimit(),
           opts?.rateLimitRetries,
@@ -6017,6 +6034,7 @@ function queuedSendOptions(
     replyDraft: message.replyDraft,
     stableId,
     pinnedConversationId: message.conversationId,
+    ...(message.hidden === true ? { hidden: true } : {}),
     // A manual Retry starts a fresh sandbox wait.
     ...(message.sandboxStartDeadline !== undefined && !message.requiresRetry
       ? { sandboxStartDeadline: message.sandboxStartDeadline }

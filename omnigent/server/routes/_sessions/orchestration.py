@@ -64,6 +64,7 @@ from omnigent.entities import (
     TerminalCommandData,
 )
 from omnigent.entities.conversation import (
+    SIDE_CHAT_INFO_ORIGIN,
     FunctionCallData,
     FunctionCallOutputData,
     TerminalCommandSubmission,
@@ -5077,6 +5078,11 @@ async def _persist_external_conversation_item_unlocked(
                 and match_method != "fifo_fallback"
             ):
                 item = item.model_copy(update={"created_by": drained.created_by})
+            # A hidden send's mirror stays hidden, as its pending entry was recorded.
+            if drained.is_meta and isinstance(item.data, MessageData) and not item.data.is_meta:
+                item = item.model_copy(
+                    update={"data": item.data.model_copy(update={"is_meta": True})}
+                )
             # A text match also keeps what sent the message, e.g. a /loop run's origin.
             if (
                 drained.origin is not None
@@ -8850,6 +8856,39 @@ def _side_chat_source_id(conv: Conversation) -> str | None:
     return source_id
 
 
+async def _persist_side_chat_info(
+    session_id: str,
+    body: SessionEventInput,
+    conversation_store: ConversationStore,
+    *,
+    created_by: str | None,
+) -> str:
+    """
+    Append a side chat's summary to its main session as information, with no turn.
+
+    The summary is stored and published like any delivered message, so the main chat
+    shows it as a row from the side chat. Nothing is forwarded to the runner, because a
+    summary the sender already said needs no reply: the runner would start a turn on it.
+
+    :param session_id: The main session that receives the summary, e.g. ``"conv_abc123"``.
+    :param body: The delivered ``message`` event built from the peer message.
+    :param conversation_store: Store the item is appended to.
+    :param created_by: Identity recorded on the item, or ``None`` without auth.
+    :returns: The stored item's id.
+    """
+    turn_id = f"turn_{uuid.uuid4().hex}"
+    info = body.model_copy(
+        update={"data": {**body.data, "origin": SIDE_CHAT_INFO_ORIGIN}},
+    )
+    persisted = await asyncio.to_thread(
+        conversation_store.append,
+        session_id,
+        [_build_new_item(info, turn_id, created_by=created_by)],
+    )
+    _publish_input_consumed(session_id, persisted[0])
+    return persisted[0].id
+
+
 _SIDE_CHAT_RECOVERY_ATTEMPTS = 3
 
 
@@ -12556,6 +12595,8 @@ async def _dispatch_session_event_to_runner_impl(
                 stable_id=web_stable_id,
                 background_titles_enabled=background_titles_enabled,
                 origin=message_origin,
+                # A hidden instruction is stored as meta, so its mirror must be too.
+                is_meta=body.data.get("is_meta") is True,
                 state_at_submit=(
                     "startup"
                     if startup_input is not None
