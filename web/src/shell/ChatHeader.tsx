@@ -1064,12 +1064,22 @@ export function ChatHeader({
             </DropdownMenu>
           )}
         {!pending && canShare && projectSharePath && (
-          <Link
-            to={projectSharePath}
-            className="text-ui text-muted-foreground hover:text-foreground"
+          // The session's access comes from its project, so the usual Share button opens the
+          // project's Share; it keeps the session Share's look rather than reading as a stray label.
+          <Button
+            asChild
+            aria-label="Share project"
+            title="People get access to this session from its project."
+            componentId="chat.header.project_share"
+            className="share-button-glassy hidden h-6 gap-1 rounded-[6px] px-2 text-ui font-normal text-white md:inline-flex"
           >
-            Project Share
-          </Link>
+            <Link to={projectSharePath}>
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                <UserPlusIcon />
+              </span>
+              Share
+            </Link>
+          </Button>
         )}
         {showShare && shareDisabled && shareDisabledReason ? (
           <Tooltip>
