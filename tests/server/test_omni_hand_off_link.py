@@ -1710,5 +1710,163 @@ async def _readback_checks(client: Any, factory: Any, db_uri: str) -> None:
         client, stranger, "project_board_read", parse_json=False, project_id=builder_id
     )
     assert failed and text == "Project not found"
-    failed, got = await _call(client, stranger, "ticket_get", ticket_id=hand.receiver.id)
-    assert failed or "receiving_ticket" not in got
+    failed, text = await _call(
+        client, stranger, "ticket_get", parse_json=False, ticket_id=hand.receiver.id
+    )
+    assert failed and text == "Ticket not found"
+
+
+def _chat_on(db_uri: str, omni_id: str) -> dict[str, str]:
+    """Headers of another verified session on Omni's board, not the hand-off's chat."""
+    chat = SqlAlchemyConversationStore(db_uri).create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    return _chat_headers(db_uri, chat.id, ALICE)
+
+
+def _mark_task(db_uri: str, project_id: str, ticket_id: str) -> None:
+    """Label the chat's ticket as a task, as omni_task_record does, so the chat can read it."""
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    stored = tickets.get_ticket(project_id, ticket_id)
+    assert stored is not None
+    tickets.update_ticket(
+        project_id,
+        ticket_id,
+        actor=EventActor(user_id=ALICE),
+        labels=[*stored.labels, {"key": TASK_LABEL_KEY, "value": ""}],
+    )
+
+
+def _end_stage(db_uri: str, project_id: str, outcome: str) -> str:
+    return next(
+        stage.id
+        for stage in _stages(db_uri, project_id).stages
+        if stage.is_complete and stage.outcome == outcome
+    )
+
+
+@pytest.mark.asyncio
+async def test_only_the_hand_offs_chat_reads_a_receiving_ticket_unless_its_board_is_a_reader(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Another session on the chat's board reads the receiving ticket only once that board is
+    a reader of the receiver's board, which is the task panel's own reach."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    unregister = _register(client)
+    try:
+        omni_id, builder_id, hand = await _asking_hand_off(
+            client, factory, db_uri, requested_by=ALICE
+        )
+        _mark_task(db_uri, omni_id, hand.sender.id)
+        chat = _chat_headers(db_uri, hand.chat.id, ALICE)
+        other = _chat_on(db_uri, omni_id)
+
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["receiving_ticket"]["ticket_id"] == hand.receiver.id
+
+        failed, got = await _call(client, other, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["id"] == hand.sender.id and "receiving_ticket" not in got
+
+        factory.settings.update(
+            builder_id, actor_user_id=ALICE, changes={"board_readers": [omni_id]}
+        )
+        failed, got = await _call(client, other, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["receiving_ticket"]["ticket_id"] == hand.receiver.id
+        assert got["receiving_ticket"]["waiting"]["ticket_id"] == hand.receiver.id
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_ticket_is_unlinked_or_finished_reads_no_receiving_ticket(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    unregister = _register(client)
+    try:
+        omni_id, _builder_id, hand = await _asking_hand_off(
+            client, factory, db_uri, requested_by=ALICE
+        )
+        _mark_task(db_uri, omni_id, hand.sender.id)
+        chat = _chat_headers(db_uri, hand.chat.id, ALICE)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        linked = tickets.get_ticket(omni_id, hand.sender.id)
+        assert linked is not None
+        actor = EventActor(user_id=ALICE)
+
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["receiving_ticket"]["ticket_id"] == hand.receiver.id
+
+        tickets.update_ticket(
+            omni_id,
+            hand.sender.id,
+            actor=actor,
+            labels=[label for label in linked.labels if label["key"] != HAND_OFF_TASK_LABEL],
+        )
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert "receiving_ticket" not in got
+
+        tickets.update_ticket(omni_id, hand.sender.id, actor=actor, labels=linked.labels)
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["receiving_ticket"]["ticket_id"] == hand.receiver.id
+
+        tickets.update_ticket(
+            omni_id,
+            hand.sender.id,
+            actor=actor,
+            stage_id=_end_stage(db_uri, omni_id, DONE),
+        )
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert "receiving_ticket" not in got
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_finished_or_dropped_receiver_reads_complete_with_no_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    unregister = _register(client)
+    try:
+        omni_id, builder_id, hand = await _asking_hand_off(
+            client, factory, db_uri, requested_by=ALICE
+        )
+        _mark_task(db_uri, omni_id, hand.sender.id)
+        chat = _chat_headers(db_uri, hand.chat.id, ALICE)
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+        failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+        assert not failed, got
+        assert got["receiving_ticket"]["is_complete"] is False
+        assert got["receiving_ticket"]["waiting"]["ask"]["question"] == "Ship to production?"
+
+        for outcome in (DONE, CANCELLED):
+            tickets.update_ticket(
+                builder_id,
+                hand.receiver.id,
+                actor=EventActor(user_id=ALICE),
+                stage_id=_end_stage(db_uri, builder_id, outcome),
+            )
+            failed, got = await _call(client, chat, "ticket_get", ticket_id=hand.sender.id)
+            assert not failed, got
+            assert got["receiving_ticket"]["is_complete"] is True
+            assert got["receiving_ticket"]["waiting"] is None
+    finally:
+        for stop in unregister:
+            stop()

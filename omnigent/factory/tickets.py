@@ -886,12 +886,14 @@ def _with_ask(
     raised: TicketEvent | None = None,
     *,
     previous_stage_id: str | None = None,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     """*ticket* with its open ask, why, who it's routed to and its question, when it
     finished (see :func:`completed_at`), and its parent and ordered children.
 
     Reads the latest ``ask`` event, by index, only while ``needs-human`` is set, and its
-    stage moves only while it's in an end stage.
+    stage moves only while it's in an end stage. *receiving* also reads the receiving ticket
+    of a hand-off, which only a read of the ticket needs.
     """
     ask = None
     if needs_human(ticket.labels) is not None:
@@ -911,7 +913,7 @@ def _with_ask(
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view, ticket)
+    return _with_family(factory, caller, view, ticket, receiving=receiving)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -2144,7 +2146,7 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
     """A ticket, with its open ask and when it finished (see :func:`completed_at`)."""
     require_level(caller, LEVEL_READ)
     if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
-        return _with_ask(factory, caller, _found(factory, caller, ticket_id))
+        return _with_ask(factory, caller, _found(factory, caller, ticket_id), receiving=True)
     ticket, names, latest = factory.tickets.get_ticket_with_context(caller.project.id, ticket_id)
     if ticket is None:
         raise _ticket_not_found()
@@ -2170,11 +2172,16 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view, ticket)
+    return _with_family(factory, caller, view, ticket, receiving=True)
 
 
 def _with_family(
-    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any], ticket: Ticket
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    view: dict[str, Any],
+    ticket: Ticket,
+    *,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     family = factory.tickets.get_family(caller.project.id, view["id"])
     shown = (
@@ -2182,11 +2189,13 @@ def _with_family(
         if family is None
         else {**view, **family_view(factory, caller, family)}
     )
+    if not receiving:
+        return shown
     # Imported here: the hand-off link reads this module's asks.
     from omnigent.omni_agents.hand_off_link import receiving_view
 
-    receiving = receiving_view(factory, caller, ticket)
-    return shown if receiving is None else {**shown, "receiving_ticket": receiving}
+    receiving_ticket = receiving_view(factory, caller, ticket)
+    return shown if receiving_ticket is None else {**shown, "receiving_ticket": receiving_ticket}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)
