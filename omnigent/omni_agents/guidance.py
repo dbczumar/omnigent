@@ -358,7 +358,11 @@ ordinary ticket assigned to the Lead, with `escalates-to` set to the requester. 
 the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escalates-to`.
   - If `hand_back_to` is empty, nobody can do it as them: say so on the ticket.
 - When your own access falls short and it isn't a requester-only step, say so on the \
-ticket or ask the agent's Managers. Don't ask the requester to lend you theirs."""
+ticket or ask the agent's Managers. Don't ask the requester to lend you theirs.
+  - A sign-in your work needs, such as to a workspace you aren't signed in to, is your \
+own access: never ask anyone to run a command, open a terminal, find a session or \
+forward a port for it. Say in one plain line there that you can't sign in from here, \
+and go on with what doesn't need it."""
 
 #: How a role session writes what the person who asked for a task reads.
 PERSON_FACING_UPDATES_GUIDANCE = """\

@@ -16,6 +16,11 @@ _logger = logging.getLogger(__name__)
 #: How long a launched runner may take to connect before its session is failed.
 RUNNER_CONNECT_BOUND_S = 120.0
 
+#: Session label holding the runner id of the one automatic relaunch after a runner never
+#: connected. The label lives on the session row, so a restart or another replica reads the
+#: same guard: a runner whose id it names is the relaunch itself, and failing it is final.
+RUNNER_AUTO_RELAUNCH_LABEL_KEY = "omnigent.runner_connect_relaunch"
+
 
 class RunnerConnectWatchdog:
     """Per-runner deadlines for connects, expired by a task each.

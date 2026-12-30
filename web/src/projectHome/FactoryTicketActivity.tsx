@@ -50,6 +50,7 @@ import {
   groupTicketEvents,
   isAgentNote,
   isTaskProgressPost,
+  isWatchBookkeeping,
   labelsBeforeChanges,
   namedChildTicket,
   ticketEventFoldKeys,
@@ -200,8 +201,9 @@ export function FactoryTicketActivity({
     const at = new Map<number, number>();
     const progressPosts: number[] = [];
     for (const entry of entries) {
-      // A task's progress already shows as its latest update and its sub-task count.
-      if (isTaskProgressPost(entry)) {
+      // A task's progress already shows as its latest update and its sub-task count, and the
+      // board's own bookkeeping isn't news to the person reading an agent's task.
+      if (isTaskProgressPost(entry) || (boardAgent && isWatchBookkeeping(entry))) {
         folded.add(entry.id);
         progressPosts.push(entry.position);
       }
@@ -217,7 +219,7 @@ export function FactoryTicketActivity({
       if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
     }
     return [shown, at] as const;
-  }, [entries, askFor]);
+  }, [entries, askFor, boardAgent]);
   // A link or the unread boundary at a folded entry lands on the entry that shows it.
   const shownTarget = target === null ? null : (commentAt.get(target) ?? target);
   const shownUnread =
