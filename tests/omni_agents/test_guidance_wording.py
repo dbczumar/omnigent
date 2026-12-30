@@ -391,8 +391,22 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
         "`omni_agent_create`",
         "passing its id as `project_id`",
         "A reminder, digest or summary for the person stays an automation",
+        # Recurring work is the exception to a small automation, so it can't be a small job.
+        "that isn't recurring work with its own process, below, is a small job",
+        # It's made before its open questions are asked, so the watch route can't ask first.
+        "even when which repos or sources are still open",
+        "plus each open question for its first run to ask once on its board; never ask them before the agent is made",
     )
-    assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
+    automations = skill_text("omni-automations")
+    assert automations.index("Recurring work that needs a process of its own") < automations.index(
+        "Watching an outside service"
+    )
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "its automation is aimed at the new agent",
+        "Make it right away, even when details such as which repos or sources are still open",
+        "never ask them in this chat first",
+    )
 
 
 def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> None:
