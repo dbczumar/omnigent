@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultOnlineHost } from "./defaultHost";
+import { defaultOnlineHost, hostsThatCanRun } from "./defaultHost";
 
 const host = (host_id: string, name: string, status: "online" | "offline" = "online") => ({
   host_id,
@@ -59,5 +59,29 @@ describe("defaultOnlineHost", () => {
 
   it("has no default when nothing is online", () => {
     expect(defaultOnlineHost([host("h_1", "host1", "offline")])).toBeUndefined();
+  });
+});
+
+describe("hostsThatCanRun", () => {
+  const withHarnesses = (
+    host_id: string,
+    configured_harnesses: Record<string, boolean | string> | null,
+    status: "online" | "offline" = "online",
+  ) => ({ ...host(host_id, host_id, status), configured_harnesses });
+
+  it("keeps only online hosts that report the harness ready", () => {
+    const hosts = [
+      withHarnesses("needs-auth", { "codex-native": "needs-auth" }),
+      withHarnesses("ready", { "codex-native": true }),
+      withHarnesses("unreported", null),
+      withHarnesses("off", { "codex-native": true }, "offline"),
+    ];
+    expect(hostsThatCanRun(hosts, "codex-native").map((h) => h.host_id)).toEqual(["ready"]);
+  });
+
+  it("keeps every online host when the harness is unknown or no online host can run it", () => {
+    const hosts = [withHarnesses("a", { "codex-native": false }), withHarnesses("b", null)];
+    expect(hostsThatCanRun(hosts, null).map((h) => h.host_id)).toEqual(["a", "b"]);
+    expect(hostsThatCanRun(hosts, "codex-native").map((h) => h.host_id)).toEqual(["a", "b"]);
   });
 });

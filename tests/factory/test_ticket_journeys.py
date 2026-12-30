@@ -1009,7 +1009,8 @@ async def test_outputs_are_distinct_and_activity_cursors_resume_in_both_directio
     assert [event["position"] for event in resumed["data"]] == [2]
     monkeypatch.setattr(tickets, "PULL_REQUESTS_MAX", 1)
     linked = await call("PATCH", ticket, outputs=[{"type": "pull_request", "url": pr + "2"}])
-    assert linked["latest_update"] == "Linked a pull request"
+    # Linking a pull request leaves the comment as the update people read.
+    assert linked["latest_update"] == "Opened the fix"
     links = await call("GET", ticket + "/pull-requests")
     assert links["next_cursor"]
     assert (await call("GET", ticket + "/pull-requests?after=" + links["next_cursor"]))["data"]

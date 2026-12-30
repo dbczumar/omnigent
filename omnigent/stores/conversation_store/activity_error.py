@@ -72,7 +72,7 @@ def fold_activity_error(
         data = item.data
         if item.type == "error" and isinstance(data, ErrorData):
             if data.level != "info":
-                disconnect = data.code == "runner_disconnected"
+                disconnect = data.code in {"runner_disconnected", "server_restarted"}
                 if not (
                     disconnect
                     and summary is not None

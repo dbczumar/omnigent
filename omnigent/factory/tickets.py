@@ -637,6 +637,25 @@ def _summary(comment: dict[str, Any] | None, original: str | None) -> str | None
     return summary
 
 
+#: The lines an edit with no comment and no move writes, in :func:`update_ticket` or a sign-off.
+_GENERIC_EDIT_SUMMARY = re.compile(
+    r"^(Updated the ticket|Priority: \S+|Linked (a pull request|pull requests)"
+    r"|(Gave|Withdrew) \S+ sign-off)$"
+)
+
+
+def _is_real_update(latest_update: str) -> bool:
+    """Whether *latest_update* says something about the work, so a generic edit keeps it.
+
+    A label or field edit says nothing about the work, so the update people read stays the
+    newest meaningful one, such as a task's sub-task progress.
+    """
+    text = latest_update.strip()
+    return (
+        bool(text) and not _GENERIC_EDIT_SUMMARY.match(text) and not text.startswith("Moved to ")
+    )
+
+
 # ── Views ───────────────────────────────────────────────────────────────────
 
 
@@ -1568,15 +1587,18 @@ def update_ticket(
             if previous is not None:
                 payload["previous_stage"] = previous.snapshot()
         summary = _summary(comment_payload, comment)
+        generic: str | None = None
         if summary is None and changes:
             if moved_to is not None:
                 summary = f"Moved to {moved_to.name}"
             elif set(changes) == {"priority"}:
-                summary = f"Priority: {priority_title(new_priority or 0) or 'none'}"
+                generic = f"Priority: {priority_title(new_priority or 0) or 'none'}"
             elif not (set(changes) == {"labels"} and _only_the_wait(labels, ticket.labels)):
-                summary = "Updated the ticket"
-        if summary is None and linked:
-            summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
+                generic = "Updated the ticket"
+        if summary is None and generic is None and linked:
+            generic = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
+        if generic is not None and not _is_real_update(ticket.latest_update):
+            summary = generic
         return TicketChange(
             title=new_title,
             description=new_description,
