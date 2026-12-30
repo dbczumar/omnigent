@@ -22,6 +22,7 @@ import {
   PageHeader,
   PageHeaderNewButton,
 } from "@/components/PageHeader";
+import { FilterTabs } from "@/components/FilterTabs";
 import { PageScroll } from "@/components/PageScroll";
 import { PermissionsModal } from "@/components/PermissionsModal";
 import { Button } from "@/components/ui/button";
@@ -680,26 +681,15 @@ function TaskListControls({
         />
       </div>
       {showFilters && (
-        <div className="flex items-center justify-between gap-2">
-          <div aria-label="Filter automations" className="flex items-center gap-1">
-            {FILTER_TABS.map((tab) => (
-              <button
-                key={tab.value}
-                type="button"
-                aria-pressed={filter === tab.value}
-                data-testid={`tasks-filter-${tab.value}`}
-                onClick={() => onFilterChange(tab.value)}
-                className={cn(
-                  "mobile-touch-target rounded-md px-3 py-1 text-ui font-medium transition-colors",
-                  filter === tab.value
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        // Wraps rather than squeezing the sort trigger, which would clip its label on a phone.
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <FilterTabs
+            options={FILTER_TABS}
+            value={filter}
+            onChange={onFilterChange}
+            ariaLabel="Filter automations"
+            testIdPrefix="tasks-filter"
+          />
           <Select
             value={sort}
             onValueChange={(value) => onSortChange(value as SortOrder)}
@@ -710,7 +700,7 @@ function TaskListControls({
               size="sm"
               aria-label="Sort automations"
               data-testid="tasks-sort"
-              className="mobile-touch-target"
+              className="mobile-touch-target shrink-0"
             >
               <span className="text-muted-foreground">Sort:</span>
               <SelectValue />
