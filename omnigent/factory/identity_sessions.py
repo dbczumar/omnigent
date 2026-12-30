@@ -669,7 +669,7 @@ async def _authorized_start_identity_session(
             )
 
 
-async def _hold_coordinator_to_its_tools(
+async def hold_coordinator_to_its_tools(
     factory: FactoryRuntime,
     project: Project,
     identity_id: str,
@@ -1692,7 +1692,7 @@ async def _start_identity_session(
         "created": not started.joined,
     }
     if ticket is None:
-        await _hold_coordinator_to_its_tools(factory, project, snapshot.id, started.session_id)
+        await hold_coordinator_to_its_tools(factory, project, snapshot.id, started.session_id)
     if (
         ticket is None
         and snapshot.active_session_id

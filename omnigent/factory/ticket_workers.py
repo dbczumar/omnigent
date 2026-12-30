@@ -739,7 +739,10 @@ class TicketWorkers:
         host starts it where that ticket's workers would.
         """
         from omnigent.factory.access import FactoryCaller
-        from omnigent.factory.identity_sessions import start_identity_session
+        from omnigent.factory.identity_sessions import (
+            hold_coordinator_to_its_tools,
+            start_identity_session,
+        )
         from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
         from omnigent.server.auth import LEVEL_MANAGE
 
@@ -769,6 +772,10 @@ class TicketWorkers:
                     session is not None
                     and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
                 )
+                if live and session is not None:
+                    # A coordinator that kept running through a restart was started before
+                    # its allowlist could be, so it gets it here, on the board's next write.
+                    await hold_coordinator_to_its_tools(factory, project, role.id, session.id)
                 if live and (session.host_id is not None or session.runner_id is not None):
                     return None
                 ticket = (
@@ -927,7 +934,7 @@ class TicketWorkers:
             comment_on_ticket(
                 self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
             )
-        except Exception:  # noqa: BLE001 -- The worker's start matters more than the note.
+        except Exception:
             _logger.warning(
                 "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
             )
