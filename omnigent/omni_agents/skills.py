@@ -648,8 +648,7 @@ follow this checklist") or when you notice you repeat one. Write it with \
 read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, or on a task someone asked for, a new or changed skill \
 waits for that person's OK, since everyone will use it, unless it cites a `source` \
-everyone with access can see. Tell them so in one line, and don't call it saved \
-before they OK it.
+everyone with access can see. Tell them with the tool's one-line `reply`.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
 )
 

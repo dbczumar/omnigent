@@ -10,7 +10,7 @@ import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
 import { messagedSinceLastTaskMarker } from "@/lib/taskActivity";
-import { turnEndedWithReply } from "@/lib/turnStopReason";
+import { turnEndedWithReply, turnReplyStillSettling } from "@/lib/turnStopReason";
 import {
   isPlanComplete,
   pausedLabel,
@@ -40,7 +40,8 @@ export interface SessionTasksView extends SessionTaskList {
   /**
    * What the list says while the session is idle with tasks the agent could
    * run and none waiting for the user: "Waiting on you" after the agent's
-   * reply, "Run ended" after an automation run, else "Stopped". Null otherwise.
+   * reply or with a question pending, "Run ended" after an automation run, else
+   * "Stopped". Null otherwise.
    */
   paused: PausedLabel | null;
   /**
@@ -83,6 +84,17 @@ export function useSessionTasks(
   const endedWithReply = useConversationEntryValue(conversationId ?? null, (state) =>
     turnEndedWithReply(state.blocks),
   );
+  // A question the agent asked and the person hasn't answered, including a workflow
+  // question whose journal status arrives after the turn ends. Until then the turn
+  // reads as stopped, so the question must count as the reason it's waiting.
+  const questionPending = useConversationEntryValue(conversationId ?? null, (state) =>
+    hasPendingOwnElicitation(state.blocks, conversationId ?? null),
+  );
+  // A reply still streaming as a live preview at the idle edge: the persisted text
+  // replaces it, so the turn isn't stopped yet.
+  const replySettling = useConversationEntryValue(conversationId ?? null, (state) =>
+    turnReplyStillSettling(state.blocks, state),
+  );
   const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
     messagedSinceLastTaskMarker(state.blocks),
   );
@@ -99,7 +111,15 @@ export function useSessionTasks(
     journalSupported,
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
-    paused: pausedLabel(tasks.progress, entries, sessionWorking, undefined, endedWithReply),
+    paused: replySettling
+      ? null
+      : pausedLabel(
+          tasks.progress,
+          entries,
+          sessionWorking,
+          undefined,
+          endedWithReply || questionPending,
+        ),
     finishedEarlier:
       messagedSinceMarker &&
       (isPlanComplete(tasks.progress, planGraphRevision(entries)) ||
