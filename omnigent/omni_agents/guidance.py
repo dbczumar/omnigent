@@ -22,7 +22,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, awaiting_introduction
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -229,7 +229,7 @@ def preloaded_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[di
     search. Once named, the agent's tools are deferred as usual.
     """
     block = agent_block(config)
-    if block is None or block.get("unnamed") is not True:
+    if block is None or not awaiting_introduction(block):
         return tools
     return [
         (
@@ -247,6 +247,11 @@ def preloaded_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[di
 def _chosen_look_note(block: dict[str, object], name: str) -> str:
     """What the person already picked for a new agent, which its introduction keeps."""
     notes = []
+    if block.get("named_at_send") is True:
+        notes.append(
+            f'You were already named "{name}" from the request; pass that as `name`, '
+            "with your current icon and description."
+        )
     if block.get("name_chosen") is True:
         notes.append(f'The person already named you "{name}"; pass that as `name`.')
     if block.get("icon_chosen") is True and isinstance(icon := block.get("icon"), str):
@@ -499,7 +504,7 @@ class OmniGuidanceProvider:
         )
         if note is not None:
             guidance = f"{guidance}\n\n{note}"
-        if block.get("unnamed") is True:
+        if awaiting_introduction(block):
             naming = new_agent_guidance(self._harness(conversation))
             guidance = f"{naming}{_chosen_look_note(block, name)}\n\n{guidance}"
         if (agent_block(project.config) or {}).get("builtin") == "omni" and self._owners_chat(
