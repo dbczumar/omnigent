@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.omni_agents.guidance import MANDATE_TOOL_NAME
 from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.live_server import find_free_port
@@ -134,6 +135,23 @@ def _tool(server: Server, session: dict[str, str], name: str, **arguments: Any) 
     return str(result["content"][0]["text"])
 
 
+def _refused(server: Server, session: dict[str, str], name: str, **arguments: Any) -> str:
+    response = server.http.post(
+        "/v1/factory/mcp",
+        headers=session,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result.get("isError"), result
+    return str(result["content"][0]["text"])
+
+
 def _mandate(server: Server, project_id: str) -> str:
     settings = server.http.get(f"/v1/projects/{project_id}/factory")
     assert settings.status_code == 200, settings.text
@@ -154,11 +172,22 @@ def test_the_agent_writes_its_mandate_and_its_owner_undoes_it(server: Server) ->
     assert activated.status_code == 200, activated.text
     assert _mandate(server, agent) == "Help with releases."
 
-    # The agent's front session writes its mandate, and it applies at once.
+    # The agent's front session edits its mandate, and it applies at once.
     front = _session_in(server, agent)
-    output = _tool(server, front, "mandate_propose", text="Help with releases and on-call.")
-    assert "applies now" in output
-    assert _mandate(server, agent) == "Help with releases and on-call."
+    _tool(
+        server,
+        front,
+        MANDATE_TOOL_NAME,
+        operation="add_section",
+        section="On-call",
+        text="Help with on-call.",
+    )
+    edited = _mandate(server, agent)
+    assert "Help with releases." in edited and "Help with on-call." in edited, edited
+    # A proposal isn't a second way in: the server refuses it on an agent's board.
+    refusal = _refused(server, front, "mandate_propose", text="Only on-call.")
+    assert MANDATE_TOOL_NAME in refusal, refusal
+    assert _mandate(server, agent) == edited
     waiting = server.http.get(f"/v1/projects/{agent}/factory/mandate-proposals")
     assert waiting.json()["items"] == []
 
@@ -217,13 +246,20 @@ def test_a_new_agents_first_chat_writes_its_mandate_and_settings_reads_it(server
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
     )
     assert listed.status_code == 200, listed.text
-    assert "mandate_propose" in {tool["name"] for tool in listed.json()["result"]["tools"]}
+    offered = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    assert MANDATE_TOOL_NAME in offered and "mandate_propose" not in offered, offered
 
-    output = _tool(server, session, "mandate_propose", text="Page the owner before paging others.")
-    assert "applies now" in output
+    _tool(
+        server,
+        session,
+        MANDATE_TOOL_NAME,
+        operation="add_section",
+        section="Paging",
+        text="Page the owner before paging others.",
+    )
     # Settings reads the agent's instructions, which are its mandate once the board is on.
     read = server.http.get(f"/v1/omni-agents/{agent['id']}")
-    assert read.json()["instructions"] == "Page the owner before paging others."
+    assert "Page the owner before paging others." in read.json()["instructions"]
     history = server.http.get(f"/v1/projects/{project}/factory/mandate-history").json()
     assert history["kept"] is True
     assert [item["via"] for item in history["items"]] == ["session", "baseline"]
