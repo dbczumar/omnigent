@@ -382,7 +382,10 @@ export async function answerRecoveryAsk(
 
 export type TaskShow = "mine" | "all";
 
-/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
+/**
+ * Whose tasks an agent's panel lists; "all" is everything the viewer can see there, which is
+ * everyone's requests only for the agent's owner and Managers.
+ */
 export type AgentTaskFilter = "mine" | "projects" | "all";
 
 /**
@@ -419,12 +422,13 @@ export { TARGET_DATE_LABEL };
 /** How long done tasks stay listed in an agent's Tasks tab. */
 export const AGENT_TASKS_DONE_DAYS = 7;
 
-/** An agent's Tasks tab: its board under *filter*, with the past week's done tasks. */
+/** An agent's Tasks tab: its board under *filter*, with done tasks from the past *doneDays*. */
 export function agentBoardScope(
   projectId: string,
   filter: AgentTaskFilter = "mine",
+  doneDays: number = AGENT_TASKS_DONE_DAYS,
 ): TaskListScope {
-  return { project: projectId, filter, doneDays: AGENT_TASKS_DONE_DAYS };
+  return { project: projectId, filter, doneDays };
 }
 
 /** How long done tasks stay listed on a project page's List. */

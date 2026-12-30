@@ -1,9 +1,9 @@
-"""E2E: a created agent's Tasks panel shows its owner the task filters.
+"""E2E: a created agent's Tasks panel has the Tasks page's Show, Filter and Display row.
 
 Real multi-user server and SPA. The owner makes an agent, opens it (which turns its
 board on) and shares it with a teammate as Editor; each of them asks it for a task.
-The owner's panel offers Mine / From my projects / All and lists both tasks under All
-with who asked. The teammate gets no All filter, and the server refuses them All.
+The owner's Show menu's Everything I can see lists both tasks with who asked. The
+teammate's lists only what they can see, so never the owner's request.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _call(method: str, url: str, headers: dict[str, str], **kwargs: object) -> h
 
 
 @pytest.mark.timeout(300)
-def test_owner_sees_filters_and_an_editor_sees_no_all_filter(
+def test_owner_sees_everyones_tasks_and_an_editor_only_their_own(
     browser: Browser, multi_user_server: MultiUserServer
 ) -> None:
     server = multi_user_server
@@ -82,24 +82,28 @@ def test_owner_sees_filters_and_an_editor_sees_no_all_filter(
         _call("POST", tickets, _OWNER, json={"title": "Draft the release notes"})
         _call("POST", tickets, _TEAMMATE, json={"title": "Check the upgrade guide"})
 
-        refused = httpx.get(
+        teammates_all = _call(
+            "GET",
             f"{base}/v1/factory/tasks",
+            _TEAMMATE,
             params={"project": agent_id, "filter": "all"},
-            headers=_TEAMMATE,
-            timeout=30.0,
-        )
-        assert refused.status_code == 403, refused.text
+        ).json()["data"]
+        assert [task["title"] for task in teammates_all] == ["Check the upgrade guide"]
         row.click()
         panel = page.get_by_test_id("agent-tasks-panel")
         expect(panel).to_be_visible(timeout=60_000)
-        for option in ("mine", "projects", "all"):
-            expect(panel.get_by_test_id(f"agent-task-filter-{option}")).to_be_visible()
+        expect(panel.get_by_test_id("agent-tasks-show")).to_contain_text("Mine")
+        expect(panel.get_by_test_id("agent-tasks-display")).to_be_visible()
+        expect(panel.get_by_test_id("agent-task-filters")).to_have_count(0)
 
-        panel.get_by_test_id("agent-task-filter-all").click()
+        panel.get_by_test_id("agent-tasks-show").click()
+        page.get_by_role("menuitemradio", name="Everything I can see").click()
         rows = panel.get_by_test_id(re.compile(r"^global-task-"))
-        expect(rows.filter(has_text="Draft the release notes")).to_contain_text("requested by you")
-        expect(rows.filter(has_text="Check the upgrade guide")).to_contain_text(
-            "requested by Riley"
+        expect(rows.filter(has_text="Draft the release notes")).to_have_attribute(
+            "title", re.compile("requested by you")
+        )
+        expect(rows.filter(has_text="Check the upgrade guide")).to_have_attribute(
+            "title", re.compile("requested by Riley")
         )
         if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
             page.screenshot(path=str(Path(shots) / "agent-tasks-activity-owner.png"))
@@ -109,6 +113,9 @@ def test_owner_sees_filters_and_an_editor_sees_no_all_filter(
         page.get_by_test_id(f"sidebar-agent-{agent_id}").click()
         panel = page.get_by_test_id("agent-tasks-panel")
         expect(panel).to_be_visible(timeout=60_000)
-        expect(panel.get_by_test_id("agent-task-filter-mine")).to_be_visible()
-        expect(panel.get_by_test_id("agent-task-filter-all")).to_have_count(0)
         expect(panel.get_by_text("Check the upgrade guide")).to_be_visible()
+        panel.get_by_test_id("agent-tasks-show").click()
+        page.get_by_role("menuitemradio", name="Everything I can see").click()
+        expect(panel.get_by_test_id("agent-tasks-show")).to_contain_text("All")
+        expect(panel.get_by_text("Check the upgrade guide")).to_be_visible()
+        expect(panel.get_by_text("Draft the release notes")).to_have_count(0)

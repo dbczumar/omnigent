@@ -1,24 +1,9 @@
-import {
-  AlertTriangleIcon,
-  ChevronDownIcon,
-  PlusIcon,
-  SearchIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { AlertTriangleIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
@@ -29,6 +14,7 @@ import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDial
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -40,12 +26,6 @@ import {
   type TaskFilters,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-
-const DONE_WINDOWS = [
-  { days: 1, label: "Today" },
-  { days: 7, label: "This week" },
-  { days: 30, label: "Past 30 days" },
-] as const;
 
 /** The global Tasks list: every task you can see, one list with filters, Needs you on top. */
 export function GlobalTasksPage() {
@@ -166,42 +146,7 @@ export function GlobalTasksPage() {
       </div>
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className={PHONE_TAP_HEIGHT}
-              componentId="global-tasks.show"
-              data-testid="global-tasks-show"
-            >
-              <span className="text-muted-foreground">Show</span>
-              {show === "mine" ? (
-                "Mine"
-              ) : (
-                <>
-                  {/* A phone's toolbar keeps one row, so the long name shortens there. */}
-                  <span className="max-md:hidden">Everything I can see</span>
-                  <span className="md:hidden">All</span>
-                </>
-              )}
-              <ChevronDownIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              value={show}
-              onValueChange={(value) => setShow(value as TaskShow)}
-            >
-              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
-                Mine
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
-                Everything I can see
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TaskShowMenu show={show} onChange={setShow} />
 
         <TaskFilterControls
           keys={FILTER_KEYS}
@@ -211,55 +156,13 @@ export function GlobalTasksPage() {
         />
 
         <div className="ml-auto">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                className={PHONE_TAP_HEIGHT}
-                componentId="global-tasks.display"
-                data-testid="global-tasks-display"
-              >
-                <SlidersHorizontalIcon className="size-3.5" />
-                Display
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Group by</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={grouping}
-                onValueChange={(value) => setGroupBy(value as GroupBy)}
-              >
-                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
-                  State
-                </DropdownMenuRadioItem>
-                {hasProjects && (
-                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
-                    Project
-                  </DropdownMenuRadioItem>
-                )}
-                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
-                  Agent
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={String(doneDays)}
-                onValueChange={(value) => setDoneDays(Number(value))}
-              >
-                {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem
-                    key={window.days}
-                    value={String(window.days)}
-                    className="mobile-touch-target"
-                  >
-                    {window.label}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <TaskDisplayMenu
+            grouping={grouping}
+            onGrouping={setGroupBy}
+            hasProjects={hasProjects}
+            doneDays={doneDays}
+            onDoneDays={setDoneDays}
+          />
         </div>
       </div>
 
