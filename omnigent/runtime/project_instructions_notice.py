@@ -4,13 +4,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-#: Chat notice code: a running Claude could not be relaunched on an instructions update too
-#: long for its hook, so the chat is still on its old instructions.
-INSTRUCTIONS_RELAUNCH_FAILED_CODE = "instructions_relaunch_failed"
-
-#: Chat notice code from the preview-only notice. The runner no longer posts it, since an
-#: update too long for chunked delivery relaunches Claude instead; the e2e test still
-#: checks that no such notice appears.
+#: Chat notice code: a running Claude got only a preview of an instructions update.
 INSTRUCTIONS_PREVIEW_ONLY_CODE = "instructions_update_preview_only"
 
 #: Runner hello capability: the runner saves project-instruction updates for its sessions.
@@ -493,16 +487,12 @@ def deliver_claude_instructions_update(
     *,
     earlier: Sequence[str | None] | None = None,
     launched: tuple[str | None] | None = None,
-    allow_preview: bool = True,
-) -> bool | None:
+) -> bool:
     """Reconcile hidden prompt guidance and retain the current version for SessionStart.
 
     :param earlier: As for :func:`compose_project_instructions_parts`.
     :param launched: As for :func:`compose_session_start_update`.
-    :param allow_preview: ``False`` writes nothing when the update would reach the model
-        only as a preview, so a caller that will relaunch Claude instead can hold it.
-    :returns: Whether both payloads of the prompt update fit inline, so the model sees all of
-        it; ``None`` when nothing was written because *allow_preview* is ``False``.
+    :returns: Whether both payloads of the prompt update fit inline, so the model sees all of it.
     """
     from omnigent.harnesses.claude_native.bridge import (
         write_instructions_update,
@@ -510,8 +500,6 @@ def deliver_claude_instructions_update(
     )
 
     binding, rest = compose_project_instructions_parts(text, earlier=earlier)
-    if not allow_preview and not update_fits_inline(binding, rest):
-        return None
     # One atomic write for both parts, so a prompt never reads a binding and a rest from
     # different updates.
     write_instructions_update(bridge_dir, binding, rest)

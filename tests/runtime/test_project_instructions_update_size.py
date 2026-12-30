@@ -6,6 +6,7 @@ import re
 import shutil
 import uuid
 
+from omnigent.harnesses.claude_native.bridge import CLAUDE_INSTRUCTIONS_UPDATE_FILE
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     HOOK_CONTEXT_CAP_CHARS,
@@ -296,3 +297,57 @@ def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
 
     assert all(len(c.encode("utf-16-le")) // 2 <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
     assert _reassembled(chunks) == rules
+
+
+def _board_guidance(board_chars: int) -> str:
+    """Omni guidance whose one "##" section has a "###" subsection of *board_chars* characters."""
+    body = "Board line. " * (board_chars // len("Board line. "))
+    return f"## Omni Agent\nYou are Omni.\n\n### Working from the board\n{body}"
+
+
+def _delivers_whole(bridge, board_chars: int) -> bool:
+    old = _board_guidance(0)
+    return deliver_claude_instructions_update(
+        bridge, _board_guidance(board_chars), earlier=(old,), launched=(old,)
+    )
+
+
+def _largest_whole_board(bridge) -> int:
+    """The largest board whose edit delivers whole; one character more does not."""
+    fits, over = 0, HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS * 2
+    assert _delivers_whole(bridge, fits) and not _delivers_whole(bridge, over)
+    while over - fits > 1:
+        middle = (fits + over) // 2
+        if _delivers_whole(bridge, middle):
+            fits = middle
+        else:
+            over = middle
+    return fits
+
+
+def test_an_update_just_under_the_chunked_limit_is_delivered_whole() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    try:
+        under = _largest_whole_board(bridge)
+        assert _delivers_whole(bridge, under)
+        # The edit is the instructions text itself, so the chunks it is cut into carry it.
+        update = bridge / CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        assert "Board line." in update.read_text("utf-8")
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_an_update_just_over_the_chunked_limit_is_not_delivered_whole() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    try:
+        over = _largest_whole_board(bridge) + 1
+        # Not whole, so the runner posts the preview notice for this update.
+        assert not _delivers_whole(bridge, over)
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)
