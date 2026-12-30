@@ -196,6 +196,8 @@ function AgentActivityRow({
       className={cn(
         "relative flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap",
         TRAY_ROW_CLASS,
+        // A composer tray before this row tucks 16px under it, so the row starts at the tray's bottom edge.
+        "[.composer-subagent-surface+&]:mt-4",
       )}
       data-testid="agent-activity-tray"
     >
