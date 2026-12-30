@@ -434,7 +434,7 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
 def _receiving_agent(
     factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
 ) -> dict[str, str | None]:
-    """The avatar of the agent a task was handed to, so a row can show who has it."""
+    """The agent a task was handed to, so its row can show who has it and open its chat."""
     from omnigent.omni_agents import agent_name
     from omnigent.omni_agents.hand_offs import hand_off_delivered
 
@@ -447,7 +447,7 @@ def _receiving_agent(
     board = factory.project(board_id, refresh_gate=False) if board_id else None
     block = agent_block(board.config) if board is not None else None
     if board is None or block is None:
-        return {"agent_icon": None, "agent_builtin": None}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
     # The thread label is writable from the board: the request the server sent there proves
     # it, and before that its board is only taken when it's the agent the row names.
     trusted = (
@@ -456,8 +456,12 @@ def _receiving_agent(
         or hand_off_delivered(factory, ticket.id, thread_id)
     )
     if not trusted:
-        return {"agent_icon": None, "agent_builtin": None}
-    return {"agent_icon": _icon(board, block), "agent_builtin": _builtin(block)}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+    return {
+        "agent_id": board.id,
+        "agent_icon": _icon(board, block),
+        "agent_builtin": _builtin(block),
+    }
 
 
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
