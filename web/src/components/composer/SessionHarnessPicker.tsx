@@ -412,7 +412,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const modelSection: ComposerConfigSection | undefined = showModels
     ? {
         testId: "composer-agent-models",
-        header: "Models",
+        header: "Model",
         leading:
           (inferenceConfigured && inferenceError) || modelOptions.length === 0 ? (
             <div
@@ -497,7 +497,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     !isMobile && modelSection && effortSection
       ? {
           ...modelSection,
-          header: "Model",
           choices: modelSection.choices.map((choice) => {
             if (!choice.onSelect || choice.key === composerFusionOption?.id) return choice;
             const modelId = modelValueForKey(choice.key);

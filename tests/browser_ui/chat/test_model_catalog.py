@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import time
 from urllib.parse import urlparse
 
@@ -205,7 +204,7 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     # Browsing scrolls only the model rows. The heading and search stay in place.
     catalog = menu.locator("[data-model-list]")
     search = menu.get_by_role("textbox", name="Search models")
-    fixed = [menu.get_by_text(re.compile(r"^Models?$")), search]
+    fixed = [menu.get_by_text("Model", exact=True), search]
     # Wait for the submenu's opening animation before measuring the effect of scrolling.
     search.click(trial=True)
     catalog.evaluate("element => { element.scrollTop = 0; }")

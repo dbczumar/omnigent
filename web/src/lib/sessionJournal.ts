@@ -500,17 +500,18 @@ export type PausedLabel = "Stopped" | "Run ended" | typeof WAITING_ON_YOU;
 /**
  * What an idle list says when it has tasks the agent could run and none waits
  * for the user, so it never looks about to run: "Run ended" when an automation
- * run wrote the newest entry, "Waiting on you" when the agent's turn ended on a
- * reply, else "Stopped". Null while the session works.
+ * run wrote the newest entry, "Waiting on you" when the agent is waiting on the
+ * person, else "Stopped". Null while the session works.
  *
- * @param endedWithReply - Whether the latest turn finished on the agent's reply.
+ * @param waitingOnUser - Whether the agent is waiting on the person: its latest turn
+ *   finished on a reply, or it asked a question still unanswered.
  */
 export function pausedLabel(
   progress: readonly StepProgress[],
   entries: readonly JournalEntry[],
   sessionWorking: boolean,
   planRevision = planGraphRevision(entries),
-  endedWithReply = false,
+  waitingOnUser = false,
 ): PausedLabel | null {
   if (
     sessionWorking ||
@@ -526,7 +527,7 @@ export function pausedLabel(
   );
   if (!runnable) return null;
   if (entries.at(-1)?.scheduled_task_run_id) return "Run ended";
-  return endedWithReply ? WAITING_ON_YOU : "Stopped";
+  return waitingOnUser ? WAITING_ON_YOU : "Stopped";
 }
 
 /**
