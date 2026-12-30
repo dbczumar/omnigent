@@ -4,6 +4,7 @@ import type { GlobalTask, RecoveryAsk } from "@/lib/globalTasksApi";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
+  FILTER_KEYS,
   filterOptions,
   groupTasks,
   isOverdue,
@@ -341,6 +342,27 @@ describe("taskGrouping", () => {
       category: [NO_CATEGORY],
     });
     expect(uncategorized.map((t) => t.id)).toEqual(["d"]);
+  });
+
+  it("lists categories by count, most first, with No category last however many", () => {
+    const tasks = [
+      task("a", { category: "Agent setup" }),
+      task("u1", { category: "UI fixes" }),
+      task("u2", { category: "UI fixes" }),
+      task("q1", { category: "Questions" }),
+      task("q2", { category: "Questions" }),
+      task("n1"),
+      task("n2"),
+      task("n3"),
+    ];
+    expect(filterOptions(tasks, { doneOpen: false }).category.map((o) => o.label)).toEqual([
+      "Questions",
+      "UI fixes",
+      "Agent setup",
+      "No category",
+    ]);
+    // Category and Label lead the Filter menu.
+    expect(FILTER_KEYS.slice(0, 2)).toEqual(["category", "label"]);
   });
 
   it("flags only unfinished tasks whose target date has passed", () => {

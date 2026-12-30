@@ -22,12 +22,12 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
 
 /** Every filter, in the Filter menu's order. */
 export const FILTER_KEYS: FilterKey[] = [
+  "category",
+  "label",
   "project",
   "agent",
   "state",
   "requestedBy",
-  "category",
-  "label",
 ];
 
 /** The task's category label; the Category filter has it, so the Label filter leaves it out. */
@@ -143,8 +143,11 @@ export function filterOptions(
     // "No project" and "No category" come last.
     const last = (option: FilterOption) =>
       Number(option.value === NO_PROJECT || option.value === NO_CATEGORY);
+    // Categories read as the kinds of work there are most of, so the biggest leads.
+    const byCount = (a: FilterOption, b: FilterOption) =>
+      key === "category" ? b.count - a.count : 0;
     result[key] = [...seen.values()].sort(
-      (a, b) => last(a) - last(b) || a.label.localeCompare(b.label),
+      (a, b) => last(a) - last(b) || byCount(a, b) || a.label.localeCompare(b.label),
     );
   }
   return result;
