@@ -1863,6 +1863,24 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(screen.getByRole("option", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("words the agent's share form in terms of the agent, with an Email field", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(form).not.toHaveTextContent(/board|ticket/i);
+    expect(within(form).getByText(/Editors can chat with it and hand it work\./)).toBeVisible();
+    expect(within(form).getByTestId("factory-share-warning")).toHaveClass("text-warning");
+    expect(within(form).queryByRole("combobox", { name: "User ID" })).toBeNull();
+    // Phone controls get the 44px tap floor.
+    expect(within(form).getByRole("combobox", { name: "Email" })).toHaveClass(
+      "mobile-touch-target",
+    );
+    expect(within(form).getByRole("combobox", { name: "Level for the new share" })).toHaveClass(
+      "mobile-touch-target",
+    );
+    expect(within(form).getByRole("button", { name: "Share" })).toHaveClass("mobile-touch-target");
+  });
+
   it("opens the same form from an agent chat's phone menu", async () => {
     renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), true);
     fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {

@@ -3610,6 +3610,22 @@ it.each<{ levels?: FactoryShareLevel[]; owner: boolean; checkLayout?: boolean }>
   },
 );
 
+it("keeps the project share copy and User ID label outside an agent", async () => {
+  serve();
+  await resolveIdentity();
+  mount(<SettingsView />);
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share Payments" });
+  expect(
+    within(dialog).getByText(/Viewers can read the board\. Editors can also file, edit/),
+  ).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Email" })).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).not.toHaveClass(
+    "mobile-touch-target",
+  );
+});
+
 it("warns, without blocking, when Manager is chosen on an agent that runs as its owner", async () => {
   const server = serve();
   server.managerWarning = "They'll be able to act as you.";
