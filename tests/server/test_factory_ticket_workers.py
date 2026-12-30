@@ -96,6 +96,42 @@ async def _settled(workers: TicketWorkers) -> None:
         await asyncio.gather(*list(workers._tasks), return_exceptions=True)
 
 
+async def test_a_worker_names_the_category_its_ticket_was_filed_without(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        filed = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[*assigned, {"key": "category", "value": "Certificates"}],
+        )
+        bare = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Book the room", labels=assigned
+        )
+        await _settled(workers)
+
+        project = factory.project(project_id)
+        kickoffs = dict(turns.sent)
+        for ticket in (filed, bare):
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None, ticket
+            ticket["kickoff"] = kickoffs[worker.id]
+        assert "category" not in filed["kickoff"]
+        assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
+        assert "`add_labels` with key `category`" in bare["kickoff"]
+        assert bare["kickoff"].endswith("reusing one this board uses when it fits: Certificates.")
+    finally:
+        await workers.stop()
+
+
 async def test_each_assigned_ticket_gets_its_own_session_from_the_role(
     client_for: Any,  # noqa: F811
     db_uri: str,
