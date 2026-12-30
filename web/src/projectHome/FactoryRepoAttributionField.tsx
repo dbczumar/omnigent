@@ -184,7 +184,7 @@ export function FactoryRepoAttributionField({
                 size="sm"
                 variant="outline"
                 className="self-start"
-                aria-label={`Remove ${draft.repo.trim() || "new repo"}`}
+                aria-label={`Remove ${name}`}
                 disabled={save.isPending}
                 onClick={() => remove(draft.key)}
               >

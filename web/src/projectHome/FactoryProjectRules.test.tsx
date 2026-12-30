@@ -1181,7 +1181,7 @@ it("lets the owner see and save the commit and PR attribution policy", async () 
     { target: { value: "Example Assistant\n\n  @corp.example.com  " } },
   );
   fireEvent.click(screen.getByRole("button", { name: "Add a repo" }));
-  expect(screen.getByRole("button", { name: "Remove new repo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove repo 2" })).toBeVisible();
   fireEvent.change(screen.getByRole("textbox", { name: "Repo 2" }), {
     target: { value: "example-org/private-repo" },
   });
