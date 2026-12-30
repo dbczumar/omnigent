@@ -98,6 +98,69 @@ def _label(ticket: Ticket, key: str) -> str | None:
     )
 
 
+#: A chat recording a task with the same title as its own task this soon after is repeating
+#: the request, not asking for a second one.
+DUPLICATE_TASK_SECONDS = 5 * 60
+#: Pages of tickets read around that moment; each holds up to 100.
+_DUPLICATE_PAGES = 3
+#: What a repeat must share with the task it repeats: who does it and who asked for it, so
+#: a hand-off to another agent, or another asker's request, is never folded into it.
+DUPLICATE_MATCH_LABELS = (HAND_OFF_THREAD_LABEL, ASKED_BY_LABEL, HAND_OFF_REF_LABEL)
+
+
+def same_chat_duplicate(
+    factory: Any,
+    project: Any,
+    *,
+    title: str,
+    chat_id: str,
+    at: int,
+    labels: dict[str, str | None],
+    exclude_id: str | None = None,
+    open_only: bool = False,
+) -> Ticket | None:
+    """The chat's own not-cancelled task on *project* that *title* repeats, if any.
+
+    It was recorded within :data:`DUPLICATE_TASK_SECONDS` of *at* (epoch seconds, as a
+    ticket's ``created_at``) and carries the values *labels* gives for
+    :data:`DUPLICATE_MATCH_LABELS`, ``None`` meaning absent. With *open_only*, one that
+    ended or is flagged Stuck doesn't count either: asking again is then a new request.
+    """
+    from omnigent.factory.stages import CANCELLED, project_stages
+    from omnigent.factory.sub_tasks import STUCK_LABEL
+    from omnigent.planes.project_records import factory_settings
+
+    wanted = title.strip().casefold()
+    stages = project_stages(factory_settings(project.config))
+    # Newest first from just after the window, so a busy board's later tickets aren't read.
+    after: str | None = f"{at + DUPLICATE_TASK_SECONDS + 1}:{'0' * 32}"
+    for _ in range(_DUPLICATE_PAGES):
+        page = factory.tickets.list_tickets(project.id, after=after)
+        for ticket in page.items:
+            if ticket.created_at < at - DUPLICATE_TASK_SECONDS:
+                return None
+            if (
+                ticket.id == exclude_id
+                or ticket.number is None
+                or abs(ticket.created_at - at) > DUPLICATE_TASK_SECONDS
+                or _label(ticket, HAND_OFF_CHAT_LABEL) != chat_id
+                or ticket.title.strip().casefold() != wanted
+                or any(_label(ticket, key) != labels.get(key) for key in DUPLICATE_MATCH_LABELS)
+            ):
+                continue
+            stage = stages.get(ticket.stage_id)
+            if stage is not None and stage.is_complete:
+                if open_only or stage.outcome == CANCELLED:
+                    continue
+            if open_only and _label(ticket, STUCK_LABEL) is not None:
+                continue
+            return ticket
+        after = page.next_cursor
+        if after is None:
+            return None
+    return None
+
+
 #: Items read after the request when looking for the receiving agent's own output.
 _ITEMS_READ = 20
 
