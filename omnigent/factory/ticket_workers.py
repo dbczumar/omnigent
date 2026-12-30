@@ -739,11 +739,10 @@ class TicketWorkers:
         host starts it where that ticket's workers would.
         """
         from omnigent.factory.access import FactoryCaller
-        from omnigent.factory.identity_sessions import (
-            hold_coordinator_to_its_tools,
-            start_identity_session,
-        )
+        from omnigent.factory.coordinator_tools import ensure_coordinator_tools
+        from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
+        from omnigent.runtime import get_policy_store
         from omnigent.server.auth import LEVEL_MANAGE
 
         factory = self._factory
@@ -775,7 +774,16 @@ class TicketWorkers:
                 if live and session is not None:
                     # A coordinator that kept running through a restart was started before
                     # its allowlist could be, so it gets it here, on the board's next write.
-                    await hold_coordinator_to_its_tools(factory, project, role.id, session.id)
+                    try:
+                        await asyncio.to_thread(
+                            ensure_coordinator_tools, get_policy_store(), session.id
+                        )
+                    except Exception:
+                        _logger.warning(
+                            "Couldn't give coordinator %s its tool allowlist",
+                            session.id,
+                            exc_info=True,
+                        )
                 if live and (session.host_id is not None or session.runner_id is not None):
                     return None
                 ticket = (
