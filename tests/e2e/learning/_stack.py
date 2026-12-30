@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -279,6 +280,76 @@ class AgentStack:
         return self.wait_task(
             who, ticket_id, lambda t: t.get("completed_at") is not None, "finished"
         )
+
+    def task_sessions(self, who: str, ticket_id: str) -> list[str]:
+        """The sessions working or linked to *ticket_id*, oldest first."""
+        response = self.client(who).get(
+            f"/v1/projects/{self.project_id}/tickets/{ticket_id}/sessions"
+        )
+        assert response.status_code == 200, response.text
+        links = sorted(response.json().get("data", []), key=lambda link: link["created_at"])
+        return [str(link["session_id"]) for link in links]
+
+    def task_text(self, who: str, ticket_id: str) -> str:
+        """Everything the task's sessions wrote and every comment on it, as *who* reads it."""
+        parts = [str(comment.get("text", "")) for comment in self.comments(who, ticket_id)]
+        for session_id in self.task_sessions(who, ticket_id):
+            parts.append(assistant_text(_items(self.client(who), session_id)))
+        return "\n".join(parts)
+
+    def tool_calls(self, who: str, session_id: str) -> list[dict[str, Any]]:
+        """The tool calls a session made, each as ``{"name", "arguments"}``."""
+        calls = []
+        for item in _items(self.client(who), session_id):
+            data = item.get("data") if isinstance(item.get("data"), dict) else item
+            if item.get("type") == "function_call":
+                calls.append({"name": data.get("name"), "arguments": data.get("arguments")})
+        return calls
+
+    # -- save cards --------------------------------------------------------------------
+
+    def save_cards(self, who: str, text: str, fence: str) -> list[dict[str, Any]]:
+        """The save cards of kind *fence* in *text*, as the web app parses them."""
+        cards = []
+        for body in re.findall(rf"```{re.escape(fence)}\n(.+?)\n```", text, re.DOTALL):
+            try:
+                card = json.loads(body)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(card, dict):
+                cards.append(card)
+        return cards
+
+    def choose_skill_save(self, who: str, save_id: str, choice: str) -> dict[str, Any]:
+        """Answer a skill save card as *who*: ``"everyone"`` or ``"discard"``."""
+        response = self.client(who).post(
+            f"/v1/omni-agents/{self.agent_id}/skill-saves/{save_id}", json={"choice": choice}
+        )
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    def choose_memory_save(self, who: str, save_id: str, choice: str) -> dict[str, Any]:
+        """Answer a memory save card as *who*: ``"everyone"`` or ``"mine"``."""
+        response = self.client(who).post(
+            f"/v1/projects/{self.project_id}/memory/saves/{save_id}", json={"choice": choice}
+        )
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    def put_skill(self, who: str, name: str, description: str, instructions: str) -> None:
+        """Write one of the agent's own skills as *who*, from its Skills page."""
+        response = self.client(who).put(
+            f"/v1/omni-agents/{self.agent_id}/skills/{name}",
+            json={"description": description, "instructions": instructions},
+        )
+        assert response.status_code == 200, response.text
+
+    def skill(self, who: str, name: str) -> dict[str, Any] | None:
+        response = self.client(who).get(f"/v1/omni-agents/{self.agent_id}/skills/{name}")
+        if response.status_code == 404:
+            return None
+        assert response.status_code == 200, response.text
+        return dict(response.json())
 
     # -- what was learned, read back as each person ------------------------------------
 
