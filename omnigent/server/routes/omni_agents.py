@@ -984,6 +984,9 @@ def create_omni_agents_router(
                 await workers.reconcile(project.id, ref["ticket_id"])
         else:
             stage = cancel_stage(project)
+            if stage is None:
+                # Cancel is offered only on a board with a cancelled stage.
+                raise OmnigentError("That answer isn't offered", code=ErrorCode.INVALID_INPUT)
             first = project_stages(factory_settings(project.config)).initial_stage_id
             for ref in ask["ticket_ids"]:
                 ticket = await asyncio.to_thread(

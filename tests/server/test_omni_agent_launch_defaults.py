@@ -1327,8 +1327,8 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from omnigent.server.auth import LEVEL_OWNER
     from omnigent.server import startup_inputs
+    from omnigent.server.auth import LEVEL_OWNER
     from omnigent.server.routes.sessions import session_stream
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
