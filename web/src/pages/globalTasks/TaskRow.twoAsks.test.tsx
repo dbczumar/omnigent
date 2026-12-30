@@ -103,6 +103,29 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
 });
 
+it("keeps the closed row on the same question across refreshes", () => {
+  const view = render(
+    wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
+  );
+  const line = () => screen.getByTestId("task-row-question-t-1").textContent?.trim();
+  expect(line()).toBe("Which code colours?");
+  // Only the ordered list decides the line, not the single field older servers send alone,
+  // so a client that read that field first would flip the row between the two questions.
+  for (const waitingOn of [SIGN_OFF, COLOURS, SIGN_OFF]) {
+    view.rerender(
+      wrap(
+        <TaskRow
+          task={{ ...TASK, waiting_on: waitingOn }}
+          onOpen={() => undefined}
+          context={{ viewerId: ME }}
+        />,
+      ),
+    );
+    expect(line()).toBe("Which code colours?");
+    expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveTextContent(/^\+1 more$/);
+  }
+});
+
 it("sends a reply to its own question, live, as the other comes and goes", async () => {
   const sent: { url: string; body: string }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
