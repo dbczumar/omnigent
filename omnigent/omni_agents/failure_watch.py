@@ -1617,6 +1617,22 @@ class FailureWatch:
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
             return
+        if (
+            found.health == "dead"
+            and worker is not None
+            and _agent_state(worker, int(now)) == "unknown"
+            and not is_session_closed(worker.labels, worker.title, conversation_id=worker.id)
+        ):
+            # An "unknown" worker has no runner yet, or its runner's heartbeat is stale while it
+            # reconnects. Such a gap usually closes by itself, so neither a person nor a restart
+            # is due until it outlasts the start allowance.
+            since = (
+                worker.runner_last_seen
+                if worker.runner_last_seen is not None
+                else worker.created_at
+            )
+            if now - since < STRANDED_AFTER_SECONDS:
+                return
         urgent = is_urgent_ticket(ticket.labels, ticket.priority)
         limit = _restart_limit(ticket)
         if urgent and not cycle.tries and not has_label(ticket, STUCK_LABEL):
