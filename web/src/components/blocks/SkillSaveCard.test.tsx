@@ -58,6 +58,9 @@ describe("SkillSaveCard", () => {
     expect(screen.getByText("Steps before tagging a release")).toBeTruthy();
     expect(screen.getByText("Files: notes.md, old.md (removed)")).toBeTruthy();
     expect(screen.queryByText("raw block")).toBeNull();
+    for (const name of ["Save for everyone", "Discard"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass("max-md:h-11");
+    }
     expect(String(fetchMock.mock.calls[0][0])).toContain(
       `/v1/omni-agents/${AGENT}/skill-saves/${SAVE}`,
     );
