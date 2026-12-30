@@ -30,6 +30,7 @@ from omnigent.debug_logging import add_audit_attrs
 from omnigent.entities import Conversation
 from omnigent.errors import ElicitationDeclinedError, ErrorCode, OmnigentError
 from omnigent.harnesses.codex_native.elicitation import codex_elicitation_id
+from omnigent.native.elicitation_reattach import RESOLVED_ELSEWHERE_HEADER
 from omnigent.native.native_coding_agents import (
     native_coding_agent_for_harness,
     native_coding_agent_for_wrapper_label,
@@ -39,7 +40,8 @@ from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACH
 from omnigent.omni_agents.inline_jobs import (
     INLINE_JOB_MESSAGE,
     allow_window,
-    inline_job_verdict,
+    inline_job_check,
+    record_inline_job_verdict,
     writes_files,
 )
 from omnigent.omni_agents.inline_jobs import REFUSED as INLINE_JOB_REFUSED
@@ -933,8 +935,15 @@ def register_hooks_routes(
         if result is None:
             # Disconnect or timeout. Either way Claude is no
             # longer waiting on this response; empty 2xx → Claude
-            # defers to its built-in TUI prompt (fail-ask).
-            return Response(status_code=status.HTTP_200_OK)
+            # defers to its built-in TUI prompt (fail-ask). A prompt a
+            # mirrored result settled in the TUI is flagged by header, so
+            # the hook can tell it apart without a body old hooks would parse.
+            headers = (
+                {RESOLVED_ELSEWHERE_HEADER: "1"}
+                if getattr(request.state, "elicitation_resolved_elsewhere", False)
+                else None
+            )
+            return Response(status_code=status.HTTP_200_OK, headers=headers)
 
         behavior = "allow" if result.action == "accept" else "deny"
         decision: dict[str, Any] = {"behavior": behavior}
@@ -1470,15 +1479,22 @@ def register_hooks_routes(
             and isinstance(data, dict)
             and writes_files(str(data.get("name") or ""), data.get("arguments"))
         ):
-            verdict = await asyncio.to_thread(
-                inline_job_verdict,
+            verdict, turn_started = await asyncio.to_thread(
+                inline_job_check,
                 conversation_store,
                 session_id,
                 data.get("name"),
                 data.get("arguments"),
             )
-            if verdict is not None:
+            if verdict is not None and turn_started is not None:
                 observe_inline_job_guard(session_id, verdict, str(data.get("name")))
+                await asyncio.to_thread(
+                    record_inline_job_verdict,
+                    conversation_store,
+                    session_id,
+                    verdict,
+                    turn_started,
+                )
             if verdict == INLINE_JOB_REFUSED:
                 return Response(
                     content=json.dumps(

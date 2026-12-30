@@ -502,6 +502,8 @@ def test_quick_pick_creates_a_project(
 ) -> None:
     """⌘K New project… opens the Projects header's dialog and files a new folder."""
     base_url, session_id = seeded_session
+    # The sidebar shows its Projects header, which offers the command, only once one exists.
+    _create_project(base_url, f"Heron {uuid.uuid4().hex[:6]}", project_names_to_delete)
     page: Page = request.getfixturevalue("page")
     enable_quick_pick_palette(page)
     page.goto(f"{base_url}/c/{session_id}")

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import httpx
@@ -24,6 +25,7 @@ import pytest
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
+from omnigent.omni_agents.skill_tools import CHAT_REPLY_RULE
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
@@ -166,6 +168,50 @@ async def test_a_taught_skill_is_saved_edited_and_deleted_with_managers_and_edit
     _record(steps)
 
 
+#: Words about whether a change is saved yet, which the card states once it's answered.
+_PENDING_WORDS = ("OK", "once", "until", "yet", "saved", "approve", "below", "pending")
+
+
+async def test_a_chats_reply_beside_the_save_card_only_leads_into_it(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    project_id = await _shared_agent(client, db_uri)
+    front_lead = _session(db_uri, project_id, ALICE)
+    replies: dict[str, str] = {}
+
+    async def ask(tool: str, **arguments: Any) -> None:
+        failed, asked = await _call(client, front_lead, tool, **arguments)
+        assert not failed and asked["status"] == "needs_ok", asked
+        assert asked["how_to_reply"] == CHAT_REPLY_RULE, asked
+        assert "`ask`" in asked["how_to_reply"] and asked["ask"].startswith("```omni-skill-save")
+        replies[tool + str(len(replies))] = asked["reply"]
+        save = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+        answered = await client.post(save, json={"choice": "everyone"}, headers=_as(ALICE))
+        assert answered.status_code == 200, answered.text
+
+    await ask(
+        "omni_skill_write",
+        name="review-mysql-migrations",
+        description="Checklist for reviewing MySQL migrations",
+        instructions=TAUGHT,
+    )
+    await ask("omni_skill_write", name="review-mysql-migrations", instructions=TAUGHT + "3.\n")
+    await ask(
+        "omni_skill_write",
+        name="review-mysql-migrations",
+        description="Use when a migration adds an index?",
+    )
+    await ask("omni_skill_delete", name="review-mysql-migrations")
+    _record([{"replies": replies}])
+
+    # Neutral either way the person answers, and nothing the card already says.
+    assert list(replies.values()) == ["Here's the review-mysql-migrations skill:"] * 4
+    for reply in replies.values():
+        assert "\n" not in reply
+        assert not [w for w in _PENDING_WORDS if re.search(rf"\b{w}\b", reply, re.I)], reply
+
+
 async def test_a_worker_on_an_editors_task_waits_for_the_requesters_ok(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
@@ -210,6 +256,8 @@ async def test_a_worker_on_an_editors_task_waits_for_the_requesters_ok(
         instructions=TAUGHT,
     )
     assert not failed and asked["status"] == "needs_ok", asked
+    # Off the person's chat there's no card beside the reply, so it still says who OKs it.
+    assert "once the person this task is for OKs it" in asked["reply"], asked
     assert (await client.get(skills, headers=_as(BOB))).json()["data"] == []
 
     # Only Bob, in person, can OK it: not the agent, not its owner.

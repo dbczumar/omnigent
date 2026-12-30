@@ -17,7 +17,12 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import ticket_store, tickets
 from omnigent.factory.access import FactoryCaller
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
-from omnigent.factory.priority import priority_pace
+from omnigent.factory.priority import (
+    PRIORITY_HIGH,
+    PRIORITY_LOW,
+    priority_level,
+    priority_pace,
+)
 from omnigent.factory.responder import ticket_batch_turn
 from omnigent.factory.ticket_workers import kickoff_text, reopen_text
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -66,16 +71,16 @@ def test_who_may_change_a_priority(board: _Board, level, start, to, allowed) -> 
     project = board.project()
     editor = FactoryCaller(EDITOR if level == LEVEL_EDIT else OWNER, project, level)
     filed = tickets.create_ticket(board.factory, editor, title="Fix the login", priority=start)
-    assert filed["priority"] == (start or "none")
+    assert filed["priority"] == priority_level(start or "none")
     if allowed:
         updated = tickets.update_ticket(board.factory, editor, filed["id"], priority=to)
-        assert updated["priority"] == to
+        assert updated["priority"] == priority_level(to)
     else:
         with pytest.raises(OmnigentError) as refused:
             tickets.update_ticket(board.factory, editor, filed["id"], priority=to)
         assert refused.value.code == ErrorCode.FORBIDDEN
     read = tickets.get_ticket(board.factory, board.person(project), filed["id"])
-    assert read["priority"] == (to if allowed else start or "none")
+    assert read["priority"] == priority_level(to if allowed else start or "none")
 
 
 @pytest.mark.parametrize("value", ["", "critical", 5, -1, True])
@@ -95,10 +100,12 @@ def test_a_change_is_recorded_once_with_what_it_replaced(board: _Board) -> None:
     tickets.update_ticket(board.factory, board.person(project), filed["id"], priority="high")
     events = board.factory.tickets.list_events(project.id, filed["id"], limit=10).items
     updated = [event for event in events if event.kind == "updated"]
-    assert [event.payload["changes"] for event in updated] == [{"priority": "high"}]
+    assert [event.payload["changes"] for event in updated] == [
+        {"priority": {"before": PRIORITY_LOW, "after": PRIORITY_HIGH}}
+    ]
     assert updated[0].payload["previous_priority"] == "low"
     created = next(event for event in events if event.kind == "created")
-    assert created.payload["priority"] == "low"
+    assert created.payload["priority"] == PRIORITY_LOW
     view = tickets.get_ticket(board.factory, board.person(project), filed["id"])
     assert view["latest_update"] == "Priority: High"
 

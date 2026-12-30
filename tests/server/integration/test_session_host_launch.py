@@ -4413,6 +4413,35 @@ async def test_message_relaunch_recreated_workspace_continues_with_notice(
     notice = error_items[0]
     assert notice.get("level") == "info", f"the notice must not render as a failure: {notice!r}"
     assert _WORKSPACE in notice["message"], notice["message"]
+    assert notice.get("title") == "Workspace was missing, so it started empty", notice
+
+
+async def test_first_launch_into_new_workspace_leaves_no_notice(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+) -> None:
+    """A session's first launch into a folder the host just made says nothing.
+
+    An agent's folder is created on first use, which the host reports the same
+    way as a deleted one it recreated. Nothing was lost, so the new thread must
+    not open on a "workspace was missing" notice.
+    """
+    comm = await _connect_host(app)
+    agent = await create_test_agent(client)
+    launch_responder = asyncio.create_task(
+        _serve_one_launch(comm, launch_status="launched", workspace_recreated=True)
+    )
+    create_resp = await client.post(
+        "/v1/sessions",
+        json={"agent_id": agent["id"], "host_id": _HOST_ID, "workspace": _WORKSPACE},
+    )
+    await launch_responder
+    assert create_resp.status_code == 201, create_resp.text
+
+    items = await client.get(f"/v1/sessions/{create_resp.json()['id']}/items")
+    assert items.status_code == 200, items.text
+    error_items = [item for item in items.json()["data"] if item.get("type") == "error"]
+    assert error_items == [], f"a first launch must leave no notice, got {error_items!r}"
 
 
 async def test_retry_session_relaunches_dead_runner_without_mutating_history(

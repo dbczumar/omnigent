@@ -6951,7 +6951,7 @@ def _truncate_error_message_label(message: str) -> str:
 # Failures that stop a turn because its host or runner went away, not because the
 # task failed; the Inbox asks the user to resume these.
 RUN_INTERRUPTION_ERROR_CODES = frozenset(
-    {"runner_disconnected", "runner_interrupted", "session_recovery_failed"}
+    {"runner_disconnected", "runner_interrupted", "server_restarted", "session_recovery_failed"}
 )
 
 
@@ -8136,6 +8136,7 @@ async def _note_workspace_recreated_on_host(
         data=ErrorData(
             source="execution",
             code=_WORKSPACE_RECREATED_NOTICE_CODE,
+            title="Workspace was missing, so it started empty",
             message=(
                 f"The session workspace {conv.workspace} no longer existed on the "
                 "host, so it was recreated as an empty directory. Anything it used "
@@ -9019,7 +9020,19 @@ async def _launch_runner_on_host_locked(
                     workspace=conv.workspace,
                 ),
             )
-            await _note_workspace_recreated_on_host(conv, conversation_store)
+            # A first run, or a move onto this host, makes the folder rather than restoring it.
+            # A released runner leaves no id behind, so its tool calls also show it worked there.
+            ran_here = (
+                bool(superseded_runner_id) and not is_move_claim(superseded_runner_id)
+            ) or bool(
+                (
+                    await asyncio.to_thread(
+                        conversation_store.list_items, conv.id, 1, type="function_call"
+                    )
+                ).data
+            )
+            if ran_here:
+                await _note_workspace_recreated_on_host(conv, conversation_store)
         runner_connect_watchdog.arm(new_runner_id)
         return _HostLaunchAttempt(runner_id=new_runner_id, acknowledged=True)
 
@@ -12850,6 +12863,7 @@ async def _stream_live_events(
     viewer_idle: bool = False,
     presence_root_id: str | None = None,
     viewer_owns_session: Callable[[], Awaitable[bool]] | None = None,
+    still_readable: Callable[[], Awaitable[bool]] | None = None,
     item_store: ConversationStore | None = None,
 ) -> AsyncIterator[str]:
     """
@@ -12922,6 +12936,10 @@ async def _stream_live_events(
     :param viewer_owns_session: Whether this viewer owns the session, asked at most
         once, when a browser action names its bound desktop. Only the owner sees that
         device; ``None`` shows it to no one.
+    :param still_readable: Whether the viewer may still read the session, asked before an
+        event other than a heartbeat at most once per session-updates rescan interval.
+        ``False`` ends the stream without ``[DONE]``, so the reconnect gets the open
+        check's 404.
     :param item_store: The shared conversation store. When set, items another server
         instance stores reach this stream too (see
         :mod:`omnigent.runtime.session_stream_tail`).
@@ -12942,6 +12960,14 @@ async def _stream_live_events(
             presence_root_id, session_id, viewer_user_id, viewer_idle
         )
     owns_session: bool | None = None
+    access_checked_at = time.monotonic()
+    recheck_interval_s = 0.0
+    if still_readable is not None:
+        # Imported here, once per stream: the sessions facade imports this module.
+        from omnigent.server.routes import sessions as _facade
+
+        # The session-updates stream's cadence, so both drop a lost viewer together.
+        recheck_interval_s = _facade._SESSION_UPDATES_RESCAN_INTERVAL_S
     store_tail = contextlib.AsyncExitStack()
     try:
         if item_store is not None:
@@ -12971,6 +12997,13 @@ async def _stream_live_events(
         ) as live_events:
             async for event in live_events:
                 event_type = event.get("type")
+                # A heartbeat carries no session data, so an idle stream reads nothing.
+                if still_readable is not None and event_type != "session.heartbeat":
+                    now = time.monotonic()
+                    if now - access_checked_at >= recheck_interval_s:
+                        access_checked_at = now
+                        if not await still_readable():
+                            return
                 if not isinstance(event_type, str):
                     raise ValueError(
                         f"session stream event missing string ``type`` field: {event!r}",
@@ -13795,6 +13828,7 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         SCHEDULED_TASK_LAUNCH_LABEL_KEY,
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+        SCHEDULED_TASK_OUTCOME_LABEL_KEY,
         SCHEDULED_TASK_PENDING_RUN_LABEL_PREFIX,
         SCHEDULED_TASK_POLICIES_LABEL_KEY,
         SCHEDULED_TASK_RUN_LABEL_KEY,
@@ -13832,6 +13866,18 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
+
+    for key in list(labels):
+        if key.casefold() == INLINE_JOB_GUARD_LABEL_KEY:
+            # The scorecard reads it as what the long-turn guard did in this session.
+            if not at_creation:
+                raise OmnigentError(
+                    "The long-turn guard's counts are server-owned",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            # A /clear copies its predecessor's labels; a new session counts its own.
+            del labels[key]
     if AUTO_COMPACT_WINDOW_LABEL_KEY in labels:
         if not at_creation:
             raise OmnigentError(
@@ -13855,6 +13901,8 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
         SCHEDULED_TASK_RUN_LABEL_KEY,
         SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        # Only the run's own agent reports its outcome, through the scheduled-run route.
+        SCHEDULED_TASK_OUTCOME_LABEL_KEY,
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         # Deleting a session also deletes the automation this label names.
         SCHEDULED_TASK_SOURCE_LABEL_KEY,

@@ -94,6 +94,12 @@ def is_github_pull_request(url: str) -> bool:
     return _PR_URL.match(url) is not None
 
 
+def pull_request_parts(url: str) -> tuple[str, str, int] | None:
+    """*url*'s ``(owner, repo, number)``, or ``None`` when it isn't a GitHub pull request."""
+    match = _PR_URL.match(url)
+    return (match["owner"], match["repo"], int(match["number"])) if match else None
+
+
 async def viewer_credential(app_state: Any, user_id: str | None) -> tuple[str, str | None]:
     """The cache scope and token for reads as *user_id*'s connected GitHub account.
 
@@ -303,6 +309,10 @@ async def _read_status(url: str, fetch: Fetch, *, checks: bool = True) -> dict[s
         repo = base.get("repo") if isinstance(base, dict) else None
         status["public"] = isinstance(repo, dict) and repo.get("private") is False
         status["head_sha"] = sha if isinstance(sha, str) and _SHA.match(sha) else None
+        merge = pr.get("merge_commit_sha") if state == "MERGED" else None
+        status["merge_commit_sha"] = (
+            merge if isinstance(merge, str) and _SHA.match(merge) else None
+        )
     return status
 
 
@@ -550,6 +560,63 @@ async def branch_heads(
             if not deadline.expired():
                 raise
     return heads
+
+
+#: GitHub's answers for how a head relates to an earlier commit.
+COMPARE_STATUSES = frozenset({"ahead", "behind", "identical", "diverged"})
+#: GitHub has no such comparison: it doesn't know the base commit, or the two share no history.
+COMPARE_UNKNOWN = "unknown"
+
+
+async def _read_comparison(
+    owner: str, repo: str, base: str, head: str, fetch: Fetch
+) -> str | None:
+    try:
+        # Only a compare's first page lists the changed files, which a long range can push past
+        # the response size cap; every page carries the status.
+        found = await fetch(
+            f"repos/{owner}/{repo}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+            "?per_page=1&page=2"
+        )
+    except ProviderReadError as exc:
+        return COMPARE_UNKNOWN if exc.not_found else None
+    status = found.get("status") if isinstance(found, dict) else None
+    return status if status in COMPARE_STATUSES else None
+
+
+async def commit_comparisons(
+    pairs: Sequence[tuple[str, str, str, str]],
+    *,
+    scope: str,
+    token: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    now: Callable[[], float] = time.monotonic,
+    deadline_s: float = READ_DEADLINE_S,
+) -> dict[tuple[str, str, str, str], str | None]:
+    """How each ``(owner, repo, base, head)``'s *head* relates to *base*, read once each.
+
+    The value is GitHub's compare status: ``"ahead"`` when *head* descends from *base*, or
+    ``COMPARE_UNKNOWN`` when GitHub has no such comparison. A pair that can't be read this
+    time maps to ``None``.
+    """
+    statuses: dict[tuple[str, str, str, str], str | None] = dict.fromkeys(pairs)
+    if not statuses:
+        return statuses
+    async with provider_reads.client(API_BASE, transport=transport) as client:
+        fetch = _client_fetch(client, token, scope=scope, now=now)
+
+        async def read(key: tuple[str, str, str, str]) -> None:
+            statuses[key] = await _read_comparison(*key, fetch)
+
+        deadline = asyncio.timeout(deadline_s)
+        try:
+            async with deadline, asyncio.TaskGroup() as reads:
+                for key in statuses:
+                    reads.create_task(read(key))
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+    return statuses
 
 
 def clear_cache() -> None:

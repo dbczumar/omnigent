@@ -483,8 +483,9 @@ export function ChatHeader({
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
     chatAgent && chatAgent.builtin !== "omni" && canEditOmniAgent(chatAgent) ? chatAgent : null;
-  // Its owner and Managers rename it, as they share it; Omni keeps its name.
-  const renamableAgent = agentChat ? shareableAgent : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name. A phone's
+  // menu leaves renaming to the agent's settings.
+  const renamableAgent = agentChat && !isMobile ? shareableAgent : null;
   const [sharingAgent, setSharingAgent] = useState(false);
   const canShare = agentChat || landing ? shareableAgent !== null : canShareSession;
   const share = agentChat || landing ? () => setSharingAgent(true) : onShare;
@@ -513,9 +514,7 @@ export function ChatHeader({
     !mobileMenu.sideChatsPanelOpen &&
     (sessionTabs
       ? hasRailContent || mobileMenu.debugMode
-      : (mobileMenu.spaces?.length ?? 0) > 0 ||
-        mobileMenu.showSideChats ||
-        mobileMenu.debugMode) ? (
+      : mobileMenu.showTasks || (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
         {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
@@ -593,8 +592,8 @@ export function ChatHeader({
             {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
-        {/* An agent chat keeps its side chats: a phone has no other way to reach them. */}
-        {mobileMenu.showSideChats && (
+        {/* Side chats are a session tool, so an agent chat's menu drops them. */}
+        {sessionTabs && mobileMenu.showSideChats && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenSideChats}
             className="mobile-touch-target gap-2.5 px-2.5 py-2 text-ui"

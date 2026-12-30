@@ -3,6 +3,7 @@ import { UNFOCUSED_SELECTION_STRENGTH } from "@/shell/codeMirror/codeMirrorTheme
 import { contrastRatio, composite, parseColor, type Rgb, linearChannel } from "./colorContrast";
 import { setEmbedRoot, setEmbedScopeRoot } from "./host";
 import {
+  ANSWER_CHIP_WASH_ALPHA,
   applyThemePalette,
   DEFAULT_PALETTE,
   isThemeSelection,
@@ -175,6 +176,21 @@ describe("themePalette", () => {
       for (const surface of [background, cardSolid]) {
         expect(
           contrastRatio(parseColor(link).rgb, parseColor(surface).rgb),
+          `${palette.label} ${mode} on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  // A resting answer chip is link-coloured text on a faint wash of the accent, on a card or the page.
+  it.each(PALETTES)("keeps $label resting answer chips readable", (palette) => {
+    for (const mode of ["light", "dark"] as const) {
+      const { link, primary, background, cardSolid } = palette.tokens[mode];
+      const wash = { ...parseColor(primary), alpha: ANSWER_CHIP_WASH_ALPHA };
+      for (const surface of [background, cardSolid]) {
+        const chip = composite(wash, parseColor(surface).rgb);
+        expect(
+          contrastRatio(composite(parseColor(link), chip), chip),
           `${palette.label} ${mode} on ${surface}`,
         ).toBeGreaterThanOrEqual(4.5);
       }

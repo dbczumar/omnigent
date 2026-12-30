@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,10 +20,8 @@ from fastapi import APIRouter, Query, Request
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
 from omnigent.factory.access import FactoryAccess, available_factory
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.factory.ticket_store import Ticket, TicketEvent
 from omnigent.factory.ticket_workers import KICKOFF_ACTOR_NAME, WORKER_INVOLVEMENTS
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.failure_watch import (  # read-only: its markers and actor
@@ -44,8 +42,16 @@ from omnigent.omni_agents.hand_offs import (
     hand_off_reply,
     message_text,
 )
+from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_GUARD_LABEL_KEY,
+    INLINE_JOB_WRITE_LIMIT_S,
+    OVERRIDDEN,
+    REFUSED,
+    guard_record,
+)
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.planes.project_records import Ticket, TicketEvent, factory_settings
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.stores.conversation_store import ConversationStore
@@ -58,6 +64,9 @@ WINDOW_HOURS_MAX = 7 * 24
 TASKS_MAX = 100
 #: How far before a task was recorded its chat's request may be.
 REQUEST_LOOKBACK_SECONDS = 30 * 60
+#: Sessions read per board for the long-turn guard's counts, in pages of this size.
+_GUARD_SCAN_PAGE = 256
+_GUARD_SCAN_PAGES = 8
 #: A task with no worker and no progress this long after it was recorded never started.
 NEVER_STARTED_SECONDS = HAND_OFF_STALL_SECONDS
 _EVENTS_PAGE = 100
@@ -249,13 +258,31 @@ def read_events(
     facts.restarts = max(facts.restarts - facts.moves, 0)
 
 
-def _timing(values: Iterable[int | None]) -> dict[str, Any]:
-    present = sorted(value for value in values if value is not None)
+def _timing(tasks: Iterable[TaskFacts], gap: Callable[[TaskFacts], int | None]) -> dict[str, Any]:
+    """Count, median and worst of *gap* over *tasks*, naming the worst one so it can be traced."""
+    present = sorted(
+        ((value, task) for task in tasks if (value := gap(task)) is not None),
+        key=lambda pair: pair[0],
+    )
+    worst = present[-1] if present else None
     return {
         "count": len(present),
-        "median_s": statistics.median(present) if present else None,
-        "worst_s": present[-1] if present else None,
+        "median_s": statistics.median(value for value, _task in present) if present else None,
+        "worst_s": worst[0] if worst else None,
+        "worst_task": _ref(worst[1]) if worst else None,
     }
+
+
+def _request_to_recorded(task: TaskFacts) -> int | None:
+    return _since(task.requested_at, task.recorded_at)
+
+
+def _recorded_to_worker(task: TaskFacts) -> int | None:
+    return _since(task.recorded_at, task.worker_at)
+
+
+def _recorded_to_progress(task: TaskFacts) -> int | None:
+    return _since(task.recorded_at, task.progress_at)
 
 
 def _since(start: int | None, end: int | None) -> int | None:
@@ -314,9 +341,9 @@ def summarize(
             "open": sum(task.finished is None for task in tasks),
         },
         "timings": {
-            "request_to_recorded": _timing(_since(t.requested_at, t.recorded_at) for t in tasks),
-            "recorded_to_worker": _timing(_since(t.recorded_at, t.worker_at) for t in tasks),
-            "recorded_to_progress": _timing(_since(t.recorded_at, t.progress_at) for t in tasks),
+            "request_to_recorded": _timing(tasks, _request_to_recorded),
+            "recorded_to_worker": _timing(tasks, _recorded_to_worker),
+            "recorded_to_progress": _timing(tasks, _recorded_to_progress),
         },
         "never_started": {"count": len(never), "tasks": [_ref(task) for task in never]},
         "flags": {
@@ -343,8 +370,8 @@ def summarize(
         },
         "urgent": {
             "count": len(urgent),
-            "recorded_to_worker": _timing(_since(t.recorded_at, t.worker_at) for t in urgent),
-            "recorded_to_progress": _timing(_since(t.recorded_at, t.progress_at) for t in urgent),
+            "recorded_to_worker": _timing(urgent, _recorded_to_worker),
+            "recorded_to_progress": _timing(urgent, _recorded_to_progress),
         },
         "hand_offs": {
             "sent": len(hand_offs),
@@ -571,6 +598,18 @@ def host_health(hosts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _guard_counts(
+    store: ConversationStore | None, boards: Sequence[Project], since: int
+) -> dict[str, Any] | None:
+    if store is None:
+        return None
+    try:
+        return hand_off_guard(store, boards, since)
+    except Exception:
+        _logger.warning("Couldn't read the long-turn guard's counts", exc_info=True)
+        return None
+
+
 def orchestration_health(
     factory: FactoryRuntime,
     user_id: str | None,
@@ -616,7 +655,69 @@ def orchestration_health(
         "truncated": truncated,
         "unreadable": unreadable,
         **summarize(tasks, chat_facts, now=now, blocked_workers=blocked_workers),
+        "hand_off_guard": _guard_counts(store, boards, since),
         "hosts": host_health(hosts),
+    }
+
+
+def hand_off_guard(
+    store: ConversationStore, boards: Sequence[Project], since: int
+) -> dict[str, Any]:
+    """What the long-turn guard did since *since*, per session, from each session's own record.
+
+    Counts are turns: a refused turn retrying its write is one trigger, and an override is a
+    turn the person asked to keep in the chat. A session whose oldest kept turn is in the
+    window may have had earlier ones there too, so it's marked a floor.
+    """
+    sessions: list[dict[str, Any]] = []
+    truncated = False
+    for board in boards:
+        after: str | None = None
+        for page in range(_GUARD_SCAN_PAGES):
+            ids = store.list_project_conversation_ids_page(
+                board.id, after=after, limit=_GUARD_SCAN_PAGE
+            )
+            if not ids:
+                break
+            batch = store.get_conversations(ids, label_keys=(INLINE_JOB_GUARD_LABEL_KEY,))
+            for conversation_id in ids:
+                conversation = batch.get(conversation_id)
+                value = (
+                    conversation.labels.get(INLINE_JOB_GUARD_LABEL_KEY) if conversation else None
+                )
+                if not value:
+                    continue
+                totals, turns = guard_record(value)
+                # A turn is guarded only once it has run the limit, so one that started
+                # up to that long before the window can have its outcome inside it.
+                recent = [
+                    codes for turn, codes in turns if turn + INLINE_JOB_WRITE_LIMIT_S >= since
+                ]
+                if not recent:
+                    continue
+                kept = sum(len(codes) for _turn, codes in turns)
+                sessions.append(
+                    {
+                        "session_id": conversation_id,
+                        "board_id": board.id,
+                        "refused": sum("r" in codes for codes in recent),
+                        "overridden": sum("o" in codes for codes in recent),
+                        "floor": len(recent) == len(turns)
+                        and kept < totals[REFUSED] + totals[OVERRIDDEN],
+                    }
+                )
+            if len(ids) < _GUARD_SCAN_PAGE:
+                break
+            after = ids[-1]
+            if page == _GUARD_SCAN_PAGES - 1:
+                truncated = bool(
+                    store.list_project_conversation_ids_page(board.id, after=after, limit=1)
+                )
+    return {
+        "refused": sum(entry["refused"] for entry in sessions),
+        "overridden": sum(entry["overridden"] for entry in sessions),
+        "sessions": sessions,
+        "truncated": truncated,
     }
 
 
@@ -650,7 +751,7 @@ def _hosts(
             "host_id": host.host_id,
             "name": host.name,
             "online": host_is_live(host, now, ttl_s),
-            "load": host_load_view(registry, host.host_id) if registry is not None else None,
+            "load": host_load_view(registry, host.host_id, host) if registry is not None else None,
             "active_sessions": active.get(host.host_id, 0),
         }
         for host in owned

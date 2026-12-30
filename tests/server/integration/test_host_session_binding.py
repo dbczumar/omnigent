@@ -22,7 +22,7 @@ from httpx import ASGITransport, AsyncClient
 
 from omnigent.cli_auth import OMNIGENT_SLICE_KEY_HEADER
 from omnigent.entities import Conversation
-from omnigent.entities.conversation import ErrorData
+from omnigent.entities.conversation import ErrorData, FunctionCallData, NewConversationItem
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.host.frames import (
     HostHelloFrame,
@@ -2299,6 +2299,84 @@ async def test_move_launch_queued_behind_a_refused_relaunch_still_starts(
     assert conv is not None
     assert conv.runner_id == started.runner_id
     assert not is_move_claim(conv.runner_id)
+
+
+@pytest.mark.parametrize(
+    ("runner", "tool_call", "noticed"),
+    [
+        ("move", False, False),
+        ("prior", False, True),
+        # A runner released by Switch host leaves no id; its tool calls still count.
+        ("released", True, True),
+        ("released", False, False),
+    ],
+)
+async def test_recreated_workspace_notice_only_when_a_runner_ran_there(
+    managed_session_env: ManagedSessionEnv,
+    runner: str,
+    tool_call: bool,
+    noticed: bool,
+) -> None:
+    """
+    A host that had to make the session's folder reports it as recreated. That's
+    only news when a runner already worked in it; a move onto a new host makes
+    the folder for the first time, so its thread must not open on the notice.
+    """
+    from typing import cast
+
+    from omnigent.server.managed_hosts import new_move_claim
+    from omnigent.server.routes._sessions.helpers import _launch_runner_on_host_impl
+
+    env = managed_session_env
+    session_id = await _session_released_from_laptop(env, agent_name="recreated-notice-agent")
+    moving = runner == "move"
+    if runner == "released":
+        env.conv_store.clear_runner_id(session_id)
+    else:
+        assert env.conv_store.set_runner_id(
+            session_id, new_move_claim() if moving else "runner_prior"
+        )
+    if tool_call:
+        env.conv_store.append(
+            session_id,
+            [
+                NewConversationItem(
+                    type="function_call",
+                    response_id="resp_prior",
+                    data=FunctionCallData(
+                        agent="claude", name="shell", call_id="call_prior", arguments="{}"
+                    ),
+                )
+            ],
+        )
+    env.conv_store.set_host_id(session_id, _MOVED_SANDBOX_HOST_ID, "/workspace")
+    conv = env.conv_store.get_conversation(session_id)
+    assert conv is not None
+    conn = SimpleNamespace(host_id=_MOVED_SANDBOX_HOST_ID, pending_launches={})
+
+    class _Registry:
+        async def admit_launch(self, conn: object, conversation_id: str, **_: object) -> None:
+            return None
+
+        def mcp_disabled_servers_active_harnesses(self) -> tuple[str, ...]:
+            return ()
+
+        def send_text(self, _conn: object, text: str) -> None:
+            for future in conn.pending_launches.values():
+                future.set_result(
+                    {"status": "launched", "runner_id": None, "workspace_recreated": True}
+                )
+
+        def get(self, host_id: str) -> None:
+            return None
+
+    attempt = await _launch_runner_on_host_impl(
+        conv, env.conv_store, cast(Any, _Registry()), cast(Any, conn), replace_move_claim=moving
+    )
+
+    assert attempt.acknowledged, attempt
+    codes = [item.data.code for item in env.conv_store.list_items(session_id, type="error").data]
+    assert codes == (["workspace_recreated"] if noticed else []), codes
 
 
 @pytest.mark.parametrize("runner_id", ["", "runner_other_tab"])

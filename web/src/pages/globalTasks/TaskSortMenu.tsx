@@ -10,6 +10,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 import {
   DEFAULT_TASK_SORT,
   isTaskSort,
@@ -61,10 +62,11 @@ export function TaskSortMenu({
           size="sm"
           componentId="global-tasks.sort"
           data-testid="global-tasks-sort"
-          className={className}
+          className={cn(className, "mobile-touch-target")}
         >
           <ArrowDownWideNarrowIcon className="size-3.5" />
-          Sort
+          {/* The phone row keeps one line: icon only there, name kept for screen readers. */}
+          <span className="max-md:sr-only">Sort</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">

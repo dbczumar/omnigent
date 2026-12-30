@@ -1,7 +1,9 @@
 """Choose the least-busy connected host for a session that nothing pins to a host.
 
-Ranking is by active sessions first, so a host already running work yields to an idle one,
-then by load per CPU and memory pressure, then by the most recent frame. Hosts that
+An overloaded host ranks behind every host that isn't, so a host swamped by long-running
+work doesn't win just by having fewer sessions. Within each group, ranking is by active
+sessions first, so a host already running work yields to an idle one, then by load per CPU
+and memory pressure, then by the most recent frame. Hosts that
 haven't reported load rank behind every host that has, so a measured host is preferred.
 """
 
@@ -10,7 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from omnigent.harness_availability import (
@@ -30,6 +32,9 @@ HOST_LOAD_STALE_S = 120.0
 MEMORY_PRESSURE_FRACTION = 0.10
 #: Added to a host's load per CPU when it is short of memory.
 MEMORY_PRESSURE_PENALTY = 1.0
+#: A load score at or above this marks a host overloaded: load alone reaches it at twice
+#: its CPUs, and short memory adds MEMORY_PRESSURE_PENALTY on top.
+OVERLOADED_LOAD_SCORE = 2.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,7 @@ def rank_placement_hosts(candidates: Iterable[PlacementCandidate]) -> list[str]:
     def key(candidate: PlacementCandidate) -> tuple[Any, ...]:
         score = load_score(candidate.load)
         return (
+            score is not None and score >= OVERLOADED_LOAD_SCORE,
             candidate.active_sessions,
             score is None,
             score if score is not None else 0.0,
@@ -95,7 +101,8 @@ def host_runs_harness(
     """Whether a host can take a session on *harness*.
 
     Mirrors the launch check: a host that reports the harness unavailable is out, while
-    an unreported harness, or one that only needs sign-in, stays eligible.
+    an unreported harness, or one that only needs sign-in, stays eligible. Claude is the
+    exception: a signed-out Claude CLI fails every turn, so that host is out too.
 
     :param configured_harnesses: The host's readiness map, or ``None`` when unreported.
     :param harness: The harness a session needs, e.g. ``"claude-native"``; ``None`` or
@@ -117,6 +124,23 @@ def host_runs_harness(
     return available is not False
 
 
+def _fresh_load(
+    load: HostLoad | None, load_at: float | None, now: float | None
+) -> HostLoad | None:
+    """The sample when it is recent enough to rank by, else ``None`` (unknown).
+
+    :param load: The sample, or ``None``.
+    :param load_at: Epoch seconds the sample was taken, or ``None`` when untimed.
+    :param now: Epoch seconds to age the sample against; defaults to the clock.
+    :returns: The sample, or ``None`` when it is absent, untimed or older than
+        :data:`HOST_LOAD_STALE_S`.
+    """
+    current = time.time() if now is None else now
+    if load is None or load_at is None or current - load_at > HOST_LOAD_STALE_S:
+        return None
+    return load
+
+
 def candidate_for_connection(
     host_id: str,
     conn: HostConnection,
@@ -132,17 +156,33 @@ def candidate_for_connection(
     :param now: Epoch seconds to age the load sample against; defaults to the clock.
     :returns: The candidate.
     """
-    current = time.time() if now is None else now
-    load = conn.host_load
-    if load is not None and (
-        conn.host_load_at is None or current - conn.host_load_at > HOST_LOAD_STALE_S
-    ):
-        load = None
     return PlacementCandidate(
         host_id=host_id,
         active_sessions=active_sessions,
-        load=load,
+        load=_fresh_load(conn.host_load, conn.host_load_at, now),
         last_frame_at=conn.last_frame_at,
+    )
+
+
+def candidate_for_stored_host(
+    host: Any,
+    active_sessions: int,
+    *,
+    now: float | None = None,
+) -> PlacementCandidate:
+    """Build a candidate from a host row, for a host whose tunnel this replica doesn't hold.
+
+    :param host: A host record with ``host_id``, ``updated_at``, ``load_sample`` and
+        ``load_sample_at``, e.g. :class:`omnigent.stores.host_store.Host`.
+    :param active_sessions: The host's running or waiting session count.
+    :param now: Epoch seconds to age the stored sample against; defaults to the clock.
+    :returns: The candidate. Its load is ``None`` when the stored sample is stale.
+    """
+    return PlacementCandidate(
+        host_id=host.host_id,
+        active_sessions=active_sessions,
+        load=_fresh_load(host.load_sample, host.load_sample_at, now),
+        last_frame_at=float(host.updated_at),
     )
 
 
@@ -165,16 +205,12 @@ def placement_candidates(
     :param unattended: Whether no person watches the session; see :func:`host_runs_harness`.
     :returns: One candidate per eligible host.
     """
-    needs_harness = unattended or (bool(harness) and harness != "auto")
     eligible = [
         (host_id, conn)
         for host_id, conn in connections
         if host_id not in exclude
         and not conn.registered_with_managed_token
-        and (
-            not needs_harness
-            or host_runs_harness(conn.hello.configured_harnesses, harness, unattended=unattended)
-        )
+        and host_runs_harness(conn.hello.configured_harnesses, harness, unattended=unattended)
     ]
     if not eligible:
         return []
@@ -184,6 +220,59 @@ def placement_candidates(
         candidate_for_connection(host_id, conn, counts.get(host_id, 0) + extra.get(host_id, 0))
         for host_id, conn in eligible
     ]
+
+
+def rank_owned_hosts(
+    owned: Iterable[Any],
+    *,
+    registry: Any | None,
+    conversations: Any,
+    harness: str | None = None,
+    exclude: Collection[str] = (),
+    pending: Mapping[str, int] | None = None,
+    unattended: bool = False,
+    now: float | None = None,
+) -> list[str]:
+    """Order every owned host best first, using this replica's connections where it holds one.
+
+    Each host is ranked on the same terms whichever replica its tunnel lives on: a live
+    connection here gives a fresh sample, and any other host gives the sample it stored on
+    its heartbeat. A host whose live connection can't run the harness is dropped, as
+    :func:`placement_candidates` does.
+
+    :param owned: The owner's live host records, e.g. from ``HostStore.list_hosts``.
+    :param registry: This replica's host registry, or ``None`` when there is none.
+    :param conversations: The conversation store that counts active sessions per host.
+    :param harness: The harness the session needs, or ``None`` for any.
+    :param exclude: Host ids that must not be chosen.
+    :param pending: Sessions just placed per host that the count doesn't show yet.
+    :param unattended: Whether no person watches the session; see :func:`host_runs_harness`.
+    :param now: Epoch seconds to age load samples against; defaults to the clock.
+    :returns: Host ids, the least busy first; empty when no owned host can be ranked.
+    """
+    hosts = [host for host in owned if host.host_id not in exclude]
+    counts = _active_session_counts(conversations, [host.host_id for host in hosts])
+    extra = pending or {}
+    candidates: list[PlacementCandidate] = []
+    for host in hosts:
+        sessions = counts.get(host.host_id, 0) + extra.get(host.host_id, 0)
+        conn = registry.get(host.host_id) if registry is not None else None
+        if conn is None:
+            candidates.append(candidate_for_stored_host(host, sessions, now=now))
+            continue
+        if conn.registered_with_managed_token or not host_runs_harness(
+            conn.hello.configured_harnesses, harness, unattended=unattended
+        ):
+            continue
+        candidate = candidate_for_connection(host.host_id, conn, sessions, now=now)
+        if candidate.load is None:
+            # A tunnel this replica still holds can go quiet while the host reports through
+            # another replica; its stored sample is then the fresher one.
+            candidate = replace(
+                candidate, load=_fresh_load(host.load_sample, host.load_sample_at, now)
+            )
+        candidates.append(candidate)
+    return rank_placement_hosts(candidates)
 
 
 def _active_session_counts(conversations: Any, host_ids: list[str]) -> dict[str, int]:

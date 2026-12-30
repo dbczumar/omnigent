@@ -382,6 +382,24 @@ it("lists models first, each with its own Effort flyout, and one Harness row las
   ]);
 });
 
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("heads the model list Model on %s", async (_, mobile) => {
+  viewport.mobile = mobile;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  await screen.findByTestId("composer-agent-menu");
+  const section = screen.getByTestId("composer-agent-models");
+  expect(section.querySelector("[data-harness-menu-section-label]")).toHaveTextContent(/^Model$/);
+});
+
 it("picks a model in one click and an effort from the model's flyout", async () => {
   useChatStore.setState({
     conversationId: "active",
@@ -1179,6 +1197,55 @@ it("doesn't call a kept model request the default after a switch", () => {
   });
   renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: [] });
   expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
+});
+
+const CODEX_OPTIONS: NativeModelOption[] = [
+  { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", defaultReasoningEffort: "medium" },
+  { id: "gpt-5.5", displayName: "GPT-5.5", isDefault: true, defaultReasoningEffort: "medium" },
+];
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "before Codex's first turn, names the model the menu checks, not the harness, on %s",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    // A reloaded chat switched to Codex: the launch carries a model, Codex hasn't reported one.
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionModelOverride: "gpt-6.3-astra",
+      sessionReasoningEffort: null,
+    });
+    renderDesktopPicker({
+      harnessLabel: "Codex",
+      modelPickerKind: "codex",
+      options: CODEX_OPTIONS,
+    });
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent(/^GPT-6\.3 Astra·Medium$/);
+    fireEvent.keyDown(gear, { key: "ArrowDown" });
+    const checked = await screen.findByTestId("composer-agent-model-gpt-6.3-astra");
+    expect(checked).toHaveAttribute("aria-checked", "true");
+  },
+);
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("before Codex's first turn with no model known, reads Default on %s", (_, mobile) => {
+  viewport.mobile = mobile;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionModelOverride: null,
+    sessionReasoningEffort: "medium",
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: CODEX_OPTIONS });
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent(/^Default·Medium$/);
 });
 
 it("doesn't call a vendor-owned model the default before it is reported", () => {

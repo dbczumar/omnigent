@@ -586,6 +586,7 @@ def create_host_tunnel_router(
                 user_id=tunnel_owner,
                 allow_host_id_reown=allow_host_id_reown,
                 configured_harnesses=frame.configured_harnesses,
+                build_commit=frame.build_commit,
                 managed_token=managed_token,
             )
             host_persisted = True
@@ -696,6 +697,7 @@ def create_host_tunnel_router(
                         heartbeat_requested,
                         host_id=host_id,
                         host_store=host_store,
+                        conn=conn,
                         connection_id=frame.connection_id,
                         managed_token=managed_token,
                         token_ttl_s=managed_token_ttl_s,
@@ -1759,11 +1761,12 @@ async def _heartbeat_loop(
     *,
     host_id: str,
     host_store: HostStore,
+    conn: HostConnection | None = None,
     connection_id: str | None = None,
     managed_token: str | None = None,
     token_ttl_s: int | None = None,
 ) -> None:
-    """Persist liveness off the ping loop; renew tokens halfway through their TTL."""
+    """Persist liveness and load off the ping loop; renew tokens halfway through their TTL."""
     failure_count = 0
     last_failure_log_at = 0.0
     next_token_renewal_at = 0.0
@@ -1774,6 +1777,10 @@ async def _heartbeat_loop(
         started_at = time.monotonic()
         renewal_started_at = monotonic()
         renewal_ttl_s = token_ttl_s if renewal_started_at >= next_token_renewal_at else None
+        # Read at write time: the pong that updates it arrives between heartbeats.
+        load_kwargs: dict[str, Any] = {}
+        if conn is not None and conn.host_load is not None:
+            load_kwargs = {"load": conn.host_load, "load_at": conn.host_load_at}
         try:
             # A late managed heartbeat must still match its live credential.
             if managed_token is not None:
@@ -1784,9 +1791,10 @@ async def _heartbeat_loop(
                     token_ttl_s=renewal_ttl_s,
                     observed_at=now_epoch(),
                     cancelled=heartbeat_cancelled.is_set,
+                    **load_kwargs,
                 )
             else:
-                await asyncio.to_thread(host_store.heartbeat, host_id)
+                await asyncio.to_thread(host_store.heartbeat, host_id, **load_kwargs)
         except asyncio.CancelledError:
             heartbeat_cancelled.set()
             raise

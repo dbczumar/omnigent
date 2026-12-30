@@ -10266,6 +10266,53 @@ describe("chatStore — startStreamPump reconnect loop", () => {
     await pump.stop();
   });
 
+  it.each([
+    ["answered", "own", true, true],
+    ["committed but not yet answered", "own", false, false],
+    ["held while another sender's message was answered", "other", true, false],
+  ] as const)(
+    "settles a send latch from an ended snapshot only when the backfill shows its send %s",
+    async (_, sender, replied, settles) => {
+      const id = `conv_latched_turn_in_gap_${sender}_${replied}`;
+      const pump = await startMissedEventPump(id, "idle");
+      const latchedAt = Date.now();
+      // A committed send's item id is its stable id.
+      const sent = userMessage(`resp_gap_${sender}`, "summarize the release notes");
+      const ownStableId = sender === "own" ? sent.id : "stable_still_in_flight";
+      pump.bound.set({
+        pendingUserMessages: [
+          {
+            tempId: "temp_latched",
+            stableId: ownStableId,
+            content: [{ type: "input_text", text: "summarize the release notes" }],
+            posted: sender === "own",
+          },
+        ],
+        activeResponse: null,
+        sessionStatus: "idle",
+        sendLatchedAt: latchedAt,
+        sendLatchStableId: ownStableId,
+      });
+      // The whole turn ran while the stream was away, so no running edge ever arrived.
+      const reply = assistantMessage(`resp_gap_${sender}`, "Here is the summary");
+      const gapItems = replied ? [sent, reply] : [sent];
+      seedSessionItems(id, [pump.before, ...gapItems]);
+
+      pump.sinks[0]!.error();
+      await vi.advanceTimersByTimeAsync(6_000);
+      await drainAsync();
+
+      expect(pump.bound.get().blocks.flatMap((b) => b.ctx.itemId ?? [])).toEqual([
+        pump.before.id,
+        ...gapItems.map((item) => item.id),
+      ]);
+      expect(pump.bound.get().status).toBe(settles ? "idle" : "streaming");
+      expect(pump.bound.get().sendLatchedAt).toBe(settles ? null : latchedAt);
+
+      await pump.stop();
+    },
+  );
+
   it("keeps a fresh send latch after the previous turn's idle edge was missed", async () => {
     const id = "conv_fresh_latch_after_missed_idle";
     const pump = await startMissedEventPump(id, "idle");
@@ -15296,6 +15343,51 @@ describe("chatStore — client-side message queue", () => {
     expect(sendSpy).not.toHaveBeenCalled();
   });
 
+  it("holds a queued message behind this session's open card until it's answered", () => {
+    const sendSpy = vi.fn().mockResolvedValue(undefined);
+    const card: ElicitationBlock = {
+      type: "elicitation",
+      ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "resp_1", itemId: null },
+      elicitationId: "elic_1",
+      targetSessionId: null,
+      message: "Allow shell command?",
+      phase: "tool_call",
+      policyName: "ask-before-shell",
+      contentPreview: "{}",
+      requestedSchema: {},
+      url: null,
+      status: "pending",
+      response: null,
+    };
+    // A card can park a turn the server already reports as idle; the queue must still wait.
+    useChatStore.setState({
+      conversationId: "conv_card",
+      boundAgentId: "agent_xyz",
+      status: "idle",
+      sessionStatus: "idle",
+      blocks: [card],
+      send: sendSpy,
+    });
+    useChatStore.getState().enqueueMessage("after you approve", undefined);
+    useChatStore.getState().maybeFlushQueuedHead();
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual([
+      "after you approve",
+    ]);
+
+    useChatStore.setState({
+      blocks: [{ ...card, status: "responded", response: { action: "accept" } }],
+    });
+    useChatStore.getState().maybeFlushQueuedHead();
+    expect(sendSpy).toHaveBeenCalledWith(
+      "after you approve",
+      "agent_xyz",
+      undefined,
+      expect.anything(),
+    );
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
+
   it("posts startup follow-ups in order while the native model is still loading", async () => {
     useChatStore.setState({
       conversationId: "conv_startup",
@@ -15914,6 +16006,43 @@ describe("chatStore — client-side message queue", () => {
       expect(useChatStore.getState().queuedMessages[0]?.rateLimit?.resendAt).toEqual(
         expect.any(Number),
       );
+    });
+
+    it("keeps a background queue behind the left session's open card", async () => {
+      seedSession("conv_abc", []);
+      seedSession("conv_other", []);
+      await useChatStore.getState().switchTo("conv_abc");
+      const card: ElicitationBlock = {
+        type: "elicitation",
+        ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "resp_1", itemId: null },
+        elicitationId: "elic_1",
+        targetSessionId: null,
+        message: "Allow shell command?",
+        phase: "tool_call",
+        policyName: "ask-before-shell",
+        contentPreview: "{}",
+        requestedSchema: {},
+        url: null,
+        status: "pending",
+        response: null,
+      };
+      useChatStore.setState({ blocks: [card], sessionStatus: "running" });
+      useChatStore.getState().enqueueMessage("after you approve");
+      await useChatStore.getState().switchTo("conv_other");
+      const posts = () =>
+        fetchMock.mock.calls.filter(
+          ([u, init]) =>
+            u === "/v1/sessions/conv_abc/events" && (init as RequestInit)?.method === "POST",
+        );
+
+      // The sidebar can read the parked session idle; the card still holds its queue.
+      seedConversationsCache([conv("conv_abc", "idle"), conv("conv_other", "idle")]);
+      useChatStore.getState().flushBackgroundQueues();
+      await tick();
+      expect(posts()).toEqual([]);
+      expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual([
+        "after you approve",
+      ]);
     });
 
     it("drops a waiting stop once a background flush starts the session's next turn", async () => {

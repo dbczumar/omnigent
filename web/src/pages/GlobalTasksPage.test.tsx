@@ -1091,8 +1091,8 @@ describe("GlobalTasksPage", () => {
       "Send",
     ]);
     const red = two.getByRole("button", { name: "Red" });
-    // The choices are the row's primary color, never the pink of a waiting approval.
-    expect(red).toHaveClass("text-primary");
+    // The choices use the readable link colour, never the pink of a waiting approval.
+    expect(red).toHaveClass("text-link");
     expect(red).not.toHaveClass("bg-pink-600");
     // A choice still wraps rather than running past the list.
     expect(red).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
@@ -1393,13 +1393,13 @@ describe("GlobalTasksPage", () => {
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
-    const field = within(dialog).getByLabelText("Target date (optional)");
-    expect(within(dialog).getByText("Target date (optional)")).toBeTruthy();
+    const field = within(dialog).getByLabelText("Target date");
+    expect(within(dialog).getByText("Target date")).toBeTruthy();
     expect(field.className).toContain("text-transparent");
     // jsdom has no partial date entry; the browser reports one as badInput with an empty value.
     Object.defineProperty(field, "validity", { value: { badInput: true }, configurable: true });
     fireEvent.blur(field);
-    expect(within(dialog).queryByText("Target date (optional)")).toBeNull();
+    expect(within(dialog).queryByText("Target date")).toBeNull();
     expect(field.className).not.toContain("text-transparent");
   });
 
@@ -1425,7 +1425,7 @@ describe("GlobalTasksPage", () => {
     expect(within(picker).queryByText("Omni")).toBeNull();
     await userEvent.click(within(picker).getByText("Docs"));
     expect(within(dialog).getByTestId("new-task-assign").textContent).toContain("Docs");
-    fireEvent.change(within(dialog).getByLabelText("Target date (optional)"), {
+    fireEvent.change(within(dialog).getByLabelText("Target date"), {
       target: { value: "2027-01-15" },
     });
     await userEvent.type(within(dialog).getByLabelText("What done looks like"), "Docs live");
@@ -1643,7 +1643,8 @@ describe("GlobalTasksPage", () => {
         title: "Checkout is down",
         description: "",
         labels: [],
-        priority: "urgent",
+        // Tickets take a priority level; 1 is Urgent.
+        priority: 1,
       });
     });
   });

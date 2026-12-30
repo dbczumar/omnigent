@@ -21,6 +21,7 @@ import httpx
 from cachetools import LRUCache
 from sqlalchemy.exc import SQLAlchemyError
 
+from omnigent.build_commit import running_build_commit
 from omnigent.db.db_models import DEFAULT_WORKSPACE_ID, workspace_scope
 from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeError
 from omnigent.debug_logging import debug_event
@@ -38,13 +39,16 @@ from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
 from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
+    NEEDS_HUMAN_LABEL,
     WAITING_LABEL,
     BranchWait,
+    DeployWait,
     agent_label,
     assignee_person,
     assignee_role,
     check_wait_value,
     genuine_activity,
+    held_for_go,
     needs_link,
     parse_wait,
     positive_minutes,
@@ -57,7 +61,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
 from omnigent.factory.ticket_store import EventActor, PendingNotification, ScanEvent, Ticket
-from omnigent.factory.waits import release_branch_waits, release_waits
+from omnigent.factory.waits import release_branch_waits, release_deploy_waits, release_waits
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -80,6 +84,42 @@ def _saved_rotation(state: Mapping[str, Any]) -> tuple[int, str] | None:
     return None
 
 
+class _CatchUp:
+    """Whether a server's rotation has gone round once since it started."""
+
+    _UNSET: Any = object()
+
+    def __init__(self) -> None:
+        self._start: Any = self._UNSET
+        self._last: Any = self._UNSET
+        self._wrapped = False
+        self.done = False
+
+    def running(self, after: tuple[int, str] | None) -> bool:
+        """Whether the rotation, about to resume after *after*, is still catching up."""
+        if self._start is self._UNSET:
+            self._start = after
+        elif after != self._last:
+            # Adopted from another lease holder; a cursor behind this server's last one means
+            # that holder reached the end.
+            behind = after is None or (self._last is not None and after < self._last)
+            self._passed(after, wrapped=behind)
+        return not self.done
+
+    def advanced(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
+        """Note that the rotation stopped after *after*, having reached the end if *wrapped*."""
+        self._last = after
+        self._passed(after, wrapped=wrapped)
+
+    def _passed(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
+        if wrapped:
+            # Back at the start, or round twice: a handoff moved the rotation past the start.
+            self.done = self.done or self._start is None or self._wrapped
+            self._wrapped = True
+        if self._wrapped and after is not None and self._start is not None:
+            self.done = self.done or after >= self._start
+
+
 SCAN_SECONDS = 60
 REMINDERS_PER_PASS = 10
 SCAN_LEASE = "factory-board-stall-scan"
@@ -92,6 +132,11 @@ BOARD_KEYS_PER_TICK = 24
 DUE_BOARDS_PER_TICK = 4
 #: Boards a tick rechecks out of turn for a branch wait, so a push ends it within a tick.
 BRANCH_BOARDS_PER_TICK = 16
+#: The rotation's rate from a server's start until it has gone round once. Only the
+#: rotation notes waits set before the start, for the due and branch-wait passes, so a
+#: restart would otherwise leave them a whole rotation late.
+CATCH_UP_BOARDS_PER_TICK = 16
+CATCH_UP_KEYS_PER_TICK = 96
 SYSTEM_ACTOR = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:board-stall-scanner").hex
 #: The most linked pull requests whose state one tick reads per project.
 MERGE_CHECKS_PER_TICK = 10
@@ -314,6 +359,9 @@ class BoardScan:
         self._rotation_seen: tuple[Any, Any] | None = None
         self._next_at = 0.0
         self._project_after: tuple[int, str] | None = None
+        # Where this server's rotation started, until it has gone round once; see
+        # CATCH_UP_BOARDS_PER_TICK. Unset before its first rotation tick.
+        self._catch_up = _CatchUp()
         self._cycles: dict[tuple[int, str], tuple[str | None, str, set[str]]] = {}
         self._finished_after: dict[tuple[int, str], str | None] = {}
         # Each timed wait the scan has read or a write set, by board and ticket: when it's
@@ -341,6 +389,9 @@ class BoardScan:
         self._branch_read: LRUCache[
             tuple[str, tuple[str, str, str]], tuple[float, int, github_pr_status.BranchHead]
         ] = LRUCache(1024)
+        # Each (owner, repo, wait commit, head) compared, by account: a pair's answer never
+        # changes, so it is read once.
+        self._compared: LRUCache[tuple[str, tuple[str, str, str, str]], str] = LRUCache(4096)
         self._scan_tick = 0
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         self._tick_inactive: Counter[str] = Counter()
@@ -554,14 +605,35 @@ class BoardScan:
         tick: dict[str, Any],
         skip: Collection[tuple[int, str]] = (),
     ) -> None:
-        """Scan up to four active boards from the rotation, recording in *tick* how far it got."""
+        """Scan the rotation's next active boards, recording in *tick* how far it got."""
+        catching_up = self._catch_up.running(self._project_after)
+        active_limit, key_limit = (
+            (CATCH_UP_BOARDS_PER_TICK, CATCH_UP_KEYS_PER_TICK)
+            if catching_up
+            else (ACTIVE_BOARDS_PER_TICK, BOARD_KEYS_PER_TICK)
+        )
+        try:
+            await self._scan_rotation(resolve, deadline, tick, skip, active_limit, key_limit)
+        finally:
+            if catching_up:
+                self._catch_up.advanced(self._project_after, wrapped=tick.get("wrapped", False))
+
+    async def _scan_rotation(
+        self,
+        resolve: ResolveProjects | None,
+        deadline: float,
+        tick: dict[str, Any],
+        skip: Collection[tuple[int, str]],
+        active_limit: int,
+        key_limit: int,
+    ) -> None:
         keys = await asyncio.to_thread(
             self._runtime.tickets.scan_project_keys,
             self._project_after,
-            BOARD_KEYS_PER_TICK + 1,
+            key_limit + 1,
         )
         tick["keys"] = len(keys)
-        candidates = keys[:BOARD_KEYS_PER_TICK]
+        candidates = keys[:key_limit]
         owned = None
         if resolve is not None:
             if not await asyncio.to_thread(self._open):
@@ -578,7 +650,7 @@ class BoardScan:
             if self._monotonic() >= deadline:
                 tick["outcome"] = "stopped: out of time"
                 return
-            if self._tick_counts["active"] >= ACTIVE_BOARDS_PER_TICK:
+            if self._tick_counts["active"] >= active_limit:
                 return
             self._project_after = (workspace, project_id)
             if (owned is not None and project_id not in owned) or (workspace, project_id) in skip:
@@ -596,8 +668,9 @@ class BoardScan:
                     exc_info=self._delivery is None,
                     extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
                 )
-        if len(keys) <= BOARD_KEYS_PER_TICK:
+        if len(keys) <= key_limit:
             self._project_after = None
+            tick["wrapped"] = True
 
     def _due_boards(self) -> list[tuple[int, str]]:
         """Boards with a timed wait the scan has read or a write set that is due now, oldest
@@ -668,6 +741,29 @@ class BoardScan:
                 if self._timed_waits.get(key) == at:
                     self._timed_waits.pop(key, None)
 
+    async def _asked_on_parent(self, project_id: str, ticket_ids: set[str]) -> set[str]:
+        """Which of *ticket_ids* have a parent with an open question for a person.
+
+        A worker that stops on its parent's question waits on that person too, so it isn't
+        stalled while the question is open, labelled or not.
+        """
+        parents = await asyncio.to_thread(
+            self._runtime.tickets.scan_parent_refs, project_id, sorted(ticket_ids)
+        )
+        if not parents:
+            return set()
+        read = await asyncio.to_thread(
+            self._runtime.tickets.get_tickets_across,
+            sorted({parent.project_id for parent in parents.values()}),
+            sorted({parent.ticket_id for parent in parents.values()}),
+        )
+        asked = {
+            ticket_id
+            for ticket_id, parent in read.items()
+            if any(label.get("key") == NEEDS_HUMAN_LABEL for label in parent.labels)
+        }
+        return {child for child, parent in parents.items() if parent.ticket_id in asked}
+
     def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
         """Remember when each timed wait on *page* is due, and forget the ones that ended."""
         for ticket in page:
@@ -721,7 +817,23 @@ class BoardScan:
         self._tick_branch_checked.add(key)
         noted = self._branch_boards.get(key)
         on_branches: list[tuple[Ticket, BranchWait]] = []
-        await asyncio.to_thread(release_waits, self._runtime, project, stages, on_branches)
+        on_deploys: list[tuple[Ticket, DeployWait]] = []
+        await asyncio.to_thread(
+            release_waits, self._runtime, project, stages, on_branches, on_deploys
+        )
+        if on_deploys:
+            try:
+                self._tick_counts["ended"] += len(
+                    await release_deploy_waits(
+                        self._runtime,
+                        project,
+                        on_deploys,
+                        await asyncio.to_thread(running_build_commit),
+                        lambda pairs: self._comparisons(project.user_id, pairs),
+                    )
+                )
+            except Exception:
+                _logger.warning("Board scan could not check deploy waits", exc_info=True)
         if on_branches:
             self._branch_boards.setdefault(key, next(self._branch_notes))
         elif self._branch_boards.get(key) == noted:
@@ -734,6 +846,7 @@ class BoardScan:
                     project,
                     on_branches,
                     lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
+                    lambda pairs: self._comparisons(project.user_id, pairs),
                 )
             )
         except Exception:
@@ -875,6 +988,7 @@ class BoardScan:
                 invalid_waits += sum(
                     any(label["key"] == "waiting" for label in ticket.labels)
                     and parse_wait(ticket.labels) is None
+                    and not held_for_go(ticket.labels)
                     and not stall_watched(
                         ticket.labels,
                         ticket.stage_id,
@@ -914,23 +1028,32 @@ class BoardScan:
                     if link_ids
                     else set()
                 )
+                watched = {
+                    ticket.id
+                    for ticket in page.items
+                    if not finished
+                    and stall_watched(
+                        ticket.labels,
+                        ticket.stage_id,
+                        rules.watched,
+                        roles.names,
+                        linked=ticket.id in linked,
+                        prose_wait_ok=(
+                            ticket.stage_id == board[0].id and parse_wait(ticket.labels) is None
+                        ),
+                    )
+                }
+                if watched or untimed:
+                    asked = await self._asked_on_parent(project_id, watched | untimed)
+                    watched -= asked
+                    untimed -= asked
                 candidates = [
                     ticket
                     for ticket in page.items
                     if (
                         not finished
                         and (
-                            stall_watched(
-                                ticket.labels,
-                                ticket.stage_id,
-                                rules.watched,
-                                roles.names,
-                                linked=ticket.id in linked,
-                                prose_wait_ok=(
-                                    ticket.stage_id == board[0].id
-                                    and parse_wait(ticket.labels) is None
-                                ),
-                            )
+                            ticket.id in watched
                             or self._triage_candidate(ticket, initial.id if initial else None)
                             or ticket.id in untimed
                         )
@@ -1507,6 +1630,35 @@ class BoardScan:
                     self._branch_read[(credential, key)] = (now, self._scan_tick, head)
                 heads[key] = head
         return heads
+
+    async def _comparisons(
+        self, user_id: str | None, pairs: Sequence[tuple[str, str, str, str]]
+    ) -> dict[tuple[str, str, str, str], str | None]:
+        """How each pair's head relates to its wait commit as *user_id*'s account reads it."""
+        credential, token = await self._github_credential(user_id)
+        found: dict[tuple[str, str, str, str], str | None] = {}
+        due = []
+        for pair in pairs:
+            known = self._compared.get((credential, pair))
+            if known is None:
+                due.append(pair)
+            else:
+                found[pair] = known
+        if due:
+            fetched = await github_pr_status.commit_comparisons(
+                due,
+                scope=credential,
+                token=token,
+                transport=self._github_transport,
+                now=self._monotonic,
+                deadline_s=MERGE_READ_DEADLINE_S,
+            )
+            for pair, status in fetched.items():
+                # A failed read is tried again next tick rather than kept.
+                if status is not None:
+                    self._compared[(credential, pair)] = status
+                found[pair] = status
+        return found
 
     def _recent(self, merged_at: object) -> bool:
         """A merge from the last day, so old merges don't wake every active ticket at once."""

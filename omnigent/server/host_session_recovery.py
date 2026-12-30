@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from omnigent.db.utils import now_epoch
-from omnigent.entities import Conversation, ConversationItem
+from omnigent.entities import (
+    Conversation,
+    ConversationItem,
+    FunctionCallData,
+    FunctionCallOutputData,
+)
 from omnigent.server.feature_flags import DeploymentGate, deployment_gate_enabled
+from omnigent.server.host_placement import HOST_LOAD_STALE_S, OVERLOADED_LOAD_SCORE, load_score
 from omnigent.server.runner_session_init import SESSION_HANDSHAKE_DEADLINE_S
 from omnigent.server.schemas import ErrorDetail
 from omnigent.session_recovery import (
@@ -52,6 +59,13 @@ _REASK_PROMPT = (
 )
 # How far back to look for the cut call; a parked question is the turn's last call.
 _REASK_SCAN_ITEMS = 50
+# A restart resumes its cut sessions together, and each resumed pane starts its own tools.
+# While the host's load is at the placement overload line, a session that would launch is
+# set aside, and once the rest of the pass is done each waits for the load to drop. The wait
+# is shared by one pass and capped, so a host that stays hot only delays its resumes.
+RECOVERY_LOAD_POLL_S = 15.0
+RECOVERY_LOAD_WAIT_MAX_S = 600.0
+_asyncio_sleep = asyncio.sleep
 
 
 def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
@@ -67,9 +81,9 @@ def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]
         data = item.data
         if item.type == "message" and getattr(data, "role", None) == "user":
             break
-        if item.type == "function_call_output":
+        if isinstance(data, FunctionCallOutputData):
             answered.add(data.call_id)
-        elif item.type == "function_call" and data.name == _QUESTION_TOOL:
+        elif isinstance(data, FunctionCallData) and data.name == _QUESTION_TOOL:
             if data.call_id in answered:
                 return []
             try:
@@ -167,7 +181,7 @@ def _record_interruption(
         or (
             conv.live_status == "failed"
             and conv.labels.get("omnigent.last_task_error_code")
-            not in {"runner_disconnected", "runner_interrupted"}
+            not in {"runner_disconnected", "runner_interrupted", "server_restarted"}
         )
     ):
         return
@@ -424,6 +438,7 @@ class HostSessionRecoverer:
             await self.retire_disabled(connection)
             return
         after = None
+        deferred: list[str] = []
         while self.hosts.get(connection.host_id) is connection:
             ids = await asyncio.to_thread(
                 self.store.list_host_conversation_ids, connection.host_id, after=after
@@ -432,12 +447,25 @@ class HostSessionRecoverer:
                 if self.hosts.get(connection.host_id) is not connection:
                     return
                 try:
-                    await self._recover_session(connection, session_id, live_runners)
+                    await self._recover_session(
+                        connection, session_id, live_runners, deferred=deferred
+                    )
                 except Exception:
                     _logger.exception("Host session recovery failed for %s", session_id)
             if len(ids) < 32:
-                return
+                break
             after = ids[-1]
+        load_wait = RECOVERY_LOAD_WAIT_MAX_S
+        for session_id in deferred:
+            remaining = await self._wait_for_load_headroom(connection, load_wait)
+            if remaining is None:
+                return
+            load_wait = remaining
+            try:
+                # From the top: everything the first look read may have changed meanwhile.
+                await self._recover_session(connection, session_id, live_runners)
+            except Exception:
+                _logger.exception("Host session recovery failed for %s", session_id)
 
     async def _settle_orphaned_cards(
         self, conv: Conversation, live_runners: list[str]
@@ -490,8 +518,46 @@ class HostSessionRecoverer:
             )
         return await asyncio.to_thread(self.store.get_conversation, conv.id)
 
+    @staticmethod
+    def _host_overloaded(connection: HostConnection) -> bool:
+        """Whether the host's fresh load score is at or over the placement overload line.
+
+        :param connection: The recovering host's connection.
+        :returns: ``False`` when the load is unknown or its sample is stale.
+        """
+        loaded_at = getattr(connection, "host_load_at", None)
+        score = load_score(getattr(connection, "host_load", None))
+        return (
+            loaded_at is not None
+            and time.time() - loaded_at <= HOST_LOAD_STALE_S
+            and score is not None
+            and score >= OVERLOADED_LOAD_SCORE
+        )
+
+    async def _wait_for_load_headroom(
+        self, connection: HostConnection, budget: float
+    ) -> float | None:
+        """Wait, for at most *budget* seconds, while the host is overloaded.
+
+        :param connection: The recovering host's connection.
+        :param budget: Seconds of waiting left in this recovery pass, e.g. ``600.0``.
+        :returns: The seconds left, or ``None`` when the connection was replaced.
+        """
+        while budget > 0 and self._host_overloaded(connection):
+            if self.hosts.get(connection.host_id) is not connection:
+                return None
+            pause = min(RECOVERY_LOAD_POLL_S, budget)
+            await _asyncio_sleep(pause)
+            budget -= pause
+        return budget if self.hosts.get(connection.host_id) is connection else None
+
     async def _recover_session(
-        self, connection: HostConnection, session_id: str, live_runners: list[str]
+        self,
+        connection: HostConnection,
+        session_id: str,
+        live_runners: list[str],
+        *,
+        deferred: list[str] | None = None,
     ) -> None:
         from omnigent.server.child_session_recovery import _restorable
         from omnigent.server.routes.sessions import (
@@ -597,6 +663,9 @@ class HostSessionRecoverer:
             recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
             if recovery is None or recovery.phase != "pending":
                 return
+        if deferred is not None and self._host_overloaded(connection):
+            deferred.append(session_id)
+            return
         now = now_epoch()
         if recovery.retry_at > now:
             return

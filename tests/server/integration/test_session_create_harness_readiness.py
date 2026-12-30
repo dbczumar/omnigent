@@ -374,3 +374,75 @@ async def test_sandbox_profile_harness_check_folds_aliases(
         harness=harness,
         sandbox_profile={"id": "build", "name": "Build image", "harnesses": shipped},
     )
+
+
+def _claude_host_readiness(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, *, signed_in: bool, env_token: bool
+):
+    """Compute a host's native-claude readiness the way the daemon publishes it.
+
+    :param signed_in: What ``claude auth status`` reports.
+    :param env_token: Whether a launch credential env token is set on the host.
+    """
+    from omnigent.harness_availability import HarnessAvailability
+    from omnigent.onboarding import ambient
+    from omnigent.onboarding import harness_install as hi
+    from omnigent.onboarding import harness_readiness as hr
+
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    if env_token:
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token-value")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(hr, "harness_cli_installed", lambda _key, **_kw: True)
+    monkeypatch.setattr(hr, "_family_provider_configured", lambda _h: False)
+    monkeypatch.setattr(ambient, "CLAUDE_CODE_MANAGED_SETTINGS_PATHS", (tmp_path / "absent.json",))
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda _key, **_kw: signed_in)
+    readiness: HarnessAvailability = hr._harness_availability("claude-native")
+    return readiness
+
+
+@pytest.mark.parametrize(
+    ("env_token", "expected_status"),
+    [(False, 412), (True, 201)],
+)
+async def test_child_create_refuses_signed_out_claude_host_unless_env_token_credits_it(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    env_token: bool,
+    expected_status: int,
+) -> None:
+    """A signed-out Claude CLI is refused; a launch env token on that host admits it."""
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+    from omnigent.stores.host_store import HostStore
+
+    readiness = _claude_host_readiness(tmp_path, monkeypatch, signed_in=False, env_token=env_token)
+    agent = await create_test_agent(client)
+    parent = (await client.post("/v1/sessions", json={"agent_id": agent["id"]})).json()
+    store = SqlAlchemyConversationStore(db_uri)
+    store.set_host_id(parent["id"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", workspace="/tmp/workspace")
+    store.set_runner_id(parent["id"], "runner_test")
+    hosts = HostStore(db_uri)
+    hosts.upsert_on_connect(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "test-host",
+        "local",
+        configured_harnesses={"claude-native": readiness},
+    )
+    app.state.host_store = hosts
+    response = await client.post(
+        "/v1/sessions",
+        json={
+            "agent_id": agent["id"],
+            "parent_session_id": parent["id"],
+            "harness_override": "claude-native",
+        },
+    )
+    assert response.status_code == expected_status, response.text
+    if expected_status == 412:
+        error = response.json()["error"]
+        assert error["code"] == "harness_not_configured"
+        assert "Claude Code isn't signed in on that host" in error["message"]

@@ -694,7 +694,21 @@ describe("MessageResponse table frame", () => {
 describe("MessageResponse table fullscreen", () => {
   const tableMarkdown = "| Name | Value |\n| --- | --- |\n| Alpha | One |";
 
-  it("opens inside the embed root and closes from the fullscreen control", async () => {
+  it("opens inside the embed root, copies the table as TSV, and closes from the fullscreen control", async () => {
+    class FakeClipboardItem {
+      data: Record<string, Blob>;
+      constructor(data: Record<string, Blob>) {
+        this.data = data;
+      }
+    }
+    const write = vi
+      .fn<(items: [FakeClipboardItem]) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    Object.defineProperty(Navigator.prototype, "clipboard", {
+      configurable: true,
+      value: { write },
+    });
     const embedRoot = document.createElement("div");
     document.body.appendChild(embedRoot);
     setEmbedRoot(embedRoot);
@@ -707,6 +721,12 @@ describe("MessageResponse table fullscreen", () => {
     expect(dialog).toHaveAttribute("data-fullscreen-overlay");
     expect(document.documentElement).toHaveAttribute("data-fullscreen-overlay-open");
     expect(within(dialog).getByRole("cell", { name: "Alpha" })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy table" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "TSV" }));
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const [item] = write.mock.calls[0]![0];
+    expect(await item.data["text/plain"]!.text()).toBe("Name\tValue\nAlpha\tOne");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Exit fullscreen" }));
     expect(within(embedRoot).queryByRole("dialog", { name: "View fullscreen" })).toBeNull();
@@ -746,19 +766,24 @@ describe("MessageResponse table fullscreen", () => {
 
 /** The chat code block rules of index.css, compiled by Tailwind with the phone variant they use. */
 function compiledCodeBlockCss(): Promise<Root> {
-  return compiledCss((node) => node.type === "rule" && node.selector.startsWith(".chat-code-"));
+  return compiledCss(
+    (node) => node.type === "rule" && node.selector.startsWith(".chat-code-"),
+    `${TAILWIND_THEME}\n@tailwind utilities;`,
+  );
 }
 
 /** These utility classes, then index.css's table card rule: unlayered in the app, so it wins there too. */
 function compiledTableCss(classes: string[]): Promise<Root> {
-  const theme =
-    "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
   return compiledCss(
     (node) => node.type === "rule" && node.selector === '[data-streamdown="table-wrapper"]',
-    `${theme}\n@tailwind utilities;`,
+    `${TAILWIND_THEME}\n@tailwind utilities;`,
     classes,
   );
 }
+
+/** The app's theme values; index.css's `@apply` of spacing and colour utilities needs them to compile. */
+const TAILWIND_THEME =
+  "@theme { --spacing: 4px; --radius-lg: 8px; --radius-md: 6px; --color-border: gray; --color-sidebar: silver; --color-background: white; }";
 
 async function compiledCss(
   pick: (node: ChildNode) => boolean,
@@ -853,8 +878,9 @@ describe("MessageResponse code-block copy", () => {
     });
 
     expect(styles("phone", short!)).toEqual({ frame: "0", number: "none", indent: "0" });
-    // Everything else keeps Streamdown's frame and numbers, and the wrapped hang-indent.
-    const unchanged = { frame: undefined, number: undefined, indent: "-2.5rem" };
+    // Everything else keeps Streamdown's frame and numbers; the table layout of the numbers
+    // keeps wrapped lines aligned, so no hang-indent is needed.
+    const unchanged = { frame: undefined, number: "table-cell", indent: undefined };
     expect(styles("desktop", short!)).toEqual(unchanged);
     expect(styles("phone", long!)).toEqual(unchanged);
     expect(styles("desktop", long!)).toEqual(unchanged);

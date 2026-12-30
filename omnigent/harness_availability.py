@@ -69,11 +69,24 @@ def reported_harness_availability(
     return None, None
 
 
+# Harnesses whose sign-in is required to run at all: a signed-out Claude CLI fails
+# every turn, so "needs-auth" is a definite unavailability for them rather than a
+# hint that a launch might still work.
+SIGN_IN_REQUIRED_HARNESSES: Final[frozenset[str]] = frozenset({"claude-native", "native-claude"})
+
+
 def harness_launch_availability(
     harness: str | None,
     readiness: Mapping[str, object] | None,
 ) -> tuple[bool | None, str | None]:
-    """Treat auth and unresponsive-CLI reports as advisory; the host launch can still work."""
+    """Treat auth and unresponsive-CLI reports as advisory; the host launch can still work.
+
+    Claude is the exception: its "needs-auth" is returned as unavailable.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+
     available, reason = reported_harness_availability(harness, readiness)
-    advisory = reason in (HARNESS_NEEDS_AUTH, HARNESS_CLI_UNRESPONSIVE)
+    canonical = canonicalize_harness(harness) or harness
+    needs_sign_in = reason == HARNESS_NEEDS_AUTH and canonical not in SIGN_IN_REQUIRED_HARNESSES
+    advisory = needs_sign_in or reason == HARNESS_CLI_UNRESPONSIVE
     return (None if advisory else available), reason

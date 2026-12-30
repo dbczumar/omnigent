@@ -605,7 +605,7 @@ def test_picker_rows_follow_the_row_grid(
         selected_model="opus[1m]",
     )
     chat.update_session(
-        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="medium"
     )
     _surface(page, chat, surface, viewport)
     if surface == "landing":
@@ -613,11 +613,49 @@ def test_picker_rows_follow_the_row_grid(
         rows = page.locator(".composer-agent-menu .composer-agent-row")
         expect(rows.first).to_be_visible()
         _settle_menu(page.locator(".composer-agent-menu").first)
-        values = [box(rows.nth(index)) for index in range(min(rows.count(), 3))]
+        count = min(rows.count(), 3)
+        values = [box(rows.nth(index)) for index in range(count)]
         assert len(values) >= 2
-        assert_row_grid(values)
+        active_rows = [
+            index
+            for index in range(count)
+            if rows.nth(index).locator("[data-active='true']").count() > 0
+        ]
+        assert len(active_rows) == 1
+        active = active_rows[0]
+        # The active row's model and effort may wrap below its label, so only it can be taller.
+        resting = [value for index, value in enumerate(values) if index != active]
+        base_height = resting[0]["height"]
+        for value in values:
+            assert value["x"] == pytest.approx(values[0]["x"], abs=TOLERANCE)
+            assert value["width"] == pytest.approx(values[0]["width"], abs=TOLERANCE)
+        for value in resting:
+            assert value["height"] == pytest.approx(base_height, abs=TOLERANCE)
+        assert values[active]["height"] >= base_height - TOLERANCE
+        for before, after in pairwise(values):
+            assert after["y"] - before["y"] == pytest.approx(before["height"], abs=TOLERANCE)
+        active_row = rows.nth(active)
+        active_label = active_row.locator("[data-harness-menu-choice-label]")
+        # The harness name shows whole, never clipped to a stub.
+        assert active_label.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        active_label_box = box(active_label)
+        active_summary = box(active_row.locator("[data-testid*='agent-summary-']"))
+        on_label_line = active_summary["y"] < (
+            active_label_box["y"] + active_label_box["height"] - TOLERANCE
+        )
+        if on_label_line:
+            assert active_summary["x"] >= (
+                active_label_box["x"] + active_label_box["width"] - TOLERANCE
+            )
+        else:
+            assert active_summary["y"] >= (
+                active_label_box["y"] + active_label_box["height"] - TOLERANCE
+            )
+        assert_no_overlap(active_summary, box(active_row.locator("[data-harness-edit]").first))
         icons = [box(rows.nth(index).locator("img, svg").first) for index in range(2)]
-        labels = [box(rows.nth(index).locator("span.truncate").first) for index in range(2)]
+        labels = [
+            box(rows.nth(index).locator("[data-harness-menu-choice-label]")) for index in range(2)
+        ]
         summaries = [
             box(rows.nth(index).locator("[data-testid*='agent-summary-']")) for index in range(2)
         ]
@@ -710,7 +748,7 @@ def test_picker_rows_follow_the_row_grid(
         assert navigation_boxes[0]["height"] == pytest.approx(
             navigation_boxes[1]["height"], abs=TOLERANCE
         )
-        assert navigation_boxes[0]["height"] == pytest.approx(values[0]["height"], abs=TOLERANCE)
+        assert navigation_boxes[0]["height"] == pytest.approx(base_height, abs=TOLERANCE)
         assert box(navigation_chevrons[0])["x"] == pytest.approx(
             box(navigation_chevrons[1])["x"], abs=TOLERANCE
         )

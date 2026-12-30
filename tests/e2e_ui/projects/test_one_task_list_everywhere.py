@@ -74,7 +74,12 @@ def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
 ) -> None:
     base_url = board_server
     suffix = uuid.uuid4().hex[:6]
-    board = _factory_project(base_url, f"agent-{suffix}", {})
+    # The agent-thread label is kept only on an agent's own board, so the board is an agent's.
+    board = str(
+        _send(base_url, "POST", "/v1/omni-agents", {"name": f"agent-{suffix}"})["project_id"]
+    )
+    # Reading the thread first sets the agent's board up, as opening its chat does.
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
     task = _send(
         base_url, "POST", f"/v1/projects/{board}/tickets", {"title": "Move to the new build"}
     )
@@ -95,13 +100,17 @@ def test_a_task_realized_through_a_project_shows_the_same_on_all_three_lists(
     )
 
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{board}/thread",
+        json={"conversation_id": session_id},
         timeout=20.0,
     ).raise_for_status()
 

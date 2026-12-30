@@ -761,6 +761,57 @@ async def test_a_ticket_placed_under_another_projects_ticket_tells_the_agents_co
     assert turn.text[fence_end:].count(f"project_lead_report(ticket_id=`{child['id']}`)") == 1
 
 
+async def test_a_placed_ticket_that_finishes_repeats_its_report_duty_after_the_fence(
+    board: _Board,
+) -> None:
+    project = _agent_board(board)
+    router = board.lead(project)
+    requester = board.project()
+    _, child, placed = await _placed_under(board, project, requester, board.lead(requester))
+    await board.worker.after_write(placed)
+    board.sent.turns.clear()
+    front_desk = board.session(project)
+    finished = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, front_desk),
+            child["id"],
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
+        )
+    )
+    await board.worker.after_write(finished)
+    assert board.sent.to() == [router]
+    [turn] = board.sent.turns
+    fence_end = turn.text.index("TICKET_EVENT>>>")
+    assert "→ Done" in turn.text[:fence_end]
+    assert "project_lead_report" not in turn.text[:fence_end]
+    assert turn.text[fence_end:].count(f"project_lead_report(ticket_id=`{child['id']}`)") == 1
+    assert "with the finished stage" in turn.text[fence_end:]
+
+
+async def test_a_finish_of_a_ticket_not_placed_under_another_project_carries_no_report_duty(
+    board: _Board,
+) -> None:
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    finished = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, worker),
+            ticket,
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
+        )
+    )
+    await board.worker.after_write(finished)
+    [turn] = [turn for turn in board.sent.turns if turn.session_id == router]
+    assert "Shipped the retry" in turn.text
+    assert "project_lead_report" not in turn.text
+
+
 async def test_a_placement_under_the_same_agent_board_is_skipped_as_routine(
     board: _Board, clock: list[int]
 ) -> None:

@@ -6,6 +6,20 @@ import { factoryTicketPath, TICKET_REFERENCE } from "@/lib/factoryTicketReferenc
 
 const WAITING_LABEL = "waiting";
 
+/** The server's hold on Done until the app runs a merge: "… of owner/repo@sha (#817)". */
+const DEPLOY_WAIT = /^on a deployed check of [\w.-]+\/[\w.-]+@([0-9a-f]{7,40})(?: \(#(\d+)\))?$/i;
+
+/**
+ * A deploy wait as a person reads it, by the pull request the ticket lists rather than the
+ * commit the server checks; a wait that doesn't name its pull request falls back to the commit.
+ * Null for any other wait.
+ */
+export function deployWaitText(value: string): string | null {
+  const match = DEPLOY_WAIT.exec(value.trim());
+  if (!match) return null;
+  return `Waiting for the deploy that includes ${match[2] ? `#${match[2]}` : match[1]}`;
+}
+
 /** The recorded wait label, when it contains visible text. */
 export function recordedTicketWait(labels: readonly TicketLabel[]): string | null {
   const value = labels.find((label) => label.key === WAITING_LABEL)?.value;
@@ -56,6 +70,18 @@ export function FactoryTicketWaitCard({
   const contentId = useId();
   const wait = recordedTicketWait(labels)?.trim();
   if (!wait) return null;
+  const deploy = deployWaitText(wait);
+  if (deploy) {
+    return (
+      <section
+        aria-label="Recorded wait"
+        data-testid="factory-ticket-recorded-wait"
+        className="flex min-w-0 flex-col items-start gap-1 text-sm text-muted-foreground"
+      >
+        <p>{deploy}</p>
+      </section>
+    );
+  }
   const firstLine = wait.split(/\r?\n/)[0]!;
   const preview =
     firstLine.length <= 120
