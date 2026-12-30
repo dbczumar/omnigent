@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import create_engine, update
 
 from omnigent.db.db_models import SqlConversationMetadata
-from omnigent.factory.asks import NEEDS_HUMAN_LABEL, needs_human
+from omnigent.factory.asks import needs_human
 from omnigent.factory.project_settings import NON_OWNER_SETTINGS, SETTINGS_KEYS
 from omnigent.factory.signoffs import APPROVED_LABEL
 from omnigent.factory.ticket_store import EventActor
@@ -134,26 +134,16 @@ async def test_a_worker_pushes_and_merges_its_reviewed_pr_without_asking(
         pushed = await _verdict(client, worker.id, f"git push -u origin {branch}")
         assert pushed["result"] != "POLICY_ACTION_DENY"
 
-        # Before the review sign-off, the merge is refused, naming what it needs, and the
-        # ticket asks its people for that sign-off once, however often the worker retries.
+        # Before the review sign-off, the merge is refused, naming what it needs. The review
+        # asks for its own sign-off, so a worker trying early asks no one.
         for _ in range(2):
             early = await _verdict(client, worker.id, merge_command(branch, _SHA))
             assert early["result"] == "POLICY_ACTION_DENY"
             assert "`approved` sign-off" in early["reason"]
-        asked = factory.tickets.get_ticket(agent_id, ticket.id)
-        assert asked is not None
-        question = needs_human(asked.labels)
-        assert question is not None and "`approved` sign-off on this ticket" in question
-        assert _asks(factory, agent_id, ticket.id) == 1
-        # The person answers; the merge waits on the sign-off itself from here.
-        factory.tickets.update_ticket(
-            agent_id,
-            ticket.id,
-            actor=EventActor(user_id=ALICE),
-            labels=[label for label in asked.labels if label.get("key") != NEEDS_HUMAN_LABEL],
-        )
+        assert _asks(factory, agent_id, ticket.id) == 0
         ticket = factory.tickets.get_ticket(agent_id, ticket.id)
         assert ticket is not None
+        assert needs_human(ticket.labels) is None
 
         # Signed off on the reviewed commit: that exact merge runs without an ask.
         factory.tickets.update_ticket(
@@ -178,7 +168,7 @@ async def test_a_worker_pushes_and_merges_its_reviewed_pr_without_asking(
             assert refused["result"] == "POLICY_ACTION_DENY"
             assert f"Only `{merge_command(branch, _SHA)}` is pre-approved" in refused["reason"]
         # A merge spelled wrong is the worker's to fix: no person is asked.
-        assert _asks(factory, agent_id, ticket.id) == 1
+        assert _asks(factory, agent_id, ticket.id) == 0
 
         # A plain git merge is no PR merge: Auto mode judges it as before.
         rebased = await _verdict(client, worker.id, "git merge origin/omni-agents")
@@ -200,7 +190,7 @@ async def test_a_worker_pushes_and_merges_its_reviewed_pr_without_asking(
         assert held_ticket is not None
         held_question = needs_human(held_ticket.labels)
         assert held_question is not None and f"`{WORKERS_SHIP_PRS_SETTING}`" in held_question
-        assert _asks(factory, agent_id, ticket.id) == 2
+        assert _asks(factory, agent_id, ticket.id) == 1
         # Started again without them, its merges are left to Auto mode, as any worker's.
         assert not any("gh pr" in rule for rule in await _launch_rules(client, worker.id))
         off = await _verdict(client, worker.id, merge_command(branch, "f" * 40))

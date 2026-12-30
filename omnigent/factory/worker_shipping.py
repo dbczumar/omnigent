@@ -147,6 +147,23 @@ def _approved_sha(ticket: Ticket) -> str:
     return label_values(ticket.labels).get(APPROVED_LABEL, "").strip().lower()
 
 
+def _shipping_turned_off(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation*'s project's owner turned workers' shipping off.
+
+    A failed read, a paused project or a closed ticket isn't the setting's doing, so asking
+    the owner to turn it back on would change nothing.
+    """
+    from omnigent.factory.project_settings import factory_settings
+
+    if conversation.project_id is None:
+        return False
+    try:
+        project = factory.project(conversation.project_id, refresh_gate=False)
+    except Exception:  # noqa: BLE001 - no ask is better than a wrong one
+        return False
+    return project is not None and not ships_prs(factory_settings(project.config))
+
+
 def merge_refusal(factory: FactoryRuntime, conversation: Conversation, command: str) -> str | None:
     """Why *command* may not run under a worker's shipping rules, or ``None``."""
     refused = shipping_refusal(factory, conversation, command)
@@ -159,8 +176,9 @@ def shipping_refusal(
     """Why *command* may not run under a worker's shipping rules, and what to ask a person.
 
     ``None`` when it may. Otherwise the reason the worker reads, and the question for the
-    ticket's people when only a person's approval unblocks it, else ``None``: a merge
-    spelled other than the approved one is the worker's to fix.
+    ticket's people when only their approval unblocks it, else ``None``: a merge spelled
+    other than the approved one is the worker's to fix, and a sign-off still owed is asked
+    for by the review itself, so the person isn't asked twice.
 
     Judged only in a run that started with the rules, which stay allowed for that whole
     run. Any command that might merge a PR must then be exactly the approved merge of
@@ -184,10 +202,13 @@ def shipping_refusal(
             "This run's pre-approved pushes and merge no longer apply: the ticket is closed "
             "or the project's owner turned workers' shipping off. A person has to approve "
             "this, and the worker has to be started again to pick up the project's rules.",
-            "This ticket's worker can't push or merge: workers' shipping is off for this "
-            "project, or the ticket closed. To let it ship, the project's owner turns "
-            f"`{WORKERS_SHIP_PRS_SETTING}` back on in the project's settings, then starts "
-            "the worker again from this ticket.",
+            (
+                "This ticket's worker can't push or merge: workers' shipping is off for this "
+                f"project. To let it ship, the project's owner turns `{WORKERS_SHIP_PRS_SETTING}` "
+                "back on in the project's settings, then starts the worker again from this ticket."
+            )
+            if _shipping_turned_off(factory, conversation)
+            else None,
         )
     if not merging:
         return None
@@ -197,9 +218,7 @@ def shipping_refusal(
         return (
             f"Not yet: T-{ticket.number} has no review sign-off naming the reviewed commit. "
             "It needs the ticket's `approved` sign-off on the full commit sha first.",
-            f"T-{ticket.number}'s PR is ready to merge once it's reviewed: a reviewer adds "
-            "the `approved` sign-off on this ticket, naming the full sha of the commit they "
-            "reviewed.",
+            None,
         )
     try:
         owed = _owed(project, ticket, settings)
@@ -209,8 +228,7 @@ def shipping_refusal(
         return (
             f"Not yet: T-{ticket.number} still needs these sign-offs before it merges: "
             f"{', '.join(owed)}.",
-            f"T-{ticket.number}'s reviewed PR merges once this ticket has these sign-offs: "
-            f"{', '.join(owed)}. Each is given on this ticket.",
+            None,
         )
     allowed = merge_command(branch, sha)
     if _CD_PREFIX.sub("", command.strip(), count=1) != allowed:
