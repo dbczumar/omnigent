@@ -85,3 +85,13 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
 def test_the_always_loaded_automation_mode_names_the_live_watch() -> None:
     modes = flat(OMNI_GUIDANCE.partition("### Pick a mode for every request")[2])
     assert "a watch on a service or live incident" in modes
+
+
+def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "pass `max_cost_usd` 1 on each of these",
+        "count toward the agent's monthly budget",
+        "A sweep run that finds nothing ends in one short turn",
+    )
+    assert_lives_in("skill:omni-automations", "Pass `max_cost_usd` 1, the default per run")

@@ -371,8 +371,8 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": "number",
                             "description": (
                                 "Optional per-firing cost budget in USD. Omit unless the "
-                                "user explicitly requests a cost limit; do not invent a "
-                                "budget. Reaching the limit blocks further model requests "
+                                "user explicitly requests a cost limit or a loaded skill "
+                                "sets one; do not invent a budget. Reaching the limit blocks further model requests "
                                 "and tool calls and may leave the task incomplete. "
                                 "Omit for no automation-specific cap."
                             ),
@@ -610,7 +610,8 @@ class SysScheduledTaskUpdateTool(Tool):
                             "description": (
                                 "New per-firing cost budget in USD. Omit to preserve the "
                                 "current setting. Set or change a limit only when the user "
-                                "explicitly requests it; do not invent a budget. Send JSON "
+                                "explicitly requests it or a loaded skill says to; do not "
+                                "invent a budget. Send JSON "
                                 "null only when the user requests removing the cap. "
                                 "Reaching the limit blocks further model requests and tool "
                                 "calls and may leave the task incomplete."
