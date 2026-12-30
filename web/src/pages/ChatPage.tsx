@@ -351,6 +351,7 @@ import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
 import { useSandboxLaunchSelectionCheck } from "@/hooks/useSandboxLaunchSelectionCheck";
 import { useRememberSandboxSessionCatalog } from "@/hooks/useSandboxSessionCatalog";
 import { ComposerWorkspaceStatus } from "@/components/composer/ComposerWorkspaceStatus";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import { ComposerPrLink } from "@/components/composer/ComposerPrLink";
 import { ComposerSessionLinksMenu } from "@/components/composer/ComposerSessionLinks";
 import { ComposerContextRing } from "@/components/composer/ComposerContextRing";
@@ -3111,6 +3112,8 @@ function ComposerImpl(
     : hydratedComposerContext.workingDirectory.kind === "selected"
       ? hydratedComposerContext.workingDirectory.path
       : undefined;
+  // An agent's own folder keeps the name the agent had when it was made, so show its name now.
+  const composerWorkspaceName = useAgentFolderName(composerWorkspace ?? null);
   // Live workspace/branch/PR status for the workspace bar (lane-3 shared hook):
   // the branch comes from the host's `git worktree list`, never a PR head.
   const composerGitArgs = {
@@ -5545,6 +5548,7 @@ function ComposerImpl(
               >
                 <ComposerWorkspaceStatus
                   workspacePath={composerWorkspace ?? null}
+                  workspaceName={composerWorkspaceName}
                   worktreePath={composerGit.worktreePath}
                   isWorktree={composerGit.isWorktree}
                   branch={composerGit.branch}

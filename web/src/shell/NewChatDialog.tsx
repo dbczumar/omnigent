@@ -386,6 +386,7 @@ import {
   CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
   CLAUDE_NATIVE_PERMISSION_MODES,
 } from "@/lib/claudePermissionMode";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import {
   AGY_NATIVE_DEFAULT_SKIP_MODE,
   AGY_NATIVE_SKIP_MODES,
@@ -6970,6 +6971,8 @@ function NewChatLandingContent({
       ? storedWorkspacePreview
       : null;
   const visibleWorkspace = cachedWorkspace?.workspace ?? workspaceTrimmed;
+  // An agent's own folder keeps the name the agent had when it was made, so show its name now.
+  const visibleAgentFolderName = useAgentFolderName(visibleWorkspace || null);
   const visibleWorktreeHeader = cachedWorkspace ?? worktreeHeader;
 
   const pickerSelectionError =
@@ -8591,7 +8594,11 @@ function NewChatLandingContent({
   const workspaceChip = (
     <ComposerWorkspaceTrigger
       kind="directory"
-      label={noExecutionTargetSelected ? "No host selected" : visibleWorktreeHeader.repositoryLabel}
+      label={
+        noExecutionTargetSelected
+          ? "No host selected"
+          : (visibleAgentFolderName ?? visibleWorktreeHeader.repositoryLabel)
+      }
       iconOnly={noExecutionTargetSelected}
       icon={
         workspaceIsGit ? (
