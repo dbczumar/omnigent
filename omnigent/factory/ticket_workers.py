@@ -417,8 +417,10 @@ def _task_placement(
     from omnigent.omni_agents import agent_block
 
     hosts = getattr(app.state, "host_store", None)
-    if hosts is None or agent_block(project.config) is None:
+    if hosts is None:
         return None
+    if agent_block(project.config) is None:
+        return _source_task_placement(app, factory, project, harness)
 
     def usable(host_id: str) -> bool:
         host = hosts.get_host(host_id)
@@ -457,6 +459,27 @@ def _task_placement(
     target = _least_busy_owned_host(app, factory, owned, harness)
     # The host makes the agent's own folder at launch, as it does for its chats.
     return (target or owned[0].host_id), chat_folder(project)
+
+
+def _source_task_placement(
+    app: Any, factory: FactoryRuntime, project: Project, harness: str | None
+) -> tuple[str, str | None] | None:
+    """Where a project made from an agent's task starts its sessions: where that task's
+    own sessions would, since the board saves no host of its own."""
+    from omnigent.omni_agents import agent_block
+    from omnigent.omni_agents.task_projects import linked_task
+
+    link = linked_task(project)
+    store = factory.project_store
+    if link is None or store is None or project.user_id is None:
+        return None
+    board_id, ticket_id = link
+    # Only the owner's own agent: the link is config, never a way onto another's hosts.
+    board = store.get(board_id, user_id=project.user_id)
+    if board is None or board.user_id != project.user_id or agent_block(board.config) is None:
+        return None
+    task = factory.tickets.get_ticket(board.id, ticket_id)
+    return _task_placement(app, factory, board, task, harness)
 
 
 #: Most recently active sessions read on an agent's board to find its own chat's host.
