@@ -132,6 +132,7 @@ import {
   WAITING_LABEL,
   assigneeIsRole,
   briefForViewer,
+  plainBrief,
   labelWithKindName,
   personLabel,
   personName,
@@ -935,6 +936,13 @@ function FactoryTicketPanelBody({
         {pendingSignOffs}
       </FactoryTicketDecision>
     ) : null;
+  const latestUpdate =
+    ticket.latest_update &&
+    plainBrief(
+      briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+        address: ticket.ask != null,
+      }),
+    );
   return (
     <FactoryTicketLayout
       title={ticket.title}
@@ -973,11 +981,12 @@ function FactoryTicketPanelBody({
             onStart={(field) => editor.start(ticket, field)}
             onCancel={() => editor.cancel("title")}
           />
-          {agent && ticket.latest_update && (
-            <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
-                address: ticket.ask != null,
-              })}
+          {agent && latestUpdate && (
+            <p
+              data-testid="factory-ticket-latest-update"
+              className="text-sm wrap-anywhere text-muted-foreground"
+            >
+              {latestUpdate}
             </p>
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">

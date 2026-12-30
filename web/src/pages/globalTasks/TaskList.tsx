@@ -41,6 +41,7 @@ import {
 import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import {
   briefForViewer,
+  plainBrief,
   questionForViewer,
   splitAskContext,
 } from "@/projectHome/factoryTicketLabels";
@@ -543,9 +544,11 @@ function rowHover(
       ? task.stuck_reason
       : task.latest_update &&
         !isBoardBookkeeping(task.latest_update, task.stage.name) &&
-        briefForViewer(currentBriefWording(task.latest_update), viewerId, {
-          address: task.ask != null,
-        }));
+        plainBrief(
+          briefForViewer(currentBriefWording(task.latest_update), viewerId, {
+            address: task.ask != null,
+          }),
+        ));
   return [
     task.paused === "budget" && PAUSED_BUDGET_REASON,
     update,

@@ -28,12 +28,17 @@ const CODE_SPAN = /(^|[^`\\])(`+)(?!`)(.*?[^`])\2(?!`)/g;
 // characters stay as written. A placeholder is a private-use character.
 const PLACEHOLDER = String.fromCharCode(0xe000);
 const PLACEHOLDER_PATTERN = new RegExp(`${PLACEHOLDER}(\\d+)${PLACEHOLDER}`, "g");
+/** What an image reads as: its alt text, or nothing. */
+export type MarkdownImageText = "alt" | "drop";
+
 // A line that ends a sentence or a clause; the next one follows after a space.
 const ENDS_WITH_PUNCTUATION = /[.!?:;,]["')\]]*$/;
 
+// An image: its alt text, then its address and optional title.
+const IMAGE = /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)/g;
+
 const INLINE_RULES: readonly (readonly [RegExp, string])[] = [
-  // An image shows its alt text, and a link its label.
-  [/!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)/g, "$1"],
+  // A link shows its label.
   [/\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)/g, "$1"],
   [/\[([^\]]+)\]\[[^\]]*\]/g, "$1"],
   [/<((?:https?|mailto):[^\s<>]+)>/g, "$1"],
@@ -47,7 +52,7 @@ const INLINE_RULES: readonly (readonly [RegExp, string])[] = [
 ];
 
 /** A block's inline Markdown as plain text. */
-function inlinePlainText(source: string): string {
+function inlinePlainText(source: string, images: MarkdownImageText): string {
   const codes: string[] = [];
   // The source's own placeholder characters go first, so none reads as a placeholder.
   let text = source
@@ -56,6 +61,7 @@ function inlinePlainText(source: string): string {
       codes.push(code);
       return `${before}${PLACEHOLDER}${codes.length - 1}${PLACEHOLDER}`;
     });
+  text = text.replace(IMAGE, images === "drop" ? "" : "$1");
   for (const [pattern, replacement] of INLINE_RULES) text = text.replace(pattern, replacement);
   return text.replace(PLACEHOLDER_PATTERN, (_placeholder, index: string) => codes[Number(index)]);
 }
@@ -68,9 +74,13 @@ function inlinePlainText(source: string): string {
  * or after " · " when that one ends without punctuation.
  *
  * @param markdown e.g. `"**Inputs:** the pull request\n\n- Fix the tests\n- Push"`.
+ * @param options.images `"alt"` (the default) shows an image's alt text; `"drop"` leaves it out.
  * @returns e.g. `"Inputs: the pull request · Fix the tests · Push"`; empty when no text remains.
  */
-export function markdownPreviewText(markdown: string): string {
+export function markdownPreviewText(
+  markdown: string,
+  { images = "alt" }: { images?: MarkdownImageText } = {},
+): string {
   // Each block's text: a code line, a table row, or the source of a paragraph,
   // list item or heading, whose inline Markdown can span its lines.
   const blocks: { text: string; inline: boolean }[] = [];
@@ -98,7 +108,7 @@ export function markdownPreviewText(markdown: string): string {
     } else if (row) {
       // A cell's escaped pipes are pipes, even in its code.
       const cells = (row[1].match(TABLE_CELL) ?? []).map((cell) =>
-        inlinePlainText(cell.replaceAll("\\|", "|")).trim(),
+        inlinePlainText(cell.replaceAll("\\|", "|"), images).trim(),
       );
       blocks.push({ text: cells.filter(Boolean).join(" · "), inline: false });
       blockEnded = true;
@@ -116,7 +126,7 @@ export function markdownPreviewText(markdown: string): string {
   }
   let text = "";
   for (const block of blocks) {
-    const plain = (block.inline ? inlinePlainText(block.text) : block.text)
+    const plain = (block.inline ? inlinePlainText(block.text, images) : block.text)
       .replace(/\s+/g, " ")
       .trim();
     if (!plain) continue;

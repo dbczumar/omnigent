@@ -4,6 +4,7 @@ import {
   SLACK_THREAD_LABEL,
   VIA_SLACK_LABEL,
   briefForViewer,
+  plainBrief,
   questionForViewer,
   slackSource,
   splitAskContext,
@@ -166,6 +167,64 @@ describe("briefForViewer", () => {
     );
     expect(briefForViewer("Question: @bob@example.com Which?", me)).toBe(
       "Question: @bob@example.com Which?",
+    );
+  });
+});
+
+describe("plainBrief", () => {
+  const me = "ada.l@example.com";
+  const fileLink = "/v1/projects/p1/files/f1/content";
+
+  it("shows a link as its label, an app file's link too", () => {
+    expect(plainBrief(`Wrote the notes. [notes.md](${fileLink})`)).toBe(
+      "Wrote the notes. notes.md",
+    );
+    expect(plainBrief("Read [the guide](https://example.com/guide_(v2)) first.")).toBe(
+      "Read the guide first.",
+    );
+  });
+
+  it("shows a link the length cap cut off as its label, and drops a cut-off image", () => {
+    expect(plainBrief("Wrote it. [notes.md](/v1/projects/p1/fi")).toBe("Wrote it. notes.md");
+    expect(plainBrief("Wrote it. ![chart](/v1/projects/p1/fi")).toBe("Wrote it.");
+  });
+
+  it("leaves an image out", () => {
+    expect(plainBrief("Charted it ![the chart](chart.png) below.")).toBe("Charted it below.");
+  });
+
+  it("reads a list and its lines as one line", () => {
+    expect(plainBrief(`Wrote the notes. [notes.md](${fileLink})\n- step one\n- step two`)).toBe(
+      "Wrote the notes. notes.md · step one · step two",
+    );
+    expect(plainBrief("Done:\n\n1. Fixed it.\n2. Pushed it.")).toBe("Done: Fixed it. Pushed it.");
+  });
+
+  it("shows code and emphasis as their text, a code block readable", () => {
+    expect(plainBrief("Ran `make test` and it **passed**, _mostly_.")).toBe(
+      "Ran make test and it passed, mostly.",
+    );
+    expect(plainBrief("Ran:\n\n```sh\nmake test\n```")).toBe("Ran: make test");
+  });
+
+  it("keeps a bare URL as written", () => {
+    expect(plainBrief("Opened https://example.com/pull/12_a for review.")).toBe(
+      "Opened https://example.com/pull/12_a for review.",
+    );
+  });
+
+  it("reads the viewer's mentions as briefForViewer does, code left as written", () => {
+    const brief = (text: string, address = true) =>
+      plainBrief(briefForViewer(text, me, { address }));
+    expect(brief(`Nothing pushed. @ada.l@example.com Approve [the plan](${fileLink})?`)).toBe(
+      "Nothing pushed. Approve the plan?",
+    );
+    expect(brief("Question: @ada.l@example.com which `color`?")).toBe("Question: Which color?");
+    expect(brief("CI failed.\n- @ada.l@example.com reverted it", false)).toBe(
+      "CI failed. you reverted it",
+    );
+    expect(brief("Ran `@ada.l@example.com` as the user.", false)).toBe(
+      "Ran @ada.l@example.com as the user.",
     );
   });
 });

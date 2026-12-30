@@ -108,6 +108,14 @@ describe("markdownPreviewText", () => {
     expect(preview).not.toContain("sentinel");
   });
 
+  it("leaves an image out when asked to, even in a table cell", () => {
+    expect(markdownPreviewText("See ![the chart](chart.png) here", { images: "drop" })).toBe(
+      "See here",
+    );
+    expect(markdownPreviewText("| ![a](a.png) | b |", { images: "drop" })).toBe("b");
+    expect(markdownPreviewText("![only](a.png)", { images: "drop" })).toBe("");
+  });
+
   it("is empty when no text remains", () => {
     expect(markdownPreviewText("")).toBe("");
     expect(markdownPreviewText("---\n\n  \n-\n")).toBe("");

@@ -1,6 +1,7 @@
 // Ticket labels as people read and change them. The server stays the judge of who
 // may add or remove a sign-off, `kind` or `risk`; these helpers only shape the write.
 
+import { markdownPreviewText } from "@/lib/markdownPreviewText";
 import { ABBREVIATION_END } from "@/lib/sentences";
 import {
   LEAD_IDENTITY_ID,
@@ -268,4 +269,24 @@ export function briefForViewer(
   const prefix = QUESTION_BRIEF.exec(brief)?.[1];
   if (!prefix) return questionForViewer(brief, viewerId, options);
   return prefix + questionForViewer(brief.slice(prefix.length), viewerId);
+}
+
+// A link or image the server's length cap cut off before its closing parenthesis.
+const CUT_OFF_LINK = /(!?)\[([^\]\n]*)\]\([^)\s]*$/;
+
+/**
+ * A task's brief, as ``briefForViewer`` gives it, as one line of plain words for the gray
+ * update line on a task and a Tasks row's hover. An agent writes its updates in Markdown: a
+ * link shows as its label, an image is left out, code and emphasis keep their text, and list
+ * items and lines join as ``markdownPreviewText`` joins blocks, after " · " when the one before
+ * ends without punctuation. A bare URL stays as written.
+ *
+ * @example plainBrief("Wrote it. [notes.md](/v1/projects/p/files/f/content)\n- one\n- two")
+ *   is "Wrote it. notes.md · one · two".
+ */
+export function plainBrief(brief: string): string {
+  const whole = brief.replace(CUT_OFF_LINK, (_link, image: string, label: string) =>
+    image ? "" : label,
+  );
+  return markdownPreviewText(whole, { images: "drop" });
 }
