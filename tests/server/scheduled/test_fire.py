@@ -2415,14 +2415,16 @@ async def test_alias_row_decides_for_the_alias_even_when_a_newer_family_row_is_h
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The host lists the alias's own row over a spent concrete model; that row decides."""
+    # The fallback skips the newer Opus, which no default names, and goes to the listed Sonnet.
     spent_concrete, newer, working = (
         "gw.claude-opus-4-8",
         "gw.claude-opus-5-5",
-        "gw.claude-opus-5-5",
+        "gw.claude-sonnet-5-5",
     )
     rows = [
         {"id": "opus", "model": spent_concrete, "isDefault": True},
         {"id": newer, "model": newer},
+        {"id": working, "model": working},
     ]
     writes, _calls, _runs = await _fire_unpinned_run(
         monkeypatch, noted=[spent_concrete], spec_model="opus", rows=rows
