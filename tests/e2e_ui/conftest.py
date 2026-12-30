@@ -82,6 +82,7 @@ from tests._helpers.native_session import create_native_session
 from tests._helpers.operator_agents import operator_agent_store, post_operator_session
 from tests._helpers.process_tree import (
     kill_processes_under,
+    new_process_marker,
     spawn_in_new_session,
     stop_process_tree,
 )
@@ -958,24 +959,6 @@ def built_spa(request: pytest.FixtureRequest) -> None:
         )
 
 
-def _session_sweep_roots(*fixture_dirs: Path) -> list[Path]:
-    """Roots a session-scoped teardown sweeps: its own dirs plus the session's data dirs.
-
-    ``tests/conftest.py`` points ``OMNIGENT_DATA_DIR`` at a directory it just
-    created, and every spawned server and runner inherits it. Codex children
-    can drop the variable, so the suite-owned config home is swept too. Only
-    session teardowns may sweep these: function-scoped teardowns must not,
-    because that would also kill the shared live server.
-    """
-    roots = list(fixture_dirs)
-    if data_dir := os.environ.get("OMNIGENT_DATA_DIR"):
-        roots.append(Path(data_dir))
-    config_home = os.environ.get("OMNIGENT_CONFIG_HOME")
-    if config_home and config_home == os.environ.get("OMNIGENT_UI_TESTS_CONFIG_HOME"):
-        roots.append(Path(config_home))
-    return roots
-
-
 def _spawn_runner_against_external_server(
     base_url: str,
     tmp_path_factory: pytest.TempPathFactory,
@@ -1012,10 +995,12 @@ def _spawn_runner_against_external_server(
         "RUNNER_SERVER_URL": base_url,
     }
     log_handle = open(log_path, "w")  # noqa: SIM115 — closed in finally
+    process_marker = new_process_marker()
     proc = spawn_in_new_session(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(env),
         cwd=compat_runner_cwd(),
+        marker=process_marker,
         stdout=log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -1059,14 +1044,17 @@ def _spawn_runner_against_external_server(
     # test_stale_stream) can respawn one via :func:`_ensure_runner_online`.
     _server_state["binding_token"] = binding_token
     _server_state["server_url"] = base_url
+    _server_state["process_marker"] = process_marker
 
     try:
         yield base_url
     finally:
         _server_state.clear()
-        stop_process_tree(proc, timeout=10)
-        kill_processes_under(_session_sweep_roots(runner_tmp))
-        log_handle.close()
+        try:
+            stop_process_tree(proc, timeout=10)
+            kill_processes_under([runner_tmp], markers=[process_marker])
+        finally:
+            log_handle.close()
 
 
 @pytest.fixture(scope="session")
@@ -1206,6 +1194,7 @@ def live_server(
     ):
         env["OMNIGENT_FEATURES"] = ",".join(filter(None, (features, "-automations_v2")))
     log_handle = open(log_path, "w")  # noqa: SIM115 — handle lives for Popen lifetime; closed in finally
+    process_marker = new_process_marker()
     server_argv = [
         server_executable(),
         # Equivalent of the unit tests' ``monkeypatch.setattr(presence,
@@ -1238,6 +1227,7 @@ def live_server(
         return spawn_in_new_session(
             server_argv,
             env=env,
+            marker=process_marker,
             # Compat mode: neutral CWD so the worktree doesn't shadow the pinned
             # old server install via sys.path[0]. None (inherit) in normal runs.
             cwd=server_cwd,
@@ -1272,6 +1262,7 @@ def live_server(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(runner_env),
         cwd=compat_runner_cwd(),
+        marker=process_marker,
         stdout=runner_log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -1331,6 +1322,8 @@ def live_server(
     _server_state["binding_token"] = binding_token
     _server_state["server_url"] = base_url
     _server_state["mock_llm_url"] = mock_url
+    # Respawned runners carry this marker too, so the session sweep reaches them.
+    _server_state["process_marker"] = process_marker
     # Exposed so a test can seed a committed transcript straight into the
     # store (see :func:`seed_committed_turn`) instead of driving the LLM.
     _server_state["database_uri"] = f"sqlite:///{db_path}"
@@ -1368,13 +1361,15 @@ def live_server(
             yield base_url
     finally:
         _server_state.clear()
-        stop_process_tree(runner_proc, timeout=5)
-        runner_log_handle.close()
-        stop_process_tree(proc, timeout=10)
-        # Codex children may have set-session'd out of the group; sweep the
-        # session dirs they inherited. Session teardown, so nothing else is live.
-        kill_processes_under(_session_sweep_roots(server_tmp))
-        log_handle.close()
+        try:
+            stop_process_tree(runner_proc, timeout=5)
+            stop_process_tree(proc, timeout=10)
+            # Codex children may have set-session'd out of the group. Session
+            # teardown, so the marker and HOME sweep cannot hit a live shared process.
+            kill_processes_under([server_tmp], markers=[process_marker])
+        finally:
+            runner_log_handle.close()
+            log_handle.close()
 
 
 @pytest.fixture(scope="session")
@@ -1584,6 +1579,7 @@ def _ensure_runner_online(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(env),
         cwd=compat_runner_cwd(),
+        marker=cast(str | None, _server_state.get("process_marker")),
         stdout=log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -3456,6 +3452,7 @@ def mocked_native_codex_session(
 
     log_handle = open(log_path, "w")  # noqa: SIM115
     runner_log_handle = open(runner_log_path, "w")  # noqa: SIM115
+    process_marker = new_process_marker()
     proc: subprocess.Popen[bytes] | None = None
     runner_proc: subprocess.Popen[bytes] | None = None
     session_id: str | None = None
@@ -3465,6 +3462,7 @@ def mocked_native_codex_session(
         return spawn_in_new_session(
             server_command,
             env=server_env,
+            marker=process_marker,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
         )
@@ -3516,6 +3514,7 @@ def mocked_native_codex_session(
             [runner_executable(), "-m", "omnigent.runner._entry"],
             env=apply_runner_env(runner_env),
             cwd=compat_runner_cwd(),
+            marker=process_marker,
             stdout=runner_log_handle,
             stderr=subprocess.STDOUT,
         )
@@ -3539,19 +3538,21 @@ def mocked_native_codex_session(
             restart_server=_restart_server,
         )
     finally:
-        if session_id is not None:
-            with contextlib.suppress(httpx.HTTPError):
-                httpx.delete(f"{base_url}/v1/sessions/{session_id}", timeout=10.0)
-        if runner_proc is not None:
-            stop_process_tree(runner_proc, timeout=5)
-        if proc is not None:
-            stop_process_tree(proc, timeout=10)
-        # Codex runs under this fixture's HOME and CODEX_HOME; sweep them for any
-        # child that left the process group.
-        kill_processes_under([server_tmp])
-        runner_log_handle.close()
-        log_handle.close()
-        sidecar.close()
+        try:
+            if session_id is not None:
+                with contextlib.suppress(httpx.HTTPError):
+                    httpx.delete(f"{base_url}/v1/sessions/{session_id}", timeout=10.0)
+            if runner_proc is not None:
+                stop_process_tree(runner_proc, timeout=5)
+            if proc is not None:
+                stop_process_tree(proc, timeout=10)
+            # Codex runs under this fixture's HOME and CODEX_HOME; sweep them for any
+            # child that left the process group.
+            kill_processes_under([server_tmp], markers=[process_marker])
+        finally:
+            runner_log_handle.close()
+            log_handle.close()
+            sidecar.close()
 
 
 # ---------------------------------------------------------------------------
