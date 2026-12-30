@@ -18,6 +18,7 @@ import collections
 import datetime
 import json
 import logging
+import threading
 import time
 from dataclasses import replace
 from typing import Annotated, Any, Literal
@@ -102,11 +103,16 @@ class CreateOmniAgentRequest(BaseModel):
     chosen_name: str | None = Field(default=None, min_length=1, max_length=120)
     #: An avatar the person picked before their first message, kept the same way.
     icon: str | None = Field(default=None, min_length=1, max_length=32)
+    #: Started by the New agent composer before the person sends, so Claude is up when the
+    #: first message lands; see ``/omni-agents/{id}/claim-warm`` and ``/discard-warm``.
+    warm: bool = False
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
         if self.created_by is not None and self.name is None:
             raise ValueError("An agent making an agent names it")
+        if self.warm and self.name is not None:
+            raise ValueError("Only a new agent from the composer starts warm")
         if self.name is not None and self.chosen_name is not None:
             raise ValueError("Give a name or a chosen name, not both")
         return self
@@ -229,6 +235,10 @@ def _not_found() -> OmnigentError:
 _NEEDS = {LEVEL_EDIT: "an Editor can chat with it", LEVEL_MANAGE: "a Manager can change it"}
 
 
+#: A warm start older than this was left behind: the composer discards its own after 5 min.
+WARM_STALE_S = 6 * 60
+
+
 def create_omni_agents_router(
     service: OmniAgentService,
     *,
@@ -278,20 +288,45 @@ def create_omni_agents_router(
         return [*own, *shared]
 
     @router.get("/omni-agents")
-    async def list_omni_agents(request: Request) -> dict[str, Any]:
+    async def list_omni_agents(request: Request, background: BackgroundTasks) -> dict[str, Any]:
         """The caller's agents, Omni first; then those shared with them, by name.
 
-        Each entry adds its ``managers``. Creates Omni on first use.
+        Each entry adds its ``managers``. Creates Omni on first use. Warm starts a page
+        left behind without discarding are cleaned up after the response.
         """
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
-        def read() -> list[dict[str, Any]]:
-            agents = list_agents(request, user_id)
-            details = entry_details(factory, agents)
-            return [{**agent.to_response(), **details[agent.id]} for agent in agents]
+        def read() -> list[OmniAgent]:
+            return list_agents(request, user_id)
 
-        return {"object": "list", "data": await asyncio.to_thread(read)}
+        agents = await asyncio.to_thread(read)
+        stale_before = int(time.time()) - WARM_STALE_S
+        stale = [
+            agent.id
+            for agent in agents
+            if agent.warm_at is not None and agent.warm_at < stale_before and not agent.shared
+        ]
+        if stale:
+            background.add_task(sweep_warm, request, user_id, stale)
+        details = await asyncio.to_thread(entry_details, factory, agents)
+        return {
+            "object": "list",
+            "data": [{**agent.to_response(), **details[agent.id]} for agent in agents],
+        }
+
+    async def sweep_warm(request: Request, user_id: str, agent_ids: list[str]) -> None:
+        """Discard stale warm starts nobody used; end the warm start of any that were."""
+        for agent_id in agent_ids:
+            try:
+                if await purge(request, user_id, agent_id, only_if_unused=True):
+                    announce_projects_changed(user_id)
+                    continue
+                agent = await asyncio.to_thread(service.get, user_id, agent_id)
+                if agent is not None:
+                    await asyncio.to_thread(service.claim_warm, user_id, agent)
+            except Exception:
+                _logger.warning("Cleaning up warm agent %s failed", agent_id, exc_info=True)
 
     @router.put("/omni-agents/order")
     async def save_omni_agent_order(request: Request, body: OmniAgentOrderRequest) -> Response:
@@ -348,6 +383,7 @@ def create_omni_agents_router(
                 created_by=body.created_by,
                 chosen_name=body.chosen_name,
                 icon=body.icon,
+                warm_at=int(time.time()) if body.warm else None,
             )
         )
         announce_projects_changed(user_id)
@@ -641,6 +677,9 @@ def create_omni_agents_router(
 
     # Agents a purge is deleting, which neither restore nor a second purge may touch.
     purging: set[str] = set()
+    # A warm start's claim and its discard each check, then change, the agent; holding this
+    # through both means a discard never takes an agent whose first message is going out.
+    warm_handoff = threading.Lock()
 
     @router.post("/omni-agents/{agent_id}/purge")
     async def purge_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
@@ -650,6 +689,52 @@ def create_omni_agents_router(
         it archived for a retry. Only its owner can, as only a session's owner deletes it.
         """
         user_id = require_user(request, auth_provider)
+        await purge(request, user_id, agent_id)
+        return {"id": agent_id, "object": "omni_agent.deleted", "deleted": True}
+
+    @router.post("/omni-agents/{agent_id}/claim-warm")
+    async def claim_warm_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """End a warm start as its first message goes out, so the agent is listed."""
+        user_id = require_user(request, auth_provider)
+
+        def claim() -> OmniAgent:
+            with warm_handoff:
+                if agent_id in purging:
+                    raise OmnigentError("This agent is being deleted", code=ErrorCode.CONFLICT)
+                agent = managed_agent(request, user_id, agent_id, include_deleted=False)
+                return service.claim_warm(user_id, agent)
+
+        agent = await asyncio.to_thread(claim)
+        announce_projects_changed(user_id)
+        return agent.to_response()
+
+    @router.post("/omni-agents/{agent_id}/discard-warm")
+    async def discard_warm_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """Delete a new agent the composer started ahead of its first message, if still unused.
+
+        ``discarded`` is false, and nothing changes, once the agent has named itself or any
+        of its sessions has a person's message, so a send racing the page's exit keeps it.
+        """
+        user_id = require_user(request, auth_provider)
+        discarded = await purge(request, user_id, agent_id, only_if_unused=True)
+        if discarded:
+            announce_projects_changed(user_id)
+        return {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": discarded}
+
+    def unused(deleting: AgentDeletion, agent: OmniAgent) -> bool:
+        """Whether *agent* is an unclaimed, unnamed warm start with no person's message."""
+        if not agent.unnamed or agent.warm_at is None:
+            return False
+        for session_id in deleting.all_session_ids(agent):
+            page = conversation_store.list_items(session_id, limit=50, type="message")
+            if any(getattr(item.data, "role", None) == "user" for item in page.data):
+                return False
+        return True
+
+    async def purge(
+        request: Request, user_id: str, agent_id: str, *, only_if_unused: bool = False
+    ) -> bool:
+        """Purge *agent_id*; with *only_if_unused*, only while :func:`unused` holds."""
         deleting = deletion(request)
         remove_session = getattr(request.app.state, "session_delete", None)
         if remove_session is None:
@@ -657,12 +742,24 @@ def create_omni_agents_router(
                 "Deleting agents isn't available on this server", code=ErrorCode.INVALID_INPUT
             )
 
-        def archive() -> list[OmniAgent]:
-            agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            if agent.project.user_id != user_id:
-                raise OmnigentError("Only its owner can delete an agent", code=ErrorCode.FORBIDDEN)
-            if agent.deleted is None:
-                agent = deleting.delete(user_id, agent, now=int(time.time()))
+        def archive() -> list[OmniAgent] | None:
+            with warm_handoff:
+                agent = managed_agent(
+                    request, user_id, agent_id, include_deleted=not only_if_unused
+                )
+                if agent.project.user_id != user_id:
+                    raise OmnigentError(
+                        "Only its owner can delete an agent", code=ErrorCode.FORBIDDEN
+                    )
+                if only_if_unused and not unused(deleting, agent):
+                    return None
+                if agent.deleted is None:
+                    agent = deleting.delete(user_id, agent, now=int(time.time()))
+            # The page sends only into a claimed agent, which a claim can no longer make this
+            # one; this catches a message posted to its session some other way meanwhile.
+            if only_if_unused and not unused(deleting, agent):
+                deleting.restore(agent)
+                return None
             return deleting.purge_targets(agent)
 
         if agent_id in purging:
@@ -670,6 +767,8 @@ def create_omni_agents_router(
         purging.add(agent_id)
         try:
             targets = await asyncio.to_thread(archive)
+            if targets is None:
+                return False
             await stop_archived_sessions(request, deleting.archived_session_ids)
             for target in targets:
                 for session_id in await asyncio.to_thread(deleting.all_session_ids, target):
@@ -691,7 +790,7 @@ def create_omni_agents_router(
                 )
         finally:
             purging.discard(agent_id)
-        return {"id": agent_id, "object": "omni_agent.deleted", "deleted": True}
+        return True
 
     @router.post("/omni-agents/{agent_id}/restore")
     async def restore_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:

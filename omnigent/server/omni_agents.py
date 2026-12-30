@@ -76,6 +76,9 @@ UNNAMED_KEY = "unnamed"
 #: first message, which its self-introduction keeps.
 NAME_CHOSEN_KEY = "name_chosen"
 ICON_CHOSEN_KEY = "icon_chosen"
+#: Block key holding when the New agent composer started this agent ahead of its first
+#: message, so Claude is up by send; cleared once it's sent or discarded unused.
+WARM_KEY = "warm_at"
 _NEW_AGENT_NAME_ATTEMPTS = 20
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
@@ -167,6 +170,8 @@ class OmniAgent:
     opened: bool = False
     #: Made from a person's first message and not yet named by its own first turn.
     unnamed: bool = False
+    #: When the composer started it ahead of its first message; ``None`` once sent.
+    warm_at: int | None = None
     #: The caller's access: ``"owner"``, or what the agent's shares give them.
     access: str = "owner"
     #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
@@ -252,6 +257,7 @@ class OmniAgent:
             promoted=block.get("promoted") is True,
             opened=block.get("opened") is True,
             unnamed=block.get(UNNAMED_KEY) is True,
+            warm_at=warm_at if type(warm_at := block.get(WARM_KEY)) is int else None,
             monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
             transfer=_pending_transfer(block.get(TRANSFER_KEY)),
@@ -285,6 +291,7 @@ class OmniAgent:
             "parent_id": self.parent_id,
             "is_new": self.is_new,
             "unnamed": self.unnamed,
+            "warm": self.warm_at is not None,
             "access": self.access,
             "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
@@ -489,6 +496,7 @@ class OmniAgentService:
         created_by: str | None = None,
         chosen_name: str | None = None,
         icon: str | None = None,
+        warm_at: int | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
@@ -535,6 +543,8 @@ class OmniAgentService:
                 config[OMNI_AGENT_CONFIG_KEY][NAME_CHOSEN_KEY] = True
             if icon is not None:
                 config[OMNI_AGENT_CONFIG_KEY][ICON_CHOSEN_KEY] = True
+            if warm_at is not None:
+                config[OMNI_AGENT_CONFIG_KEY][WARM_KEY] = warm_at
         project_id = uuid.uuid4().hex
         # Kept apart from the owner's other agents while the pool lasts.
         config[OMNI_AGENT_CONFIG_KEY]["icon"] = icon or pick_icon(
@@ -698,7 +708,12 @@ class OmniAgentService:
         )
         if agent is None:
             return None
-        flags: dict[str, Any] = {UNNAMED_KEY: None, NAME_CHOSEN_KEY: None, ICON_CHOSEN_KEY: None}
+        flags: dict[str, Any] = {
+            UNNAMED_KEY: None,
+            NAME_CHOSEN_KEY: None,
+            ICON_CHOSEN_KEY: None,
+            WARM_KEY: None,
+        }
         if not keep_icon:
             flags["icon"] = icon
         return self._set_flags(user_id, agent, **flags)
@@ -766,6 +781,12 @@ class OmniAgentService:
             taken.add(agent.icon)
             stored.append(agent)
         return stored
+
+    def claim_warm(self, user_id: str | None, agent: OmniAgent) -> OmniAgent:
+        """End *agent*'s warm start: its first message is on the way, so it's listed."""
+        return (
+            agent if agent.warm_at is None else self._set_flags(user_id, agent, **{WARM_KEY: None})
+        )
 
     def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
         # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.

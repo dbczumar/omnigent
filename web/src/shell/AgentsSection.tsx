@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
@@ -140,11 +140,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   // The agent the viewer last moved stays listed, so moving it past the cap doesn't hide it.
   const [movedAgentId, setMovedAgentId] = useState<string | null>(null);
   const queryClient = useQueryClient();
-  const { data: agents = [] } = useQuery({
+  const { data: listed = [] } = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  // A warm start is a New agent page's, still being typed; it's listed once sent.
+  const agents = useMemo(() => listed.filter((agent) => !agent.warm), [listed]);
   const { agentWorking } = useOmniAgentsWorking({ enabled: agents.length > 0 });
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
