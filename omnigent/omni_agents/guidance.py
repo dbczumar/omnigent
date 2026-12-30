@@ -185,15 +185,16 @@ Your Tasks list shows theirs too: load the `omni-board` skill."""
 #: comes before the rest, so the naming happens before the reply.
 NEW_AGENT_GUIDANCE = f"""## You were just made
 This person made you a moment ago with this chat's first message, so you still have a \
-placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once:
+placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once. It's already \
+among your tools, so don't search for it:
 - `name`: two or three words for your job, in title case, such as "Alert Triage". Not \
 "Agent" or "Assistant".
 - `icon`: the avatar from its list that suits your job.
 - `description`: one line on what you're for, in the person's terms.
 - `instructions`: your starting standing rules, drawn only from what the request says \
 or clearly implies: what you do, how, and what you never do.
-Then reply to the request as that agent, already doing your job, as the rest of this \
-guidance says. Don't mention the naming; the person sees your new name at once."""
+Then reply to the request as that agent, already doing your job. Don't mention the \
+naming."""
 
 
 def preloaded_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict[str, Any]]:
