@@ -341,6 +341,9 @@ class BoardScan:
         self._branch_read: LRUCache[
             tuple[str, tuple[str, str, str]], tuple[float, int, github_pr_status.BranchHead]
         ] = LRUCache(1024)
+        # Each (owner, repo, wait commit, head) compared, by account: a pair's answer never
+        # changes, so it is read once.
+        self._compared: LRUCache[tuple[str, tuple[str, str, str, str]], str] = LRUCache(4096)
         self._scan_tick = 0
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         self._tick_inactive: Counter[str] = Counter()
@@ -734,6 +737,7 @@ class BoardScan:
                     project,
                     on_branches,
                     lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
+                    lambda pairs: self._comparisons(project.user_id, pairs),
                 )
             )
         except Exception:
@@ -1507,6 +1511,35 @@ class BoardScan:
                     self._branch_read[(credential, key)] = (now, self._scan_tick, head)
                 heads[key] = head
         return heads
+
+    async def _comparisons(
+        self, user_id: str | None, pairs: Sequence[tuple[str, str, str, str]]
+    ) -> dict[tuple[str, str, str, str], str | None]:
+        """How each pair's head relates to its wait commit as *user_id*'s account reads it."""
+        credential, token = await self._github_credential(user_id)
+        found: dict[tuple[str, str, str, str], str | None] = {}
+        due = []
+        for pair in pairs:
+            known = self._compared.get((credential, pair))
+            if known is None:
+                due.append(pair)
+            else:
+                found[pair] = known
+        if due:
+            fetched = await github_pr_status.commit_comparisons(
+                due,
+                scope=credential,
+                token=token,
+                transport=self._github_transport,
+                now=self._monotonic,
+                deadline_s=MERGE_READ_DEADLINE_S,
+            )
+            for pair, status in fetched.items():
+                # A failed read is tried again next tick rather than kept.
+                if status is not None:
+                    self._compared[(credential, pair)] = status
+                found[pair] = status
+        return found
 
     def _recent(self, merged_at: object) -> bool:
         """A merge from the last day, so old merges don't wake every active ticket at once."""

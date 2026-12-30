@@ -1,7 +1,8 @@
 """A ``waiting`` label on another ticket ends by itself when that ticket finishes.
 
-A wait on a GitHub branch's head ends once the board scan reads the branch at another
-commit, so a worker blocked by a broken branch wakes for any fix that lands there.
+A wait on a GitHub branch's head ends once the board scan reads the branch at a commit
+descending from the wait's, so a worker blocked by a broken branch wakes for any fix that
+lands there, and a stale read of an older head never ends it.
 
 The notification path clears these waits the moment the blocker reaches a complete stage,
 and the board scan's timer clears them on every board. Both go through
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.factory.stages import CANCELLED, Stages
 from omnigent.factory.stall import WAITING_LABEL, BranchWait, wait_branch, wait_ticket_number
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
-from omnigent.server.github_pr_status import BRANCH_DELETED, BranchHead
+from omnigent.server.github_pr_status import BRANCH_DELETED, COMPARE_UNKNOWN, BranchHead
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -150,6 +151,19 @@ ReadBranchHeads = Callable[
 ]
 
 
+#: How a branch's head relates to a wait's commit when the wait ends: past it, on a rewritten
+#: line, or past a commit GitHub doesn't know. Behind or at it is a lagging read.
+_PAST_THE_WAIT = frozenset({"ahead", "diverged", COMPARE_UNKNOWN})
+
+
+#: Reads how each ``(owner, repo, base, head)``'s head relates to its base; see
+#: ``commit_comparisons``. ``None`` is an unread pair.
+ReadComparisons = Callable[
+    [Sequence[tuple[str, str, str, str]]],
+    Awaitable[Mapping[tuple[str, str, str, str], str | None]],
+]
+
+
 def branch_wait_reason(wait: BranchWait, head: BranchHead) -> str | None:
     """Why a wait on *wait*'s branch is over given its *head* read, or ``None`` while it holds.
 
@@ -168,8 +182,14 @@ async def release_branch_waits(
     project: Project,
     waits: Sequence[tuple[Ticket, BranchWait]],
     read_heads: ReadBranchHeads,
+    compare: ReadComparisons | None = None,
 ) -> list[tuple[Ticket, list[TicketEvent]]]:
-    """End each of *waits* whose branch's head has moved, reading each branch once."""
+    """End each of *waits* whose branch's head has moved past it, reading each branch once.
+
+    With *compare*, a lagging read of an older head keeps a wait, as does a compare that
+    fails, until a later tick reads it. A head on another line ends it: the branch was
+    rewritten, so no later head would descend from the wait's commit.
+    """
     if not waits:
         return []
     heads = dict(await read_heads(list(dict.fromkeys(wait.key for _, wait in waits)), False))
@@ -178,6 +198,17 @@ async def release_branch_waits(
     moved = [wait.key for _, wait in waits if branch_wait_reason(wait, heads.get(wait.key))]
     if moved:
         heads.update(await read_heads(list(dict.fromkeys(moved)), True))
+    relations: Mapping[tuple[str, str, str, str], str | None] = {}
+    if compare is not None:
+        pairs = [
+            (wait.owner, wait.repo, wait.sha, head)
+            for _, wait in waits
+            if (head := heads.get(wait.key)) is not None
+            and head != BRANCH_DELETED
+            and branch_wait_reason(wait, head) is not None
+        ]
+        if pairs:
+            relations = await compare(list(dict.fromkeys(pairs)))
     cleared: list[tuple[Ticket, list[TicketEvent]]] = []
     for ticket, wait in waits:
         head = heads.get(wait.key)
@@ -187,6 +218,17 @@ async def release_branch_waits(
         reason = branch_wait_reason(wait, head)
         if reason is None:
             continue
+        if compare is not None and head != BRANCH_DELETED:
+            relation = relations.get((wait.owner, wait.repo, wait.sha, head))
+            if relation not in _PAST_THE_WAIT:
+                # Unread, or the head isn't past the wait's commit: it holds, and is read again.
+                _logger.info(
+                    "Kept T-%s's wait: %s is %s its commit",
+                    ticket.number,
+                    wait.key,
+                    relation or "not compared with",
+                )
+                continue
         written = await asyncio.to_thread(_clear_wait, factory, project, ticket, reason)
         if written is not None:
             cleared.append(written)

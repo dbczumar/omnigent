@@ -1,4 +1,4 @@
-"""A wait on a GitHub branch's head ends when any merge moves that branch."""
+"""A wait on a GitHub branch's head ends when any merge moves that branch past it."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ github = test_board_scan.github
 
 OLD = "7d5c73dcd4" + "0" * 30
 NEW = "1a2b3c4d5e" + "f" * 30
+#: A head the branch had before OLD, which a lagging read can still return.
+EARLIER = "420add4763" + "e" * 30
 
 
 class _Branches:
@@ -33,11 +35,38 @@ class _Branches:
         self.heads: dict[str, str | None] = {"omni-agents": OLD}
         self.failing: int | None = None
         self.reads: Counter[str] = Counter()
+        # The branch's commits, oldest first; any other commit is on another line.
+        self.history = [EARLIER, OLD, NEW]
+        self.compare_failing: int | None = None
+        self.compares: Counter[tuple[str, str]] = Counter()
+
+    def _place(self, commit: str) -> int | None:
+        return next(
+            (at for at, sha in enumerate(self.history) if sha.startswith(commit.lower())), None
+        )
+
+    def _compare(self, base: str, head: str) -> httpx.Response:
+        self.compares[(base, head)] += 1
+        if self.compare_failing is not None:
+            return httpx.Response(self.compare_failing, json={"message": "unavailable"})
+        since, now = self._place(base), self._place(head)
+        if since is None:
+            return httpx.Response(404, json={"message": "Not Found"})
+        if now is None:
+            status = "diverged"
+        else:
+            status = "ahead" if now > since else "behind" if now < since else "identical"
+        return httpx.Response(200, json={"status": status})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         parts = request.url.path.strip("/").split("/")
         if len(parts) == 3:  # repos/<owner>/<repo>
             return httpx.Response(200, json={"full_name": f"{parts[1]}/{parts[2]}"})
+        if parts[3] == "compare":
+            # Past the first page, so the changed files never come back.
+            assert request.url.params.get("page") == "2"
+            base, head = parts[4].split("...")
+            return self._compare(base, head)
         branch = httpx.URL(request.url).path.split("/branches/", 1)[1]
         self.reads[branch] += 1
         if self.failing is not None:
@@ -414,3 +443,93 @@ async def test_a_wait_on_a_board_with_its_factory_off_still_ends(scan_board, git
     assert f"No longer waiting: dbczumar/omnigent@omni-agents moved to {NEW[:12]}" in _texts(
         board, project, ticket
     )
+
+
+@pytest.mark.asyncio
+async def test_a_stale_read_of_an_older_head_never_ends_the_wait(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    # A lagging read still returns the head the branch had before the wait's commit.
+    fake.heads["omni-agents"] = EARLIER
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) == value
+    assert not any("No longer waiting" in text for text in _texts(board, project, ticket))
+
+    # The read catches up to a merge past the wait's commit: the wait ends then.
+    fake.heads["omni-agents"] = NEW
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "case"),
+    [
+        # A force-push drops the wait's commit, so no later head would descend from it.
+        ("on dbczumar/omnigent@omni-agents past 7d5c73d", "rewritten"),
+        # GitHub doesn't know the commit, say one the worker never pushed.
+        ("on dbczumar/omnigent@omni-agents past 0badc0de", "unknown commit"),
+    ],
+)
+async def test_a_head_no_later_head_could_pass_ends_the_wait(scan_board, github, value, case):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = "9" * 40 if case == "rewritten" else NEW
+    server = _scanner(board, clock, fake)._board_scan
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 500])
+async def test_a_failed_compare_keeps_the_wait_and_reads_it_again(scan_board, github, status):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    fake.compare_failing = status
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) == value
+    failed = fake.compares[("7d5c73d", NEW)]
+    assert failed
+
+    # A failed compare isn't kept: the next tick asks again.
+    fake.compare_failing = None
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+    assert fake.compares[("7d5c73d", NEW)] > failed
+
+
+@pytest.mark.asyncio
+async def test_a_pair_of_commits_is_compared_once(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    fake = _Branches()
+    fake.heads["omni-agents"] = EARLIER
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    role = board.role(project, "Engineer")
+    for _ in range(2):
+        _waiting(board, project, role, value)
+
+    for _ in range(3):
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+    assert fake.compares[("7d5c73d", EARLIER)] == 1
