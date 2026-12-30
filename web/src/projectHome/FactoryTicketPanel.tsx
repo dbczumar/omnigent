@@ -518,10 +518,14 @@ function FactoryTicketPanelBody({
       : undefined;
   const outcome = stageOutcome(stages, stage);
   // A server without outcomes ends tickets in its last stage, which reads as finished too.
+  // Without the Tasks list's row, the board's first stage is where an unpicked task waits, so
+  // it reads To do there rather than the stage-only default of In progress.
   const ticketState = taskState(
     ticket,
     outcome === "done" && stage ? { ...stage, is_complete: true } : stage,
     viewerId,
+    undefined,
+    stage !== undefined && stage.id === reopenTo?.id ? false : undefined,
   );
   // The Tasks list knows more (whether it started, whether it's asked), but the ticket's own
   // stage wins once it's finished or reopened and the list hasn't caught up.
