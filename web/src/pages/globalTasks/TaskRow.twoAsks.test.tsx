@@ -64,11 +64,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("shows each of a task's two open questions in its own place", () => {
+it("shows each of a task's two open questions in its own place, once Reply opens them", () => {
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^2 questions$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
+  // Answers stay out of the row until its Reply opens them.
+  expect(screen.queryByTestId("answer-t-colours")).toBeNull();
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   const order = () =>
     Array.from(
       screen.getByTestId("global-task-t-1").querySelectorAll('[data-testid^="answer-"]'),
@@ -102,8 +105,8 @@ it("sends a reply to the question it was opened on, as the other comes and goes"
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   const signOff = screen.getByTestId("answer-t-sign-off");
-  fireEvent.click(within(signOff).getByRole("button", { name: "Reply" }));
   fireEvent.change(within(signOff).getByRole("textbox"), { target: { value: "Yes, ship it" } });
   // The colours question is answered elsewhere, then a new one is asked on it.
   view.rerender(
@@ -142,7 +145,7 @@ it("sends a reply to the question it was opened on, as the other comes and goes"
   expect(sent.some((call) => call.url.includes("t-colours"))).toBe(false);
 });
 
-it("keeps a task with one question on its row's gray line", () => {
+it("shows a task with one question on its row, with Reply", () => {
   render(
     wrap(
       <TaskRow
@@ -152,7 +155,7 @@ it("keeps a task with one question on its row's gray line", () => {
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
   expect(screen.queryByTestId("task-ask-question-p-agent:t-colours")).toBeNull();
 });
 
@@ -175,23 +178,24 @@ it("leaves out the task's own question when it's someone else's to answer", () =
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   expect(screen.queryByTestId("answer-t-1")).toBeNull();
   expect(screen.getByTestId("answer-t-colours")).toBeInTheDocument();
 });
 
-it("holds an open reply's question when the other question leaves", () => {
+it("holds an open reply's question when the other question leaves, and shows the rest once closed", () => {
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   const signOff = screen.getByTestId("answer-t-sign-off");
-  fireEvent.click(within(signOff).getByRole("button", { name: "Reply" }));
   fireEvent.change(within(signOff).getByRole("textbox"), { target: { value: "Yes" } });
   const reworded = {
     ...SIGN_OFF,
     ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" },
   };
-  // The colours question is answered elsewhere: one question is left, on the gray line.
+  // The colours question is answered elsewhere: one question is left.
   view.rerender(
     wrap(
       <TaskRow
@@ -201,7 +205,8 @@ it("holds an open reply's question when the other question leaves", () => {
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  // While Reply is open the row's question keeps the text it had when opened.
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
   // A refresh rewords it while the reply is still open.
   view.rerender(
     wrap(
@@ -212,6 +217,11 @@ it("holds an open reply's question when the other question leaves", () => {
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
   expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
+  // Closing Reply releases the row to the question that is left.
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(
+    /^Could you approve it now\?$/,
+  );
 });

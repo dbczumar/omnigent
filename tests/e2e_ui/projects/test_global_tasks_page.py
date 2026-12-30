@@ -96,8 +96,8 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
     expect(needs_you.get_by_text(question)).to_be_visible()
-    not_started = page.get_by_test_id("global-tasks-group-not-started")
-    expect(not_started.get_by_text("Draft the launch post")).to_be_visible()
+    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
+    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
     # The nav's Tasks row counts what needs you, not the old Inbox's sources.
     tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(tasks_badge).to_have_text("1")
@@ -185,10 +185,10 @@ def _ask_with_context(page: Page, board_server: tuple[str, str]) -> str:
     return str(asked["id"])
 
 
-def _expect_the_question_alone(page: Page, ticket_id: str, shot: str) -> None:
-    question = page.get_by_test_id(f"task-row-subtitle-{ticket_id}")
+def _expect_question_without_context(page: Page, ticket_id: str, shot: str) -> None:
+    # The row's line is the question alone; the waiting and meanwhile context stays with the task.
+    question = page.get_by_test_id(f"task-row-question-{ticket_id}")
     expect(question).to_have_text("Rotate the key tonight or after the release?", timeout=60_000)
-    # Its Waiting/Meanwhile context stays in the task.
     row = page.get_by_test_id(f"global-task-{ticket_id}")
     expect(row).not_to_contain_text("Waiting: the rotation step")
     expect(row).not_to_contain_text("Meanwhile: drafting the runbook")
@@ -198,19 +198,17 @@ def _expect_the_question_alone(page: Page, ticket_id: str, shot: str) -> None:
 
 @_DESKTOP
 @pytest.mark.timeout(300)
-def test_an_asks_row_shows_its_question_without_its_waiting_and_meanwhile(
+def test_an_asks_row_shows_its_question_and_leaves_the_context_to_the_task(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
-    _expect_the_question_alone(page, ticket_id, "tasks-page-ask-context.png")
+    _expect_question_without_context(page, ticket_id, "tasks-page-ask-question.png")
 
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_an_asks_question_wraps_to_at_most_two_lines(
+def test_phone_an_asks_row_shows_its_question_without_the_context(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
-    _expect_the_question_alone(page, ticket_id, "tasks-page-phone-ask-context.png")
-    question = page.get_by_test_id(f"task-row-subtitle-{ticket_id}").locator("span").first
-    expect(question).to_have_css("-webkit-line-clamp", "2")
+    _expect_question_without_context(page, ticket_id, "tasks-page-phone-ask-question.png")

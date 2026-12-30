@@ -49,13 +49,13 @@ afterEach(() => {
 });
 
 describe("RecoveryAnswers", () => {
-  it("posts the picked answer once, first answer in the primary color, without opening the task", async () => {
+  it("posts the picked answer once, every answer a one-click chip, without opening the task", async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ status: "running" }), { status: 202 }),
     );
     const { onRow } = mount();
-    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("bg-pink-600");
-    expect(screen.getByRole("button", { name: "Cancel task" })).not.toHaveClass("bg-pink-600");
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("text-primary");
+    expect(screen.getByRole("button", { name: "Cancel task" })).toHaveClass("text-primary");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(screen.getByTestId("answer-sending-t-1")).toHaveTextContent("Retry…"),

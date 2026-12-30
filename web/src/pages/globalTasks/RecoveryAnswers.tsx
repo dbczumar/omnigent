@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-q
 
 import { Button } from "@/components/ui/button";
 import { answerRecoveryAsk, globalTaskKeys, type RecoveryAsk } from "@/lib/globalTasksApi";
-import { cn } from "@/lib/utils";
+import { CHOICE_CLASS } from "@/pages/globalTasks/AnswerInPlace";
 
 /** One ask as raised: a failed action brings it back as a new one, with new answers. */
 export function recoveryAskKey(ask: RecoveryAsk): string {
@@ -37,27 +37,24 @@ export function RecoveryAnswers({ taskId, ask }: { taskId: string; ask: Recovery
   return (
     // The row opens the task; clicks on its answers stay here.
     <div
-      className="mt-1.5 flex flex-wrap items-center gap-2"
+      className="flex flex-wrap items-center gap-2"
       data-testid={`answer-${taskId}`}
       onClick={stop}
       onKeyDown={stop}
     >
       {sent ? (
-        <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
+        <span className="text-sm text-muted-foreground" data-testid={`answer-sending-${taskId}`}>
           {sent.alreadyAnswered
             ? "Already answered"
             : `${ask.options.find((option) => option.id === sent.option)?.label ?? "Answering"}…`}
         </span>
       ) : (
-        ask.options.map((option, index) => (
+        ask.options.map((option) => (
           <Button
             key={option.id}
             size="xs"
-            variant={index === 0 ? "default" : "outline"}
-            className={cn(
-              "mobile-touch-target",
-              index === 0 && "bg-pink-600 text-white hover:bg-pink-700",
-            )}
+            variant="ghost"
+            className={CHOICE_CLASS}
             componentId="global-tasks.recovery-answer"
             onClick={() => answer.mutate(option.id)}
           >
@@ -68,7 +65,7 @@ export function RecoveryAnswers({ taskId, ask }: { taskId: string; ask: Recovery
       {answer.isError && !sent && (
         <span
           role="alert"
-          className="text-xs text-destructive"
+          className="text-sm text-destructive"
           data-testid={`answer-failure-${taskId}`}
         >
           Not sent.
