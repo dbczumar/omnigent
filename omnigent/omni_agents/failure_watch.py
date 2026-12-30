@@ -77,6 +77,7 @@ from omnigent.factory.stall import (
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    first_worker_at,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -1412,6 +1413,11 @@ class FailureWatch:
                     and current.runner_id is None
                     and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
                 )
+        if started is False and waited >= HAND_OFF_STALL_SECONDS:
+            # A task held until the person's go is timed from its first worker, made then.
+            first = await asyncio.to_thread(first_worker_at, self._factory, project, ticket.id)
+            if first is not None:
+                waited = min(waited, self._clock() - first)
         if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
             return
         moving = started and quiet is None
@@ -2434,7 +2440,9 @@ class FailureWatch:
                 self._factory.tickets.card_session_totals, project.id, waiting
             )
             unstarted = {ticket_id for ticket_id in waiting if not totals.get(ticket_id)}
-        waiting_on_it = [t for t in open_tickets if t.id not in unstarted]
+        waiting_on_it = [
+            t for t in open_tickets if t.id not in unstarted and not held_for_go(t.labels)
+        ]
         candidates = [
             t
             for t in waiting_on_it

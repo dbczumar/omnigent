@@ -135,6 +135,19 @@ def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str
     return {session.id for session, _involvement in _workers(factory, project, ticket_id)}
 
 
+def first_worker_at(factory: FactoryRuntime, project: Project, ticket_id: str) -> float | None:
+    """When the ticket's first worker was made, or ``None`` before it has had one.
+
+    A task held until the person said go gets its first worker then, not when it was filed.
+    """
+    times = [
+        session.created_at
+        for session, involvement in _workers(factory, project, ticket_id)
+        if not _reviews(involvement)
+    ]
+    return min(times) if times else None
+
+
 def _reviews(involvement: str | None) -> bool:
     """Whether a link is a review session's rather than a worker's."""
     return involvement in _REVIEW_INVOLVEMENTS

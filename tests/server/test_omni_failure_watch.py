@@ -1341,6 +1341,7 @@ async def test_a_queued_hand_off_is_sent_again_within_seconds_and_says_where_it_
 async def test_own_work_the_person_said_not_to_start_yet_is_neither_started_nor_flagged(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = client_for("factory")
     factory = client._transport.app.state.factory
@@ -1352,25 +1353,31 @@ async def test_own_work_the_person_said_not_to_start_yet_is_neither_started_nor_
         title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
     )
     tickets = SqlAlchemyProjectTicketStore(db_uri)
-    ticket = tickets.create_ticket(
-        project_id,
-        title="Write a one-line haiku about tea",
-        description="",
-        actor=EventActor(user_id=ALICE),
-        stage_id=_first_stage(db_uri, project_id),
-        labels=[
-            {"key": TASK_LABEL_KEY, "value": ""},
-            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
-            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
-            {"key": "waiting", "value": "go"},
-        ],
-    )
+    # Filed an hour ago, so a release now is long after filing.
+    import omnigent.factory.ticket_store as ticket_store_module
+
+    filed_at = ticket_store_module.now_epoch() - 3600
+    with monkeypatch.context() as aged:
+        aged.setattr(ticket_store_module, "now_epoch", lambda: filed_at)
+        ticket = tickets.create_ticket(
+            project_id,
+            title="Write a one-line haiku about tea",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, project_id),
+            labels=[
+                {"key": TASK_LABEL_KEY, "value": ""},
+                {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+                {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+                {"key": "waiting", "value": "go"},
+            ],
+        )
     started: list[tuple[str, str]] = []
 
     async def reconcile(project_id: str, ticket_id: str) -> None:
         started.append((project_id, ticket_id))
 
-    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 1)]
+    clock = [float(ticket.created_at + 3600)]
     delivery = _RecordingDelivery()
     watch = FailureWatch(
         factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
@@ -1381,6 +1388,31 @@ async def test_own_work_the_person_said_not_to_start_yet_is_neither_started_nor_
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+
+    # The person says go. Its worker gets the usual time to start, counted from then.
+    tickets.update_ticket(
+        project_id,
+        ticket.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[label for label in stored.labels if label["key"] != "waiting"],
+    )
+    released = tickets.get_ticket(project_id, ticket.id)
+    assert released is not None
+    # The reconcile that write wakes makes its first worker, which hasn't written yet.
+    _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    clock[0] = released.updated_at + 61
+    await watch.check_once()
+    assert started == [(project_id, ticket.id)] and delivery.sent == []
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+
+    clock[0] = released.updated_at + HAND_OFF_STALL_SECONDS + 1
+    await watch.check_once()
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    # Past that time it's flagged as usual (this worker has no host to run on).
+    assert STUCK_LABEL in [label["key"] for label in stored.labels]
 
 
 @pytest.mark.asyncio

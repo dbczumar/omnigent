@@ -152,8 +152,10 @@ def stall_watched(
     :param linked: Whether the ticket has at least one linked session.
     :param prose_wait_ok: Allow a role's initial-stage wait with no parsed timestamp.
     """
-    if stage_id not in watched or any(
-        label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels
+    if (
+        stage_id not in watched
+        or held_for_go(labels)
+        or any(label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels)
     ):
         return False
     if any(label.get("key") == WAITING_LABEL for label in labels):
@@ -269,6 +271,7 @@ def untimed_wait_watched(
         and assignee_role(labels) in roles
         and any(label.get("key") == WAITING_LABEL for label in labels)
         and parse_wait(labels) is None
+        and not held_for_go(labels)
         and not any(label.get("key") == NEEDS_HUMAN_LABEL for label in labels)
     )
 
