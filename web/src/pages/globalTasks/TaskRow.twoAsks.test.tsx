@@ -134,10 +134,14 @@ it("sends a reply to the question it was opened on, as the other comes and goes"
     ),
   );
   const open = screen.getByTestId("answer-t-sign-off");
-  // The text above an open reply holds still, and the typed answer stays with it.
+  // The open reply shows the live question, says it changed, and keeps the typed answer.
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
-    "Approve the project?",
+    "Could you approve it now?",
   );
+  expect(screen.getByTestId("task-ask-question-changed-p-agent:t-sign-off")).toHaveTextContent(
+    "This question changed while you had it open.",
+  );
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-colours")).toBeNull();
   expect(within(open).getByRole("textbox")).toHaveValue("Yes, ship it");
   fireEvent.submit(within(open).getByRole("textbox").closest("form")!);
   await waitFor(() => expect(sent.length).toBeGreaterThan(0));
@@ -184,7 +188,7 @@ it("leaves out the task's own question when it's someone else's to answer", () =
   expect(screen.getByTestId("answer-t-colours")).toBeInTheDocument();
 });
 
-it("holds an open reply's question when the other question leaves, and shows the rest once closed", () => {
+it("shows the question left on the row while Reply is open, and says when it's reworded", () => {
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
@@ -195,7 +199,7 @@ it("holds an open reply's question when the other question leaves, and shows the
     ...SIGN_OFF,
     ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" },
   };
-  // The colours question is answered elsewhere: one question is left.
+  // The colours question is answered elsewhere: the row shows the one that is left.
   view.rerender(
     wrap(
       <TaskRow
@@ -205,8 +209,8 @@ it("holds an open reply's question when the other question leaves, and shows the
       />,
     ),
   );
-  // While Reply is open the row's question keeps the text it had when opened.
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
   // A refresh rewords it while the reply is still open.
   view.rerender(
     wrap(
@@ -217,11 +221,13 @@ it("holds an open reply's question when the other question leaves, and shows the
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
-  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
-  // Closing Reply releases the row to the question that is left.
-  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(
     /^Could you approve it now\?$/,
   );
+  expect(screen.getByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeInTheDocument();
+  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
+  // Closing Reply clears the notice; reopening starts from the current wording.
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
 });
