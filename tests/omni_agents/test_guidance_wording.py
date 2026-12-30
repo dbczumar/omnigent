@@ -29,6 +29,7 @@ from omnigent.omni_agents.guidance import (
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
+    TASK_TOOL_NAME,
     agent_purpose,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
@@ -448,7 +449,7 @@ def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> N
     )
     hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
     assert "a change to work you handed off to any agent: load the" in hand_off
-    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert f"then `{TASK_TOOL_NAME}` as the first tool call" in hand_off
     assert_lives_in(
         "skill:omni-agent-chats",
         "A change to a task you already handed to that agent is neither a new job nor feedback",

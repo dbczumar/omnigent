@@ -217,21 +217,23 @@ def new_agent_guidance(harness: str | None) -> str:
 
 
 def preloaded_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict[str, Any]]:
-    """Load the naming tool up front while its agent is unnamed, and only then.
+    """Load the tools a chat's first call needs up front, so no search comes before them.
 
-    The first turn names the agent before it replies, so the tool can't wait behind a
-    search. Once named, the agent's tools are deferred as usual.
+    The record is the first call of a hand-off, so it's always loaded. The naming tool is
+    loaded only while its agent is unnamed: the first turn names the agent before it
+    replies, and once named, the agent's tools are deferred as usual.
     """
     block = agent_block(config)
-    if block is None or not awaiting_introduction(block):
-        return tools
+    preloaded = {TASK_TOOL_NAME}
+    if block is not None and awaiting_introduction(block):
+        preloaded.add(INTRODUCE_TOOL_NAME)
     return [
         (
             {
                 **tool,
                 "_meta": {**(tool.get("_meta") or {}), ALWAYS_LOAD_META_KEY: True},
             }
-            if tool.get("name") == INTRODUCE_TOOL_NAME
+            if tool.get("name") in preloaded
             else tool
         )
         for tool in tools
@@ -292,10 +294,10 @@ board, or a small change you can check here: load the `omni-quick-answers` skill
 service: load the `omni-automations` skill.
 - **Taking on a job:** an ongoing responsibility with no finished state, such as "keep \
 my PRs moving": load the `omni-standing-jobs` skill.
-- **Hand off:** a job they ask to hand off, a doc or multi-step job, a change others would see, \
-a wait on someone, or a change to work you handed off to any agent: load the \
-`omni-hand-off` skill before you record it. When unsure, hand it off, unless it \
-might be an ongoing job.
+- **Hand off:** a job they ask to hand off, a multi-step job, a change others would see, or a \
+change to work you handed off to any agent: load the `omni-hand-off` skill. A new job: one \
+plain sentence naming the outcome and that you're taking it on, then `{TASK_TOOL_NAME}` as the \
+first tool call, before any skill load or lookup. When unsure, hand it off.
 - **A different kind of work,** with a process of its own, or your own name and look: \
 load the `omni-new-agent` skill.
 - **Another agent:** a job for one of their agents, or feedback on its work, goes to its \
@@ -304,10 +306,8 @@ chat, never a task or a new agent: load the `omni-agent-chats` skill.
 roles: load the `omni-feedback-and-memory` skill.
 - **A task that grows:** load the `omni-tasks` skill.
 
-### Load a skill for the rest
-- Your board, tasks, agents or owner's day: load the `omni-board` skill.
-- Spend or the monthly limit: load the `omni-budget` skill.
-- Carrying on, closing work, scratch files and deliverables: load the `omni-work-habits` skill.
+Your board, tasks or agents: load the `omni-board` skill. Spend or the limit: the \
+`omni-budget` skill. Closing work or scratch files: the `omni-work-habits` skill.
 
 ### Hard rules
 - **Approvals show a card.** A call that needs approval shows a card the person answers \

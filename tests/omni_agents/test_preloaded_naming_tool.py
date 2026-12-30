@@ -11,6 +11,7 @@ from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, offered_factory_tools
 from omnigent.omni_agents.guidance import (
     ALWAYS_LOAD_META_KEY,
     INTRODUCE_TOOL_NAME,
+    TASK_TOOL_NAME,
     preloaded_factory_tools,
 )
 from omnigent.omni_agents.tools import OmniTaskTools
@@ -36,17 +37,25 @@ def test_an_unnamed_agent_loads_its_naming_tool_up_front() -> None:
 
 def test_an_unnamed_agent_defers_every_other_tool() -> None:
     tools = _offered(UNNAMED_CONFIG)
-    assert [tool["name"] for tool in tools if tool.get("_meta")] == [INTRODUCE_TOOL_NAME]
+    assert {tool["name"] for tool in tools if tool.get("_meta")} == {
+        INTRODUCE_TOOL_NAME,
+        TASK_TOOL_NAME,
+    }
+
+
+def test_the_task_record_is_loaded_up_front_for_every_chat() -> None:
+    # The first call of a hand-off is the record, so no search may come before it.
+    assert _meta_of(_offered({}), TASK_TOOL_NAME) == {ALWAYS_LOAD_META_KEY: True}
 
 
 def test_a_named_agent_keeps_the_naming_tool_deferred() -> None:
     tools = _offered(NAMED_CONFIG)
     assert INTRODUCE_TOOL_NAME in {tool["name"] for tool in tools}
-    assert all("_meta" not in tool for tool in tools)
+    assert all("_meta" not in tool for tool in tools if tool["name"] != TASK_TOOL_NAME)
 
 
-def test_an_ordinary_project_gets_no_preloaded_tool() -> None:
-    assert all("_meta" not in tool for tool in _offered({}))
+def test_an_ordinary_project_gets_no_preloaded_naming_tool() -> None:
+    assert all("_meta" not in tool for tool in _offered({}) if tool["name"] != TASK_TOOL_NAME)
 
 
 def test_the_input_tool_dicts_are_not_mutated() -> None:

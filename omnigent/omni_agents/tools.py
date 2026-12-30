@@ -167,6 +167,10 @@ HAND_OFF_BUSY = "its thread is busy taking other work"
 HAND_OFF_NO_DELIVERY = "this server can't start a turn in its thread"
 #: Reasons a held hand-off stays held and is tried again on the next pass.
 HAND_OFF_TEMPORARY_FAILURES = frozenset({HAND_OFF_BUSY, HAND_OFF_NO_DELIVERY})
+#: How long recording a hand-off waits for its delivery before the reply goes out without
+#: it. A delivery that answers at once still reports its failure in the reply; a slow one
+#: is settled in the background, and a failure there flags the task Stuck as before.
+HAND_OFF_REPLY_WAIT_S = 2.0
 
 
 #: A hand-off reference: the asking chat's ticket, as ``project:ticket``.
@@ -954,6 +958,24 @@ def description_refusal(
     return DESCRIPTION_NEEDS_EDITOR.format(role=access_role(level))
 
 
+def _delivery_failure(delivery: asyncio.Future[str | None]) -> str | None:
+    """Why a finished hand-off delivery didn't reach its agent, or ``None`` when it did."""
+    if delivery.cancelled() or delivery.exception() is not None:
+        _logger.warning("A hand-off delivery raised")
+        return HAND_OFF_NO_DELIVERY
+    return delivery.result()
+
+
+async def _settled_failure(delivery: asyncio.Future[str | None]) -> str | None:
+    """Wait for *delivery*, then return why it failed, or ``None`` when it didn't."""
+    try:
+        await delivery
+    except Exception:
+        _logger.warning("A hand-off delivery raised", exc_info=True)
+        return HAND_OFF_NO_DELIVERY
+    return delivery.result()
+
+
 class OmniTaskTools:
     """Serves an Omni Agent's own tools to Factory sessions, on agents' projects only.
 
@@ -975,6 +997,8 @@ class OmniTaskTools:
         self._recording_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
+        # Hand-off deliveries still settling after their record returned; held so they run.
+        self._settling: set[asyncio.Task[None]] = set()
 
     def tools(self) -> list[dict[str, Any]]:
         return [
@@ -1291,36 +1315,39 @@ class OmniTaskTools:
         if handed is not None and held:
             await self._record_hold(conversation, project, ticket, record, handed, actor)
         if handed is not None and not held:
-            failure = await self._deliver_hand_off(
-                conversation,
-                project,
-                {**ticket, "title": recorded_title},
-                record.details,
-                record.priority,
-                handed,
-                actor,
-                request,
-            )
-            receipt["delivered"] = failure is None
-            if failure is not None:
-                from omnigent.factory.sub_tasks import STUCK_LABEL
-
-                receipt["reply"] = hand_off_line(
-                    recorded_title, via=handed["name"], failure=failure
-                )
-                flagged = await self._board_tools.call(
+            delivery = asyncio.ensure_future(
+                self._deliver_hand_off(
                     conversation,
-                    "ticket_update",
-                    {
-                        "ticket_id": ticket["id"],
-                        "add_labels": [{"key": STUCK_LABEL, "value": failure[:200]}],
-                        "comment": f"Flagged Stuck: {handed['name']} didn't get it: {failure}.",
-                    },
+                    project,
+                    {**ticket, "title": recorded_title},
+                    record.details,
+                    record.priority,
+                    handed,
                     actor,
-                    request=request,
+                    request,
                 )
-                if flagged.get("isError"):
-                    _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket["id"])
+            )
+            done, _ = await asyncio.wait({delivery}, timeout=HAND_OFF_REPLY_WAIT_S)
+            if delivery in done:
+                failure = _delivery_failure(delivery)
+                receipt["delivered"] = failure is None
+                if failure is not None:
+                    receipt["reply"] = hand_off_line(
+                        recorded_title, via=handed["name"], failure=failure
+                    )
+                    await self._flag_hand_off_stuck(
+                        conversation, ticket["id"], handed, failure, actor, request
+                    )
+            else:
+                # Not yet delivered: the reply says it's handed on, and a failure later
+                # flags the task Stuck just as it would have here.
+                settling = asyncio.ensure_future(
+                    self._settle_hand_off(
+                        delivery, conversation, ticket["id"], handed, actor, request
+                    )
+                )
+                self._settling.add(settling)
+                settling.add_done_callback(self._settling.discard)
         if receipt.get("delivered", True) and isinstance(receipt["id"], str):
             # Said at once, rather than "started" until the failure watch notices the limit.
             doer = project if handed is None or held else handed["id"]
@@ -1340,6 +1367,48 @@ class OmniTaskTools:
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _settle_hand_off(
+        self,
+        delivery: asyncio.Future[str | None],
+        conversation: Conversation,
+        ticket_id: str,
+        handed: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> None:
+        """Flag a hand-off Stuck once its late delivery fails; a delivered one needs nothing."""
+        failure = await _settled_failure(delivery)
+        if failure is not None:
+            await self._flag_hand_off_stuck(
+                conversation, ticket_id, handed, failure, actor, request
+            )
+
+    async def _flag_hand_off_stuck(
+        self,
+        conversation: Conversation,
+        ticket_id: str,
+        handed: dict[str, Any],
+        failure: str,
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> None:
+        """Mark a task whose hand-off didn't reach its agent Stuck, saying why."""
+        from omnigent.factory.sub_tasks import STUCK_LABEL
+
+        flagged = await self._board_tools.call(
+            conversation,
+            "ticket_update",
+            {
+                "ticket_id": ticket_id,
+                "add_labels": [{"key": STUCK_LABEL, "value": failure[:200]}],
+                "comment": f"Flagged Stuck: {handed['name']} didn't get it: {failure}.",
+            },
+            actor,
+            request=request,
+        )
+        if flagged.get("isError"):
+            _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket_id)
 
     async def _at_limit(self, project: Project) -> bool:
         """Whether *project*'s monthly spend limit holds its new work now."""
