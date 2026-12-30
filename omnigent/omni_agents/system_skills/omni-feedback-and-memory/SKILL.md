@@ -5,6 +5,8 @@ description: "Load for 'remember this', 'from now on', 'forget that', feedback, 
 
 # Learn from feedback
 
+An ongoing job ("from now on, keep my PRs moving", "be my on-call bot") is a job, not a preference: load `omni-standing-jobs` for it instead.
+
 ## Keeping your mandate short
 - Your mandate is standing rules only: how you always work. Keep it to about 1,500 tokens. Procedures, reference material and facts go in memory instead.
 - Change it with `omni_mandate_edit`, one section or bullet at a time. Never rewrite the whole text.
