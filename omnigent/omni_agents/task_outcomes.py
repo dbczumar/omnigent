@@ -18,12 +18,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import uuid
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
+from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -114,12 +116,25 @@ def duplicate_line(reference: str, original: str) -> str:
 
 #: A markdown link; the line renders as plain text, so only its words are kept.
 _MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+#: Markdown marks the one-line text drops: code ticks, emphasis, and a line's heading,
+#: list or quote marker. The full result keeps them and renders them.
+_INLINE_MARKS = re.compile(r"`+|\*\*|__")
+_LINE_MARKER = re.compile(r"^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)", re.MULTILINE)
+#: The longest full result a done line carries for the chat to expand.
+_DETAIL_CHARS = 20_000
+#: Who the board shows for a final update the server writes from the task's own result.
+FINAL_UPDATE_ACTOR_NAME = "task-outcome"
+
+
+def _flat(text: str) -> str:
+    """*text* as plain words on one line, with any wrapper tag it carries defused."""
+    plain = _INLINE_MARKS.sub("", _LINE_MARKER.sub("", _MARKDOWN_LINK.sub(r"\1", text)))
+    return " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
 
 
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    plain = _MARKDOWN_LINK.sub(r"\1", text)
-    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
+    flat = _flat(text)
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
@@ -138,11 +153,14 @@ def _label(ticket: Ticket, key: str) -> str | None:
     )
 
 
-def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+def _own_update(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
+) -> str:
     """The ticket's last final update, else its latest update, else its newest comment.
 
     A move, an edit or a count of sub-tasks, as the board sums them up, says nothing about
-    what was delivered, so none of those counts.
+    what was delivered, so none of those counts. With *full*, the latest update is the
+    whole comment it was cut from.
     """
     events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
     written = [
@@ -168,14 +186,23 @@ def _own_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> st
         and event.payload.get("final") is True
         and event.payload.get("text")
     ]
-    for text in (*finals[:1], (ticket.latest_update or "").strip(), *for_people[:1], *written[:1]):
+    latest = (ticket.latest_update or "").strip()
+    if full and latest:
+        # The board keeps only the start of a comment as the latest update.
+        latest = next((text for text in written if text.startswith(latest)), latest)
+    for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
         if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
             return text
     return ""
 
 
 def _final_update(
-    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    outcome: Outcome,
+    *,
+    full: bool = False,
 ) -> str:
     """What the task delivered, in its own words or, failing those, its sub-tasks'.
 
@@ -183,7 +210,7 @@ def _final_update(
     sub-tasks' own outcomes say what was delivered. With none, the task's title does.
     A cancelled task's reason is only ever its own.
     """
-    text = _own_update(factory, project, ticket)
+    text = _own_update(factory, project, ticket, full=full)
     if outcome != "done":
         return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
@@ -202,11 +229,13 @@ def _final_update(
             if child is not None and stage is not None and stage.is_complete:
                 if stage.outcome != CANCELLED:
                     finished.append((project, child))
-        text = delivered_text(factory, finished)
+        text = delivered_text(factory, finished, full=full)
     return _DONE_PREFIX.sub("", text) or ticket.title
 
 
-def delivered_text(factory: FactoryRuntime, finished: list[tuple[Project, Ticket]]) -> str:
+def delivered_text(
+    factory: FactoryRuntime, finished: list[tuple[Project, Ticket]], *, full: bool = False
+) -> str:
     """What the first few of these finished sub-tasks delivered, each in its own words.
 
     *finished* pairs each sub-task with its board. One that only counts its own sub-tasks,
@@ -214,7 +243,7 @@ def delivered_text(factory: FactoryRuntime, finished: list[tuple[Project, Ticket
     """
     parts: list[str] = []
     for project, child in finished:
-        own = _own_update(factory, project, child)
+        own = _own_update(factory, project, child, full=full)
         if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
             parts.append(part)
         if len(parts) == _SUB_TASK_OUTCOMES:
@@ -279,6 +308,13 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         if outcome == "cancelled" and _cancelled_with_its_task(factory, project, ticket):
             # Its task's own line counts it.
             return
+        detail = _final_update(factory, project, ticket, outcome, full=True)
+        if outcome == "done":
+            try:
+                _write_final_update(factory, project, ticket, event, detail)
+            except Exception:
+                # The chat still hears how the task ended.
+                _logger.warning("Could not write a task's final update", exc_info=True)
         # A sub-task that's done is part of a recorded task's stream: it posts nothing.
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
         if chat is None:
@@ -332,10 +368,69 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         ),
         outcome_item_id(ticket.id, key),
         outcome=outcome,
+        detail=detail,
     )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
-        _post_to_asker(factory, project, ticket, chat_id, outcome, reason, f"asked:{ticket.id}")
+        _post_to_asker(
+            factory,
+            project,
+            ticket,
+            chat_id,
+            outcome,
+            reason,
+            f"asked:{ticket.id}",
+            detail=detail,
+        )
+
+
+def _has_final_update(factory: FactoryRuntime, project: Project, ticket: Ticket) -> bool:
+    """Whether a final update was posted since *ticket* last reached an end stage.
+
+    Read as the board's own Final update reads it: newest first, back to the move in.
+    """
+    events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    for event in events:
+        payload = event.payload
+        if event.kind == "comment" and payload.get("final") is True:
+            return True
+        if event.kind == "updated" and isinstance(payload.get("stage"), dict):
+            previous = payload.get("previous_stage")
+            if payload["stage"].get("is_complete") is False or (
+                isinstance(previous, dict) and previous.get("is_complete") is False
+            ):
+                return False
+    return False
+
+
+def _write_final_update(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, event: TicketEvent, text: str
+) -> None:
+    """Post the task's own full result as its final update, when its finisher left none.
+
+    A worker often closes a task with an ordinary comment, which leaves the task's Final
+    update empty. Written once per completion, as an activity entry that wakes no one.
+    """
+    from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED
+    from omnigent.planes.project_records import EventActor
+
+    if not text.strip() or text == ticket.title or _has_final_update(factory, project, ticket):
+        return
+    factory.tickets.append_event(
+        project.id,
+        ticket.id,
+        kind="comment",
+        payload={
+            "text": text,
+            "audience": "human",
+            "final": True,
+            "system_actor": FINAL_UPDATE_ACTOR_NAME,
+        },
+        actor=EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID),
+        notification_state=NOTIFICATION_SKIPPED,
+        event_id=uuid.uuid5(uuid.NAMESPACE_URL, f"omnigent:task-final:{event.id}").hex,
+    )
+    factory.ticket_activity_hinted(project.id, (ticket.id,))
 
 
 def _cancelled_with_its_task(factory: FactoryRuntime, project: Project, ticket: Ticket) -> bool:
@@ -379,6 +474,8 @@ def _post_to_asker(
     outcome: Outcome,
     reason: str,
     key: str,
+    *,
+    detail: str = "",
 ) -> None:
     """Also tell the chat that handed this task over, under its own task's number, once.
 
@@ -407,6 +504,7 @@ def _post_to_asker(
         outcome_line(f"T-{handed.number}", outcome, reason),
         outcome_item_id(handed.id, key),
         outcome=outcome,
+        detail=detail,
     )
 
 
@@ -515,6 +613,7 @@ def _write_line(
     stable_id: str,
     *,
     outcome: Outcome,
+    detail: str = "",
 ) -> None:
     from omnigent.runtime import session_stream
 
@@ -531,6 +630,10 @@ def _write_line(
         "resource_type": "ticket",
         "resource": {"text": text, "outcome": outcome},
     }
+    full = defuse_tags(detail, WRAPPER_TAGS).strip()[:_DETAIL_CHARS]
+    if full and _flat(full) != _flat(text.split(": ", 1)[-1]):
+        # The whole result, markdown and all, for the chat to expand under the line.
+        item_data["resource"]["detail"] = full
     persisted = store.append(
         chat_id,
         [

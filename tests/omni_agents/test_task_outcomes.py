@@ -43,6 +43,7 @@ def _factory(db_uri: str) -> SimpleNamespace:
     return SimpleNamespace(
         tickets=SqlAlchemyProjectTicketStore(db_uri),
         conversation_store=SqlAlchemyConversationStore(db_uri),
+        ticket_activity_hinted=lambda *_args: None,
     )
 
 
@@ -574,3 +575,60 @@ def test_a_repeat_is_found_on_a_busy_board_past_its_newest_tickets(
     assert _texts(db_uri, chat_id) == [
         f"T-{repeat.number} was closed as a duplicate of T-{kept.number}."
     ]
+
+
+def _comment(tickets: Any, project_id: str, ticket_id: str, text: str, **extra: Any) -> None:
+    tickets.append_event(
+        project_id,
+        ticket_id,
+        kind="comment",
+        payload={"text": text, "audience": "agents", **extra},
+        actor=EventActor(),
+    )
+
+
+def _finals(tickets: Any, project_id: str, ticket_id: str) -> list[Any]:
+    events = tickets.list_events(project_id, ticket_id, newest_first=True, limit=50).items
+    return [e for e in events if e.kind == "comment" and e.payload.get("final") is True]
+
+
+_REPORT = "## Result\n\n- Each writer gets **its own folder**.\n- " + "Uploads retry. " * 40
+
+
+def test_a_done_task_with_no_final_update_gets_its_whole_result_as_one(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _comment(tickets, project.id, task.id, _REPORT)
+    _move(tickets, project.id, task.id, "done")
+    event = _last_event(tickets, project.id, task.id)
+
+    post_outcome(factory, project, event)
+    post_outcome(_factory(db_uri), project, event)
+
+    finals = _finals(tickets, project.id, task.id)
+    assert [final.payload["text"] for final in finals] == [_REPORT.strip()]
+    assert finals[0].payload["system_actor"] == task_outcomes.FINAL_UPDATE_ACTOR_NAME
+    [line] = _outcome_items(db_uri, chat_id)
+    assert line.data.resource["detail"] == _REPORT.strip()
+    assert "**" not in line.data.resource["text"]
+
+
+def test_a_workers_own_final_update_is_kept(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _move(tickets, project.id, task.id, "done")
+    event = _last_event(tickets, project.id, task.id)
+    _comment(tickets, project.id, task.id, _FINAL, final=True)
+
+    post_outcome(factory, project, event)
+
+    assert [final.payload["text"] for final in _finals(tickets, project.id, task.id)] == [_FINAL]
+    # A short result shows whole on the line, so the line carries no second copy.
+    [line] = _outcome_items(db_uri, chat_id)
+    assert "detail" not in line.data.resource
