@@ -932,10 +932,10 @@ def test_background_task_wake_keeps_prior_answer_visible(
     only the wrap-up text while the terminal showed the answer.
 
     The wake starts a new bubble but renders no row: the answer keeps its own
-    bubble and only the follow-up work folds. The
-    wire order below is the one observed live (answer, idle edge, hidden
-    notification, running edge, tool work, wrap-up, idle edge). Asserted
-    live and again after a reload, because both views must agree.
+    bubble and only the follow-up work folds. The wire order below is the
+    one observed live (answer, idle edge, hidden notification, running edge,
+    tool work, wrap-up, idle edge). Asserted live and again after a reload,
+    because both views must agree.
 
     :param page: Playwright page fixture.
     :param seeded_session: ``(base_url, session_id)`` from the local server.
