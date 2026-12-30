@@ -72,7 +72,7 @@ def reported_harness_availability(
 # Harnesses whose sign-in is required to run at all: a signed-out Claude CLI fails
 # every turn, so "needs-auth" is a definite unavailability for them rather than a
 # hint that a launch might still work.
-_SIGN_IN_REQUIRED_HARNESSES: Final[frozenset[str]] = frozenset({"claude-native", "native-claude"})
+SIGN_IN_REQUIRED_HARNESSES: Final[frozenset[str]] = frozenset({"claude-native", "native-claude"})
 
 
 def harness_launch_availability(
@@ -87,6 +87,6 @@ def harness_launch_availability(
 
     available, reason = reported_harness_availability(harness, readiness)
     canonical = canonicalize_harness(harness) or harness
-    needs_sign_in = reason == HARNESS_NEEDS_AUTH and canonical not in _SIGN_IN_REQUIRED_HARNESSES
+    needs_sign_in = reason == HARNESS_NEEDS_AUTH and canonical not in SIGN_IN_REQUIRED_HARNESSES
     advisory = needs_sign_in or reason == HARNESS_CLI_UNRESPONSIVE
     return (None if advisory else available), reason

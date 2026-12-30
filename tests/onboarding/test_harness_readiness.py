@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shlex
@@ -2164,3 +2165,58 @@ def test_other_harness_signed_out_stays_advisory(monkeypatch: pytest.MonkeyPatch
         None,
         "needs-auth",
     )
+
+
+@pytest.mark.parametrize(
+    ("env", "value"),
+    [
+        ("CLAUDE_CODE_OAUTH_TOKEN", "token-value"),
+        ("ANTHROPIC_AUTH_TOKEN", "token-value"),
+        ("ANTHROPIC_API_KEY", "key-value"),
+    ],
+)
+def test_claude_signed_out_cli_ready_with_a_launch_credential_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str, value: str
+) -> None:
+    """A credential env var Claude Code applies at launch counts without the CLI login."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+    monkeypatch.setenv(env, value)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", _must_not_probe_claude)
+    result = configured_harness_map()
+    assert result["claude-native"] is True
+    assert harness_launch_availability("claude-native", result) == (True, None)
+
+
+def test_claude_signed_out_cli_ready_with_user_api_key_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user-level ``apiKeyHelper`` credits Claude without reading the helper's value."""
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(
+        json.dumps({"apiKeyHelper": "/opt/secret-helper --token"}), encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", _must_not_probe_claude)
+
+    assert configured_harness_map()["claude-native"] is True
+
+
+def test_claude_user_settings_without_helper_still_needs_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User settings with no ``apiKeyHelper`` do not credit a signed-out CLI."""
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(json.dumps({"model": "x"}), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+
+    assert configured_harness_map()["claude-native"] == "needs-auth"
+
+
+def _must_not_probe_claude(key: str, **_kw: object) -> bool:
+    raise AssertionError("Claude sign-in probed despite a launch credential")

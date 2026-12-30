@@ -1578,6 +1578,10 @@ def install_harness_cli(key: str) -> bool:
     return try_install_harness_cli(key).installed
 
 
+# Plain-text sign-out from a CLI that has no JSON status (e.g. Claude's "Not logged in").
+_SIGNED_OUT_TEXT = re.compile(r"not logged in", re.IGNORECASE)
+
+
 def harness_cli_sign_in_state(
     key: str, timeout: float = _DEFAULT_CLI_PROBE_TIMEOUT_S, *, isolated_agy: bool = False
 ) -> bool | None:
@@ -1677,8 +1681,11 @@ def harness_cli_sign_in_state(
             payload = None
         if isinstance(payload, dict) and status_key in payload:
             logged_in = bool(payload[status_key])
+        elif _SIGNED_OUT_TEXT.search(f"{result.stdout}\n{result.stderr or ''}"):
+            # A plain-text sign-out is a verdict, not a probe failure.
+            logged_in = False
         elif result.returncode != 0:
-            # Neither a JSON verdict nor a success exit: the probe did not answer.
+            # Neither a JSON verdict, a sign-out line, nor a success exit: no answer.
             logged_in = None
     if logged_in:
         with _PROBE_CACHE_LOCK:

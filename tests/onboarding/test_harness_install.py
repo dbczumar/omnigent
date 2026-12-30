@@ -2454,7 +2454,9 @@ def _status_probe(
         ('{"loggedIn": true, "authMethod": "claude.ai"}', 0, True),
         ('{"loggedIn": false, "authMethod": "none"}', 1, False),
         ('{"loggedIn": false}', 0, False),
-        ("Not logged in", 1, None),
+        ("Not logged in · Please run /login", 1, False),
+        ("Not logged in", 0, False),
+        ("Error: unexpected failure", 1, None),
         ("", 1, None),
     ],
 )

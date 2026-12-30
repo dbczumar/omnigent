@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Any
 from omnigent.entities import Conversation
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harness_aliases import canonicalize_harness, native_terminal_name
-from omnigent.harness_availability import HARNESS_TMUX_UNAVAILABLE, harness_launch_availability
+from omnigent.harness_availability import (
+    HARNESS_NEEDS_AUTH,
+    HARNESS_TMUX_UNAVAILABLE,
+    SIGN_IN_REQUIRED_HARNESSES,
+    harness_launch_availability,
+)
 from omnigent.host.frames import CAP_CODEX_PLAN_AT_LAUNCH
 from omnigent.onboarding.provider_config import _EXECUTOR_TYPE_HARNESS_ALIASES
 from omnigent.stores import ConversationStore
@@ -76,6 +81,14 @@ async def validate_create_harness_readiness(
             "host. Install or upgrade tmux there (macOS: `brew install tmux`), then check "
             "the harness again. If Omnigent still can't find it, quit and reopen the "
             "Omnigent app, or choose another harness.",
+            code=ErrorCode.HARNESS_NOT_CONFIGURED,
+        )
+    if reason == HARNESS_NEEDS_AUTH and (canonicalize_harness(harness) or harness) in (
+        SIGN_IN_REQUIRED_HARNESSES
+    ):
+        raise OmnigentError(
+            f"Harness {harness!r} can't run on the target host: Claude Code isn't signed in "
+            "on that host. Sign Claude Code in there, or choose another harness.",
             code=ErrorCode.HARNESS_NOT_CONFIGURED,
         )
     raise OmnigentError(

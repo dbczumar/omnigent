@@ -638,6 +638,28 @@ def _claude_token_env_configured() -> bool:
     )
 
 
+def _claude_credential_configured() -> bool:
+    """Whether a Claude credential Claude Code applies at launch is visible locally.
+
+    Covers the token env vars the host forwards to runners, an ambient
+    ``ANTHROPIC_API_KEY``, and a user-level ``apiKeyHelper``. The helper is
+    checked for presence only; its value (a command) is never read into logs
+    or results. Never raises.
+
+    :returns: ``True`` when any of these credentials is present.
+    """
+    if _claude_token_env_configured() or _ambient_family_env_key_configured(ANTHROPIC_FAMILY):
+        return True
+    try:
+        from omnigent.onboarding.ambient import read_claude_user_settings
+
+        settings = read_claude_user_settings()
+    except Exception:
+        _logger.debug("readiness: claude user settings check failed", exc_info=True)
+        return False
+    return bool(settings and settings.get("apiKeyHelper"))
+
+
 def _claude_code_login_configured() -> bool:
     """Whether Claude Code's own subscription login is present on this machine.
 
@@ -1026,6 +1048,10 @@ def _cli_family_availability(canonical: str, install_key: str) -> HarnessAvailab
     # subprocess) before the status probe, so an enterprise host reads ready
     # without depending on the probe resolving the CLI on PATH.
     if install_key == ANTHROPIC_FAMILY and _claude_managed_gateway_configured():
+        return True
+    if install_key == ANTHROPIC_FAMILY and _claude_credential_configured():
+        # Claude Code applies these at launch without its subscription login, so a
+        # signed-out CLI status does not mean a turn will fail.
         return True
     if install_key == ANTHROPIC_FAMILY:
         # Claude turns fail on a signed-out CLI, so a definite "not signed in" must
