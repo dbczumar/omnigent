@@ -81,6 +81,8 @@ export function useAgentModelChoices(
   return {
     harnessTakesModel,
     modelOptions,
+    /** The host's live catalog rows, for labels the composer builds from them. */
+    hostModelOptions: hostModelOptions ?? [],
     effortLadder,
     knownEffortLevels,
     shownEffort,

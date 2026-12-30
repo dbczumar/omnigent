@@ -1,12 +1,9 @@
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
-  FilterIcon,
-  FolderIcon,
   PlusIcon,
   SearchIcon,
   SlidersHorizontalIcon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -15,46 +12,34 @@ import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
-import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
-  type FilterKey,
+  FILTER_KEYS,
   filterOptions,
   type GroupBy,
   groupTasks,
   hasProject,
-  NO_PROJECT,
   type TaskFilters,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-
-const FILTER_NAMES: Record<FilterKey, string> = {
-  project: "Project",
-  agent: "Agent",
-  state: "State",
-  requestedBy: "Requested by",
-};
 
 const DONE_WINDOWS = [
   { days: 1, label: "Today" },
@@ -62,14 +47,10 @@ const DONE_WINDOWS = [
   { days: 30, label: "Past 30 days" },
 ] as const;
 
-/** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
-const PHONE_TAP_HEIGHT = "max-md:h-11";
-
 /** The global Tasks list: every task you can see, one list with filters, Needs you on top. */
 export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
-  const isMobile = useIsMobileViewport();
   const [show, setShow] = useState<TaskShow>("mine");
   const [doneDays, setDoneDays] = useState(7);
   const [doneOpen, setDoneOpen] = useState(false);
@@ -120,15 +101,6 @@ export function GlobalTasksPage() {
     return () => window.clearTimeout(timer);
   }, [fresh, freshListed]);
 
-  const toggle = (key: FilterKey, value: string) =>
-    setFilters((current) => {
-      const values = current[key];
-      return {
-        ...current,
-        [key]: values.includes(value) ? values.filter((v) => v !== value) : [...values, value],
-      };
-    });
-
   const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
 
   const created = (task: CreatedTask) => {
@@ -161,22 +133,23 @@ export function GlobalTasksPage() {
       className="[scrollbar-gutter:stable]"
       contentClassName="px-4 md:px-8"
     >
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
+      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
+      <div className="mb-6 flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-4">
           <h1 className="text-2xl font-medium">Tasks</h1>
-          <p className="text-ui text-muted-foreground">
-            Work you've handed to agents, and what they need from you.
-          </p>
+          <Button
+            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+            componentId="global-tasks.new"
+            data-testid="global-tasks-new"
+            onClick={() => setNewOpen(true)}
+          >
+            <PlusIcon />
+            New task
+          </Button>
         </div>
-        <Button
-          className={cn("shrink-0", PHONE_TAP_HEIGHT)}
-          componentId="global-tasks.new"
-          data-testid="global-tasks-new"
-          onClick={() => setNewOpen(true)}
-        >
-          <PlusIcon />
-          New task
-        </Button>
+        <p className="text-ui text-muted-foreground">
+          Work you've handed to agents, and what they need from you.
+        </p>
       </div>
 
       <div className="relative mb-4">
@@ -188,7 +161,7 @@ export function GlobalTasksPage() {
           aria-label="Search tasks"
           componentId="global-tasks.search"
           data-testid="global-tasks-search"
-          className="pl-9"
+          className={cn("pl-9", PHONE_TAP_HEIGHT)}
         />
       </div>
 
@@ -220,95 +193,22 @@ export function GlobalTasksPage() {
               value={show}
               onValueChange={(value) => setShow(value as TaskShow)}
             >
-              <DropdownMenuRadioItem value="mine">Mine</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all">Everything I can see</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
+                Mine
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
+                Everything I can see
+              </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {(Object.keys(FILTER_NAMES) as FilterKey[])
-          .filter((key) => filters[key].length > 0)
-          .map((key) => (
-            <span
-              key={key}
-              data-testid={`global-tasks-chip-${key}`}
-              className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-sm",
-                PHONE_TAP_HEIGHT,
-              )}
-            >
-              <span className="text-muted-foreground">{FILTER_NAMES[key]} is</span>
-              {filters[key]
-                .map(
-                  (value) => options[key].find((option) => option.value === value)?.label ?? value,
-                )
-                .join(", ")}
-              <button
-                type="button"
-                aria-label={`Clear ${FILTER_NAMES[key]} filter`}
-                className="text-muted-foreground hover:text-foreground max-md:-mr-2 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center"
-                onClick={() => setFilters((current) => ({ ...current, [key]: [] }))}
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            </span>
-          ))}
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              componentId="global-tasks.filter"
-              data-testid="global-tasks-filter"
-              className={PHONE_TAP_HEIGHT}
-            >
-              <FilterIcon className="size-3.5" />
-              Filter
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {(Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
-              <DropdownMenuSub key={key}>
-                <DropdownMenuSubTrigger data-testid={`global-tasks-filter-${key}`}>
-                  {FILTER_NAMES[key]}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent
-                  // On a phone it overlaps its parent menu, so names get more than the strip beside it.
-                  sideOffset={isMobile ? -96 : undefined}
-                  className="max-w-(--radix-dropdown-menu-content-available-width)"
-                >
-                  <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
-                  {options[key].length === 0 && (
-                    <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
-                  )}
-                  {options[key].map((option) => (
-                    <DropdownMenuCheckboxItem
-                      key={option.value}
-                      checked={filters[key].includes(option.value)}
-                      onSelect={(event) => event.preventDefault()}
-                      onCheckedChange={() => toggle(key, option.value)}
-                    >
-                      {key === "project" && option.value !== NO_PROJECT && (
-                        <FolderIcon className="size-4 text-muted-foreground" />
-                      )}
-                      {/* A name too long for the screen wraps, so its count stays in the column. */}
-                      <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">
-                        {option.label}
-                      </span>
-                      <span
-                        className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
-                        data-testid={`global-tasks-filter-count-${key}-${option.value}`}
-                      >
-                        {option.count}
-                      </span>
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TaskFilterControls
+          keys={FILTER_KEYS}
+          filters={filters}
+          options={options}
+          onChange={setFilters}
+        />
 
         <div className="ml-auto">
           <DropdownMenu>
@@ -330,11 +230,17 @@ export function GlobalTasksPage() {
                 value={grouping}
                 onValueChange={(value) => setGroupBy(value as GroupBy)}
               >
-                <DropdownMenuRadioItem value="state">State</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
+                  State
+                </DropdownMenuRadioItem>
                 {hasProjects && (
-                  <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
+                    Project
+                  </DropdownMenuRadioItem>
                 )}
-                <DropdownMenuRadioItem value="agent">Agent</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
+                  Agent
+                </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
@@ -343,7 +249,11 @@ export function GlobalTasksPage() {
                 onValueChange={(value) => setDoneDays(Number(value))}
               >
                 {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem key={window.days} value={String(window.days)}>
+                  <DropdownMenuRadioItem
+                    key={window.days}
+                    value={String(window.days)}
+                    className="mobile-touch-target"
+                  >
                     {window.label}
                   </DropdownMenuRadioItem>
                 ))}

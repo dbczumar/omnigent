@@ -8,6 +8,5 @@ import uuid
 
 #: Moves a task when its sub-tasks finish or reopen, and posts its progress brief.
 TASK_PROGRESS_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:task-progress").hex
-
-#: Files and updates an agent's monthly spend-limit notice.
+#: Files and edits an agent's spend-limit notices: system items for its owner and Managers.
 BUDGET_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:budget").hex

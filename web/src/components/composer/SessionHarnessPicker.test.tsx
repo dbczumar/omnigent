@@ -15,6 +15,10 @@ import {
 } from "@/test/paletteCommands";
 import type * as SectionSettingsModule from "./composerSectionSettings";
 import { SessionHarnessPicker } from "./SessionHarnessPicker";
+import {
+  MobileHeaderControlsProvider,
+  useHeaderHarnessEntry,
+} from "@/shell/MobileHeaderControlsSlot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
@@ -429,6 +433,34 @@ it("an effort under the current model reported by its catalog id changes only th
   fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
   expect(setModel).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "the model a budget fallback moved it to",
+    "claude-opus-5-5",
+    "Claude Opus 5.5",
+    "Claude Opus 5.6",
+  ],
+  ["the reported model when no fallback is pending", null, "Claude Opus 5.6", "Claude Opus 5.5"],
+])("the chip shows %s", (_case, budgetMovedModel, shown, hidden) => {
+  // The pane still reports the spent model; the next message hands it the new one.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-opus-5-6",
+    sessionModelOverride: "claude-opus-5-5",
+    budgetMovedModel,
+  });
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-6", displayName: "Claude Opus 5.6" },
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+    ],
+  });
+  const chip = screen.getByTestId("composer-config-gear");
+  expect(chip).toHaveTextContent(shown);
+  expect(chip).not.toHaveTextContent(hidden);
 });
 
 it("an effort under another model switches to that model at that effort", async () => {
@@ -1204,4 +1236,51 @@ it.each([
   } finally {
     labelHook.mockImplementation(actual);
   }
+});
+
+function HeaderEntryLabel() {
+  return <output data-testid="header-entry-label">{useHeaderHarnessEntry("active")?.label}</output>;
+}
+
+it.each([
+  { model: "Claude Opus 5.5", entry: "Claude Code · Claude Opus 5.5" },
+  // With no model resolved, the label falls back to the harness, which isn't repeated.
+  { model: "Claude Code", entry: "Claude Code" },
+])("names the harness and model $model once in the header's ⋯ entry", async ({ model, entry }) => {
+  vi.mocked(useSessionModelLabel).mockReturnValue({
+    label: model,
+    loading: false,
+    unavailable: false,
+  });
+  useChatStore.setState({ conversationId: "active" });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <MobileHeaderControlsProvider>
+          <SessionHarnessPicker
+            busy={false}
+            busyRef={{ current: false }}
+            setBusy={() => {}}
+            agentName={null}
+            harnessLabel="Claude Code"
+            showModels
+            showEffort
+            effortLevels={["low", "high"]}
+            modelPickerKind="claude"
+            supportsModelReset={false}
+            codexModelOptions={OPTIONS}
+            modelLabelOptions={OPTIONS}
+            modelLabelHostId={null}
+            costRoutingEligible={false}
+            modelPickWakesSession={false}
+            disabled={false}
+            offerHeaderEntry
+          />
+          <HeaderEntryLabel />
+        </MobileHeaderControlsProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("header-entry-label")).toHaveTextContent(entry));
+  expect(screen.getByTestId("header-entry-label").textContent).toBe(entry);
 });

@@ -27,8 +27,12 @@ WAIT_FORMS = (
     "question, while the ticket has an open question",
     "budget, while the spend budget holds it",
     "on T-12, while another ticket in this project is not done",
+    "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
 )
 _WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
+_WAIT_ON_BRANCH = re.compile(
+    r"on ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@(\S+) past ([0-9a-fA-F]{7,40})"
+)
 #: The text the task hand-off writes, naming the agent that does the work.
 _HAND_OFF_WAIT = re.compile(r"on .+, which does it")
 
@@ -163,13 +167,47 @@ def wait_ticket_number(value: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+@dataclass(frozen=True)
+class BranchWait:
+    """A wait for a GitHub branch's head to move past *sha*, a commit prefix in lower case."""
+
+    owner: str
+    repo: str
+    branch: str
+    sha: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.owner.lower(), self.repo.lower(), self.branch)
+
+    def is_head(self, head: str) -> bool:
+        """Whether *head*, a full commit id, is still the commit the wait was set on."""
+        return head.lower().startswith(self.sha)
+
+
+def wait_branch(value: str) -> BranchWait | None:
+    """The branch a wait on a branch's head names, or ``None`` for any other wait."""
+    match = _WAIT_ON_BRANCH.fullmatch(value.strip())
+    if match is None:
+        return None
+    owner, repo, branch, sha = match.groups()
+    if not owner.strip(".") or not repo.strip("."):
+        # "." and ".." would walk the API path off the repo.
+        return None
+    return BranchWait(owner, repo, branch, sha.lower())
+
+
 def check_wait_value(value: str) -> str:
     """*value* as a ``waiting`` label stores it, or ``ValueError`` naming the accepted forms.
 
     A wait that no watch can end, such as free text, is refused rather than stored.
     """
     text = value.strip()
-    if text in ("question", "budget") or wait_ticket_number(text) is not None:
+    if (
+        text in ("question", "budget")
+        or wait_ticket_number(text) is not None
+        or wait_branch(text) is not None
+    ):
         return text
     if _HAND_OFF_WAIT.fullmatch(text):
         return text

@@ -68,7 +68,8 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveTextContent(/^\+1 more$/);
   // Answers stay out of the row until its Reply opens them.
   expect(screen.queryByTestId("answer-t-colours")).toBeNull();
   fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
@@ -77,11 +78,17 @@ it("shows each of a task's two open questions in its own place, once Reply opens
       screen.getByTestId("global-task-t-1").querySelectorAll('[data-testid^="answer-"]'),
     ).map((answer) => (answer as HTMLElement).dataset.testid);
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
-  expect(screen.getByTestId("task-ask-question-p-agent:t-colours")).toHaveTextContent(
-    "Which code colours?",
-  );
+  // The first question stays the row's line, shown once; "+1 more" gives way to the list.
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.queryByTestId("task-ask-question-p-agent:t-colours")).toBeNull();
+  expect(screen.queryByTestId("task-row-more-questions-t-1")).toBeNull();
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
     "Approve the project?",
+  );
+  // Each listed question reads like the closed row's question, not like muted update text.
+  expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveClass(
+    "text-ui",
+    "text-foreground",
   );
   // A refresh that names the other sub-task first moves nothing.
   view.rerender(
@@ -96,7 +103,7 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
 });
 
-it("sends a reply to the question it was opened on, as the other comes and goes", async () => {
+it("sends a reply to its own question, live, as the other comes and goes", async () => {
   const sent: { url: string; body: string }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     sent.push({ url: String(input), body: String(init?.body ?? "") });
@@ -134,10 +141,14 @@ it("sends a reply to the question it was opened on, as the other comes and goes"
     ),
   );
   const open = screen.getByTestId("answer-t-sign-off");
-  // The text above an open reply holds still, and the typed answer stays with it.
+  // The open reply shows the live question, says it changed, and keeps the typed answer.
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
-    "Approve the project?",
+    "Could you approve it now?",
   );
+  expect(screen.getByTestId("task-ask-question-changed-p-agent:t-sign-off")).toHaveTextContent(
+    "This question changed while you had it open.",
+  );
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-colours")).toBeNull();
   expect(within(open).getByRole("textbox")).toHaveValue("Yes, ship it");
   fireEvent.submit(within(open).getByRole("textbox").closest("form")!);
   await waitFor(() => expect(sent.length).toBeGreaterThan(0));
@@ -184,7 +195,7 @@ it("leaves out the task's own question when it's someone else's to answer", () =
   expect(screen.getByTestId("answer-t-colours")).toBeInTheDocument();
 });
 
-it("holds an open reply's question when the other question leaves, and shows the rest once closed", () => {
+it("shows the question left on the row while Reply is open, and says when it's reworded", () => {
   const view = render(
     wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
   );
@@ -195,7 +206,7 @@ it("holds an open reply's question when the other question leaves, and shows the
     ...SIGN_OFF,
     ask: { ...SIGN_OFF.ask!, question: "Could you approve it now?" },
   };
-  // The colours question is answered elsewhere: one question is left.
+  // The colours question is answered elsewhere: the row shows the one that is left.
   view.rerender(
     wrap(
       <TaskRow
@@ -205,8 +216,8 @@ it("holds an open reply's question when the other question leaves, and shows the
       />,
     ),
   );
-  // While Reply is open the row's question keeps the text it had when opened.
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Approve the project\?$/);
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
   // A refresh rewords it while the reply is still open.
   view.rerender(
     wrap(
@@ -217,11 +228,38 @@ it("holds an open reply's question when the other question leaves, and shows the
       />,
     ),
   );
-  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^2 questions$/);
-  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
-  // Closing Reply releases the row to the question that is left.
-  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(
     /^Could you approve it now\?$/,
   );
+  expect(screen.getByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeInTheDocument();
+  expect(within(screen.getByTestId("answer-t-sign-off")).getByRole("textbox")).toHaveValue("Yes");
+  // Closing Reply clears the notice; reopening starts from the current wording.
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
+});
+
+it("marks its questions to wrap a long unbroken token, and its buttons for the phone tap height", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const long = subtask("t-long", "Check the fix", `Has ${sha} reached the app yet?`);
+  render(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: COLOURS, waiting_on_all: [COLOURS, long] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  // A phone wraps the row's question instead of running it past the screen's edge.
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("@max-[640px]:wrap-anywhere");
+  const reply = screen.getByTestId("task-row-reply-t-1");
+  // Drawn at the phone's 44px tap height, not just given an invisible hit area.
+  expect(reply).toHaveClass("mobile-touch-target");
+  expect(reply).not.toHaveClass("mobile-hit-area");
+  fireEvent.click(reply);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("wrap-anywhere");
+  expect(screen.getByTestId("task-ask-question-p-agent:t-long")).toHaveClass("wrap-anywhere");
+  for (const send of screen.getAllByRole("button", { name: "Send" }))
+    expect(send).toHaveClass("mobile-touch-target");
 });

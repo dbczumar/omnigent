@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,8 @@ import {
   type RecoveryAsk,
   globalTaskKeys,
   handOffStatus,
+  isBoardBookkeeping,
+  isNotStarted,
   listTasks,
   PAUSED_BUDGET_LABEL,
   taskAsks,
@@ -83,7 +86,7 @@ const ROW_INDENT_PX = 28;
 /** Each sub-task level's extra indent. */
 export const SUBTASK_INDENT_PX = 22;
 
-type RowState = "needs-you" | "in-progress" | "done" | "canceled";
+type RowState = "needs-you" | "in-progress" | "to-do" | "done" | "canceled";
 
 /** A row's or group's colored state icon. */
 export function TaskStateIcon({ state, className }: { state: RowState; className?: string }) {
@@ -101,6 +104,15 @@ export function TaskStateIcon({ state, className }: { state: RowState; className
         <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--status-blue)" strokeWidth="1.5" />
         <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="var(--status-blue)" />
       </svg>
+    );
+  if (state === "to-do")
+    // The board's own To do icon, so work nobody has picked up reads the same everywhere.
+    return (
+      <CircleDashedIcon
+        className={cn(icon, "text-muted-foreground")}
+        aria-label="To do"
+        role="img"
+      />
     );
   if (state === "canceled")
     return (
@@ -198,7 +210,7 @@ export function TaskList({
           key={group.key}
           id={`group-${group.key}`}
           title={group.title}
-          state="in-progress"
+          state={group.state}
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
@@ -289,34 +301,60 @@ function TaskGroup({
   );
 }
 
+/** Keeps a click on a link or file path inside the question from also opening the task. */
+function stopFromControl(event: {
+  target: EventTarget;
+  currentTarget: Element;
+  stopPropagation: () => void;
+}) {
+  // Only a control inside the question: the row around it is a button too.
+  const control =
+    event.target instanceof Element ? event.target.closest("a, button, [role='button']") : null;
+  if (control && event.currentTarget.contains(control)) event.stopPropagation();
+}
+
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  return questionSentence(text).replace(/\s+/g, " ");
+}
+
+/**
+ * {@link shortQuestion} as Markdown: its line breaks stay, so a list in the question still
+ * renders as a list.
+ */
+export function questionSentence(text: string): string {
+  const source = text.trim();
   // Inside code, "?" and "." belong to the code, not the sentence.
   let ticks = 0;
   let start = 0;
-  for (let i = 0; i < flat.length; i += 1) {
-    const char = flat[i];
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
     if (char === "`") {
       ticks += 1;
       continue;
     }
     if (ticks % 2 === 1) continue;
-    const next = flat[i + 1];
+    const next = source[i + 1];
     // A "?" mid-word, as in a URL's query, doesn't end the question.
     if (char === "?" && (next === undefined || /[\s)"'\]]/.test(next))) {
-      return flat.slice(start, i + 1).trim();
+      // The options listed right under a question are part of it.
+      const options = /(?:\n+[ \t]*(?:[-*+]|\d+[.)])[ \t]+[^\n]*)+/y;
+      options.lastIndex = i + 1;
+      const end = options.test(source) ? options.lastIndex : i + 1;
+      return source.slice(start, end).trim();
     }
-    if (
-      (char === "." || char === "!") &&
-      next === " " &&
-      /[A-Z]/.test(flat[i + 2] ?? "") &&
-      !ABBREVIATION_END.test(flat.slice(Math.max(0, i - 4), i + 1))
-    ) {
-      start = i + 2;
+    if (char === "." || char === "!") {
+      const nextSentence = /\s+(?=[A-Z])/y;
+      nextSentence.lastIndex = i + 1;
+      if (
+        nextSentence.test(source) &&
+        !ABBREVIATION_END.test(source.slice(Math.max(0, i - 4), i + 1))
+      ) {
+        start = nextSentence.lastIndex;
+      }
     }
   }
-  return flat;
+  return source;
 }
 
 // "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
@@ -354,7 +392,7 @@ function ProjectLink({
 function askQuestion(asked: GlobalTask, viewerId: string | null): string {
   // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
   // in the task.
-  return shortQuestion(
+  return questionSentence(
     splitAskContext(
       questionForViewer(
         asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
@@ -364,16 +402,28 @@ function askQuestion(asked: GlobalTask, viewerId: string | null): string {
   );
 }
 
-/** *value*, except that it keeps what it was while *held*. */
-function useHeldWhile<T>(value: T, held: boolean): T {
-  const [kept, setKept] = useState(value);
-  if (!held && kept !== value) setKept(value);
-  return held ? kept : value;
+/** Whether *value* has changed since *open* turned on. */
+function useChangedWhileOpen(value: string | null, open: boolean): boolean {
+  const [opened, setOpened] = useState(value);
+  if (!open && opened !== value) setOpened(value);
+  return open && opened !== value;
 }
 
 /**
- * One open question in an unfolded row: its whole text, held still while the row is open,
- * and its answers. Keyed by the ticket that asks it, it keeps its place as others come and go.
+ * Says a question was reworded under an open reply. The live question is always the one
+ * shown, since it's the one an answer goes to; this tells the reader to read it again.
+ */
+function QuestionChanged({ testId }: { testId: string }) {
+  return (
+    <p role="status" className="text-sm text-status-yellow" data-testid={testId}>
+      This question changed while you had it open.
+    </p>
+  );
+}
+
+/**
+ * One open question in an unfolded row: its whole text and its answers. Keyed by the ticket
+ * that asks it, it keeps its place and its draft as others come and go.
  */
 function AskItem({
   asked,
@@ -386,16 +436,19 @@ function AskItem({
   showQuestion: boolean;
   open: boolean;
 }) {
-  const question = useHeldWhile(askQuestion(asked, viewerId), open);
+  const question = askQuestion(asked, viewerId);
+  const changed = useChangedWhileOpen(question, open);
   return (
     <div className="flex flex-col gap-2">
+      {changed && <QuestionChanged testId={`task-ask-question-changed-${askKey(asked)}`} />}
       {showQuestion && (
-        <span
-          className="min-w-0 text-sm break-words text-foreground/80"
+        // A div, not a span: the question's markdown can hold lists and code blocks.
+        <div
+          className="min-w-0 text-ui wrap-anywhere text-foreground"
           data-testid={`task-ask-question-${askKey(asked)}`}
         >
-          {question}
-        </span>
+          <FilePathAwareMessageResponse mode="static">{question}</FilePathAwareMessageResponse>
+        </div>
       )}
       <AnswerInPlace task={asked} />
     </div>
@@ -404,7 +457,8 @@ function AskItem({
 
 function rowState(task: GlobalTask, needsYou: boolean): RowState {
   if (task.state === "done") return task.canceled ? "canceled" : "done";
-  return needsYou ? "needs-you" : "in-progress";
+  if (needsYou) return "needs-you";
+  return isNotStarted(task) ? "to-do" : "in-progress";
 }
 
 /** What a row's hover says about it: the latest update and who's on it, never on the row. */
@@ -419,6 +473,7 @@ function rowHover(
     (task.stuck && task.stuck_reason
       ? task.stuck_reason
       : task.latest_update &&
+        !isBoardBookkeeping(task.latest_update, task.stage.name) &&
         briefForViewer(currentBriefWording(task.latest_update), viewerId, {
           address: task.ask != null,
         }));
@@ -476,24 +531,24 @@ export function TaskRow({
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
   const replyOpen = open && needsYou;
-  // The row's question holds still while Reply is open, whatever comes and goes meanwhile.
-  const question = useHeldWhile(
-    recovery
-      ? recovery.question
-      : asks.length > 1
-        ? `${asks.length} questions`
-        : asks.length === 1
-          ? askQuestion(asks[0], viewerId)
-          : null,
-    replyOpen,
-  );
+  // Always the live question: what's shown is what an answer goes to.
+  // The row always says what's asked: the first question, then how many more.
+  const question = recovery
+    ? recovery.question
+    : asks.length
+      ? askQuestion(asks[0], viewerId)
+      : null;
+  const moreQuestions = recovery ? 0 : Math.max(asks.length - 1, 0);
+  const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
   // The list's own agent isn't repeated; its cell stays empty.
   const onListAgent =
     listAgentId != null &&
     (task.agent_id ? task.agent_id === listAgentId : task.project_id === listAgentId);
-  const agentName = onListAgent ? null : (task.agent ?? null);
+  // A task the list's agent handed on shows who has it now.
+  const handedTo = onListAgent ? (task.hand_off ?? null) : null;
+  const agentName = handedTo ? handedTo.agent : onListAgent ? null : (task.agent ?? null);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
@@ -536,7 +591,9 @@ export function TaskRow({
             className={cn(
               "min-w-0 text-ui font-medium",
               // Unfolded, or in a narrow list, the whole title shows.
-              replyOpen ? "break-words" : "truncate @max-[640px]:whitespace-normal",
+              replyOpen
+                ? "wrap-anywhere"
+                : "truncate @max-[640px]:whitespace-normal @max-[640px]:wrap-anywhere",
               state === "done" || state === "canceled"
                 ? "font-normal text-muted-foreground"
                 : "text-foreground",
@@ -550,7 +607,8 @@ export function TaskRow({
           {working && (
             <span
               role="img"
-              aria-label="Working"
+              aria-label="Working now"
+              title="Working now"
               className="flex shrink-0 items-center"
               data-testid={`task-row-working-${task.id}`}
             >
@@ -591,8 +649,8 @@ export function TaskRow({
           >
             {agentName && (
               <AgentMark
-                icon={task.agent_icon}
-                builtin={task.agent_builtin}
+                icon={handedTo ? handedTo.agent_icon : task.agent_icon}
+                builtin={handedTo ? handedTo.agent_builtin : task.agent_builtin}
                 className="size-[15px]"
               />
             )}
@@ -613,23 +671,50 @@ export function TaskRow({
           className="ml-[25px] flex min-w-0 items-start gap-2 @max-[640px]:flex-col"
           data-testid={`task-row-subtitle-${task.id}`}
         >
-          <span
-            className={cn(
-              // The question is why the row needs you, so it reads like the title.
-              "min-w-0 text-ui text-foreground",
-              replyOpen
-                ? "break-words whitespace-normal"
-                : "truncate @max-[640px]:whitespace-normal",
+          <span className="flex min-w-0 items-baseline gap-2">
+            {/* A div: the question's Markdown renders block elements. */}
+            <div
+              onClick={stopFromControl}
+              onKeyDown={stopFromControl}
+              className={cn(
+                // The question is why the row needs you, so it reads like the title.
+                "min-w-0 text-ui text-foreground",
+                replyOpen
+                  ? "whitespace-normal wrap-anywhere"
+                  : "truncate @max-[640px]:whitespace-normal @max-[640px]:wrap-anywhere",
+              )}
+              title={question}
+              data-testid={`task-row-question-${task.id}`}
+            >
+              {/* Closed, the question is one line of inline text; open, it reads as in chat. */}
+              <FilePathAwareMessageResponse
+                // Keyed by the text: a reworded question shows at once, not after the stream throttle.
+                key={question}
+                mode="static"
+                inline={!replyOpen}
+                // The renderer wraps by default; closed, the row stays on one line.
+                className={
+                  replyOpen
+                    ? undefined
+                    : "truncate whitespace-nowrap @max-[640px]:whitespace-normal"
+                }
+              >
+                {question}
+              </FilePathAwareMessageResponse>
+            </div>
+            {moreQuestions > 0 && !replyOpen && (
+              <span
+                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+                data-testid={`task-row-more-questions-${task.id}`}
+              >
+                +{moreQuestions} more
+              </span>
             )}
-            title={question}
-            data-testid={`task-row-question-${task.id}`}
-          >
-            {question}
           </span>
           <Button
             size="xs"
             className={cn(
-              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              "mobile-touch-target -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
               // Pressed for as long as the reply is open.
               replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
             )}
@@ -653,15 +738,19 @@ export function TaskRow({
           onClick={stop}
           onKeyDown={stop}
         >
+          {recovery && recoveryChanged && (
+            <QuestionChanged testId={`task-row-question-changed-${task.id}`} />
+          )}
           {recovery ? (
             <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
           ) : (
-            asks.map((asked) => (
+            asks.map((asked, index) => (
               <AskItem
                 key={askKey(asked)}
                 asked={asked}
                 viewerId={viewerId}
-                showQuestion={asks.length > 1}
+                // The first question is the row's own line; the rest are listed above their answers.
+                showQuestion={index > 0}
                 open={replyOpen}
               />
             ))

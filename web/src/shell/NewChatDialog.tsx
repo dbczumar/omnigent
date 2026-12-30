@@ -9180,6 +9180,12 @@ function NewChatLandingContent({
   ) : null;
 
   const agentLandingTitled = landingAgent !== null || newAgentLanding;
+  // Starter cards need the window's height: the greeting fills it from the top and scrolls
+  // above a composer docked at the bottom, as the home page's composer is.
+  const agentLandingDocked =
+    landingAgent !== null &&
+    !landingAgentNeedsHost &&
+    agentStarters(landingAgent.builtin).length > 0;
   const landing = (
     // The full-page home scrolls as one column; project and floating composers
     // keep their existing placement.
@@ -9193,9 +9199,9 @@ function NewChatLandingContent({
               (showNewSessionHome
                 ? "new-session-home min-h-0 flex-1 items-start justify-center overflow-y-auto"
                 : cn(
-                    "min-h-0 flex-1 items-stretch justify-center md:pb-24",
+                    "min-h-0 flex-1 items-stretch justify-center",
+                    !agentLandingDocked && "md:items-center md:pb-24",
                     // An agent's landing names it in the header, so it starts below that.
-                    "md:items-center",
                     agentLandingTitled && "md:pt-12",
                   )),
       )}
@@ -9217,7 +9223,8 @@ function NewChatLandingContent({
                 )
               : !onProjectHome &&
                 cn(
-                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))] md:pb-16",
+                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))]",
+                  agentLandingDocked ? "md:pt-0" : "md:pb-16",
                   // Fits the window, so a tall greeting scrolls above a composer that stays in view.
                   agentLandingTitled && "md:max-h-full",
                 ),
@@ -9232,8 +9239,12 @@ function NewChatLandingContent({
                 so the composer sits at the bottom; my-auto keeps a tall greeting scrollable, and the
                 top padding clears the header. */}
             <div
-              className="flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12"
+              className={cn(
+                "flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12",
+                agentLandingDocked && "md:flex-1",
+              )}
               data-testid="agent-landing-area"
+              data-docked={agentLandingDocked || undefined}
             >
               <div className="flex w-full flex-col items-center max-md:my-auto">
                 {landingAgentNeedsHost ? (

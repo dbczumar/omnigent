@@ -141,19 +141,38 @@ def is_agent_project_id(project_id: str | None) -> bool:
     return is_agent_project(read_project(project_id))
 
 
+def _saved_for_project(project_id: str | None) -> tuple[str | None, str | None]:
+    return saved_launch_defaults(read_project(project_id))
+
+
 def _is_agent_session(conv: Conversation) -> bool:
     return conv.parent_conversation_id is None and is_agent_project_id(conv.project_id)
 
 
-def default_effort(harness: str) -> str | None:
-    """Medium when *harness* takes it, else ``None``."""
+def saved_launch_defaults(project: Any) -> tuple[str | None, str | None]:
+    """The model and effort an agent's owner saved as its defaults, from its project config.
+
+    Both are ``None`` when unset. They live at the top of the project's config, the
+    keys the board's session defaults use, so workers read them through the same path.
+    """
+    config = getattr(project, "config", None)
+    if not isinstance(config, Mapping):
+        return None, None
+    model, effort = config.get("model"), config.get("effort")
+    return (
+        model if isinstance(model, str) and model else None,
+        effort if isinstance(effort, str) and effort else None,
+    )
+
+
+def default_effort(harness: str, saved: str | None = None) -> str | None:
+    """The saved effort when *harness* takes it, else Medium when it does, else ``None``."""
     from omnigent.util.reasoning_effort import efforts_for_harness
 
-    return (
-        DEFAULT_AGENT_EFFORT
-        if DEFAULT_AGENT_EFFORT in (efforts_for_harness(harness) or ())
-        else None
-    )
+    levels = efforts_for_harness(harness) or ()
+    if saved is not None and saved in levels:
+        return saved
+    return DEFAULT_AGENT_EFFORT if DEFAULT_AGENT_EFFORT in levels else None
 
 
 def _names_a_default(row: Mapping[str, Any]) -> bool:
@@ -325,12 +344,21 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
     return [row for row in await model_options(harness) or () if usable(row)]
 
 
+def _lists(rows: list[Any], model: str) -> bool:
+    return any(
+        isinstance(row, Mapping)
+        and model in (str(row.get("id") or ""), str(row.get("model") or ""))
+        for row in rows
+    )
+
+
 async def default_model(
     harness: str,
     model_options: Callable[[str], Any],
     *,
     host_id: str | None = None,
     proven: str | None = None,
+    saved: str | None = None,
 ) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
@@ -338,9 +366,14 @@ async def default_model(
     :param host_id: The host, so a model recently out of budget there is skipped.
     :param proven: A concrete model known to answer (see :func:`answered_model`);
         it wins when the host lists it.
+    :param saved: The model the agent's owner saved as its default. It wins only when
+        the host lists it, so a retired pick or another harness's model doesn't fail
+        the launch; while the host lists nothing yet, the usual retry applies.
     """
     try:
         rows = await _usable_rows(harness, model_options)
+        if saved is not None and _lists(rows, saved):
+            return saved
         skip = _skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
@@ -397,6 +430,7 @@ async def _apply(
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
+    saved_model, saved_effort = await asyncio.to_thread(_saved_for_project, conv.project_id)
     model = (
         None
         if conv.model_override is not None
@@ -405,9 +439,13 @@ async def _apply(
             model_options,
             host_id=conv.host_id,
             proven=answered_model(conv.project_id),
+            saved=saved_model,
         )
     )
-    effort = default_effort(harness)
+    # A saved effort goes with the saved model; on another model it may not be offered.
+    effort = default_effort(
+        harness, saved=saved_effort if saved_model is None or model == saved_model else None
+    )
 
     def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.

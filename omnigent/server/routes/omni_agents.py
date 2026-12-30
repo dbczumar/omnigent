@@ -31,15 +31,14 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
 from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
+from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
-from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
@@ -49,7 +48,11 @@ from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
-from omnigent.planes.project_records import factory_enabled, validate_mandate
+from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
+    validate_mandate,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
@@ -65,6 +68,7 @@ from omnigent.server.omni_agents import (
 )
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
+from omnigent.server.routes._session_create_validation import validate_session_model_metadata
 from omnigent.server.routes.projects import delete_project_and_factory_data
 from omnigent.server.routes.scheduled_task_permissions import (
     display_names_or_ids,
@@ -114,6 +118,10 @@ class UpdateOmniAgentRequest(BaseModel):
     icon: str | None = Field(default=None, min_length=1, max_length=32)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
     monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
+    #: The model new chats and workers start on; an explicit ``null`` drops the saved one.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort new chats and workers start on; an explicit ``null`` clears it.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class TransferOmniAgentRequest(BaseModel):
@@ -125,6 +133,10 @@ class TransferOmniAgentRequest(BaseModel):
 
 class ClaimThreadRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
+
+
+class RecoveryAnswerRequest(BaseModel):
+    option: Literal["start", "cancel"]
 
 
 class SlackTagRequest(BaseModel):
@@ -360,6 +372,18 @@ def create_omni_agents_router(
             raise OmnigentError(
                 "Only a person can change an agent's instructions", code=ErrorCode.FORBIDDEN
             )
+        launch_changes = {
+            key: getattr(body, key) for key in ("model", "effort") if key in body.model_fields_set
+        }
+        if launch_changes and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can change an agent's model or effort", code=ErrorCode.FORBIDDEN
+            )
+        if launch_changes:
+            # Checked as the chat would be, so a value the launch can't take is refused here.
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
+            )
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -390,6 +414,8 @@ def create_omni_agents_router(
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
                 agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
+            if agent is not None and launch_changes:
+                agent = service.set_launch_defaults(owner, current.id, launch_changes)
             return replace(agent, access=current.access) if agent is not None else None
 
         # The mandate goes last, so a field the block rejects leaves it untouched.
@@ -966,6 +992,70 @@ def create_omni_agents_router(
                 text=BACK_OFFICE_SETUP_FAILED,
             )
         return ticket
+
+    @router.post("/omni-agents/recovery-asks/{ask_id}/answer")
+    async def answer_recovery_ask(
+        request: Request, background: BackgroundTasks, ask_id: str, body: RecoveryAnswerRequest
+    ) -> dict[str, Any]:
+        """Run one answer to a stalled-tasks question for every task it still covers.
+
+        The question is read again here, so only tasks still stalled are acted on. One
+        answered already, or no longer stalled, is a conflict.
+        """
+        from omnigent.factory.global_tasks import list_tasks
+        from omnigent.factory.project_settings import factory_settings
+        from omnigent.factory.recovery_asks import board_of_ask, cancel_stage
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.ticket_routes import run_write
+        from omnigent.factory.tickets import update_ticket
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> tuple[Any, FactoryCaller, dict[str, Any]]:
+            board_id = board_of_ask(ask_id)
+            found = next(
+                (entry for entry in factory.task_projects(user_id) if entry[0].id == board_id),
+                None,
+            )
+            if found is None or agent_block(found[0].config) is None:
+                raise _not_found()
+            project, level = found
+            if level < LEVEL_EDIT:
+                raise OmnigentError("Only an Editor can answer this", code=ErrorCode.FORBIDDEN)
+            listing = list_tasks(factory, user_id, project_id=project.id)
+            ask = next((item for item in listing["recovery_asks"] if item["id"] == ask_id), None)
+            if ask is None:
+                raise OmnigentError("This was already answered", code=ErrorCode.CONFLICT)
+            return project, FactoryCaller(user_id, project, level), ask
+
+        project, caller, ask = await asyncio.to_thread(read)
+        if body.option not in {option["id"] for option in ask["options"]}:
+            raise OmnigentError("That answer isn't offered", code=ErrorCode.INVALID_INPUT)
+        if body.option == "start":
+            workers = getattr(request.app.state, "ticket_workers", None)
+            if workers is None:
+                raise OmnigentError(
+                    "Tasks can't start on this server", code=ErrorCode.INVALID_INPUT
+                )
+            # The router first, so the tasks it picks up have a session to go to.
+            await workers.keep_coordinator(project)
+            for ref in ask["ticket_ids"]:
+                await workers.reconcile(project.id, ref["ticket_id"])
+        else:
+            stage = cancel_stage(project)
+            first = project_stages(factory_settings(project.config)).initial_stage_id
+            for ref in ask["ticket_ids"]:
+                ticket = await asyncio.to_thread(
+                    factory.tickets.get_ticket, project.id, ref["ticket_id"]
+                )
+                # The router may have picked it up since the question was read.
+                if ticket is None or ticket.stage_id != first:
+                    continue
+                await run_write(
+                    background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
+                )
+        return {"object": "omni_agent.recovery_ask", "id": ask_id, "option": body.option}
 
     def require_factory(request: Request) -> Any:
         factory = getattr(request.app.state, "factory", None)

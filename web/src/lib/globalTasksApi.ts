@@ -41,6 +41,8 @@ export interface GlobalTask {
   target_date: string | null;
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
+  /** The ticket's labels as its view shows them; omitted by older servers. */
+  labels?: TicketLabel[];
   created_at: number;
   updated_at: number;
   ask: TicketAsk | null;
@@ -165,18 +167,56 @@ export interface TaskHandOff {
   acknowledged?: boolean;
   /** Its own task number, e.g. "T-3", when its acknowledgement names one. */
   their_task?: string | null;
+  /** That agent's pixel-avatar name; omitted by older servers. */
+  agent_icon?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
   since: number;
   stalled: boolean;
 }
 
-/** "Handed to <agent> · waiting to start" for an open handed-off task, else null. */
+/**
+ * Where an open handed-off task stands, in plain words, else null. The receiver's own task
+ * number isn't named: it's on a board the person can't open.
+ */
 export function handOffStatus(task: GlobalTask): string | null {
   const handOff = task.hand_off;
   if (!handOff || task.state === "done") return null;
-  if (handOff.their_task) return `Handed to ${handOff.agent} · its ${handOff.their_task}`;
-  if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
-  if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
+  if (handOff.their_task || handOff.started === true) {
+    return `Handed to ${handOff.agent}, working on it`;
+  }
+  if (handOff.started === false) return `Handed to ${handOff.agent}, not started yet`;
   return `Handed to ${handOff.agent}`;
+}
+
+/**
+ * Whether nobody has picked an open task up yet: it waits in its board's first stage, or it was
+ * handed off and its worker hasn't started. Such a task is to-do work, not in progress.
+ */
+export function isNotStarted(
+  task: Pick<GlobalTask, "started" | "hand_off"> & { state?: GlobalTask["state"] },
+): boolean {
+  if (task.state === "done") return false;
+  const handOff = task.hand_off;
+  if (handOff && !handOff.their_task && handOff.started !== null) return !handOff.started;
+  return task.started === false;
+}
+
+// The board's own bookkeeping, which the server records as a ticket's latest update. It says
+// nothing about the work, and names stages people never see.
+const BOARD_BOOKKEEPING =
+  /^(Priority: \S+|Updated the ticket|Linked a pull request|Linked pull requests|(Gave|Withdrew) \S+ sign-off)$/;
+
+/**
+ * Whether a latest update is board bookkeeping rather than news about the work. A move is
+ * bookkeeping only when it names the stage the task is in, so "Moved to Postgres" stays news.
+ */
+export function isBoardBookkeeping(update: string, stageName?: string | null): boolean {
+  const text = update.trim();
+  if (BOARD_BOOKKEEPING.test(text)) return true;
+  if (!stageName) return false;
+  const moved = `Moved to ${stageName.trim()}`;
+  return text === moved || text === `${moved} (stage removed)`;
 }
 
 /** A task's state, read from its sub-tasks' stages and asks; never stored. */

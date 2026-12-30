@@ -645,14 +645,14 @@ describe("AgentTasksPanel", () => {
     ]);
     // The hand-off status leads each row's hover.
     expect((await screen.findByTestId("global-task-t-waiting")).getAttribute("title")).toMatch(
-      /^Handed to Builder · waiting to start/,
+      /^Handed to Builder, not started yet/,
     );
     expect(screen.getByTestId("global-task-t-started").getAttribute("title")).toMatch(
-      /^Handed to Builder · started/,
+      /^Handed to Builder, working on it/,
     );
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
     const stalled = screen.getByTestId("global-task-t-stalled");
-    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
@@ -674,7 +674,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     expect((await screen.findByTestId("global-task-t-acked")).getAttribute("title")).toMatch(
-      /^Handed to Builder · its Build step/,
+      /^Handed to Builder, working on it/,
     );
   });
 
@@ -718,15 +718,68 @@ describe("AgentTasksPanel", () => {
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");
-    // A task nobody has picked up folds into In progress, with no Not started group.
-    expect(screen.queryByTestId("global-tasks-group-not-started")).toBeNull();
-    expect(within(progress).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    // A task nobody has picked up waits under To do, with the board's To do icon.
+    const waiting = within(screen.getByTestId("global-tasks-group-to-do")).getByTestId(
+      "global-task-t-waiting",
+    );
+    expect(within(waiting).getByRole("img", { name: "To do" })).toBeInTheDocument();
+    expect(within(work).getByRole("img", { name: "In progress" })).toBeInTheDocument();
     // Done folds away, as on the Tasks page.
     const done = screen.getByTestId("global-tasks-done");
     await userEvent.click(within(done).getByTestId("task-group-toggle-done"));
     const shipped = within(done).getByTestId("global-task-t-done");
     expect(within(shipped).getByRole("img", { name: "Done" })).toBeInTheDocument();
     expect(shipped).not.toHaveTextContent("Released");
+  });
+
+  it("shows a task's category on its row and filters the list by Category", async () => {
+    renderPanel([
+      task({ id: "t-pager", number: 8, title: "Pager fired", category: "Incidents" }),
+      task({ id: "t-cut", number: 9, title: "Cut the release", category: "Releases" }),
+      task({ id: "t-plain", number: 10, title: "No kind yet" }),
+    ]);
+    expect(await screen.findByTestId("task-row-category-t-pager")).toHaveTextContent("Incidents");
+    // A task with no category shows nothing in its place.
+    expect(screen.getByTestId("task-row-category-t-plain")).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Incidents/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-cut")).toBeNull());
+    expect(screen.getByTestId("global-task-t-pager")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-plain")).toBeNull();
+    // Its chip clears the filter.
+    await userEvent.click(
+      within(screen.getByTestId("agent-tasks-chip-category")).getByRole("button"),
+    );
+    expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
+  });
+
+  it("counts a category's Done tasks in the menu only while Done is open", async () => {
+    renderPanel([
+      task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),
+      task({
+        id: "t-fixed",
+        number: 12,
+        title: "Fixed the timeout",
+        category: "Bug fix",
+        state: "done",
+        stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+      }),
+    ]);
+    const countOf = async () => {
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+      const count = await screen.findByTestId("agent-tasks-filter-count-category-bug fix");
+      const text = count.textContent;
+      await userEvent.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await countOf()).toBe("1");
+    await userEvent.click(
+      within(screen.getByTestId("global-tasks-done")).getByRole("button", { name: /Done/ }),
+    );
+    expect(await countOf()).toBe("2");
   });
 
   it("asks the person to give Omni its first task when its board is empty", async () => {
@@ -1090,5 +1143,26 @@ describe("AgentTasksPanel", () => {
     expect(other.getAttribute("title")).toMatch(/^Waiting on the build\./);
     expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
     expect(screen.getByTestId("task-row-agent-t-own")).not.toHaveAttribute("title");
+  });
+
+  it("shows the agent its own task was handed to in the agent cell", async () => {
+    renderPanel([
+      task({
+        id: "t-handed",
+        title: "Draft the release notes",
+        agent: "Omni",
+        hand_off: {
+          agent: "Builder",
+          session_id: "s-1",
+          since: 0,
+          stalled: false,
+          started: false,
+          agent_icon: "pogo",
+        },
+      }),
+    ]);
+    const cell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(cell).toHaveAttribute("title", "Builder");
+    expect(cell.firstElementChild).not.toBeNull();
   });
 });

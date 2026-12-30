@@ -475,6 +475,8 @@ export function ChatHeader({
     agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
       ? threadAgent
       : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name.
+  const renamableAgent = shareableAgent;
   const [sharingAgent, setSharingAgent] = useState(false);
   const canShare = agentChat ? shareableAgent !== null : canShareSession;
   const share = agentChat ? () => setSharingAgent(true) : onShare;
@@ -657,6 +659,7 @@ export function ChatHeader({
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
         agentSettingsTo={isChildSession ? null : agentSettingsTo}
+        renameAgent={renamableAgent}
         harnessEntry={harnessEntry}
       />
     ) : null;
@@ -714,7 +717,7 @@ export function ChatHeader({
   // The agent stands in for the session title; a nested-agents switcher still follows it.
   const titleSlot = threadAgent ? (
     <>
-      <AgentChatTitle agent={threadAgent} />
+      <AgentChatTitle agent={threadAgent} renamable={!isMobile && renamableAgent !== null} />
       {familyMenu}
     </>
   ) : !pending && !isMobile && actionConversation && !isChildSession ? (

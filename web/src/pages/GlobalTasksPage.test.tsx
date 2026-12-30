@@ -15,6 +15,9 @@ import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { getFocusedTask, resetTaskFocusForTesting, useTaskDetailShown } from "@/store/taskFocus";
 
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/useIsMobileViewport", () => ({ useIsMobileViewport: () => viewport.phone }));
+
 vi.mock("@/lib/identity", () => ({
   authenticatedFetch: vi.fn(),
   // The New task picker names the viewer "you" in an agent's entry.
@@ -204,6 +207,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  viewport.phone = false;
   fetchMock.mockReset();
   toast.dismiss();
   resetTaskFocusForTesting();
@@ -348,17 +352,17 @@ describe("GlobalTasksPage", () => {
       },
     });
     const waiting = await screen.findByTestId("global-task-t-waiting");
-    expect(waiting.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(waiting.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
     expect(screen.getByTestId("global-task-t-stalled")).not.toHaveTextContent(/Stuck/);
     // The hand-off is the row's hover; the stuck reason doesn't replace it there.
     const stalled = screen.getByTestId("global-task-t-stalled");
-    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
-  it("folds a task nobody has picked up into In progress, with no Not started group", async () => {
+  it("shows a task nobody has picked up as To do in every grouping, apart from started work", async () => {
     renderPage({
       list: {
         ...listing,
@@ -369,23 +373,48 @@ describe("GlobalTasksPage", () => {
             stage: { id: "open", name: "To do", is_complete: false, outcome: null },
             started: false,
           }),
+          task({
+            id: "t-handed",
+            title: "Hide the composer's extra row",
+            hand_off: {
+              agent: "Builder",
+              session_id: null,
+              started: false,
+              since: 0,
+              stalled: false,
+            },
+          }),
+          task({ id: "t-working", title: "Draft the plan" }),
         ],
       },
     });
-    const waiting = await screen.findByTestId("global-task-t-waiting");
-    expect(screen.queryByRole("heading", { name: /^Not started/ })).toBeNull();
+    const icon = (id: string) =>
+      within(screen.getByTestId(`global-task-${id}`))
+        .getByRole("img", { name: /^(To do|In progress|Needs you)$/ })
+        .getAttribute("aria-label");
+    await screen.findByTestId("global-task-t-waiting");
+    // Grouped by state, it sits under To do, after the work in progress.
+    const toDo = screen.getByTestId("global-tasks-group-to-do");
+    expect(within(toDo).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    expect(within(toDo).getByTestId("global-task-t-handed")).toBeInTheDocument();
     expect(
       within(screen.getByTestId("global-tasks-group-in-progress")).getByTestId(
-        "global-task-t-waiting",
+        "global-task-t-working",
       ),
-    ).toBe(waiting);
-    expect(waiting).not.toHaveTextContent("Not started");
-    // Grouped by project, it still reads as in progress: no state word on the row.
+    ).toBeInTheDocument();
+    const expected = { "t-waiting": "To do", "t-handed": "To do", "t-working": "In progress" };
+    for (const [id, label] of Object.entries(expected)) expect(icon(id)).toBe(label);
+    // Grouped by project or agent, the row's icon still tells it apart; no state word is added.
     const user = userEvent.setup();
-    await user.click(screen.getByTestId("global-tasks-display"));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(screen.queryByText("Not started")).toBeNull();
-    expect(screen.getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    const groupBy = async (grouping: string) => {
+      await user.click(screen.getByTestId("global-tasks-display"));
+      await user.click(await screen.findByRole("menuitemradio", { name: grouping }));
+      expect(screen.queryByTestId("global-tasks-group-to-do")).toBeNull();
+      for (const [id, label] of Object.entries(expected)) expect(icon(id)).toBe(label);
+      expect(screen.getByTestId("global-task-t-waiting")).not.toHaveTextContent("To do");
+    };
+    await groupBy("Project");
+    await groupBy("Agent");
   });
 
   it("gives every row its title, then its agent and when it last moved in their cells", async () => {
@@ -461,7 +490,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
     // Who it went to is in the row's hover, not a chip.
     expect(screen.getByTestId("global-task-t-stalled").getAttribute("title")).toMatch(
-      /^Handed to Builder · waiting/,
+      /^Handed to Builder, not started/,
     );
     expect(screen.queryByTestId("task-row-subtitle-t-stalled")).toBeNull();
   });
@@ -538,6 +567,120 @@ describe("GlobalTasksPage", () => {
     for (const id of ["new", "show", "filter", "display"]) {
       expect(screen.getByTestId(`global-tasks-${id}`)).toHaveClass("max-md:h-11");
     }
+  });
+
+  it("sizes the search box, every menu row and New task's controls for a thumb", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    expect(screen.getByTestId("global-tasks-search")).toHaveClass("max-md:h-11");
+    const expectMenuRowsSized = async (id: string) => {
+      await user.click(screen.getByTestId(`global-tasks-${id}`));
+      const rows = await screen.findAllByRole("menuitemradio");
+      for (const row of rows) expect(row).toHaveClass("mobile-touch-target");
+      await user.keyboard("{Escape}");
+    };
+    await expectMenuRowsSized("show");
+    await expectMenuRowsSized("display");
+    await user.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-title")).toHaveClass("mobile-touch-target");
+    expect(screen.getByTestId("new-task-create")).toHaveClass("mobile-touch-target");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("mobile-touch-target");
+  });
+
+  it("on a phone, opens a filter's choices in the Filter menu's place", async () => {
+    viewport.phone = true;
+    const name = "Organize and keep moving the long migration for every service we run";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({ id: "t-long", number: 9, project_id: "p-long", project_name: name }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.queryByTestId("global-tasks-filter-agent")).toBeNull();
+    const row = await screen.findByRole("menuitemcheckbox", { name: new RegExp(name) });
+    expect(row).toHaveClass("mobile-touch-target");
+    expect(within(row).getByText(name)).toHaveClass("line-clamp-2");
+    await user.click(screen.getByTestId("global-tasks-filter-back"));
+    expect(await screen.findByTestId("global-tasks-filter-agent")).toBeInTheDocument();
+  });
+
+  it("offers no filter value with nothing in the list, unless it's picked", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    await screen.findByRole("menuitemcheckbox", { name: /Launch/ });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Shelved/ })).toBeNull();
+  });
+
+  it("keeps a picked value with nothing listed, and one just unpicked until the menu closes", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    const shelved = () => screen.queryByRole("menuitemcheckbox", { name: /Shelved/ });
+    const openProjects = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-project"));
+      await screen.findByRole("menuitemcheckbox", { name: /No project/ });
+    };
+    const foldDone = async () =>
+      user.click(
+        within(await screen.findByTestId("global-tasks-done")).getByTestId(
+          "task-group-toggle-done",
+        ),
+      );
+    await foldDone();
+    await openProjects();
+    fireEvent.click(shelved()!);
+    await user.keyboard("{Escape}{Escape}");
+    await foldDone();
+    await openProjects();
+    // Its only task is folded away, but it's picked, so it's still offered.
+    expect(shelved()).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(shelved()!);
+    expect(shelved()).toHaveAttribute("aria-checked", "false");
+    await user.keyboard("{Escape}{Escape}");
+    await openProjects();
+    expect(shelved()).toBeNull();
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -619,8 +762,8 @@ describe("GlobalTasksPage", () => {
     expect(row).not.toHaveTextContent("mcp__");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     for (const name of ["Approve", "Deny"]) {
-      // Drawn small, with a 44px hit area on a phone.
-      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-hit-area");
+      // Drawn at the 44px tap height on a phone.
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-touch-target");
     }
   });
 
@@ -1121,7 +1264,51 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
   });
 
-  it("assigns to Omni by default, filing on its board", async () => {
+  it("shows a task its agent can't start once under Needs you, with its answers", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-idle",
+            number: 9,
+            project_id: "p-omni",
+            project_name: "Omni",
+            title: "Summarize the offsite",
+            started: false,
+            agent: "Scout",
+            agent_id: "p-omni",
+          }),
+        ],
+        recovery_asks: [
+          {
+            id: "not-started:p-omni",
+            question: "Scout isn't running, so 1 task can't start.",
+            options: [
+              { id: "start", label: "Start it now" },
+              { id: "cancel", label: "Cancel the task" },
+            ],
+            ticket_ids: [{ project_id: "p-omni", ticket_id: "t-idle" }],
+            raised_at: now - 100,
+            cause: { kind: "not_started", agent: "Scout", agent_id: "p-omni", host: null },
+          },
+        ],
+      },
+    });
+    const needsYou = await screen.findByTestId("global-tasks-needs-you");
+    const row = within(needsYou).getByTestId("global-task-t-idle");
+    expect(screen.getAllByTestId("global-task-t-idle")).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: /^Not started/ })).toBeNull();
+    expect(within(row).getByTestId("task-row-question-t-idle")).toHaveTextContent(
+      /^Scout isn't running, so 1 task can't start\.$/,
+    );
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-idle"));
+    expect(within(row).getByRole("button", { name: "Start it now" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Cancel the task" })).toBeInTheDocument();
+  });
+
+  it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
@@ -1133,7 +1320,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
-          ([path, init]) => path === "/v1/projects/p-omni/tickets" && init?.method === "POST",
+          ([path, init]) => path === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST",
         ),
       ).toBe(true),
     );
@@ -1273,7 +1460,7 @@ describe("GlobalTasksPage", () => {
       const paths = fetchMock.mock.calls
         .filter(([, init]) => init?.method === "POST")
         .map(([path]) => path);
-      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/projects/p-kv/tickets"]);
+      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/omni-agents/a-kv/tasks"]);
     });
   });
 
@@ -1321,7 +1508,7 @@ describe("GlobalTasksPage", () => {
     });
     fetchMock.mockImplementation(
       ((inner) => async (path: Parameters<typeof authenticatedFetch>[0], init?: RequestInit) => {
-        if (String(path) === "/v1/projects/p-omni/tickets" && init?.method === "POST") {
+        if (String(path) === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST") {
           filed = true;
           return respond({ id: "t-new", number: 9, title: "Plan the offsite" });
         }

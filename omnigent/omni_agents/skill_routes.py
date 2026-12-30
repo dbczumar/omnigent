@@ -4,8 +4,8 @@
 - ``PUT /skills/{name}`` and ``DELETE /skills/{name}``: the agent's Managers only;
   an Editor or Viewer gets 403, and someone without access the same 404 as a
   missing agent. The agent itself changes skills with its tools, not these routes.
-- ``GET /skill-saves/{save_id}``: the pending skill write, for the person it waits on;
-  to anyone else, the agent included, or once answered, it doesn't exist.
+- ``GET /skill-saves/{save_id}``: the skill write, and how it was answered, for its person;
+  to anyone else, the agent included, it doesn't exist.
 - ``POST /skill-saves/{save_id}``: a person's answer to a skill write from their own
   chat, or from a task they asked for, ``{"choice": "everyone"|"discard"}``. Only that
   person, in person.
@@ -170,6 +170,7 @@ def _save_view(pending: PendingSave) -> dict[str, Any]:
         "instructions": change.instructions,
         "files": sorted(path for path, text in files.items() if text is not None),
         "removed_files": sorted(path for path, text in files.items() if text is None),
+        **({"status": pending.answered} if pending.answered is not None else {}),
     }
 
 
