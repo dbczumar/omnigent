@@ -431,3 +431,37 @@ def test_a_task_with_sub_tasks_shows_its_count_and_opens_them_underneath(
     for sub in subs:
         assert abs(left(f"task-row-title-{sub}") - left(f"task-row-title-{parent}") - 22) < 1.5
         assert abs(left(f"task-row-agent-{sub}") - left(f"task-row-agent-{parent}")) < 1
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_on_a_phone_the_sub_task_arrow_sits_on_the_state_icons_line(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"subtask-arrow-{uuid.uuid4().hex[:6]}")
+    # Long enough to wrap over several lines at phone width, so the row is tall.
+    title = "Prepare the quarterly export, check every column against last quarter and send it on"
+    parent = str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": title})["id"])
+    sub = str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check columns"})["id"])
+    httpx.put(
+        f"{base_url}/v1/projects/{board}/tickets/{parent}/children",
+        json={"child_ticket_id": sub, "child_project_id": board},
+        timeout=20.0,
+    ).raise_for_status()
+
+    page.goto(f"{base_url}/inbox")
+    toggle = page.get_by_test_id(f"task-row-sub-tasks-toggle-{parent}")
+    expect(toggle).to_be_visible(timeout=60_000)
+    line = page.get_by_test_id(f"task-row-line-{parent}")
+    icon = line.locator("svg[role=img]").first
+    title_box = page.get_by_test_id(f"task-row-title-text-{parent}").bounding_box()
+    arrow = toggle.bounding_box()
+    state = icon.bounding_box()
+    assert title_box is not None and arrow is not None and state is not None
+    assert title_box["height"] > 2 * state["height"], title_box
+    arrow_mid = arrow["y"] + arrow["height"] / 2
+    state_mid = state["y"] + state["height"] / 2
+    assert abs(arrow_mid - state_mid) < 1.5, (arrow, state)
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-phone-sub-task-arrow.png"))

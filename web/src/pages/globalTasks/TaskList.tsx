@@ -664,7 +664,9 @@ export function TaskRow({
       <div className={cn("relative", TASK_ROW_GRID)} data-testid={`task-row-line-${task.id}`}>
         {leading != null && (
           <span
-            className="absolute top-1/2 -left-[22px] flex size-[18px] -translate-y-1/2 items-center justify-center"
+            // Placed in the state icon's cell, so a wrapped phone row centers it on that icon's
+            // line rather than on the whole row.
+            className="absolute top-1/2 -left-[22px] col-start-1 col-end-2 row-start-1 row-end-2 flex size-[18px] -translate-y-1/2 items-center justify-center"
             onClick={stop}
             onKeyDown={stop}
           >
