@@ -59,12 +59,13 @@ _REASK_PROMPT = (
 )
 # How far back to look for the cut call; a parked question is the turn's last call.
 _REASK_SCAN_ITEMS = 50
-# A restart resumes its cut sessions together, and each resumed pane starts its own tools,
-# so while the host's load is at the placement overload line a resume waits for it to drop.
-# The wait is shared by one recovery pass and capped, so a host that stays hot only delays
-# its sessions, never strands them.
+# A restart resumes its cut sessions together, and each resumed pane starts its own tools.
+# While the host's load is at the placement overload line, a session that would launch is
+# set aside, and once the rest of the pass is done each waits for the load to drop. The wait
+# is shared by one pass and capped, so a host that stays hot only delays its resumes.
 RECOVERY_LOAD_POLL_S = 15.0
 RECOVERY_LOAD_WAIT_MAX_S = 600.0
+_asyncio_sleep = asyncio.sleep
 
 
 def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
@@ -437,7 +438,7 @@ class HostSessionRecoverer:
             await self.retire_disabled(connection)
             return
         after = None
-        load_wait = [RECOVERY_LOAD_WAIT_MAX_S]
+        deferred: list[str] = []
         while self.hosts.get(connection.host_id) is connection:
             ids = await asyncio.to_thread(
                 self.store.list_host_conversation_ids, connection.host_id, after=after
@@ -447,13 +448,24 @@ class HostSessionRecoverer:
                     return
                 try:
                     await self._recover_session(
-                        connection, session_id, live_runners, load_wait=load_wait
+                        connection, session_id, live_runners, deferred=deferred
                     )
                 except Exception:
                     _logger.exception("Host session recovery failed for %s", session_id)
             if len(ids) < 32:
-                return
+                break
             after = ids[-1]
+        load_wait = RECOVERY_LOAD_WAIT_MAX_S
+        for session_id in deferred:
+            remaining = await self._wait_for_load_headroom(connection, load_wait)
+            if remaining is None:
+                return
+            load_wait = remaining
+            try:
+                # From the top: everything the first look read may have changed meanwhile.
+                await self._recover_session(connection, session_id, live_runners)
+            except Exception:
+                _logger.exception("Host session recovery failed for %s", session_id)
 
     async def _settle_orphaned_cards(
         self, conv: Conversation, live_runners: list[str]
@@ -506,32 +518,38 @@ class HostSessionRecoverer:
             )
         return await asyncio.to_thread(self.store.get_conversation, conv.id)
 
-    async def _wait_for_load_headroom(
-        self, connection: HostConnection, load_wait: list[float]
-    ) -> bool:
-        """Wait while the host's fresh load is at or over the overload line.
+    @staticmethod
+    def _host_overloaded(connection: HostConnection) -> bool:
+        """Whether the host's fresh load score is at or over the placement overload line.
 
         :param connection: The recovering host's connection.
-        :param load_wait: Seconds of waiting left in this recovery pass, as one shared
-            element, e.g. ``[600.0]``; each wait is taken off it.
-        :returns: ``False`` when the connection was replaced while waiting.
+        :returns: ``False`` when the load is unknown or its sample is stale.
         """
-        while load_wait[0] > 0:
+        loaded_at = getattr(connection, "host_load_at", None)
+        score = load_score(getattr(connection, "host_load", None))
+        return (
+            loaded_at is not None
+            and time.time() - loaded_at <= HOST_LOAD_STALE_S
+            and score is not None
+            and score >= OVERLOADED_LOAD_SCORE
+        )
+
+    async def _wait_for_load_headroom(
+        self, connection: HostConnection, budget: float
+    ) -> float | None:
+        """Wait, for at most *budget* seconds, while the host is overloaded.
+
+        :param connection: The recovering host's connection.
+        :param budget: Seconds of waiting left in this recovery pass, e.g. ``600.0``.
+        :returns: The seconds left, or ``None`` when the connection was replaced.
+        """
+        while budget > 0 and self._host_overloaded(connection):
             if self.hosts.get(connection.host_id) is not connection:
-                return False
-            loaded_at = getattr(connection, "host_load_at", None)
-            score = load_score(getattr(connection, "host_load", None))
-            if (
-                loaded_at is None
-                or time.time() - loaded_at > HOST_LOAD_STALE_S
-                or score is None
-                or score < OVERLOADED_LOAD_SCORE
-            ):
-                break
-            pause = min(RECOVERY_LOAD_POLL_S, load_wait[0])
-            await asyncio.sleep(pause)
-            load_wait[0] -= pause
-        return self.hosts.get(connection.host_id) is connection
+                return None
+            pause = min(RECOVERY_LOAD_POLL_S, budget)
+            await _asyncio_sleep(pause)
+            budget -= pause
+        return budget if self.hosts.get(connection.host_id) is connection else None
 
     async def _recover_session(
         self,
@@ -539,7 +557,7 @@ class HostSessionRecoverer:
         session_id: str,
         live_runners: list[str],
         *,
-        load_wait: list[float] | None = None,
+        deferred: list[str] | None = None,
     ) -> None:
         from omnigent.server.child_session_recovery import _restorable
         from omnigent.server.routes.sessions import (
@@ -645,7 +663,8 @@ class HostSessionRecoverer:
             recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
             if recovery is None or recovery.phase != "pending":
                 return
-        if load_wait is not None and not await self._wait_for_load_headroom(connection, load_wait):
+        if deferred is not None and self._host_overloaded(connection):
+            deferred.append(session_id)
             return
         now = now_epoch()
         if recovery.retry_at > now:
