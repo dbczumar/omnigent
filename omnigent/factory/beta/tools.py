@@ -468,6 +468,26 @@ def _memory_output(value: Any) -> str:
     return f"{UNTRUSTED_INPUT_NOTICE}\n\n<untrusted_content>\n{text}\n</untrusted_content>"
 
 
+def _invalid_memory_arguments(exc: ValidationError) -> str:
+    """Name the fields a memory call got wrong, so the agent can fix its next try."""
+    unexpected, missing = [], []
+    for error in exc.errors():
+        field = ".".join(str(part) for part in error.get("loc", ()))
+        if not field:
+            continue
+        if error.get("type") == "extra_forbidden":
+            unexpected.append(f"`{field}`")
+        elif error.get("type") == "missing":
+            missing.append(f"`{field}`")
+    parts = []
+    if unexpected:
+        parts.append("unexpected " + ", ".join(unexpected))
+    if missing:
+        parts.append("missing " + ", ".join(missing))
+    detail = f": {'; '.join(parts)}" if parts else ""
+    return f"Invalid memory tool arguments{detail}."
+
+
 def _memory_run(operation: str, call: BetaToolCall) -> str:
     memory = ProjectMemory(call.runtime.beta, call.project.id)
     model = {
@@ -480,7 +500,7 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
     try:
         options = model.model_validate(call.arguments)
     except ValidationError as exc:
-        raise BetaStoreError("Invalid memory tool arguments") from exc
+        raise BetaStoreError(_invalid_memory_arguments(exc)) from exc
     ticket_id = _worker_ticket(call)
     if isinstance(options, (MemoryList, MemorySearch)):
         role = _memory_role(call, writing=False) if ticket_id is not None else None
