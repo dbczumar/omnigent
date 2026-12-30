@@ -3,6 +3,7 @@ import type { TicketEvent } from "@/lib/factoryApi";
 import {
   agentScanNote,
   askingComments,
+  eventBody,
   eventSummary,
   groupTicketEvents,
   namedChildTicket,
@@ -209,6 +210,24 @@ describe("eventSummary", () => {
       changes: { labels: [{ key: "kind", value: "chore" }] },
     });
     expect(eventSummary(kindChange, before)).toBe("set kind: chore");
+  });
+
+  it("says the board stopped waiting by itself, and why, while a person's removal stays theirs", () => {
+    const before = [
+      { key: "waiting", value: "on a deployed check of acme/app@4f1c2d9e8a7b (#57)" },
+    ];
+    const reason = "the deploy with #57 is live";
+    const cleared = event(
+      4,
+      "updated",
+      { changes: { labels: [] }, text: `No longer waiting: ${reason}`, wait_cleared: reason },
+      { system: true },
+    );
+    expect(eventSummary(cleared, before)).toBe("stopped waiting");
+    expect(eventBody(cleared)).toBe("No longer waiting: the deploy with #57 is live");
+    const removed = event(5, "updated", { changes: { labels: [] } });
+    expect(eventSummary(removed, before)).toBe("removed waiting");
+    expect(eventBody(removed)).toBeNull();
   });
 
   const child = (action: string) =>

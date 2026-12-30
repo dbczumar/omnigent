@@ -760,7 +760,7 @@ def register_hooks_routes(
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
             from omnigent.omni_agents.unprompted import (
-                FRONT_LEAD_HAND_OFF_MESSAGE,
+                UNATTENDED_RUN_REFUSAL,
                 front_lead_prompt_answer,
                 is_read_only_factory_lookup,
             )
@@ -773,7 +773,7 @@ def register_hooks_routes(
             if answer is not None:
                 decision: dict[str, Any] = {"behavior": answer}
                 if answer == "deny":
-                    decision["message"] = FRONT_LEAD_HAND_OFF_MESSAGE
+                    decision["message"] = UNATTENDED_RUN_REFUSAL
                 return Response(
                     content=json.dumps(
                         {
@@ -1519,6 +1519,26 @@ def register_hooks_routes(
                     content=json.dumps(
                         {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_MESSAGE}
                     ),
+                    media_type="application/json",
+                )
+        shipping_factory = getattr(request.app.state, "factory", None)
+        command = (
+            data.get("arguments", {}).get("command")
+            if phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and data.get("name") == "Bash"
+            and isinstance(data.get("arguments"), dict)
+            else None
+        )
+        if shipping_factory is not None and isinstance(command, str) and conv.git_branch:
+            from omnigent.factory.worker_shipping import merge_refusal
+
+            # A worker's merge rule is a prefix fixed at launch; this holds it to the
+            # reviewed commit once its sign-offs are in.
+            refusal = await asyncio.to_thread(merge_refusal, shipping_factory, conv, command)
+            if refusal is not None:
+                return Response(
+                    content=json.dumps({"result": "POLICY_ACTION_DENY", "reason": refusal}),
                     media_type="application/json",
                 )
         # A native harness calls this hook once per tool call. Keep the

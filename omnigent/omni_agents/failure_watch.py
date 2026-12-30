@@ -75,6 +75,7 @@ from omnigent.factory.stall import (
     wait_deploy,
     wait_ticket_number,
 )
+from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
@@ -187,7 +188,6 @@ _PAUSED_TOLD_MAX = 10_000
 #: How far back a task's activity is read for its latest delivery line.
 _DELIVERY_LINE_LOOKBACK = 20
 _TAKEN_SUFFIX = " took the request."
-FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: The payload key whose value marks an event as this watcher's.
 MARKER_KEY = "failure_watch"
 _LAST_TASK_ERROR_CODE_LABEL_KEY = "omnigent.last_task_error_code"
@@ -2561,8 +2561,15 @@ class FailureWatch:
         if cut_at is not None:
             marker.update(counted=False, cut_at=cut_at)
             text = f"The {label}'s runner stopped after a long run, so its session was resumed."
+        # A restart that worked changes nothing for the person; failures and give-ups still flag.
         await self._record(
-            ticket, Cycle("board"), f"revive:{started}:{attempt}", text, actor, marker=marker
+            ticket,
+            Cycle("board"),
+            f"revive:{started}:{attempt}",
+            text,
+            actor,
+            marker=marker,
+            agents_only=True,
         )
         return started
 
@@ -3015,10 +3022,12 @@ class FailureWatch:
         *,
         session_id: str | None = None,
         marker: dict[str, Any] | None = None,
+        agents_only: bool = False,
     ) -> bool:
         """Append one activity line; ``False`` when another pass already wrote it.
 
         *marker* replaces the line's marker, which otherwise names its kind, cycle and session.
+        An *agents_only* line is bookkeeping a person's view of the task leaves out.
         """
         kind = what.split(":", 1)[0]
         if marker is None:
@@ -3030,7 +3039,12 @@ class FailureWatch:
             ticket.project_id,
             ticket.id,
             kind="execution",
-            payload={"text": text, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            payload={
+                "text": text,
+                "system_actor": SYSTEM_ACTOR_NAME,
+                MARKER_KEY: marker,
+                **({"audience": "agents"} if agents_only else {}),
+            },
             actor=actor,
             event_id=_event_id(ticket, cycle, what),
         )

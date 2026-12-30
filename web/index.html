@@ -26,6 +26,9 @@
         align-items: center;
         justify-content: center;
         gap: 12px;
+        /* Keeps the longer updating text off the edges of a phone screen. */
+        padding: 0 24px;
+        text-align: center;
         background: #fff;
         color: #6f6f6f;
         font:
@@ -33,6 +36,7 @@
           sans-serif;
       }
       #boot-loading span {
+        flex: none;
         width: 18px;
         height: 18px;
         border: 2px solid #8884;
@@ -66,6 +70,7 @@
         color: transparent;
       }
       #boot-loading button {
+        flex: none;
         font: inherit;
         color: inherit;
         background: transparent;
@@ -74,7 +79,8 @@
         padding: 4px 12px;
         cursor: pointer;
       }
-      html.quiet-boot #boot-loading span {
+      html.quiet-boot #boot-loading span,
+      #boot-loading[aria-busy="false"] span {
         display: none;
       }
     </style>
@@ -180,6 +186,9 @@
         function showStuck() {
           clearInterval(pollTimer);
           showText(STUCK_TEXT, true);
+          // No longer working on it, so screen readers and the spinner stop saying so.
+          var el = bootEl();
+          if (el) el.setAttribute("aria-busy", "false");
         }
 
         function reloadWhenAllowed() {
