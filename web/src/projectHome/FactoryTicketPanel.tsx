@@ -1683,7 +1683,8 @@ function TicketComment({
 function handOffProgress(handOff: TaskHandOff | null | undefined): string | null {
   if (!handOff) return null;
   if (handOff.their_task) return `filed as its ${handOff.their_task}`;
-  if (handOff.acknowledged) return "acknowledged";
+  // An answer naming no task of its own says nothing a person can follow up on.
+  if (handOff.acknowledged) return null;
   if (handOff.started === true) return "started";
   if (handOff.started === false) return "not started yet";
   return null;

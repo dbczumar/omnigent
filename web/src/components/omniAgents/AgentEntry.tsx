@@ -25,26 +25,36 @@ export function agentPeople(
   return { owner, managers: managers.length > 0 ? managers.join(", ") : null };
 }
 
-/** The one-line entry pickers show under an agent's name. */
-export function agentEntryLine(agent: AgentEntryFields, viewerId: string | null): string {
+/**
+ * The one-line entry pickers show under an agent's name. With `hideViewerOwner`, the viewer's
+ * own agents don't say "You": in a list that is mostly theirs, only other owners tell rows apart.
+ */
+export function agentEntryLine(
+  agent: AgentEntryFields,
+  viewerId: string | null,
+  { hideViewerOwner = false }: { hideViewerOwner?: boolean } = {},
+): string {
   // Omni is everyone's own; naming its owner says nothing.
   const { owner, managers } =
     agent.builtin === "omni" ? { owner: null, managers: null } : agentPeople(agent, viewerId);
-  return [owner, managers && `Managers: ${managers}`].filter(Boolean).join(" · ");
+  const ownOwner = hideViewerOwner && viewerId !== null && agent.owner === viewerId;
+  return [ownOwner ? null : owner, managers && `Managers: ${managers}`].filter(Boolean).join(" · ");
 }
 
 export function AgentEntryLine({
   agent,
   className,
+  hideViewerOwner,
   testId,
 }: {
   /** Nothing shows until the entry has loaded. */
   agent: AgentEntryFields | undefined;
   className?: string;
+  hideViewerOwner?: boolean;
   testId?: string;
 }) {
   const viewerId = useViewerId();
-  const line = agent ? agentEntryLine(agent, viewerId) : "";
+  const line = agent ? agentEntryLine(agent, viewerId, { hideViewerOwner }) : "";
   if (!line) return null;
   return (
     <span

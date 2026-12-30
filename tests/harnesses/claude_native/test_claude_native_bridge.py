@@ -4546,7 +4546,8 @@ def test_augment_claude_args_injects_mcp_and_hooks(tmp_path: Path) -> None:
     mcp_config = json.loads(args[args.index("--mcp-config") + 1])
     server = mcp_config["mcpServers"]["omnigent"]
     assert server["command"] == "/venv/bin/python"
-    assert server["args"][-2:] == ["--bridge-dir", str(tmp_path)]
+    assert server["args"][-3:] == ["--bridge-dir", str(tmp_path), "--always-load"]
+    assert server["alwaysLoad"] is True
     # Web-UI input does not flow through Claude Channels — that
     # capability is blocked at the org level. The wrapper must not
     # pass the development-channels flag.

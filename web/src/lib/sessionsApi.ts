@@ -2226,6 +2226,17 @@ function isNestedSessionItem(item: SessionItem): item is NestedSessionItem {
 export const HOST_OFFLINE_CODE = "host_offline";
 /** The server's ErrorCode.SANDBOX_STARTING: a held send that waited out its sandbox's launch. */
 export const SANDBOX_STARTING_CODE = "sandbox_starting";
+/**
+ * The request never got an answer: the connection dropped or was refused, as when the server is
+ * restarting. Only the send path resends these, under the same stable id.
+ */
+export class ServerUnreachableError extends Error {
+  constructor() {
+    super("Couldn't reach the server.");
+    this.name = "ServerUnreachableError";
+  }
+}
+
 /** A request answered by a sign-in page instead of the API. */
 export const SIGN_IN_EXPIRED_CODE = "sign_in_expired";
 
@@ -2253,17 +2264,25 @@ export async function postEvent(
     signal?: AbortSignal;
   },
 ): Promise<PostEventResponse> {
-  const res = await authenticatedFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/events`, {
-    method: "POST",
-    retryRateLimited: opts?.retryRateLimited,
-    signal: opts?.signal,
-    headers: {
-      "Content-Type": "application/json",
-      ...backgroundSessionTitlesRequestHeaders(),
-      ...(opts?.holdWhenHostOffline ? { [HOST_OFFLINE_HOLD_HEADER]: "on" } : {}),
-    },
-    body: JSON.stringify(event),
-  });
+  const requestBody = JSON.stringify(event);
+  let res: Response;
+  try {
+    res = await authenticatedFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/events`, {
+      method: "POST",
+      retryRateLimited: opts?.retryRateLimited,
+      signal: opts?.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...backgroundSessionTitlesRequestHeaders(),
+        ...(opts?.holdWhenHostOffline ? { [HOST_OFFLINE_HOLD_HEADER]: "on" } : {}),
+      },
+      body: requestBody,
+    });
+  } catch (error) {
+    // A fetch that fails before any answer is a TypeError; other TypeErrors are bugs, not outages.
+    if (error instanceof TypeError) throw new ServerUnreachableError();
+    throw error;
+  }
   // Throw a typed ApiError (not the bare status line) so callers can branch
   // on `code` — e.g. surface a friendly "runner didn't come online" message
   // for the 503 the server returns when a host-bound runner never connects.

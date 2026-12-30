@@ -1,6 +1,6 @@
 """E2E: a chat focused on a task tells the agent which task each message is about.
 
-The task tray above the composer reads "Chatting about T-<n> · <title>". While it shows, each
+The task tray above the composer reads "Chatting about <title>". While it shows, each
 sent message carries a trailing focused-task hint that the agent's turn receives, and
 the user's bubble shows only what they typed. × ends the focus, and the next message
 goes out without the hint. Real server and SPA; the mock LLM routes on the hint text,
@@ -74,8 +74,8 @@ def test_focused_task_rides_on_each_message_until_cleared(
     page.goto(f"{base_url}/c/{session_id}")
 
     tray = page.get_by_test_id("composer-task-tray")
-    # The flex gap draws the space after "·", so the text nodes carry none; check each part.
-    expect(tray).to_contain_text("Chatting about T-17 ·", timeout=30_000)
+    expect(tray).to_contain_text("Chatting about", timeout=30_000)
+    expect(tray).not_to_contain_text(f"T-{_TASK['number']}")
     expect(page.get_by_test_id("composer-task-tray-open")).to_have_text(_TASK["title"])
 
     _send(page, _FOCUSED_MSG)

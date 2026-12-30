@@ -106,6 +106,8 @@ export interface ScheduledTaskOmniAgent {
   name: string;
   /** `"omni"` for the built-in agent; `null` for an agent someone created. */
   builtin: string | null;
+  /** Its pixel avatar's name, as the sidebar draws it; absent on servers that predate it. */
+  icon?: string | null;
   /** False for a viewer who isn't one of the agent's Managers: they can't change its automations. */
   canManage: boolean;
 }
@@ -456,6 +458,7 @@ interface ScheduledTaskWire {
     id: string;
     name: string;
     builtin?: string | null;
+    icon?: string | null;
     can_manage?: boolean;
   } | null;
 }
@@ -594,6 +597,7 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
           id: wire.omni_agent.id,
           name: wire.omni_agent.name,
           builtin: wire.omni_agent.builtin ?? null,
+          icon: wire.omni_agent.icon ?? null,
           canManage: wire.omni_agent.can_manage !== false,
         }
       : null,

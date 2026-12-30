@@ -24,6 +24,7 @@ from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -66,11 +67,15 @@ def _launch_text(db_uri: str, thread: dict[str, str]) -> str:
 
 
 def _assert_job_mode(text: str) -> None:
-    """The launch text has the job mode before Hand off, saying the job is no task."""
+    """The launch text lists the job mode before Hand off; its skill says a job is no task."""
     job = text.index("- **Taking on a job:**")
     assert job < text.index("- **Hand off:**")
-    assert "Record no task for the job itself" in text
-    assert "lives only in your description, mandate and automations, never in a task" in text
+    assert "load the `omni-standing-jobs` skill" in text
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "Record no task for the job itself",
+        "lives only in your description, mandate and automations, never in a task",
+    )
 
 
 async def _tickets(client: Any, project_id: str) -> list[dict[str, Any]]:
@@ -165,8 +170,11 @@ async def test_omni_makes_an_agent_for_a_job_and_hands_off_only_its_first_piece(
         chat = _session(db_uri, omni_id, ALICE)
         text = _launch_text(db_uri, chat)
         _assert_job_mode(text)
-        assert "A job you made it for is never a task on either board" in text
-        assert "Hand off only a concrete first piece the request names" in text
+        assert_lives_in(
+            "skill:omni-new-agent",
+            "A job you made it for is never a task on either board",
+            "Hand off only a concrete first piece the request names",
+        )
 
         failed, made = await _call(
             client,
@@ -244,9 +252,10 @@ async def test_a_receiver_handed_a_jobs_first_piece_files_only_that_piece(
 
         # The receiving thread's own guidance says the same.
         receiver = _session(db_uri, made["id"], ALICE)
-        assert (
-            'if it hands you an ongoing job, take the job on as "Standing jobs" says and '
-            "record only its first concrete piece" in _launch_text(db_uri, receiver)
+        assert_lives_in(
+            "skill:omni-hand-off",
+            "if it hands you an ongoing job, take the job on (load the `omni-standing-jobs` "
+            "skill) and record only its first concrete piece",
         )
         # The turn that text asks for: one first-piece task, top-level.
         failed, piece = await _call(
@@ -282,14 +291,21 @@ async def test_a_job_for_an_existing_agent_goes_to_its_mandate_as_craft_feedback
         )
         assert not failed, made
         omni_text = _launch_text(db_uri, chat)
-        assert "is an instruction, not a hand-off" in omni_text
-        assert f'starting "{CRAFT_FEEDBACK_PREFIX}"' in omni_text
+        assert "load the `omni-hand-off` skill" in omni_text
+        assert_lives_in("skill:omni-hand-off", "is an instruction, not a hand-off")
+        assert "load the `omni-agent-chats` skill" in omni_text
+        assert_lives_in(
+            "skill:omni-agent-chats",
+            f'starting "{CRAFT_FEEDBACK_PREFIX}"',
+        )
 
-        # What Omni sends that agent's thread, and the turn its guidance asks for there.
+        # What Omni sends that agent's thread, and the turn its skill asks for there.
         receiver = _session(db_uri, made["id"], ALICE)
-        receiver_text = _launch_text(db_uri, receiver)
-        assert f'starts with "{CRAFT_FEEDBACK_PREFIX}"' in receiver_text
-        assert 'a job also gets its automation, as "Taking on a job" says' in receiver_text
+        assert_lives_in(
+            "skill:omni-agent-chats",
+            f'whose text starts with "{CRAFT_FEEDBACK_PREFIX}"',
+            "a job also gets its automation, as the `omni-standing-jobs` skill says",
+        )
         failed, receipt = await _call(
             client,
             receiver,

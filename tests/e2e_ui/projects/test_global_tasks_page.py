@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
@@ -96,8 +96,11 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
     expect(needs_you.get_by_text(question)).to_be_visible()
-    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
-    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
+    # Nobody has picked it up yet, so it waits under To do with the board's To do icon.
+    to_do = page.get_by_test_id("global-tasks-group-to-do")
+    unpicked = to_do.locator('[data-testid^="global-task-"]', has_text="Draft the launch post")
+    expect(unpicked).to_be_visible()
+    expect(unpicked.get_by_role("img", name="To do", exact=True)).to_be_visible()
     # The nav's Tasks row counts what needs you, not the old Inbox's sources.
     tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(tasks_badge).to_have_text("1")
@@ -146,11 +149,9 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(row).to_be_visible(timeout=60_000)
     row.tap()
 
-    # The first open starts the viewer's chat with the agent about the task.
+    # Before the agent has a thread, the new-chat page carries the task in its tray.
     tray = page.get_by_test_id("composer-task-tray")
-    expect(tray).to_have_text(
-        re.compile(rf"Chatting about T-{task['number']} ·\s*{re.escape(title)}"), timeout=30_000
-    )
+    expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-task-detail.png"))
 
@@ -158,6 +159,19 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     page.go_back()
     expect(page).to_have_url(re.compile(r"/inbox$"), timeout=30_000)
     expect(row).to_be_visible(timeout=30_000)
+
+    # Opening it again and sending a first message creates the thread, which opens focused on
+    # the task with its detail, and the message carries the task.
+    row.tap()
+    expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
+    # A phone's composer drops the agent's name from its hint; the header names the agent.
+    page.get_by_placeholder("Ask anything…").fill("Start on this.")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
+    expect(page.get_by_test_id("composer-task-tray")).to_have_text(
+        re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
+    )
+    expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
 
 
 @_DESKTOP
@@ -259,3 +273,118 @@ def test_phone_an_asks_row_shows_its_question_without_the_context(
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
     _expect_question_without_context(page, ticket_id, "tasks-page-phone-ask-question.png")
+
+
+def _desktop_sized_with_a_full_hit_area(button: Locator) -> None:
+    """On a phone, a row button is drawn at desktop size with an invisible 44px hit area."""
+    box = button.bounding_box()
+    assert box is not None and box["height"] < 44, f"drawn too tall on a phone: {box}"
+    hit = button.evaluate("el => parseFloat(getComputedStyle(el, '::before').height)")
+    assert hit >= 44, f"hit area is {hit}px on a phone"
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_a_long_token_wraps_and_reply_and_send_keep_a_full_hit_area(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"sha-{uuid.uuid4().hex[:6]}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check the fix landed"})
+    me = str(asked["requested_by"])
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    ask = Ask(QUESTION, (me,), f"Has {sha} reached the app, and should I recheck it?")
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "recheck"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    page.goto(f"{base_url}/inbox")
+    question = page.get_by_test_id(f"task-row-question-{asked['id']}")
+    expect(question).to_contain_text(sha, timeout=60_000)
+    width = page.viewport_size["width"] if page.viewport_size else 390
+
+    def inside_screen(locator: Locator) -> None:
+        box = locator.bounding_box()
+        assert box is not None
+        assert box["x"] + box["width"] <= width, box
+        # Clipped text keeps the box on screen, so also check nothing overflows it.
+        assert locator.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+    # The SHA wraps instead of running the question past the screen's edge.
+    inside_screen(question)
+    reply = page.get_by_test_id(f"task-row-reply-{asked['id']}")
+    _desktop_sized_with_a_full_hit_area(reply)
+    reply.click()
+    inside_screen(question)
+    send = page.get_by_test_id(f"global-task-{asked['id']}").get_by_role(
+        "button", name="Send", exact=True
+    )
+    _desktop_sized_with_a_full_hit_area(send)
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-phone-long-token.png"), full_page=True)
+
+
+_WIDE = pytest.mark.browser_context_args(viewport={"width": 1500, "height": 900})
+# The row's fixed columns and gaps: state icon, agent, date, and four 10px gaps.
+_ROW_FIXED_PX = 15 + 18 + 58 + 4 * 10
+
+
+@_WIDE
+@pytest.mark.timeout(300)
+def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"room-{uuid.uuid4().hex[:6]}")
+    plain = _post(
+        base_url,
+        f"/v1/projects/{board}/tickets",
+        {
+            "title": "Write the migration guide for the new storage layout, covering every "
+            "step from the first backup through the final cut-over and the rollback plan"
+        },
+    )
+    tagged = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Rotate the keys"})
+    me = str(tagged["requested_by"])
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(tagged["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "category", "value": "Incidents"}],
+        ),
+    )
+    page.goto(f"{base_url}/inbox")
+    plain_id, tagged_id = str(plain["id"]), str(tagged["id"])
+    expect(page.get_by_test_id(f"task-row-category-{tagged_id}")).to_have_text(
+        "Incidents", timeout=60_000
+    )
+    expect(page.get_by_test_id(f"task-row-line-{plain_id}")).to_be_visible()
+
+    def box(test_id: str) -> dict[str, float]:
+        found = page.get_by_test_id(test_id).bounding_box()
+        assert found is not None, test_id
+        return found
+
+    # An empty category cell takes no width, so the title gets all but the fixed columns.
+    line = box(f"task-row-line-{plain_id}")
+    title = box(f"task-row-title-{plain_id}")
+    assert title["width"] >= line["width"] - _ROW_FIXED_PX - 2, (title, line)
+    # With or without a category, every row's agent and date sit in the same place.
+    for cell in ("agent", "when"):
+        assert (
+            abs(box(f"task-row-{cell}-{plain_id}")["x"] - box(f"task-row-{cell}-{tagged_id}")["x"])
+            < 1
+        )
+    # A category sits just before the agent, at its chip's width.
+    chip = box(f"task-row-category-{tagged_id}")
+    agent = box(f"task-row-agent-{tagged_id}")
+    assert 0 < chip["width"] <= 132, chip
+    assert abs(chip["x"] + chip["width"] + 10 - agent["x"]) < 1.5, (chip, agent)
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))

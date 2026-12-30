@@ -103,6 +103,29 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
 });
 
+it("keeps the closed row on the same question across refreshes", () => {
+  const view = render(
+    wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
+  );
+  const line = () => screen.getByTestId("task-row-question-t-1").textContent?.trim();
+  expect(line()).toBe("Which code colours?");
+  // Only the ordered list decides the line, not the single field older servers send alone,
+  // so a client that read that field first would flip the row between the two questions.
+  for (const waitingOn of [SIGN_OFF, COLOURS, SIGN_OFF]) {
+    view.rerender(
+      wrap(
+        <TaskRow
+          task={{ ...TASK, waiting_on: waitingOn }}
+          onOpen={() => undefined}
+          context={{ viewerId: ME }}
+        />,
+      ),
+    );
+    expect(line()).toBe("Which code colours?");
+    expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveTextContent(/^\+1 more$/);
+  }
+});
+
 it("sends a reply to its own question, live, as the other comes and goes", async () => {
   const sent: { url: string; body: string }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -237,4 +260,29 @@ it("shows the question left on the row while Reply is open, and says when it's r
   fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
   expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
+});
+
+it("marks its questions to wrap a long unbroken token, and its buttons for the phone hit area", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const long = subtask("t-long", "Check the fix", `Has ${sha} reached the app yet?`);
+  render(
+    wrap(
+      <TaskRow
+        task={{ ...TASK, waiting_on: COLOURS, waiting_on_all: [COLOURS, long] }}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />,
+    ),
+  );
+  // A phone wraps the row's question instead of running it past the screen's edge.
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("@max-[640px]:wrap-anywhere");
+  const reply = screen.getByTestId("task-row-reply-t-1");
+  // Drawn at the desktop size on a phone, with an invisible 44px hit area around it.
+  expect(reply).toHaveClass("mobile-hit-area");
+  expect(reply).not.toHaveClass("mobile-touch-target");
+  fireEvent.click(reply);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveClass("wrap-anywhere");
+  expect(screen.getByTestId("task-ask-question-p-agent:t-long")).toHaveClass("wrap-anywhere");
+  for (const send of screen.getAllByRole("button", { name: "Send" }))
+    expect(send).toHaveClass("mobile-hit-area");
 });

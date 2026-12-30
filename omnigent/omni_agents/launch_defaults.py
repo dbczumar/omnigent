@@ -192,10 +192,20 @@ BUDGET_EXHAUSTED_SKIP_S = 6 * 60 * 60
 _budget_exhausted: dict[tuple[str, str, str], float] = {}
 
 
-def note_budget_exhausted(host_id: str | None, harness: str | None, model: str | None) -> None:
-    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it."""
+def note_budget_exhausted(
+    host_id: str | None,
+    harness: str | None,
+    model: str | None,
+    *,
+    failed_ago_s: float = 0.0,
+) -> None:
+    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it.
+
+    :param failed_ago_s: How long ago the failure happened. The skip window runs
+        from the failure, not from this call, so a reconnect doesn't extend it.
+    """
     if host_id and harness and model:
-        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic()
+        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic() - failed_ago_s
 
 
 def budget_exhausted_models(host_id: str | None, harness: str | None) -> frozenset[str]:
@@ -228,7 +238,7 @@ def note_model_unresponsive(host_id: str | None, harness: str | None, model: str
         _unresponsive[(host_id, harness, model.lower())] = time.monotonic()
 
 
-def _skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+def skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
     """The models a launch on *host_id* passes over: out of budget, or recently unresponsive."""
     if not host_id or not harness:
         return frozenset()
@@ -281,6 +291,46 @@ def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> s
         and not _is_exhausted(row, skip)
     ]
     return str(max(matches, key=_rank)["id"]) if matches else None
+
+
+def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> bool:
+    """Whether *model* runs a row the host skips, so a pick must move off it.
+
+    A row the host lists under the alias's own id decides for the alias. Otherwise
+    a family alias such as ``"opus"`` runs the newest row of its family, and a
+    concrete id counts as spent when any row naming it is.
+
+    :param rows: The host's model-options rows for the harness.
+    :param model: A concrete id or a family alias, in any case.
+    :param skip: Lowercased models to pass over.
+    """
+    from omnigent.models.claude_model_vocabulary import claude_model_alias
+
+    if not skip:
+        return False
+    if model.lower() in skip:
+        return True
+    # A suffixed alias such as "opus[1m]" names the same family as "opus".
+    key = _model_key(model)
+    mappings = [row for row in rows if isinstance(row, Mapping)]
+    # A row the host lists under the alias's own id decides for the alias.
+    own = [row for row in mappings if row.get("id") and _model_key(str(row["id"])) == key]
+    if own:
+        return any(_is_exhausted(row, skip) for row in own)
+    concrete = [
+        row
+        for row in mappings
+        if any(row.get(k) and _model_key(str(row[k])) == key for k in ("id", "model"))
+    ]
+    if concrete:
+        return any(_is_exhausted(row, skip) for row in concrete)
+    # Otherwise the alias runs the newest row of its family.
+    family = [
+        row
+        for row in mappings
+        if claude_model_alias(str(row.get("model") or row.get("id") or ""), env={}) == key
+    ]
+    return bool(family) and _is_exhausted(max(family, key=_rank), skip)
 
 
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
@@ -374,7 +424,7 @@ async def default_model(
         rows = await _usable_rows(harness, model_options)
         if saved is not None and _lists(rows, saved):
             return saved
-        skip = _skipped_models(host_id, harness)
+        skip = skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
@@ -602,7 +652,7 @@ async def _repin_retired(
 
     if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
         return None
-    skip = _skipped_models(conv.host_id, harness) | {retired.lower()}
+    skip = skipped_models(conv.host_id, harness) | {retired.lower()}
     target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
     if target is None:
         return None
@@ -698,6 +748,8 @@ async def move_sessions_off_budget_exhausted_models(
     conversation_store: ConversationStore,
     harness_of: Callable[[Conversation], str | None],
     model_options: Callable[[str], Any],
+    *,
+    host_id: str | None = None,
 ) -> tuple[int, bool]:
     """Move every session pinned to an out-of-budget model onto its harness's default.
 
@@ -711,6 +763,7 @@ async def move_sessions_off_budget_exhausted_models(
     :param exhausted: Model ids whose budget is used up, in any case.
     :param harness_of: Blocking lookup of a session's harness.
     :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param host_id: The host the sessions run on, so its out-of-budget picks are skipped.
     :returns: How many sessions moved, and whether every harness's default was read.
     """
     import asyncio
@@ -728,7 +781,7 @@ async def move_sessions_off_budget_exhausted_models(
             if harness is None:
                 continue
             if harness not in targets:
-                targets[harness] = await default_model(harness, model_options)
+                targets[harness] = await default_model(harness, model_options, host_id=host_id)
             target = targets[harness]
             if target is None or target.lower() in spent:
                 read_every_default = read_every_default and target is not None

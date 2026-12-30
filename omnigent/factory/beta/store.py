@@ -2837,6 +2837,7 @@ class SqlAlchemyBetaFactoryStore:
         seconds: int,
         *,
         state: dict[str, Any] | None = None,
+        refused: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Take or renew the worker lease *name* for *seconds*.
 
@@ -2844,6 +2845,8 @@ class SqlAlchemyBetaFactoryStore:
         the workspace in scope, and it keeps the worker's saved state between runs.
 
         :param state: Replaces the saved state when given.
+        :param refused: Filled with the current ``holder`` (``None`` when unreadable) and
+            ``lease_until`` when another holder keeps the lease, for logging the refusal.
         :returns: The saved state when *holder* now holds the lease, else ``None``.
         """
         if state is not None and not isinstance(state, dict):
@@ -2871,6 +2874,9 @@ class SqlAlchemyBetaFactoryStore:
                 reason = "state is not an object"
             held = found is not None and found.lease_until is not None and found.lease_until > now
             if held and (reason is not None or lease is None or lease["holder"] != holder):
+                if refused is not None:
+                    refused["holder"] = None if reason is not None else lease["holder"]
+                    refused["lease_until"] = found.lease_until
                 return None
             if found is not None and reason is not None:
                 # Repair the row on acquisition, so later renewals do not log it again.

@@ -22,9 +22,11 @@ _REMOVED_HARNESS_INSTALL_ENV_VAR = "OMNIGENT_HARNESS_INSTALL_ENABLED"
 # Retired features; leftover names or ``-name`` kill switches are ignored with a warning.
 # ``gadgets`` was renamed to ``spaces``; the old name never enables anything. Panes always have
 # sharp corners, so ``floating_panes`` no longer does anything. Daytona v2 images never go
-# inactive, so ``daytona_snapshot_reactivation`` has nothing left to reactivate.
+# inactive, so ``daytona_snapshot_reactivation`` has nothing left to reactivate. New automations
+# start at the next whole hour, so ``automation_random_minute`` has no minute left to draw.
 _RETIRED_FEATURES = frozenset(
     {
+        "automation_random_minute",
         "custom_agents_settings_ui",
         "daytona_snapshot_reactivation",
         "floating_panes",
@@ -67,7 +69,6 @@ class Feature(StrEnum):
     AUTOMATION_OVERLAP_QUEUE = "automation_overlap_queue"
     AUTOMATION_POLICIES = "automation_policies"
     AUTOMATION_RUN_HISTORY_CHART = "automation_run_history_chart"
-    AUTOMATION_RANDOM_MINUTE = "automation_random_minute"
     SESSION_TIMERS = "session_timers"
     TIMER_IDENTITY_RETRIES = "timer_identity_retries"
     TIMER_HOST_RETRIES = "timer_host_retries"
@@ -397,17 +398,6 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         ),
         owner="web",
         review_by_release="0.27.0",
-    ),
-    FeatureDefinition(
-        feature=Feature.AUTOMATION_RANDOM_MINUTE,
-        description=(
-            "A new automation's default schedule runs at a random minute past 9:00, drawn "
-            "once per draft, so automations left at the default don't all start at once; "
-            "off, it runs at 9:00"
-        ),
-        owner="web",
-        review_by_release="0.34.0",
-        default_enabled=True,
     ),
     FeatureDefinition(
         feature=Feature.SESSION_LOOPS,

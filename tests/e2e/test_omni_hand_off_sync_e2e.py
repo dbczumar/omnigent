@@ -3,8 +3,8 @@
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, then drives it
 over HTTP. Omni's chat hands Deploys a task; Deploys' thread files its ticket for it and
 acknowledges with its number. Each move Deploys makes on its ticket shows on the chat's row:
-started once it moves, waiting on a person through a reference to the asking ticket when it
-asks, and done once it finishes. The chat is never told it is stuck.
+started once it moves, waiting on the person with Deploys' question when it asks, until the
+person answers on Deploys' ticket, and done once it finishes. The chat is never told it is stuck.
 """
 
 from __future__ import annotations
@@ -158,6 +158,25 @@ async def test_a_chats_hand_off_row_follows_the_agents_task_to_done(
         lambda row: row["hand_off"]["asking"] is not None,
     )
     assert row["hand_off"]["asking"] == {"project_id": deploys, "ticket_id": receiver["id"]}, row
+    # The person's own task waits on them with the agent's question, answered on its ticket.
+    assert row["needs_you"] is True and row["state"] == "in_progress", row
+    waiting = row["waiting_on"]
+    assert waiting is not None, row
+    assert (waiting["project_id"], waiting["ticket_id"]) == (deploys, receiver["id"]), waiting
+    assert waiting["needs_human"] == "Ship to production?", waiting
+    assert row["waiting_on_all"] == [waiting], row
+
+    answered = await client.post(
+        f"/v1/projects/{deploys}/tickets/{receiver['id']}/comments",
+        headers=HEADERS,
+        json={"text": "Yes, ship it."},
+    )
+    assert answered.status_code in (200, 201), answered.text
+    ticket = await _ticket(client, deploys, receiver["id"])
+    assert "needs-human" not in {label["key"] for label in ticket["labels"]}, ticket
+    row = await _row(client, omni_id, sender["id"])
+    assert row["hand_off"]["asking"] is None and row["needs_you"] is False, row
+    assert row["waiting_on"] is None, row
 
     failed, finished = await _call(
         client, office, "ticket_update", ticket_id=receiver["id"], stage_id="done"

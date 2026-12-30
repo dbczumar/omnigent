@@ -37,8 +37,6 @@ _NEVER_COPIED_LABEL_KEYS = frozenset(
         FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY,
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
         SCHEDULED_TASK_SOURCE_LABEL_KEY,
-        # A run is a new chat, never the task's own chat with its agent.
-        "omni_agent_task_chat",
     }
 )
 

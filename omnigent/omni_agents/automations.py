@@ -1043,12 +1043,15 @@ def task_agent_fields(
         or agent_level(factory, agent_project, viewer) is None
     ):
         return {"omni_agent_id": None, "omni_agent": None}
+    from omnigent.server.omni_agents import agent_icon
+
     return {
         "omni_agent_id": agent_project.id,
         "omni_agent": {
             "id": agent_project.id,
             "name": agent_name(agent_project.name, agent_project.config),
             "builtin": block.get("builtin"),
+            "icon": agent_icon(agent_project.id, block.get("builtin"), block.get("icon")),
             "can_manage": can_manage_agent(factory, agent_project, viewer),
         },
     }

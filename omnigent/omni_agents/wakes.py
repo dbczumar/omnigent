@@ -8,8 +8,8 @@ once every ten minutes:
 - **urgent**, delivered at once: a new ticket, even one an agent filed; a question for
   the coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise;
   a ticket moved into an end stage, or its final update, because the coordinator is
-  often waiting on that worker to answer the person or start the next step; and anything on an Urgent ticket
-  (see :func:`is_urgent_ticket`);
+  often waiting on that worker to answer the person or start the next step; and anything
+  on an Urgent ticket (see :func:`is_urgent_ticket`);
 - everything else waits for the digest, which also backstops a wake that was missed.
 
 Another session's comment on a ticket wakes the ticket's worker at once (see

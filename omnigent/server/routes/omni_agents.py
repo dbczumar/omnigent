@@ -35,10 +35,10 @@ from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
 from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
+from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
-from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
@@ -46,7 +46,7 @@ from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_ba
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
-from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -133,6 +133,10 @@ class TransferOmniAgentRequest(BaseModel):
 
 class ClaimThreadRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
+
+
+class RecoveryAnswerRequest(BaseModel):
+    option: Literal["start", "cancel"]
 
 
 class SlackTagRequest(BaseModel):
@@ -875,66 +879,6 @@ def create_omni_agents_router(
         arm_check_in(request, made[0] if made else None)
         return response
 
-    def require_task(
-        request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
-    ) -> None:
-        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
-        factory = getattr(request.app.state, "factory", None)
-        if factory is None:
-            raise OmnigentError(
-                "Task chats need Factory on this server", code=ErrorCode.INVALID_INPUT
-            )
-        ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
-        if ticket is None or (
-            factory.authenticated
-            and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
-        ):
-            raise _not_found()
-
-    @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
-    async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
-        """The caller's chat about one of their tasks, or ``null`` before its first open."""
-        user_id = require_user(request, auth_provider)
-
-        def read() -> dict[str, Any]:
-            agent = require_agent(request, user_id, agent_id)
-            require_task(request, user_id, agent, ticket_id)
-            return {
-                "object": "omni_agent.task_chat",
-                "agent_id": agent.id,
-                "ticket_id": ticket_id,
-                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
-            }
-
-        return await asyncio.to_thread(read)
-
-    @router.put("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
-    async def claim_task_chat(
-        request: Request, agent_id: str, ticket_id: str, body: ClaimThreadRequest
-    ) -> dict[str, Any]:
-        """Make a new chat the caller's chat about the task, unless they have one.
-
-        ``claimed`` is false when an older chat already is it: its id is returned and the
-        given chat is archived, as for the thread.
-        """
-        user_id = require_user(request, auth_provider)
-
-        def claim() -> dict[str, Any]:
-            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
-            require_task(request, user_id, agent, ticket_id)
-            winner, claimed = threads.claim_task_chat(
-                user_id, agent, ticket_id, body.conversation_id
-            )
-            return {
-                "object": "omni_agent.task_chat",
-                "agent_id": agent.id,
-                "ticket_id": ticket_id,
-                "conversation_id": winner,
-                "claimed": claimed,
-            }
-
-        return await asyncio.to_thread(claim)
-
     @router.post("/omni-agents/{agent_id}/tasks")
     async def file_task(
         request: Request, background: BackgroundTasks, agent_id: str, body: NewTaskRequest
@@ -988,6 +932,73 @@ def create_omni_agents_router(
                 text=BACK_OFFICE_SETUP_FAILED,
             )
         return ticket
+
+    @router.post("/omni-agents/recovery-asks/{ask_id}/answer")
+    async def answer_recovery_ask(
+        request: Request, background: BackgroundTasks, ask_id: str, body: RecoveryAnswerRequest
+    ) -> dict[str, Any]:
+        """Run one answer to a stalled-tasks question for every task it still covers.
+
+        The question is read again here, so only tasks still stalled are acted on. One
+        answered already, or no longer stalled, is a conflict.
+        """
+        from omnigent.factory.global_tasks import list_tasks
+        from omnigent.factory.recovery_asks import board_of_ask, cancel_stage
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.ticket_routes import run_write
+        from omnigent.factory.tickets import update_ticket
+        from omnigent.planes.project_records import factory_settings
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> tuple[Any, FactoryCaller, dict[str, Any]]:
+            board_id = board_of_ask(ask_id)
+            found = next(
+                (entry for entry in factory.task_projects(user_id) if entry[0].id == board_id),
+                None,
+            )
+            if found is None or agent_block(found[0].config) is None:
+                raise _not_found()
+            project, level = found
+            if level < LEVEL_EDIT:
+                raise OmnigentError("Only an Editor can answer this", code=ErrorCode.FORBIDDEN)
+            listing = list_tasks(factory, user_id, project_id=project.id)
+            ask = next((item for item in listing["recovery_asks"] if item["id"] == ask_id), None)
+            if ask is None:
+                raise OmnigentError("This was already answered", code=ErrorCode.CONFLICT)
+            return project, FactoryCaller(user_id, project, level), ask
+
+        project, caller, ask = await asyncio.to_thread(read)
+        if body.option not in {option["id"] for option in ask["options"]}:
+            raise OmnigentError("That answer isn't offered", code=ErrorCode.INVALID_INPUT)
+        if body.option == "start":
+            workers = getattr(request.app.state, "ticket_workers", None)
+            if workers is None:
+                raise OmnigentError(
+                    "Tasks can't start on this server", code=ErrorCode.INVALID_INPUT
+                )
+            # The router first, so the tasks it picks up have a session to go to.
+            await workers.keep_coordinator(project)
+            for ref in ask["ticket_ids"]:
+                await workers.reconcile(project.id, ref["ticket_id"])
+        else:
+            stage = cancel_stage(project)
+            first = project_stages(factory_settings(project.config)).initial_stage_id
+            for ref in ask["ticket_ids"]:
+                ticket = await asyncio.to_thread(
+                    factory.tickets.get_ticket, project.id, ref["ticket_id"]
+                )
+                # The router may have picked it up since the question was read.
+                if ticket is None or ticket.stage_id != first:
+                    continue
+                # Cancel is offered only on a board with a cancelled stage, and the answer
+                # was checked against the question as read just now.
+                assert stage is not None
+                await run_write(
+                    background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
+                )
+        return {"object": "omni_agent.recovery_ask", "id": ask_id, "option": body.option}
 
     def require_factory(request: Request) -> Any:
         factory = getattr(request.app.state, "factory", None)

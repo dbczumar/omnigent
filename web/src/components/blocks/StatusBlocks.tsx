@@ -46,7 +46,7 @@ import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { requestModelPicker, useModelPickerAvailable } from "@/hooks/useModelPickerHotkey";
 import { sessionQueryOptions } from "@/hooks/useSession";
-import { agentOfChat } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
 import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
@@ -1165,8 +1165,8 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
   const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
   // Only an agent's chat shows its Tasks panel, so only there can a task open in it.
-  const projectId = agentOfChat(session.data?.labels, session.data?.projectId)
-    ? (session.data?.projectId ?? null)
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
+    ? (session.data.projectId ?? null)
     : null;
   const link = (reference: string, at: number) => {
     if (scope?.agentSessionId || !conversationId || !projectId)

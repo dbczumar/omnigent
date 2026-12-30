@@ -631,10 +631,13 @@ export function HarnessPickerConfigRow({
   testId,
   valueTestId,
   configTestId,
+  valueIcon,
   children,
 }: {
   label: string;
   value: string;
+  /** Shown before the value, as the desktop Harness row shows the harness's icon. */
+  valueIcon?: ReactNode;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   isMobile: boolean;
@@ -647,13 +650,20 @@ export function HarnessPickerConfigRow({
   const content = (
     <>
       <span className="flex-1">{label}</span>
-      <span
-        className="truncate text-right text-muted-foreground"
-        data-testid={valueTestId}
-        title={value}
-      >
-        {value}
-      </span>
+      {valueIcon ? (
+        <span className="flex min-w-0 items-center gap-1.5" data-testid={valueTestId} title={value}>
+          {valueIcon}
+          <span className="truncate text-muted-foreground">{value}</span>
+        </span>
+      ) : (
+        <span
+          className="truncate text-right text-muted-foreground"
+          data-testid={valueTestId}
+          title={value}
+        >
+          {value}
+        </span>
+      )}
     </>
   );
   const rowProps = {
