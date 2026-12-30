@@ -4110,18 +4110,23 @@ def _provider_config_for_native_claude(entry: ProviderEntry) -> ClaudeNativeUcod
             CLAUDE_CODE_AGENT,
             via_ug=is_ug_route(family.base_url),
         )
+        if family.default_model:
+            # Gateway mode, as on the workspace-profile path: Claude Code negotiates its betas
+            # with the gateway, so they stay on. Disabling them also turns off MCP
+            # tool search, which loads every MCP tool schema into the first call.
+            # Gateway mode needs a launch model, so only a route that names one.
+            gateway_env[_CLAUDE_CODE_USE_GATEWAY_ENV] = "1"
+    gateway_mode = (
+        gateway_env.get(_CLAUDE_CODE_USE_GATEWAY_ENV) == "1"
+        or os.environ.get(_CLAUDE_CODE_USE_GATEWAY_ENV) == "1"
+    )
     return ClaudeNativeUcodeConfig(
         env={
             _UCODE_CLAUDE_BASE_URL_ENV: family.base_url,
             **pin_env,
             **gateway_env,
-            # Disable beta flags gateways reject (400 "invalid beta flag");
-            # skip when CLAUDE_CODE_USE_GATEWAY=1 to keep tool search enabled.
-            **(
-                {_CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS_ENV: "1"}
-                if os.environ.get("CLAUDE_CODE_USE_GATEWAY") != "1"
-                else {}
-            ),
+            # Disable beta flags other gateways reject (400 "invalid beta flag").
+            **({} if gateway_mode else {_CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS_ENV: "1"}),
         },
         api_key_helper=api_key_helper,
         model=family.default_model,

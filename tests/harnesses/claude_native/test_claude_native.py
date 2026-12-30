@@ -11074,6 +11074,46 @@ def test_provider_config_for_native_claude_attributes_a_unity_gateway(
 
 
 @pytest.mark.parametrize(
+    ("default_model", "gateway_mode"),
+    [("databricks-claude-opus-4-7", True), (None, False)],
+)
+def test_provider_config_for_native_claude_keeps_tool_search_on_a_databricks_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+    default_model: str | None,
+    gateway_mode: bool,
+) -> None:
+    """A Databricks gateway route that names its model launches in gateway mode with
+    betas on, so MCP tool search defers tool schemas instead of loading all of them.
+
+    Gateway mode needs a launch model, so a route without one keeps the beta-disable flag.
+    """
+    from omnigent.onboarding.provider_config import load_providers
+    from tests.test_databricks_ai_gateway import _GW as DATABRICKS_GATEWAY_URL
+
+    monkeypatch.delenv("CLAUDE_CODE_USE_GATEWAY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    anthropic: dict[str, Any] = {
+        "base_url": DATABRICKS_GATEWAY_URL,
+        "auth_command": "my-cli print-token",
+    }
+    if default_model:
+        anthropic["models"] = {"default": default_model}
+    entry = load_providers({"providers": {"gw": {"kind": "gateway", "anthropic": anthropic}}})[
+        "gw"
+    ]
+
+    cfg = claude_native._provider_config_for_native_claude(entry)
+
+    assert cfg is not None
+    assert (cfg.env.get("CLAUDE_CODE_USE_GATEWAY") == "1") is gateway_mode
+    assert ("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS" in cfg.env) is not gateway_mode
+    assert cfg.require_model is gateway_mode
+    if gateway_mode:
+        args = claude_native._merge_default_model_arg((), model=cfg.model, required=True)
+        assert args == ("--model", "databricks-claude-opus-4-7")
+
+
+@pytest.mark.parametrize(
     ("window", "inherited", "expected"),
     [(None, None, None), (250_000, None, "250000"), (250_000, "90000", None)],
 )
