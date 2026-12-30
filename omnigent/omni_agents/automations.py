@@ -1405,8 +1405,9 @@ def turn_ended_hook(
         run = get_run(run_id)
         if run is None or run.conversation_id != conversation_id:
             return
+        # A run its agent reported ends its turn as failed, with the turn's own code.
         if run_status == "failed":
-            if error_code != BUDGET_ERROR_CODE:
+            if error_code != BUDGET_ERROR_CODE and not _agent_reported(run):
                 return
         elif run.status != "succeeded" and not _agent_reported(run):
             return

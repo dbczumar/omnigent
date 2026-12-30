@@ -737,6 +737,8 @@ _PAGERDUTY_NOTICE = (
         ("agent_reported_blocked", True, [_PAGERDUTY_NOTICE]),
     ],
 )
+# A new session's turn ends as failed once its run is; a continued one's turn succeeded.
+@pytest.mark.parametrize("turn_status", ["failed", "succeeded"])
 def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
     db_uri: str,
     factory_app: Any,
@@ -744,6 +746,7 @@ def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
     ended_code: str,
     recorded: bool,
     notices: list[str],
+    turn_status: str,
 ) -> None:
     store = SqlAlchemyConversationStore(db_uri)
     thread_id = _owner_thread(db_uri, agent_project)
@@ -758,7 +761,7 @@ def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
         store, _AlreadyEndedTaskStore(ended), factory_app, task, {run.id: ended}
     )
 
-    hook(conversation_id)
+    hook(conversation_id, turn_status, None)
     _join_outcomes(run.id)
 
     expected = {outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"}
