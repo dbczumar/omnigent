@@ -433,7 +433,11 @@ export function HarnessPicker({
           ) : pinnedFooter != null ? (
             <>
               <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-              <div className="shrink-0">{pinnedFooter}</div>
+              {/* Ruled off so a row clipped by the scroll doesn't read as overlapping it. */}
+              <div className="shrink-0">
+                <DropdownMenuSeparator />
+                {pinnedFooter}
+              </div>
             </>
           ) : (
             children
