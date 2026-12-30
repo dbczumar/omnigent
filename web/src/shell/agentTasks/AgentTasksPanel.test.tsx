@@ -729,6 +729,56 @@ describe("AgentTasksPanel", () => {
     expect(shipped).not.toHaveTextContent("Released");
   });
 
+  it("shows a task's category on its row and filters the list by Category", async () => {
+    renderPanel([
+      task({ id: "t-pager", number: 8, title: "Pager fired", category: "Incidents" }),
+      task({ id: "t-cut", number: 9, title: "Cut the release", category: "Releases" }),
+      task({ id: "t-plain", number: 10, title: "No kind yet" }),
+    ]);
+    expect(await screen.findByTestId("task-row-category-t-pager")).toHaveTextContent("Incidents");
+    // A task with no category shows nothing in its place.
+    expect(screen.getByTestId("task-row-category-t-plain")).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Incidents/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-cut")).toBeNull());
+    expect(screen.getByTestId("global-task-t-pager")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-plain")).toBeNull();
+    // Its chip clears the filter.
+    await userEvent.click(
+      within(screen.getByTestId("agent-tasks-chip-category")).getByRole("button"),
+    );
+    expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
+  });
+
+  it("counts a category's Done tasks in the menu only while Done is open", async () => {
+    renderPanel([
+      task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),
+      task({
+        id: "t-fixed",
+        number: 12,
+        title: "Fixed the timeout",
+        category: "Bug fix",
+        state: "done",
+        stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+      }),
+    ]);
+    const countOf = async () => {
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+      const count = await screen.findByTestId("agent-tasks-filter-count-category-bug fix");
+      const text = count.textContent;
+      await userEvent.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await countOf()).toBe("1");
+    await userEvent.click(
+      within(screen.getByTestId("global-tasks-done")).getByRole("button", { name: /Done/ }),
+    );
+    expect(await countOf()).toBe("2");
+  });
+
   it("asks the person to give Omni its first task when its board is empty", async () => {
     renderPanel([], "conv_1", undefined, { builtin: "omni" });
     const empty = await screen.findByTestId("agent-tasks-empty");
