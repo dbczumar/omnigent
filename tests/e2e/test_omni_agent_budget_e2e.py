@@ -137,14 +137,14 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
             and rows[new]["paused"] == "budget"
             and len(questions) == 1
             and "has reached" in questions[0]["ask"]["question"]
-            and questions[0]["title"] == "This agent has reached its monthly spend limit"
+            and questions[0]["title"] == "Release helper has reached its monthly spend limit"
         )
 
     rows = await _tasks_when(client, agent_id, paused_and_reworded)
     # The 80% heads-up is reworded in place, never a second item, and still names no dollars.
     (reached,) = _questions(rows)
     assert reached["id"] == question["id"]
-    assert reached["title"] == "This agent has reached its monthly spend limit"
+    assert reached["title"] == "Release helper has reached its monthly spend limit"
     reworded = reached["ask"]["question"]
     assert "has reached its monthly spend limit, so its new work is paused" in reworded
     assert "$" not in reworded

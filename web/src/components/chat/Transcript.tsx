@@ -245,7 +245,15 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
       (activity.status === null || activity.status === "completed")
     );
   }
-  return bubble.kind === "user" && extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+  // Only what renders as a system line: another session's message or one with attachments
+  // renders as a message, so it stays.
+  if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
+  if (userMessageOrigin(bubble.content) !== null) return false;
+  const text = extractUserText(bubble.content);
+  if (text === PEER_MESSAGE_WAKE_TEXT) return true;
+  // A finished background task wakes the agent, and its reply reports the result. A failed
+  // or stopped one stays, since the agent may not get to say so.
+  return parseSystemMessage(text)?.label === "Background task completed";
 }
 
 /**

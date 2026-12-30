@@ -530,13 +530,17 @@ describe("AgentTasksPanel", () => {
     expect(title).toHaveClass("truncate", "@max-[640px]:whitespace-normal");
   });
 
-  it("shows Paused · budget on tasks its agent's monthly limit holds back", async () => {
+  it("says a task its agent's monthly limit holds back is paused only in its hover", async () => {
     renderPanel([
       task({ id: "t-paused", title: "Ship the spring release", paused: "budget" }),
       task({ id: "t-done", title: "Cut the branch", state: "done", paused: null }),
     ]);
     const paused = await screen.findByTestId("global-task-t-paused");
-    expect(within(paused).getByText("Paused · budget")).toBeInTheDocument();
+    expect(paused).not.toHaveTextContent("Paused");
+    expect(paused).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Paused: its agent reached its monthly spend limit/),
+    );
     expect(within(paused).queryByText("Build")).not.toBeInTheDocument();
   });
 

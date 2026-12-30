@@ -202,7 +202,7 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
     assert row["needs_you"] is True
     assert row["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
     assert set(row["ask"]["responders"]) == {ALICE, BOB}
-    assert item.title == "This agent is near its monthly spend limit"
+    assert item.title == "Omni is near its monthly spend limit"
     assert item.description.startswith("This agent is close to its monthly spend limit.")
     # The agent's own rule is in its guidance; the description people read leaves it out.
     assert "Agents leave it alone" not in item.description
@@ -237,6 +237,52 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
 
 
 @pytest.mark.asyncio
+async def test_a_heads_up_filed_before_titles_named_the_agent_is_still_reworded(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that an open 80% heads-up titled "This agent is near…" still becomes the named
+    "reached" ask, rather than being taken for one a person reworded."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            omni_budget, "_near_title", lambda _project: omni_budget._UNNAMED_NEAR_TITLE
+        )
+        _spend(agent, worker, 0.85)
+        _turn_end(agent, worker)
+        (near,) = _items(agent)
+    assert near.title == "This agent is near its monthly spend limit"
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "Omni has reached its monthly spend limit"
+
+
+@pytest.mark.asyncio
+async def test_a_heads_up_filed_under_the_agents_old_name_is_still_reworded(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that renaming the agent between 80% and the limit doesn't leave its heads-up
+    saying "near" while its work is paused."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    with monkeypatch.context() as patched:
+        patched.setattr(omni_budget, "_named", lambda _project: "Release helper")
+        _spend(agent, worker, 0.85)
+        _turn_end(agent, worker)
+        (near,) = _items(agent)
+    assert near.title == "Release helper is near its monthly spend limit"
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "Omni has reached its monthly spend limit"
+
+
+@pytest.mark.asyncio
 async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any) -> None:
     """Guards that spend passing the limit after the 80% heads-up turns that one item into
     the "reached" ask, without filing another, and that answering it still closes it."""
@@ -244,7 +290,7 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
     _spend(agent, worker, 0.85)
     _turn_end(agent, worker)
     (near,) = _items(agent)
-    assert near.title == "This agent is near its monthly spend limit"
+    assert near.title == "Omni is near its monthly spend limit"
     before = (await _tasks(agent))[near.id]["ask"]
 
     _spend(agent, worker, 0.3)
@@ -252,13 +298,13 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
     await _settle(agent)
     (item,) = _items(agent)
     assert item.id == near.id
-    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.title == "Omni has reached its monthly spend limit"
     assert item.description.startswith("This agent has reached its monthly spend limit, so ")
     row = (await _tasks(agent))[item.id]
     assert row["needs_you"] is True
-    assert (
-        "has reached its monthly spend limit, so its new work is paused"
-        in (row["ask"]["question"])
+    # It names the agent, since a creator's panel shows its agents' asks too.
+    assert row["ask"]["question"].startswith(
+        "Omni has reached its monthly spend limit, so its new work is paused"
     )
     assert "$" not in row["ask"]["question"]
     assert row["ask"]["options"] == before["options"]
@@ -308,7 +354,7 @@ async def test_crossing_the_limit_leaves_an_answered_heads_up_alone(agent: Any) 
     (item,) = _items(agent)
     assert item.id == near.id
     assert item.stage_id == closed.stage_id
-    assert item.title == "This agent is near its monthly spend limit"
+    assert item.title == "Omni is near its monthly spend limit"
     assert agent.stopped == [worker]
 
 
@@ -538,7 +584,7 @@ async def test_a_limit_set_at_or_below_spend_asks_and_pauses(agent: Any) -> None
     assert rows[item.id]["needs_you"] is True
     assert rows[task]["paused"] == "budget"
     # Spend is already over the limit, so the heads-up says it's reached, not near.
-    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.title == "Omni has reached its monthly spend limit"
     assert item.description.startswith("This agent has reached its monthly spend limit, so ")
     question = rows[item.id]["ask"]["question"]
     assert "has reached its monthly spend limit, so its new work is paused" in question
