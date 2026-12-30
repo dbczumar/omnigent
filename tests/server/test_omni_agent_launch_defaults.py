@@ -1374,6 +1374,47 @@ async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_mess
         assert BUDGET_MOVED_MODEL_LABEL_KEY not in moved.labels
 
 
+async def test_a_session_out_of_budget_on_the_model_it_fell_back_to_moves_again(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        # Moved off the default earlier; its turn on the model it moved to was refused too.
+        store.update_conversation_with_changes(
+            conv.id,
+            model_override=NEWER_OPUS,
+            label_updates={
+                **_BUDGET_ERROR,
+                BUDGET_MOVED_FROM_LABEL_KEY: DEFAULT_OPUS,
+                launch_defaults.BUDGET_SPENT_MODEL_LABEL_KEY: NEWER_OPUS,
+            },
+        )
+        fresh = store.get_conversation(conv.id)
+        assert fresh is not None
+        assert (
+            await repin_budget_exhausted_session(fresh, store, app.state.host_registry)
+            == DEFAULT_OPUS
+        )
+        moved = store.get_conversation(conv.id)
+        assert moved is not None
+        assert moved.model_override == DEFAULT_OPUS
+
+
 def _on(model: str | None, **labels: str) -> _Conv:
     return _Conv(model_override=model, labels=dict(labels))
 

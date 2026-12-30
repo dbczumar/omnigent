@@ -8659,11 +8659,20 @@ def _budget_failed_model(conv: Conversation) -> str | None:
     """The model a session's budget error is from.
 
     A moved session keeps showing the error from the model it left until its
-    next turn, so the error doesn't mark the model it moved to.
+    next turn, so the error doesn't mark the model it moved to. A refusal that
+    named its model says which one for certain, as when the model it moved to
+    ran out too.
     """
-    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_MOVED_FROM_LABEL_KEY,
+        BUDGET_SPENT_MODEL_LABEL_KEY,
+    )
 
-    return conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY) or conv.model_override
+    return (
+        conv.labels.get(BUDGET_SPENT_MODEL_LABEL_KEY)
+        or conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY)
+        or conv.model_override
+    )
 
 
 def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:

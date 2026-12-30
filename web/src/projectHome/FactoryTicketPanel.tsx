@@ -82,6 +82,7 @@ import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 import { Link, useNavigate, useSearchParams } from "@/lib/routing";
 import { getProject, projectByIdKey } from "@/lib/projectsApi";
 import { projectHomePath, projectTicketPanelSearch } from "./projectHomeNavigation";
+import { useTicketDetailLive } from "./useTicketDetailLive";
 import { cn } from "@/lib/utils";
 import { formatTargetDate } from "@/shell/agentTasks/taskDates";
 import { type TaskState, taskState } from "@/shell/agentTasks/taskState";
@@ -440,6 +441,12 @@ function FactoryTicketPanelBody({
   const loadsOlder = info !== "loading" && info.factory_ticket_events_newest_first === true;
   const incremental = info !== "loading" && info.ticket_activity_push === true;
   const activityReady = info !== "loading" && !activityPaused && activityTarget === null;
+  useTicketDetailLive(
+    projectId,
+    ticketId,
+    ticketQuery.data?.last_position,
+    incremental && !unavailable,
+  );
   useEffect(() => {
     if (!ticketId || !ticketQuery.isPending || unavailable || !activityReady) return;
     void client.prefetchInfiniteQuery(
