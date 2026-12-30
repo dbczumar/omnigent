@@ -10233,6 +10233,20 @@ describe("aimed at an agent", () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
+  it("reopens the agent list unfiltered after Escape closed it mid-search", async () => {
+    automationAgents.current = manyAgents(10);
+    renderDialog();
+    openAgentPicker();
+    const search = await screen.findByRole("textbox", { name: "Search agents" });
+    fireEvent.change(search, { target: { value: "no agent has this name" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("task-omni-agent-menu")).toBeNull());
+    openAgentPicker();
+    const reopened = await screen.findByRole("textbox", { name: "Search agents" });
+    expect(reopened).toHaveValue("");
+    expect(screen.getByTestId("task-omni-agent-option-proj_w09")).toBeInTheDocument();
+  });
+
   it("keeps today's pickers when the server has no agents", () => {
     renderDialog();
     expect(screen.queryByTestId("task-omni-agent-trigger")).toBeNull();

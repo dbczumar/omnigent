@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Page, Request, expect
+from playwright.sync_api import Locator, Page, Request, expect
 
 from tests.browser_ui.chat.session_contract import chat_session_handle
 from tests.browser_ui.conftest import BrowserContract
@@ -98,11 +98,14 @@ def test_long_agent_list_scrolls_and_any_row_picks(
         trigger.click()
         last = page.get_by_test_id(f"task-omni-agent-option-agent-{_AGENT_COUNT - 1:02d}")
         expect(last).to_be_attached()
+        omni_row = page.get_by_test_id("task-omni-agent-option-agent-omni")
+        expect(omni_row).to_be_visible()
+        _wait_for_still(page, omni_row)
         # The row starts out of view, so only a real scroll of the list reaches it.
         assert not _in_view(page, last)
 
         # Scroll from over the list's first row, Omni's.
-        box = page.get_by_test_id("task-omni-agent-option-agent-omni").bounding_box()
+        box = omni_row.bounding_box()
         assert box is not None
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
         touch = width < 768
@@ -161,6 +164,22 @@ def _swipe_up(cdp: Any, x: float, y: float, distance: float) -> None:
             {"type": "touchMove", "touchPoints": points(y - distance * step / 10)},
         )
     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def _wait_for_still(page: Page, locator: Locator) -> None:
+    """Waits out the menu's placement and open animation, so its rows are where they'll stay."""
+    page.wait_for_function(
+        """el => {
+          const r = el.getBoundingClientRect();
+          const key = [r.x, r.y, r.width, r.height].join(",");
+          const same = el.__lastBox === key;
+          el.__lastBox = key;
+          el.__stillFrames = same ? (el.__stillFrames || 0) + 1 : 0;
+          return el.__stillFrames >= 5;
+        }""",
+        arg=locator.element_handle(),
+        polling="raf",
+    )
 
 
 def _in_view(page: Page, locator: Any) -> bool:

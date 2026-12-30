@@ -21,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { isTouchClient } from "@/hooks/useTouchClient";
 import { useOmnigentAnalytics } from "@/lib/analytics";
+import { isImeCompositionKeyEvent } from "@/lib/ime";
 import { AutomationAgentIcon, type AutomationAgent } from "./automationAgents";
 
 /** Past this many agents the list gets a search field; up to it, every row fits at a glance. */
@@ -68,10 +69,11 @@ export function AutomationAgentPicker({
   const searchable = agents.length > AGENT_PICKER_SEARCH_AFTER;
   const term = query.trim();
   const shown = term ? agents.filter((agent) => matchesAgentSearch(agent, term)) : agents;
-  const changeOpen = (next: boolean) => {
-    if (!next) setQuery("");
-    onOpenChange(next);
-  };
+  const changeOpen = (next: boolean) => onOpenChange(next);
+  useEffect(() => {
+    // The dialog can close the list itself (its Escape handler), so clear on any close.
+    if (!open) setQuery("");
+  }, [open]);
   useEffect(() => {
     // Typing searches at once; a phone keeps its keyboard down until the field is tapped.
     // A frame later, since the menu focuses itself as it opens.
@@ -90,7 +92,7 @@ export function AutomationAgentPicker({
       event.preventDefault();
       enabledMenuItems(listRef.current)[0]?.focus();
     }
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !isImeCompositionKeyEvent(event)) {
       event.preventDefault();
       const first = shown[0];
       if (first) {
