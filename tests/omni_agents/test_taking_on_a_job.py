@@ -152,7 +152,7 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
         'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
     )
     # A question for the person goes on the receiver's task, where their Tasks page shows it.
-    assert "ask on your task with `needs-human`, not only here" in ask
+    assert "ask on it with `needs-human`, not only here" in ask
     # That reply names only the chat's own number, which its waiting record reads as an
     # acknowledgement with no task of the receiver's.
     reply = ask.split('reply "')[-1].split('"')[0]

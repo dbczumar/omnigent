@@ -613,7 +613,7 @@ def hand_off_ask(number: int | str) -> str:
         "its first concrete piece; later passes watch and report, and file or change "
         "nothing without the person's OK. If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
-        "no task\". If you need the person for anything, ask on your task with "
+        "no task\". If you filed a task and need the person for anything, ask on it with "
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
         "done or waiting."
     )
