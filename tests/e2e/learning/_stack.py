@@ -41,7 +41,8 @@ import httpx
 import yaml
 
 from omnigent.cli_auth import DATABRICKS_EXTRA_HEADERS_ENV_VAR
-from omnigent.databricks_ai_gateway import ci_gateway_base_url, ci_request_tags
+from omnigent.databricks_ai_gateway import ci_gateway_base_url
+from omnigent.factory.assignees import ASSIGNEE_LABEL
 from omnigent.host.identity_env import HOST_ID_ENV_VAR, HOST_NAME_ENV_VAR
 from tests._helpers.native_session import create_native_session
 from tests._helpers.server_runner import ServerRunner, server_runner
@@ -69,9 +70,8 @@ class ModelGateway:
     model: str
 
     def anthropic_url(self) -> str:
-        if ci_request_tags(strict=True):
-            return ci_gateway_base_url(self.host, "anthropic")
-        return f"{self.host.rstrip('/')}/serving-endpoints/anthropic"
+        # The gateway route locally too, so a local run launches Claude Code as CI does.
+        return ci_gateway_base_url(self.host, "anthropic")
 
     def openai_url(self) -> str:
         return model_base_url(self.host, "codex/v1")
@@ -188,6 +188,18 @@ class AgentStack:
             f"{who}'s host still shows online after it was killed",
         )
 
+    def replace_host(self, who: str) -> str:
+        """Bring *who* back on a new host after :meth:`drop_host`, as a replaced machine does.
+
+        The dropped host never returns, so whatever is still bound to it stays bound to a
+        host that is gone. Returns the new host's id once it's online.
+        """
+        person = self.people[who]
+        assert person.host_id is not None, who
+        person.host_id = None
+        person.host_process = None
+        return self.start_host(who)
+
     def restart_host(self, who: str) -> None:
         """Start *who*'s dropped host again, same id and config; wait until it's online."""
         person = self.people[who]
@@ -259,6 +271,23 @@ class AgentStack:
             json={"title": title, "description": description},
         )
         assert response.status_code == 200, response.text
+        return str(response.json()["id"])
+
+    def file_ticket(
+        self, who: str, title: str, description: str = "", *, assignee: str | None = None
+    ) -> str:
+        """File a ticket straight on the board as *who*, as an agent or automation does.
+
+        Unlike :meth:`file_task`, nothing starts a worker for it: whoever *assignee* names
+        (an ``assignee`` label value) is the one to take it up.
+        """
+        self.start_host(self.owner)
+        labels = [{"key": ASSIGNEE_LABEL, "value": assignee}] if assignee else []
+        response = self.client(who).post(
+            f"/v1/projects/{self.project_id}/tickets",
+            json={"title": title, "description": description, "labels": labels},
+        )
+        assert response.status_code in (200, 201), response.text
         return str(response.json()["id"])
 
     def ticket(self, who: str, ticket_id: str) -> dict[str, Any]:

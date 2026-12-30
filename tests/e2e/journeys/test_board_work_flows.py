@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.assignees import identity_assignee
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._cases import finished_or_asked
 from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack
@@ -84,7 +86,7 @@ def _person_visible_text(agent: AgentStack, who: str, task_id: str) -> str:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-767: a finished sub-task's result never reaches its parent task",
+    reason="a finished sub-task's result never reaches its parent task",
 )
 def test_a_finished_sub_tasks_result_shows_on_its_parent(agent: AgentStack) -> None:
     parent = agent.file_task(
@@ -122,8 +124,22 @@ def test_a_finished_sub_tasks_result_shows_on_its_parent(agent: AgentStack) -> N
     )
 
 
-#: How soon a ticket filed to a woken board must have a worker running (T-770's bar).
-_PICKUP_S = 120.0
+#: How soon a ticket filed after a host drop must have a worker running: the failure
+#: watch's backlog wait and wake grace before it starts the Lead fresh, plus a margin.
+_PICKUP_S = 6 * 60.0
+
+
+#: The ``assignee`` value that gives a ticket to the board's Lead.
+_LEAD = identity_assignee(LEAD_IDENTITY_UUID)
+
+
+def _lead_took_up(agent: AgentStack, who: str, ticket_id: str) -> bool:
+    """Whether the Lead has acted on *ticket_id*: handed it on, or a session is on it."""
+    labels = agent.ticket(who, ticket_id).get("labels", [])
+    still_the_leads = any(
+        label.get("key") == "assignee" and label.get("value") == _LEAD for label in labels
+    )
+    return not still_the_leads or bool(agent.task_session_links(who, ticket_id))
 
 
 def _working(agent: AgentStack, who: str, ticket_id: str) -> bool:
@@ -143,35 +159,38 @@ def _working(agent: AgentStack, who: str, ticket_id: str) -> bool:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-770: after a Lead turn ends on a host drop, nothing wakes it for new To do work",
+    reason="after a Lead turn ends on a host drop, nothing wakes it for new To do work",
 )
 def test_a_todo_ticket_is_worked_after_the_leads_turn_ended_on_a_host_drop(
     agent: AgentStack,
 ) -> None:
-    first = agent.file_task(
+    # Filed to the Lead, as an automation files an incident, so the Lead has to take it up.
+    first = agent.file_ticket(
         OWNER,
         "Count the files in this folder and post the count on this ticket",
         "Post the count as your result on this ticket.",
+        assignee=_LEAD,
     )
-    # The board is working on it: drop the host mid-turn, as a lost connection does.
+    # The Lead is on it: lose its host mid-turn for good, as a lost machine does.
     _poll(
-        lambda: agent.task_sessions(OWNER, first),
+        lambda: _lead_took_up(agent, OWNER, first),
         TURN_TIMEOUT_S,
-        f"nothing picked up {first}\n{agent.stack.log_tail()}",
+        f"the Lead never took up {first}\n{agent.stack.log_tail()}",
     )
     agent.drop_host(OWNER)
-    agent.restart_host(OWNER)
+    agent.replace_host(OWNER)
 
-    # A new To do ticket, then nobody touches the board.
-    later = agent.file_task(
+    # A new To do ticket for the Lead, then nobody touches the board.
+    later = agent.file_ticket(
         OWNER,
         "Write the word 'ready' to notes/ready.txt and say so on this ticket",
         "Post what you wrote as your result on this ticket. If you can't, ask me.",
+        assignee=_LEAD,
     )
     _poll(
         lambda: _working(agent, OWNER, later),
         _PICKUP_S,
-        f"no worker picked up {later} after the host came back\n"
-        f"{agent.task_sessions(OWNER, later)}\n{agent.stack.log_tail()}",
+        f"no worker picked up {later} on the new host\n"
+        f"{agent.ticket(OWNER, later)}\n{agent.stack.log_tail()}",
     )
     finished_or_asked(agent, OWNER, later)

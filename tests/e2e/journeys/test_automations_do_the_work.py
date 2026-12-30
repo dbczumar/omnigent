@@ -124,7 +124,7 @@ def _needs_you_task_for_dm(stack: AgentStack, since: float) -> dict[str, Any] | 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-760: a Monitor-my-Slack automation's first run files a new DM as a Needs-you task",
+    reason="a Monitor-my-Slack automation's first run files a new DM as a Needs-you task",
 )
 def test_monitor_my_slack_first_run_files_the_dm_as_needs_you(
     gateway: ModelGateway, tmp_path: Path
@@ -162,6 +162,7 @@ def test_monitor_my_slack_first_run_files_the_dm_as_needs_you(
         )
         assert ticket["id"], ticket
 
+        assert stack.mcp is not None
         reads = [
             call["arguments"].get("endpoint")
             for call in stack.mcp.calls("slack")
@@ -172,7 +173,7 @@ def test_monitor_my_slack_first_run_files_the_dm_as_needs_you(
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-769: an on-call agent sets up its own automations, tied to it, without being asked",
+    reason="an on-call agent sets up its own automations, tied to it, without being asked",
 )
 def test_an_on_call_agent_sets_up_its_own_watches(gateway: ModelGateway, tmp_path: Path) -> None:
     with agent_stack(

@@ -100,7 +100,7 @@ def _loaded_skill(agent: AgentStack, session_id: str, name: str) -> bool:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-771/T-772: a review goes to a reused specialist agent listed as a team member",
+    reason="a review goes to a reused specialist agent listed as a team member",
 )
 def test_a_review_goes_to_a_reused_specialist_agent_listed_as_a_team_member(
     agent: AgentStack,
@@ -141,7 +141,7 @@ def test_a_review_goes_to_a_reused_specialist_agent_listed_as_a_team_member(
 
 @pytest.mark.xfail(
     strict=True,
-    reason="T-773: a scaled-up project's worker follows the agent's saved skill",
+    reason="a scaled-up project's worker follows the agent's saved skill",
 )
 def test_a_scaled_up_projects_worker_follows_the_agents_saved_skill(agent: AgentStack) -> None:
     agent.put_skill(
