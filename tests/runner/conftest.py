@@ -236,6 +236,11 @@ class _ScriptedHarnessClient:
         self._sse_frames = sse_frames
         self._stream_finished = stream_finished
         self.patched_events: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def aclose(self) -> None:
+        """Close the client, as the process manager does on release: later streams fail."""
+        self.closed = True
 
     def stream(
         self,
@@ -248,6 +253,8 @@ class _ScriptedHarnessClient:
     ) -> Any:
         """Capture body + return a context manager streaming scripted frames."""
         del method, url, timeout
+        if self.closed:
+            raise RuntimeError("Cannot send a request, as the client has been closed.")
         self.posted_bodies.append(json)
         self.posted_headers.append(dict(headers or {}))
         self.posted_snapshots.append(_snapshot_json_dumps(json))
@@ -318,9 +325,14 @@ class _FakeProcessManager:
 
     handles_tool_dispatch = True
 
-    def __init__(self, client: _ScriptedHarnessClient) -> None:
-        """Wrap *client* so :meth:`get_client` returns it."""
+    def __init__(self, client: _ScriptedHarnessClient, *, close_on_release: bool = False) -> None:
+        """Wrap *client* so :meth:`get_client` returns it.
+
+        With *close_on_release*, a release closes the client as the real manager does, and the
+        next :meth:`get_client` returns a fresh one.
+        """
         self._client = client
+        self._close_on_release = close_on_release
         self._sessions: set[str] = set()
         self._active_turns: set[str] = set()
         self.released: list[str] = []
@@ -342,6 +354,15 @@ class _FakeProcessManager:
         """Return the fixed scripted client."""
         self.get_client_calls.append((conversation_id, harness, env))
         self._sessions.add(conversation_id)
+        if self._close_on_release and self._client.closed:
+            # A released process comes back as a new client, as a fresh spawn does. It answers
+            # with the same scripted frames, so a turn that reads the new client still streams.
+            self._client = _ScriptedHarnessClient(self._client._sse_frames)
+        return self._client
+
+    @property
+    def current_client(self) -> _ScriptedHarnessClient:
+        """The client the next :meth:`get_client` returns, which a release replaces."""
         return self._client
 
     def has_session(self, conversation_id: str) -> bool:
@@ -408,6 +429,10 @@ class _FakeProcessManager:
             return
         self.released.append(conversation_id)
         self._sessions.discard(conversation_id)
+        if self._close_on_release:
+            # As the real manager does, the released client is closed, so a turn still holding
+            # it can't stream on it.
+            await self._client.aclose()
 
 
 class _ReadTimeoutTransport(httpx.AsyncBaseTransport):

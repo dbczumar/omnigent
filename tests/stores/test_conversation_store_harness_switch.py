@@ -7,6 +7,7 @@ from omnigent.entities import MessageData, NewConversationItem
 from omnigent.stores.conversation_store import (
     FORK_CARRY_HISTORY_LABEL_KEY,
     FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY,
+    FORK_SOURCE_LABEL_KEY,
     STARTUP_FAILURE_LABEL_PREFIX,
     RestoredHarnessSettings,
 )
@@ -155,8 +156,26 @@ def test_relaunch_forgets_only_the_native_session_and_keeps_the_harness_state(
     assert updated.reasoning_effort == "high"
     assert updated.reported_model == "claude-opus-4-8[1m]"
     assert updated.terminal_launch_args == ["--permission-mode", "auto"]
-    assert updated.labels[FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY] == "old-source"
+    # The fork source is the old chat's transcript, which the relaunch's carry-history
+    # rebuild replaces, so its labels go with the Claude session they named.
+    assert FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY not in updated.labels
     assert updated.labels[_PERMISSION_LABEL] == "auto"
     assert updated.labels[_STARTUP_FAILURE_LABEL] == "claude exited"
     assert updated.labels[WRAPPER_LABEL_KEY] == "claude-code-native-ui"
     assert updated.labels["user.note"] == "kept"
+
+
+def test_relaunch_drops_the_fork_source_labels_and_nothing_else(
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    session_id = _claude_session(
+        conversation_store,
+        {FORK_SOURCE_LABEL_KEY: "old-fork-parent"},
+    )
+
+    updated = conversation_store.relaunch_conversation_harness(session_id)
+
+    assert FORK_SOURCE_LABEL_KEY not in updated.labels
+    assert FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY not in updated.labels
+    assert updated.labels["user.note"] == "kept"
+    assert updated.labels[FORK_CARRY_HISTORY_LABEL_KEY] == "1"

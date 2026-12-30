@@ -83,7 +83,8 @@ _SUBSECTION_BREAK = re.compile(r"\n\n(?=### )")
 # tags and markers are defused inside, so the text can't close the block early.
 _WRAPPED_BLOCK = re.compile(r"<([a-z_]+)>\n.*?\n</\1>|<<<([A-Z_]+)\n.*?\n\2>>>", re.DOTALL)
 # A fenced code block's "#" lines are code, not headings, so a break inside one is not a break.
-_FENCED_BLOCK = re.compile(r"^```.*?^```[ \t]*$", re.DOTALL | re.MULTILINE)
+# Backtick and tilde fences, indented or not, close with the fence that opened them.
+_FENCED_BLOCK = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
 def _split_at(pattern: re.Pattern[str], text: str) -> list[str]:
@@ -123,11 +124,6 @@ def _heading(section: str) -> str | None:
     return section.split("\n", 1)[0] if section.startswith(("## ", "### ")) else None
 
 
-def _is_heading_only(section: str) -> bool:
-    """Whether a headed section is its heading line alone, with no body text."""
-    return "\n" not in section.strip()
-
-
 def _section_keys(sections: list[str]) -> list[tuple[str, str] | None]:
     """Each section's identity: its heading under the "##" section it sits in.
 
@@ -146,6 +142,10 @@ def _section_keys(sections: list[str]) -> list[tuple[str, str] | None]:
         else:
             keys.append((parent, heading))
     return keys
+
+
+def _heading_only(section: str) -> bool:
+    return "\n" not in section.strip()
 
 
 def _binding_first(sections: list[str]) -> list[str]:
@@ -198,30 +198,63 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     :param launch: The launch text, or ``""``.
     """
     update_sections = _sections(update)
-    update_keys = _section_keys(update_sections)
-    # A "##" line sent alone only heads the subsections under it, so it replaces nothing.
-    replaced = {
-        key
-        for section, key in zip(update_sections, update_keys, strict=True)
-        if key is not None and (key[0] or not _is_heading_only(section))
-    }
-    replaced_parents = {key[1] for key in replaced if not key[0]}
     update_binding = [s for s in update_sections if _is_binding(s)]
     launch_sections = _sections(launch)
-    kept_launch = [
-        s
-        for s, key in zip(launch_sections, _section_keys(launch_sections), strict=True)
-        if not (update_binding and _is_binding(s))
-        and key not in replaced
-        and not (key is not None and key[0] in replaced_parents)
-    ]
-    whole = "\n\n".join([*update_sections, *kept_launch])
+    merged = _merge_into_launch(
+        update_sections,
+        _section_keys(update_sections),
+        launch_sections,
+        _section_keys(launch_sections),
+    )
+    whole = "\n\n".join([*update_binding, *merged])
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
         return whole, ""
-    binding = [*update_binding, *(s for s in kept_launch if _is_binding(s))]
-    rest = [s for s in update_sections if not _is_binding(s)]
-    rest += [s for s in kept_launch if not _is_binding(s)]
+    binding = [*update_binding, *(s for s in merged if _is_binding(s))]
+    rest = [s for s in merged if not _is_binding(s)]
     return _inline("\n\n".join(binding)), _inline("\n\n".join(rest))
+
+
+def _merge_into_launch(
+    update_sections: list[str],
+    update_keys: list[tuple[str, str] | None],
+    launch_sections: list[str],
+    launch_keys: list[tuple[str, str] | None],
+) -> list[str]:
+    """The launch sections in their place, each replaced by the update's section under its key.
+
+    A section the update doesn't resend stays as the launch wrote it, so an edit to one
+    subsection leaves its siblings alone. The update's new sections follow. A binding update
+    section replaces the launch's binding sections, which the update carries first.
+    """
+    update_has_binding = any(_is_binding(s) for s in update_sections)
+    # A "##" the update names only to anchor its "###" subsections keeps its launch intro. One
+    # with no subsections under it is its own replacement, so a bare heading removes the intro.
+    anchors = {key[0] for key in update_keys if key is not None and key[0]}
+    resent = {
+        key: section
+        for section, key in zip(update_sections, update_keys, strict=True)
+        if key is not None
+        and not _is_binding(section)
+        and not (key[0] == "" and key[1] in anchors and _heading_only(section))
+    }
+    merged: list[str] = []
+    placed: set[tuple[str, str]] = set()
+    for section, key in zip(launch_sections, launch_keys, strict=True):
+        if update_has_binding and _is_binding(section):
+            continue
+        if key in resent:
+            if key not in placed:
+                merged.append(resent[key])
+                placed.add(key)
+            continue
+        merged.append(section)
+    launch_key_set = set(launch_keys)
+    merged += [
+        section
+        for section, key in zip(update_sections, update_keys, strict=True)
+        if not _is_binding(section) and key not in launch_key_set
+    ]
+    return merged
 
 
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[str], str] | None:
@@ -266,17 +299,24 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
 def _with_parents(
     current: list[str], keys: list[tuple[str, str] | None], changed: set[int]
 ) -> list[str]:
-    """The changed sections, each subsection led by its "##" heading when that isn't sent.
+    """The changed sections, each subsection led by its "##" section when that isn't sent.
 
-    A "###" title alone doesn't say which section it belongs to, so the heading goes first.
-    The heading sent that way is heading-only, so it replaces no launch copy.
+    A "###" title alone doesn't say which section it belongs to, so the "##" piece goes first.
+    That piece is its intro as it stands, or its heading alone when it has none. Sending the
+    intro as it is replaces the launch copy with the same text, so only a "##" that really
+    lost its intro removes one.
     """
     sent = {keys[i] for i in changed}
+    piece_by_key = {key: current[i] for i, key in enumerate(keys) if key is not None}
     out: list[str] = []
+    led: set[tuple[str, str]] = set()
     for i in sorted(changed):
         key = keys[i]
-        if key is not None and key[0] and ("", key[0]) not in sent and key[0] not in out:
-            out.append(key[0])
+        if key is not None and key[0]:
+            parent = ("", key[0])
+            if parent not in sent and parent not in led:
+                out.append(piece_by_key[parent])
+                led.add(parent)
         out.append(current[i])
     return out
 
@@ -371,12 +411,16 @@ def deliver_claude_instructions_update(
     *,
     earlier: Sequence[str | None] | None = None,
     launched: tuple[str | None] | None = None,
-) -> bool:
+    allow_preview: bool = True,
+) -> bool | None:
     """Reconcile hidden prompt guidance and retain the current version for SessionStart.
 
     :param earlier: As for :func:`compose_project_instructions_parts`.
     :param launched: As for :func:`compose_session_start_update`.
-    :returns: Whether both payloads of the prompt update fit inline, so the model sees all of it.
+    :param allow_preview: ``False`` writes nothing when the update would reach the model
+        only as a preview, so a caller that will relaunch Claude instead can hold it.
+    :returns: Whether both payloads of the prompt update fit inline, so the model sees all of
+        it; ``None`` when nothing was written because *allow_preview* is ``False``.
     """
     from omnigent.harnesses.claude_native.bridge import (
         write_instructions_update,
@@ -384,6 +428,8 @@ def deliver_claude_instructions_update(
     )
 
     binding, rest = compose_project_instructions_parts(text, earlier=earlier)
+    if not allow_preview and not update_fits_inline(binding, rest):
+        return None
     # One atomic write for both parts, so a prompt never reads a binding and a rest from
     # different updates.
     write_instructions_update(bridge_dir, binding, rest)

@@ -6,6 +6,7 @@ from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
+    _sections,
     startup_context_parts,
 )
 
@@ -81,8 +82,10 @@ def test_a_resent_rest_section_replaces_the_launch_copy() -> None:
 
     binding, rest = startup_context_parts(update, launch)
 
-    assert "Be brief." not in binding + rest
+    # The resent "##" replaces the launch intro; its unchanged "###" subsection keeps its place.
+    assert (binding + rest).count("You are Omni.") == 1
     assert rest.count("## Omni Agent") == 1 and "New guidance." in rest
+    assert rest.index("New guidance.") < rest.index("### How you talk") < rest.index("Be brief.")
 
 
 def test_a_binding_part_under_the_cap_has_no_saved_line() -> None:
@@ -106,3 +109,54 @@ def test_a_resent_subsection_replaces_the_launch_copy_in_its_place() -> None:
     assert "Be brief." not in binding + rest
     assert rest.count("### How you talk") == 1 and "New guidance." in rest
     assert "You are Omni." in rest
+
+
+def test_a_bare_intro_heading_in_an_update_removes_the_launch_intro() -> None:
+    update = (
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
+        + "## Omni Agent\n\n"
+        + _small_launch("Sign as Grace.")
+    )
+
+    binding, rest = startup_context_parts(update, _guidance("Sign as Ada."))
+
+    assert "You are Omni." not in binding + rest
+    assert "Sign as Grace." in binding
+
+
+def test_a_changed_intro_keeps_the_unchanged_subsections_under_it() -> None:
+    launch = "## A\nintro\n\n### x\nKEEP"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nnew intro"
+
+    binding, rest = startup_context_parts(update, launch)
+    text = binding + rest
+
+    assert "## A\nnew intro" in text and "\nintro\n" not in text
+    assert "### x\nKEEP" in text
+
+
+def test_a_changed_subsection_keeps_its_place_and_the_intro_appears_once() -> None:
+    launch = "## A\nintro\n\n### x\nX1\n\n### y\nY1"
+    # A changed "###" travels with its "##" intro, as the composed update sends it.
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nintro\n\n### y\nY2"
+
+    binding, rest = startup_context_parts(update, launch)
+    text = binding + rest
+
+    assert text.count("## A") == 1
+    assert text.index("### x") < text.index("### y")
+    assert "Y2" in text and "Y1" not in text
+
+
+def test_a_tilde_fence_keeps_its_heading_like_lines_inside_one_section() -> None:
+    assert _sections("## A\n~~~\n\n## fake\n~~~\n\n## B\nbody") == [
+        "## A\n~~~\n\n## fake\n~~~",
+        "## B\nbody",
+    ]
+
+
+def test_an_indented_fence_keeps_its_heading_like_lines_inside_one_section() -> None:
+    assert _sections("## A\n  ```\n\n## fake\n  ```\n\n## B\nbody") == [
+        "## A\n  ```\n\n## fake\n  ```",
+        "## B\nbody",
+    ]

@@ -212,11 +212,13 @@ def deliver_in_claim_order(
     publication: int,
     earlier: tuple[str | None, ...] | None = None,
     launched: tuple[str | None] | None = None,
+    allow_preview: bool = True,
 ) -> bool | None:
     """Write *text* to *bridge_dir* unless a later-claimed publication was accepted there.
 
     :param earlier: The texts the process may hold, from :func:`held_instructions`.
     :param launched: The process's launch text, from :func:`launched_instructions`.
+    :param allow_preview: As for :func:`deliver_claude_instructions_update`.
     :returns: Whether the update fits inline, or ``None`` when it was skipped.
     """
     with _write_lock:
@@ -225,7 +227,7 @@ def deliver_in_claim_order(
         # Accepted before the writes, so a failed write still fences older publications.
         _written[bridge_dir] = publication
         return deliver_claude_instructions_update(
-            bridge_dir, text, earlier=earlier, launched=launched
+            bridge_dir, text, earlier=earlier, launched=launched, allow_preview=allow_preview
         )
 
 

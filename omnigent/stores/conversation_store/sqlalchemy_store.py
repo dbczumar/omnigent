@@ -10716,6 +10716,17 @@ class SqlAlchemyConversationStore(ConversationStore):
                 raise ConversationNotFoundError(
                     f"conversation {conversation_id!r} does not exist",
                 )
+            # A fork's source directives would make the next launch clone the source session
+            # and drop this session's own history, as a harness switch also drops them.
+            ap_sess.execute(
+                delete(SqlConversationLabel).where(
+                    SqlConversationLabel.workspace_id == current_workspace_id(),
+                    SqlConversationLabel.conversation_id == conversation_id,
+                    SqlConversationLabel.key.in_(
+                        [FORK_SOURCE_LABEL_KEY, FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY]
+                    ),
+                )
+            )
             _upsert_labels(ap_sess, conversation_id, {FORK_CARRY_HISTORY_LABEL_KEY: "1"}, now)
 
         run_write_transaction(

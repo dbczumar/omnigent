@@ -3492,8 +3492,9 @@ class ConversationStore(ABC):
         Forget the native session a same-harness relaunch resumes.
 
         Clears the runtime session id and stamps the carry-history label, so the
-        next launch rebuilds the transcript from the session's items. Overrides,
-        reported model and labels stay, since the same harness keeps running.
+        next launch rebuilds the transcript from the session's items. Fork-source
+        labels go, as on a harness switch, so the session isn't cloned from its source.
+        Overrides, reported model and other labels stay, since the same harness keeps running.
 
         :param conversation_id: Session to relaunch, e.g. ``"conv_abc123"``.
         :returns: The updated :class:`Conversation`.

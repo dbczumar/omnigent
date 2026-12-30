@@ -28,6 +28,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
+from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER, AuthProvider
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import (
@@ -304,6 +305,12 @@ def _settings_to_restore(
     return restored if restored != RestoredHarnessSettings() else None
 
 
+def _is_bound_runner_request(request: Request, conv: Conversation) -> bool:
+    """Whether the request comes from the runner the session is bound to, by its tunnel token."""
+    token = (request.headers.get(RUNNER_TUNNEL_TOKEN_HEADER) or "").strip()
+    return bool(token) and token_bound_runner_id(token) == conv.runner_id
+
+
 def register_harness_switch_routes(
     router: APIRouter,
     *,
@@ -434,13 +441,22 @@ def register_harness_switch_routes(
         turn that asked, which is itself running, so a status check would refuse every
         relaunch. The runner only calls it when no turn is still writing a reply.
 
-        :raises OmnigentError: 403 unless the caller owns the session, as for a harness
-            switch; 404 for an unknown session; 400 unless it runs the Claude Code harness.
+        :raises OmnigentError: 403 unless the runner bound to the session, or a caller who
+            owns it, asks; 404 for an unknown session; 400 unless it runs the Claude Code harness.
         """
-        user_id = _get_user_id(request, auth_provider)
-        await _require_access_and_level(
-            user_id, session_id, LEVEL_OWNER, permission_store, conversation_store
-        )
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None:
+            raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
+        # The runner serving the session calls this as itself, as it does for the events
+        # route. Its chat's owner is not the runner's owner, so the owner check would refuse it.
+        if not _is_bound_runner_request(request, conv):
+            await _require_access_and_level(
+                _get_user_id(request, auth_provider),
+                session_id,
+                LEVEL_OWNER,
+                permission_store,
+                conversation_store,
+            )
         async with switch_locks.setdefault(session_id, asyncio.Lock()):
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
             if conv is None:
