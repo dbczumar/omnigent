@@ -6853,6 +6853,7 @@ function sessionBindingPatch(
     | "sessionModelOverride"
     | "budgetMovedModel"
     | "sandboxActionDismissed"
+    | "budgetMovedModel"
   >,
   launchBeforeFetch: ConversationState["mcpStartupLaunch"] | undefined,
 ): Pick<
