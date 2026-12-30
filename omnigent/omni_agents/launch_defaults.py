@@ -186,6 +186,8 @@ def _names_a_default(row: Mapping[str, Any]) -> bool:
 
 #: The out-of-budget model a session already fell back from, so it falls back once.
 BUDGET_FALLBACK_LABEL_KEY = "omni_agent.budget_fallback"
+#: The model the budget fallback moved a session to, so undoing it never undoes a later pick.
+BUDGET_FALLBACK_TARGET_LABEL_KEY = "omni_agent.budget_fallback_target"
 
 #: How long a model whose budget ran out is passed over on its host.
 BUDGET_EXHAUSTED_SKIP_S = 6 * 60 * 60
@@ -1138,6 +1140,7 @@ async def _move(
             model_override=target,
             label_updates={
                 BUDGET_FALLBACK_LABEL_KEY: failed,
+                BUDGET_FALLBACK_TARGET_LABEL_KEY: target,
                 BUDGET_MOVED_FROM_LABEL_KEY: failed,
                 BUDGET_MOVED_MODEL_LABEL_KEY: target,
             },
@@ -1151,6 +1154,38 @@ async def _move(
         extra={"session_id": conv.id, "from_model": failed, "model_override": target},
     )
     return target
+
+
+def undo_budget_fallback(conversation_store: ConversationStore, session_id: str) -> str | None:
+    """Put a session the budget fallback moved back on the model it moved off.
+
+    For a person's retry once that model's budget is back: its next message runs there, and a
+    refusal on it may fall back once again, so a fallback that ran out too doesn't hold it. A
+    session on a model picked since the fallback keeps it.
+
+    :returns: The model the session is back on, or ``None`` when it didn't move.
+    """
+    keys = (BUDGET_FALLBACK_LABEL_KEY, BUDGET_FALLBACK_TARGET_LABEL_KEY)
+    conv = conversation_store.get_conversation(session_id, label_keys=keys)
+    if conv is None or BUDGET_FALLBACK_LABEL_KEY not in conv.labels:
+        return None
+    original = conv.labels[BUDGET_FALLBACK_LABEL_KEY]
+    target = conv.labels.get(BUDGET_FALLBACK_TARGET_LABEL_KEY)
+    current = conv.model_override
+    moved = bool(original and target and current and current.lower() == target.lower())
+    if moved:
+        conversation_store.update_conversation_with_changes(
+            session_id,
+            model_override=original,
+            # The pane runs the spent model until its next message switches it.
+            label_updates={BUDGET_MOVED_MODEL_LABEL_KEY: original},
+        )
+        # The refusal it records was the original model's, whose budget is back.
+        conversation_store.delete_label(session_id, BUDGET_MOVED_FROM_LABEL_KEY)
+        clear_budget_exhausted(conv.host_id, [original])
+    for key in keys:
+        conversation_store.delete_label(session_id, key)
+    return original if moved else None
 
 
 # Text Claude Code writes in place of a reply when the model call failed.

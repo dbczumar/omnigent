@@ -625,6 +625,7 @@ async def _ticket_with_worker(
     )
     worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
     return SimpleNamespace(
+        client=client,
         factory=factory,
         conversations=conversations,
         tickets=tickets,
@@ -2468,6 +2469,113 @@ async def test_a_failed_sub_task_worker_flags_it_and_its_task_but_leaves_the_han
         await watch.check_once()
     assert stuck(builder_id, task.id) is None
     assert stuck(omni_id, handed.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_retry_reply_to_a_budget_stop_restarts_the_work_on_the_model_it_fell_back_from(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_FALLBACK_LABEL_KEY,
+        BUDGET_FALLBACK_TARGET_LABEL_KEY,
+    )
+
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    # The fallback moved the worker off its default, and the fallback's budget ran out too.
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker,
+        model_override="claude-opus-5-6",
+        label_updates={
+            **_BUDGET_FAILURE,
+            BUDGET_FALLBACK_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_FALLBACK_TARGET_LABEL_KEY: "claude-opus-5-6",
+        },
+    )
+    clock = [time.time() + 120]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    def label(key: str) -> str | None:
+        stored = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+        assert stored is not None
+        return label_value(stored, key)
+
+    async def reply(text: str) -> None:
+        answered = await ctx.client.post(
+            f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}/comments",
+            json={"text": text},
+            headers=HEADERS,
+        )
+        assert answered.status_code == 200, answered.text
+
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
+    reference = f"T-{ctx.ticket.number}"
+    # The person answers in words; there's no label to remove.
+    assert label("needs-human") == (
+        f'Work on {reference} stopped: model error (budget). Once that\'s fixed, reply "retry" '
+        "here and it starts again."
+    )
+
+    # Telling it to wait isn't a go-ahead.
+    await reply("Don't retry yet, the budget resets tonight.")
+    await watch.check_once()
+    assert label(STUCK_LABEL) is not None
+    assert delivery.sent == []
+
+    await reply("The model budget is back now, please retry.")
+    await watch.check_once()
+    assert label(STUCK_LABEL) is None and label("needs-human") is None
+    assert "Trying it again, as asked." in _ticket_texts(ctx)
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None
+    # Back on the model whose budget is back; a refusal there may fall back again.
+    assert session.model_override == "claude-opus-5-5"
+    assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
+    await watch.check_once()
+    # One restart, not a second flag for the error it already showed.
+    assert len(delivery.sent) == 1 and "try 1 of" in delivery.sent[0][1].text
+    assert label(STUCK_LABEL) is None
+
+    # Nothing is left to retry, and the earlier reply doesn't retry a later stop.
+    assert not await watch.retry_stopped_work(
+        SqlAlchemyProjectStore(db_uri).get(ctx.project_id, user_id=ALICE), ctx.ticket
+    )
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
+    await watch.check_once()
+    assert label(STUCK_LABEL) is not None and len(delivery.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_keeps_a_model_the_person_picked_after_the_fallback(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_FALLBACK_LABEL_KEY,
+        BUDGET_FALLBACK_TARGET_LABEL_KEY,
+        undo_budget_fallback,
+    )
+
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker,
+        model_override="claude-sonnet-5-5",
+        label_updates={
+            BUDGET_FALLBACK_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_FALLBACK_TARGET_LABEL_KEY: "claude-opus-5-6",
+        },
+    )
+    assert undo_budget_fallback(ctx.conversations, ctx.worker) is None
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None
+    assert session.model_override == "claude-sonnet-5-5"
+    # The fallback is spent either way, so a later refusal may fall back again.
+    assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
+    assert BUDGET_FALLBACK_TARGET_LABEL_KEY not in session.labels
 
 
 def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
