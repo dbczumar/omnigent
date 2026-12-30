@@ -20,10 +20,8 @@ from fastapi import APIRouter, Query, Request
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
 from omnigent.factory.access import FactoryAccess, available_factory
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.factory.ticket_store import Ticket, TicketEvent
 from omnigent.factory.ticket_workers import KICKOFF_ACTOR_NAME, WORKER_INVOLVEMENTS
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.failure_watch import (  # read-only: its markers and actor
@@ -53,6 +51,7 @@ from omnigent.omni_agents.inline_jobs import (
 )
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.planes.project_records import Ticket, TicketEvent, factory_settings
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.stores.conversation_store import ConversationStore
