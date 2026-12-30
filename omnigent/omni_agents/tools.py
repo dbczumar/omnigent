@@ -979,7 +979,7 @@ class OmniTaskTools:
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
         if record.hand_off_ref is not None and isinstance(ticket.get("id"), str):
-            await to_thread_joined(self._link_hand_off, project.id, ticket["id"])
+            await to_thread_joined(self._link_filed_by_reference, project.id, ticket["id"])
         if handed is None and not back_office and isinstance(ticket.get("id"), str):
             await self._board_tools.call(
                 conversation,
@@ -1081,7 +1081,7 @@ class OmniTaskTools:
             _logger.warning("Couldn't tell a chat its new task is paused", exc_info=True)
         return True
 
-    def _link_hand_off(self, project_id: str, ticket_id: str) -> None:
+    def _link_filed_by_reference(self, project_id: str, ticket_id: str) -> None:
         """Link the asking chat's ticket to the one just filed for its request.
 
         Best effort: the failure watch's pass links it from the same reference.
