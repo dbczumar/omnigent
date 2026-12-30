@@ -1254,6 +1254,10 @@ class TicketWorkers:
             _logger.warning("Could not move a ticket worker; keeping it", exc_info=True)
             await self._restore_worker(project, ticket, worker, involvement)
             return None
+        if session_id is None:
+            # The start declined to place the worker, so it stays where it was.
+            await self._restore_worker(project, ticket, worker, involvement)
+            return None
         self.record_placement(target)
         record_worker_replacement()
         return session_id, old_host, target
@@ -1305,7 +1309,7 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
-    ) -> str:
+    ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.omni_agents.scope import is_task

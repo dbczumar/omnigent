@@ -656,6 +656,9 @@ class FakeHostConn:
         self.account_generation = host.account_generation if host is not None else None
         self.last_frame_at = 0
         self.host_load = None
+        self.host_load_at = None
+        # A host that hasn't reported harness readiness stays eligible for placement.
+        self.hello = SimpleNamespace(configured_harnesses=None)
 
 
 class FakeHostRegistry:
