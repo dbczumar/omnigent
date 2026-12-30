@@ -720,8 +720,17 @@ def list_tasks(
     own_targets = {
         target for key, target in receiver_of.items() if key in emitted and own_state(built[key])
     }
+    # The agent's own ticket for a handed-off task is part of that task's row, the way a
+    # sub-task is, so the person sees one row per thing they asked for.
+    folded = {
+        target
+        for key, target in receiver_of.items()
+        if key in emitted and target in emitted and target not in receiver_of
+    }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
+        if key in folded:
+            continue
         if key in children:
             parent = families[key].parent
             assert parent is not None
@@ -743,6 +752,7 @@ def list_tasks(
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
+    attached: set[tuple[str, str]] = set()
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
             sub_tasks.get((row["project_id"], row["id"]), []),
@@ -754,6 +764,13 @@ def list_tasks(
             stages,
             roles,
         )
+        target = receiver_of.get((row["project_id"], row["id"]))
+        if target in folded and target not in attached:
+            attached.add(target)
+            receiver_row = {
+                key: value for key, value in built[target].items() if key != "sub_tasks"
+            }
+            row["sub_tasks"].append(copy.deepcopy(receiver_row))
     listed = [
         (project, level)
         for project, level in projects.values()
