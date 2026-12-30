@@ -76,7 +76,7 @@ import {
 } from "@/lib/sessionJournal";
 import { messageDeepLinkParams } from "@/lib/messageDeepLink";
 import { Link, useLocation, useNavigate } from "@/lib/routing";
-import { readTaskActivity, taskMarkerId, taskMarkerTarget } from "@/lib/taskActivity";
+import { readTaskActivity, stepCount, taskMarkerId, taskMarkerTarget } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import type { TaskAction } from "@/lib/workflow";
 import { PlanRunButton } from "@/shell/PlanRunButton";
@@ -1127,9 +1127,9 @@ function TasksHeader({
         <p className="flex flex-wrap items-baseline gap-x-1.5 text-ui leading-6">
           <span className="font-medium" data-testid="tasks-summary">
             {allDone
-              ? `All ${progress.length} tasks done`
+              ? `All ${stepCount(progress.length)} done`
               : finished === progress.length
-                ? `All ${progress.length} tasks finished`
+                ? `All ${stepCount(progress.length)} finished`
                 : `${finished} of ${progress.length} finished`}
           </span>
           {extras.map((extra) => (

@@ -1109,11 +1109,22 @@ describe("TasksPanel", () => {
     expect(screen.queryByTestId("tasks-plan-graph")).toBeNull();
   });
 
-  it("says every task finished when the last one failed", () => {
+  it("says every step finished when the last one failed", () => {
     showJournal([journalPlan(0, ["a"], ["b"]), status(1, "a", "done"), status(2, "b", "failed")]);
     renderPanel();
-    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 tasks finished");
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 steps finished");
     expect(screen.getByText("1 failed")).toBeTruthy();
+  });
+
+  it("counts a plan's items as steps once all are done", () => {
+    showJournal([journalPlan(0, ["a"], ["b"]), status(1, "a", "done"), status(2, "b", "done")]);
+    renderPanel();
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 steps done");
+    cleanup();
+
+    showJournal([journalPlan(0, ["only"]), status(1, "only", "done")]);
+    renderPanel();
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 1 step done");
   });
 
   it("shows a started task as running only while the session works", () => {
