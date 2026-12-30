@@ -1,0 +1,169 @@
+import { describe, expect, it } from "vitest";
+import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
+import {
+  agentBoardOfSession,
+  checkedAgeLabel,
+  isTicketWorkerOf,
+  isWatchAutomation,
+  JUST_FILED_MS,
+  runningTasksOf,
+  startedAgoLabel,
+  tasksFiledByWatches,
+  watchesOfAgent,
+  watchSourceOf,
+  workerSessionsOf,
+} from "./agentActivity";
+
+const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0);
+const NOW_S = NOW_MS / 1000;
+
+const GMAIL = "This automation watches Gmail and starts one Omnigent session for each new email.";
+
+function task(overrides: Partial<ScheduledTask>): ScheduledTask {
+  return {
+    id: "t",
+    name: "t",
+    prompt: "Do the thing.",
+    sessionMode: "new",
+    ...overrides,
+  } as ScheduledTask;
+}
+
+function row(overrides: Partial<GlobalTask> & { id: string }): GlobalTask {
+  return { title: overrides.id, state: "in_progress", ...overrides } as GlobalTask;
+}
+
+describe("checkedAgeLabel", () => {
+  it("shows the short age of the last check", () => {
+    expect(checkedAgeLabel(NOW_S - 120, NOW_MS)).toBe("2m");
+    expect(checkedAgeLabel(NOW_S - 3 * 3600, NOW_MS)).toBe("3h");
+  });
+
+  it("shows nothing before the first check", () => {
+    expect(checkedAgeLabel(null, NOW_MS)).toBeNull();
+    expect(checkedAgeLabel(undefined, NOW_MS)).toBeNull();
+  });
+});
+
+describe("startedAgoLabel", () => {
+  it("reads a start time as a plain phrase", () => {
+    expect(startedAgoLabel(NOW_MS - 30_000, NOW_MS)).toBe("just now");
+    expect(startedAgoLabel(NOW_MS - 12 * 60_000, NOW_MS)).toBe("12 min ago");
+    expect(startedAgoLabel(NOW_MS - 3 * 3_600_000, NOW_MS)).toBe("3 h ago");
+    expect(startedAgoLabel(NOW_MS - 2 * 86_400_000, NOW_MS)).toBe("2 d ago");
+  });
+});
+
+describe("watches", () => {
+  it("counts an automation from a trigger template that continues one session", () => {
+    expect(isWatchAutomation(task({ prompt: GMAIL, sessionMode: "continue" }))).toBe(true);
+    expect(isWatchAutomation(task({ prompt: GMAIL, sessionMode: "new" }))).toBe(false);
+    expect(isWatchAutomation(task({ prompt: "Plain prompt.", sessionMode: "continue" }))).toBe(
+      false,
+    );
+  });
+
+  it("keeps only the watches aimed at the agent's board", () => {
+    const mine = task({ id: "mine", prompt: GMAIL, sessionMode: "continue", omniAgentId: "b" });
+    const other = task({ id: "other", prompt: GMAIL, sessionMode: "continue", omniAgentId: "x" });
+    expect(watchesOfAgent("b", [mine, other]).map((t) => t.id)).toEqual(["mine"]);
+  });
+
+  it("finds the source template a watch reads", () => {
+    expect(watchSourceOf(task({ prompt: GMAIL }))?.source).toBe("gmail");
+    expect(watchSourceOf(task({ prompt: "Plain prompt." }))).toBeNull();
+  });
+});
+
+describe("agentBoardOfSession", () => {
+  it("is the agent's board for an agent's thread", () => {
+    expect(
+      agentBoardOfSession({ projectId: "board-1", labels: { omni_agent_thread: "agent-1" } }),
+    ).toBe("board-1");
+    expect(agentBoardOfSession({ projectId: null, labels: { omni_agent_thread: "agent-1" } })).toBe(
+      "agent-1",
+    );
+  });
+
+  it("is null for a chat that isn't an agent's thread, so it shows no tray", () => {
+    expect(agentBoardOfSession({ projectId: "board-1", labels: {} })).toBeNull();
+    expect(agentBoardOfSession({ projectId: "board-1", labels: null })).toBeNull();
+    expect(agentBoardOfSession(undefined)).toBeNull();
+  });
+});
+
+describe("running tasks", () => {
+  it("counts a task whose own session runs", () => {
+    expect(runningTasksOf([row({ id: "a", running: true })]).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  it("counts a parent with a running sub-task, though the parent itself isn't running", () => {
+    const parent = row({
+      id: "parent",
+      running: false,
+      sub_tasks: [row({ id: "sub", running: true })],
+    });
+    expect(runningTasksOf([parent]).map((t) => t.id)).toEqual(["parent"]);
+  });
+
+  it("ignores a done task, and a sub-task that is done though flagged running", () => {
+    const finished = row({ id: "done", state: "done", running: true });
+    const parent = row({
+      id: "parent",
+      sub_tasks: [row({ id: "sub", running: true, state: "done" })],
+    });
+    expect(runningTasksOf([finished, parent])).toEqual([]);
+  });
+});
+
+describe("worker sessions", () => {
+  it("lists the parent's workers and a running sub-task's, each with the task it's listed under", () => {
+    const parent = row({
+      id: "parent",
+      worker_session_ids: ["p1"],
+      sub_tasks: [
+        row({ id: "idle-sub", worker_session_ids: ["i1"] }),
+        row({ id: "run-sub", running: true, worker_session_ids: ["s1", "p1"] }),
+      ],
+    });
+    expect(workerSessionsOf(parent)).toEqual([
+      { sessionId: "p1", ticketId: "parent" },
+      { sessionId: "s1", ticketId: "run-sub" },
+    ]);
+  });
+
+  it("accepts a session only when the server labels it as that task's worker", () => {
+    const labels = { "omnigent.factory_ticket_worker": "t-1" };
+    expect(isTicketWorkerOf({ labels }, "t-1")).toBe(true);
+    expect(isTicketWorkerOf({ labels }, "t-2")).toBe(false);
+    expect(isTicketWorkerOf({ labels: {} }, "t-1")).toBe(false);
+    expect(isTicketWorkerOf({ labels: null }, "t-1")).toBe(false);
+  });
+});
+
+describe("just-filed tasks", () => {
+  const run = (id: string, agoS: number, added = false, projectId = "b") =>
+    ({
+      scheduledAt: NOW_S - agoS,
+      agentTicket: { id, added, projectId, number: 1, title: id },
+    }) as unknown as ScheduledTaskRun;
+
+  it("counts a task filed within the last day, and not one filed earlier", () => {
+    const filed = tasksFiledByWatches(
+      [[run("recent", 3600), run("old", JUST_FILED_MS / 1000 + 60)]],
+      "b",
+      NOW_MS,
+    );
+    expect([...filed]).toEqual(["recent"]);
+  });
+
+  it("does not count a run that only added to an open task, or one on another board", () => {
+    const filed = tasksFiledByWatches(
+      [[run("added", 60, true), run("elsewhere", 60, false, "other")]],
+      "b",
+      NOW_MS,
+    );
+    expect(filed.size).toBe(0);
+  });
+});

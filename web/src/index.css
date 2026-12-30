@@ -64,6 +64,22 @@
   }
 }
 
+/* The same 44px touch floor as a hit area only, for controls drawn smaller than it, such
+   as a task row's Reply and answer chips. Needs a positioned host, as Button is. */
+@utility mobile-hit-area {
+  @variant max-md {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   /* Native system UI font stack — defers to whatever the OS ships
@@ -454,10 +470,10 @@
 }
 
 .composer-add-menu [role="menuitem"] {
-  min-height: 24px;
+  min-height: 32px;
   gap: 8px;
   border-radius: 8px;
-  padding: 2px 6px;
+  padding: 6px 8px;
   font-size: var(--text-ui);
   line-height: 20px;
 }
@@ -572,11 +588,70 @@
    Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
    their height. */
 :is(.factory-ticket-touch, .agent-settings-touch)
-  :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
-    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
-    [data-streamdown]
+  :is(
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea,
+    [role="button"],
+    [role="combobox"]
+  ):not(:is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *, [data-streamdown]) {
+  @apply mobile-touch-target;
+}
+
+/* Settings pages: every control is a tap target on a phone, including a Retry inside an alert.
+   Switches and checkboxes keep their size and get the same 44px as an invisible hit area, or,
+   for a native checkbox, from its label. */
+.settings-touch
+  :is(
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea,
+    [role="button"],
+    [role="combobox"]
+  ):not(
+    [role="switch"],
+    [role="checkbox"],
+    [type="checkbox"],
+    [type="radio"],
+    [data-streamdown],
+    [data-streamdown] *
   ) {
   @apply mobile-touch-target;
+}
+
+/* The 44px help button sets a label's line height on a phone, where its description is hidden, so
+   the switch beside it centers on that line rather than sitting at the top. */
+.settings-touch [data-slot="settings-label"] + [role="switch"] {
+  @variant max-md {
+    align-self: center;
+    margin-top: 0;
+  }
+}
+
+.settings-touch label:has(> input:is([type="checkbox"], [type="radio"])) {
+  @variant max-md {
+    min-height: 44px;
+  }
+}
+
+.settings-touch :is([role="switch"], [role="checkbox"]) {
+  @variant max-md {
+    position: relative;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: auto;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+  }
 }
 
 .composer-add-menu [role="menuitem"].mobile-touch-target {
@@ -747,7 +822,7 @@
     }
 
     /* Add and the mode chip open their menus without leaving the compact layout. */
-    &[data-mobile-composer="collapsed"]:not(
+    &[data-mobile-composer="collapsed"]:not([data-composer-cramped]):not(
         :has(
           [data-state="open"]:not([data-composer-action="add"], [data-composer-action="permission"])
         )
@@ -1157,12 +1232,44 @@
   content: "";
 }
 
+/* An agent's round orb hangs 84px below the header (12px gap + 72px orb). The same frost
+   stays solid down to its bottom edge, then fades over 16px, so no scrolled text shows under it. */
+.session-header-glass:has(> [data-factory-lead-avatar="round"]):not(
+    :has(~ main[data-session-id] [data-chat-pane-body-host])
+  ) {
+  /* The variant sits on the header, not ::before: its desktop-app branch adds a :where() that
+     is invalid after a pseudo-element. */
+  @variant md {
+    &::before {
+      bottom: -100px;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
+}
+
 .dark .session-header-glass::before {
   background: linear-gradient(
     135deg,
     rgb(255 255 255 / 6%),
     color-mix(in srgb, var(--app-shell-bg) 42%, transparent) 60%
   );
+}
+
+/* On a phone an agent chat's header has no orb below it, and text read through the frost at that
+   size, so its bar is the shell's solid fill down to its bottom edge, then fades over 16px. It
+   follows the dark rule above so its fill wins in both themes. */
+.session-header-glass[data-agent-chat] {
+  @variant max-md {
+    &::before {
+      bottom: -16px;
+      background: var(--app-shell-bg, var(--background));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
 }
 
 /* The Tasks tab's header stays pinned while tasks scroll under it.

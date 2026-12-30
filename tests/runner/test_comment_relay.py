@@ -1994,6 +1994,171 @@ async def test_native_relay_discovers_session_mcp_tools_through_gateway(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bridge_taken", [False, True], ids=["owned", "taken-by-clear"])
+async def test_native_relay_publishes_registry_tools_before_a_slow_session_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge_taken: bool,
+) -> None:
+    """A slow session route can't hold back the Factory tools a new agent needs first.
+
+    Its late update never takes back a bridge another session's relay advertises now.
+    """
+    session_route_answers = asyncio.Event()
+    notified: list[str] = []
+
+    class GatewayClient(_SwitchableServerClient):
+        """Answer the registry route at once and the session route only when released."""
+
+        async def post(self, url: str, **kwargs: Any) -> _SwitchableServerClient._Response:
+            """List one tool per route; the session route waits for the test."""
+            if kwargs.get("json", {}).get("method") != "tools/list":
+                return self._Response({})
+            if url.startswith("/v1/sessions/"):
+                await session_route_answers.wait()
+                tool = {"name": "docs__search", "inputSchema": {"type": "object"}}
+            else:
+                tool = {"name": "omni_agent_introduce", "inputSchema": {"type": "object"}}
+            return self._Response({"result": {"tools": [tool]}})
+
+    monkeypatch.setattr(bridge, "post_tools_changed", lambda *args, **kwargs: notified.append(""))
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+        mcp_servers=[
+            MCPServerConfig(name="_omnigent_factory", transport="registry"),
+            MCPServerConfig(name="docs", transport="http", url="https://mcp.example.com"),
+        ],
+    )
+    app = _switch_app(
+        tmp_path,
+        GatewayClient("with-mcp"),
+        {"with-mcp": ResolvedSpec(spec=spec, workdir=tmp_path)},
+    )
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(session_id, workspace=tmp_path)
+    relay_file = bridge_dir / _TOOL_RELAY_FILE
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await asyncio.wait_for(_launch_bridged(client, session_id), timeout=10.0)
+                names = _relay_tool_names(relay_file)
+                assert "_omnigent_factory__omni_agent_introduce" in names
+                assert "docs__search" not in names
+                # The launch's own notice runs in the background; count only later ones.
+                for _ in range(200):
+                    if notified:
+                        break
+                    await asyncio.sleep(0.05)
+                first_notices = len(notified)
+                assert first_notices >= 1
+
+                if bridge_taken:
+                    newer = {**json.loads(relay_file.read_text()), "url": "http://127.0.0.1:1"}
+                    relay_file.write_text(json.dumps(newer))
+                session_route_answers.set()
+                if bridge_taken:
+                    await asyncio.sleep(1.0)
+                    assert json.loads(relay_file.read_text()) == newer
+                    assert len(notified) == first_notices
+                    return
+                for _ in range(200):
+                    if "docs__search" in _relay_tool_names(relay_file):
+                        break
+                    await asyncio.sleep(0.05)
+                assert {
+                    "_omnigent_factory__omni_agent_introduce",
+                    "docs__search",
+                } <= _relay_tool_names(relay_file)
+                for _ in range(200):
+                    if len(notified) > first_notices:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(notified) > first_notices
+            finally:
+                session_route_answers.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_first_claude_turn_waits_until_claude_lists_the_new_relay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new agent's first prompt reaches Claude only after Claude listed its tools.
+
+    Without the wait Claude reads the prompt with the tools it listed at startup
+    and has to search for the Factory tools before it can call them.
+    """
+    relisted = threading.Event()
+    relist_waits: list[float] = []
+    relisted_at_delivery: list[bool] = []
+
+    def post_tools_changed(*_args: Any, await_relist_s: float = 0.0, **_kwargs: Any) -> bool:
+        """Stand in for the bridge: answer once the test lets Claude list the tools."""
+        relist_waits.append(await_relist_s)
+        return relisted.wait(timeout=await_relist_s) if await_relist_s else False
+
+    monkeypatch.setattr(bridge, "post_tools_changed", post_tools_changed)
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            relisted_at_delivery.append(relisted.is_set())
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    harness = RecordingHarness(
+        [
+            _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+            _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+        ]
+    )
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(bridge_id, workspace=tmp_path)
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                asyncio.get_running_loop().call_later(0.5, relisted.set)
+                response = await client.post(
+                    f"/v1/sessions/{session_id}/events",
+                    json={
+                        "type": "message",
+                        "role": "user",
+                        "agent_id": "agent",
+                        "content": [{"type": "input_text", "text": "Introduce yourself"}],
+                    },
+                )
+                assert response.status_code == 202, response.text
+                turn = app.state.active_turns.get(session_id)
+                if turn is not None:
+                    await asyncio.wait_for(turn, timeout=10.0)
+                assert relisted_at_delivery == [True]
+                assert relist_waits[0] > 0
+            finally:
+                relisted.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "harness_name",
     [

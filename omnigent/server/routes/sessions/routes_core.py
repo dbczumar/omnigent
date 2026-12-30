@@ -311,6 +311,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _get_session_snapshot,
     _host_row_offline,
     _keep_agent_chat_timezone,
+    _keep_agent_thread_on_its_agent,
     _labels_for_viewer,
     _mark_session_moving,
     _NativeTerminalCheck,
@@ -3206,6 +3207,14 @@ def register_core_routes(
             }
         _scope_muted_label_seed(parsed_metadata.labels, user_id)
         if parsed_metadata.labels:
+            resolved_project = project_resolution.project
+            _keep_agent_thread_on_its_agent(
+                parsed_metadata.labels,
+                resolved_project
+                if resolved_project is not None
+                and resolved_project.id == project_resolution.project_id
+                else None,
+            )
             _keep_agent_chat_timezone(parsed_metadata.labels, request)
         stamp_provenance_tracking(
             request, parsed_metadata.labels, parent_session_id=parsed_metadata.parent_session_id
@@ -4826,13 +4835,13 @@ def register_core_routes(
 
         A paged project list would miss a waiting session past its first page, and
         its project-name filter only covers the caller's own sessions. This reads
-        the outstanding prompts directly, so every waiting session the caller can
-        read is returned, whoever owns it.
+        the outstanding prompts directly, so every waiting session the caller
+        manages is returned, whoever owns it.
 
         :param project_id: The project's id, e.g. ``"proj_abc123"``. An unknown id
             or one with nothing waiting returns an empty list.
         :returns: ``{"data": [...]}``, one session-list row per waiting session the
-            caller can read, with the same fields as the session-updates stream.
+            caller manages, with the same fields as the session-updates stream.
         """
         user_id = _require_user(request, auth_provider)
         local_ids = pending_elicitations.pending_session_ids()
@@ -4853,8 +4862,21 @@ def register_core_routes(
                 and not conv.archived
             ]
 
+        def _owns_project() -> bool:
+            return (
+                project_store is not None
+                and project_store.get(project_id, user_id=user_id) is not None
+            )
+
         waiting = await asyncio.to_thread(_waiting_ids)
-        return {"data": await _fetch_watched_items(waiting, user_id, request)}
+        items = await _fetch_watched_items(waiting, user_id, request)
+        # Only a Manager decides what an agent's workers may do; a reader couldn't answer.
+        # The owner always manages, even where sharing caps what the project confers.
+        if permission_store is not None and not await asyncio.to_thread(_owns_project):
+            items = [
+                item for item in items if level_satisfies(item["permission_level"], LEVEL_MANAGE)
+            ]
+        return {"data": items}
 
     @router.websocket("/sessions/updates")
     async def session_updates(websocket: WebSocket) -> None:
@@ -5179,6 +5201,17 @@ def register_core_routes(
                         except Exception:
                             _logger.warning(
                                 "hosts-changed push failed; client will rely on fallback poll",
+                                exc_info=True,
+                            )
+                elif evt_type == "automations_changed":
+                    async with emit_lock:
+                        try:
+                            await _send({"type": "automations_changed"})
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "automations-changed push failed; client will rely on fallback poll",
                                 exc_info=True,
                             )
                 elif evt_type == "projects_changed":
@@ -7470,14 +7503,9 @@ def register_core_routes(
         )
 
         if not continue_source:
-            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
-
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
-            # A fork is a new chat, never the task's own; a clear continues it.
-            if TASK_CHAT_LABEL_KEY in source.labels:
-                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always

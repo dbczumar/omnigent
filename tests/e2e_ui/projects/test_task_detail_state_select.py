@@ -124,7 +124,12 @@ def _finish_then_reopen(page: Page, base_url: str, shot: str, phone: bool = Fals
     expect(detail.get_by_text("Requested by", exact=True)).to_have_count(0)
     expect(detail.get_by_text("filed the ticket")).to_have_count(0)
     state = detail.get_by_role("combobox", name="State")
-    expect(state).to_have_text(re.compile("Not started|In progress"), timeout=30_000)
+    expect(state).to_have_text(re.compile("To do|In progress"), timeout=30_000)
+    if phone:
+        comment = detail.get_by_role("textbox", name="Comment")
+        comment.scroll_into_view_if_needed()
+        box = comment.bounding_box()
+        assert box is not None and box["height"] >= 44, box
     if shots := os.environ.get("TASK_STATE_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / f"{shot}.png"))
         _shoot_project_ticket(page, base_url, Path(shots) / f"{shot}-project-ticket.png")

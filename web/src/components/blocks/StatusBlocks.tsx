@@ -25,6 +25,7 @@ import {
   ShieldEllipsisIcon,
   ShieldXIcon,
   ShrinkIcon,
+  SlidersHorizontalIcon,
   SplitIcon,
   XIcon,
   type LucideIcon,
@@ -43,6 +44,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { requestModelPicker, useModelPickerAvailable } from "@/hooks/useModelPickerHotkey";
 import { sessionQueryOptions } from "@/hooks/useSession";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
@@ -58,6 +60,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -152,7 +155,14 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
 // A spent budget, and the compaction it blocks, is an account limit rather than a failure.
-const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_CODE]);
+// The server writes a model switch the terminal didn't take as one plain next step, so the
+// message is the card's whole line rather than a body behind a generic "Notice".
+const MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied";
+const NEUTRAL_TONE_CODES = new Set([
+  "budget_exhausted",
+  COMPACTION_MODEL_FAILED_CODE,
+  MODEL_CHANGE_NOT_APPLIED_CODE,
+]);
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
@@ -168,9 +178,23 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
-  // The server moves a session off a model out of budget, so a retry runs on the new one.
+  // The server moves a session off a model out of budget once, so a retry runs on the new
+  // one; when no move is left the card offers the model picker instead (needsModelChoice).
   "budget_exhausted",
 ]);
+
+// The server's budget line when no automatic move is left (see budget_exhausted_message);
+// a retry would resend on the spent model, so the card opens the model picker instead.
+const BUDGET_PICK_MODEL_TEXT = "Pick another model to keep going.";
+
+const CARD_ACTION_CLASS =
+  "mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]";
+
+/** True when the latest budget refusal among `errors` left no model to move to. */
+function needsModelChoice(errors: { code: string; message: string }[]): boolean {
+  const latest = errors.findLast((error) => error.code === "budget_exhausted");
+  return latest !== undefined && latest.message.includes(BUDGET_PICK_MODEL_TEXT);
+}
 
 // Failed turns the runner itself survived: the session is healthy, so retry
 // continues the turn in place (posts a continuation) instead of resuming the
@@ -196,6 +220,9 @@ const UNAVAILABLE_OUTPUT =
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
 function errorHeadline(error: RenderErrorDetails): string {
+  if (!error.title && error.code === MODEL_CHANGE_NOT_APPLIED_CODE && error.message.trim()) {
+    return error.message.trim();
+  }
   return (
     error.title ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
@@ -343,7 +370,7 @@ function reloadTopLevelPage(): void {
 }
 
 /**
- * Centered destructive pill for `error` blocks: a truncated headline row over
+ * Centered destructive pill for `error` blocks: a wrapping headline row over
  * a dashed rule; the whole pill toggles the expanded message body.
  *
  * When the runner classified the failure it passes `title` / `cause` /
@@ -411,7 +438,9 @@ export function ErrorBanner({
   // The hint already shows this card's error and cause, so its Message section would repeat them.
   // A budget refusal is its one-line headline; the gateway's raw text is never shown.
   const inlineMessage =
-    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) ||
+    code === "budget_exhausted" ||
+    (code === MODEL_CHANGE_NOT_APPLIED_CODE && !title);
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -442,7 +471,19 @@ export function ErrorBanner({
   // A lost runner beside a spent budget needs its resume first; the message then runs.
   const actionableError =
     retryableErrors.find((error) => error.code !== "budget_exhausted") ?? retryableErrors[0];
-  const retryable = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  const pickerConversationId = useScopedConversationId();
+  const pickerAvailable = useModelPickerAvailable(pickerConversationId);
+  const canAct = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  // Only where this chat's own composer can open its picker; elsewhere Retry stays.
+  // Once the person has opened the picker from here, Retry continues the turn on their pick.
+  const [pickerOpened, setPickerOpened] = useState(false);
+  const choosesModel =
+    canAct &&
+    !pickerOpened &&
+    pickerAvailable &&
+    actionableError.code === "budget_exhausted" &&
+    needsModelChoice(retryableErrors);
+  const retryable = canAct && !choosesModel;
   const retryLabel =
     actionableError && CONTINUE_TURN_ERROR_CODES.has(actionableError.code)
       ? "Retry"
@@ -571,7 +612,8 @@ export function ErrorBanner({
           border: `1px solid color-mix(in srgb, ${tone} 32%, transparent)`,
         }}
       >
-        {/* On a phone the message gets the row beside Dismiss and the action wraps below it. */}
+        {/* On a phone the message gets the row beside Dismiss (44px wide there, plus the 4px gap)
+            and the action wraps below it. */}
         <div className="flex w-full min-w-0 items-start gap-[4px] max-md:flex-wrap">
           <button
             type="button"
@@ -582,7 +624,7 @@ export function ErrorBanner({
               if (expandable) setExpanded((value) => !value);
             }}
             className={cn(
-              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:basis-[calc(100%-28px)]",
+              "flex min-w-0 flex-1 items-start rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:basis-[calc(100%-48px)]",
               expandable ? "cursor-pointer" : "cursor-default",
             )}
           >
@@ -606,8 +648,8 @@ export function ErrorBanner({
                 data-testid="error-headline"
                 title={headline}
                 className={cn(
-                  // On a phone the full message wraps rather than truncating beside Dismiss.
-                  "min-w-0 truncate whitespace-nowrap leading-6 max-md:overflow-visible max-md:whitespace-normal max-md:break-words max-md:[text-overflow:clip]",
+                  // The headline is the failure's one sentence: wrap it so it reads without expanding.
+                  "min-w-0 whitespace-normal break-words leading-6",
                   neutral ? "text-foreground" : "text-destructive",
                 )}
               >
@@ -625,10 +667,25 @@ export function ErrorBanner({
                 void retry();
               }}
               style={{ fontSize: "var(--text-13, 13px)" }}
-              className="h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
+              className={CARD_ACTION_CLASS}
             >
               <RotateCwIcon className="size-3.5" aria-hidden="true" />
               {retryLabel}
+            </Button>
+          ) : choosesModel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (requestModelPicker(pickerConversationId)) setPickerOpened(true);
+              }}
+              style={{ fontSize: "var(--text-13, 13px)" }}
+              className={CARD_ACTION_CLASS}
+            >
+              <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+              Choose model
             </Button>
           ) : null}
           <Button
@@ -641,7 +698,7 @@ export function ErrorBanner({
               event.stopPropagation();
               setDismissed(true);
             }}
-            className="size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-1"
+            className="mobile-touch-target size-6 shrink-0 rounded-[var(--control-radius,var(--radius-lg))] text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-1"
           >
             <XIcon className="size-4" aria-hidden="true" />
           </Button>
@@ -1109,14 +1166,24 @@ const NOTICE_QUERY_CLIENT = new QueryClient();
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
+export function TaskNotice({
+  text,
+  detail,
+  resolved,
+}: {
+  text: string;
+  detail?: string;
+  resolved?: string;
+}) {
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
   // chat's own tasks, so they link even before the chat's link scope has loaded.
   const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
-  // Only an agent's thread shows its Tasks panel, so only there can a task open in it.
+  // Only an agent's chat shows its Tasks panel, so only there can a task open in it.
   const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
     ? (session.data.projectId ?? null)
     : null;
@@ -1152,6 +1219,31 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
           <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
             {resolved}
           </span>
+        )}
+        {detail && (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto shrink-0 p-0 text-xs"
+              aria-expanded={showDetail}
+              aria-controls={showDetail ? detailId : undefined}
+              data-testid="task-notice-detail-toggle"
+              onClick={() => setShowDetail((value) => !value)}
+            >
+              {showDetail ? "Hide result" : "Show result"}
+            </Button>
+            {showDetail && (
+              <div
+                id={detailId}
+                className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
+                data-testid="task-notice-detail"
+              >
+                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+              </div>
+            )}
+          </>
         )}
       </span>
     </div>

@@ -142,18 +142,40 @@ _INSTRUCTIONS_UPDATE_DELIVERED_PREFIX = "instructions_update_delivered."
 CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE = "startup_instructions_update.txt"
 
 
+def instructions_update_chunk_file(part: str, index: int) -> str:
+    """The file whose presence says an update's *part* has a piece for hook *index*, so the
+    hooks for absent pieces exit before starting Python on every prompt."""
+    return f"{CLAUDE_INSTRUCTIONS_UPDATE_FILE}.{part}.{index}"
+
+
 def write_instructions_update(bridge_dir: Path, binding: str, rest: str = "") -> None:
     """Publish one update's binding and rest parts together, in one atomic file."""
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS, hook_chunks
+
+    counts = {"binding": len(hook_chunks(binding)), "rest": len(hook_chunks(rest))}
+    # Mark the new pieces before the update lands, so no piece is skipped; a marker for a
+    # piece the update doesn't have yet only makes its hook find nothing.
+    for part, count in counts.items():
+        for index in range(count):
+            _write_private_file(bridge_dir / instructions_update_chunk_file(part, index), "")
     payload = {"generation": secrets.token_hex(16), "binding": binding, "rest": rest}
     _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, json.dumps(payload))
+    for part, count in counts.items():
+        for index in range(count, HOOK_CONTEXT_CHUNKS):
+            (bridge_dir / instructions_update_chunk_file(part, index)).unlink(missing_ok=True)
 
 
-def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
+def read_instructions_update(bridge_dir: Path, part: str | None, chunk: int | None = None) -> str:
     """Return the update's *part* ("binding", "rest", or ``None`` for both) once per generation.
 
-    The hooks for the two parts run in parallel and read the same file, so neither can take it
-    away from the other. Each part's marker records the generation it delivered.
+    With *chunk*, only that hook's piece of the part (see ``hook_chunks``); without it, the
+    whole part, as hooks installed before parts were cut expect.
+
+    The hooks for the parts run in parallel and read the same file, so none can take it
+    away from another. Each piece's marker records the generation it delivered.
     """
+    from omnigent.runtime.project_instructions_notice import hook_chunk
+
     try:
         payload = json.loads((bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text("utf-8"))
         generation = str(payload["generation"])
@@ -165,6 +187,9 @@ def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
         text = "\n\n".join(value for value in parts.values() if value)
     else:
         text = parts.get(kind, "")
+    text = hook_chunk(text, chunk) if text else ""
+    if chunk is not None:
+        kind = f"{kind}.{chunk}"
     marker = bridge_dir / f"{_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX}{kind}"
     with contextlib.suppress(OSError):
         if marker.read_text("utf-8") == generation:
@@ -360,6 +385,12 @@ _CONTEXT_FILE = "context.json"
 _RESUME_COST_BASELINE_FILE = "resume_cost_baseline.json"
 _USER_CLAUDE_SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 _MCP_SERVER_NAME = "omnigent"
+# Claude Code's tool-search override. Server-level true loads every tool of the server up
+# front; a tool's own false keeps it deferred. A tool's own true does nothing on its own.
+ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
+# Passed to serve-mcp when the launch config sets server-level alwaysLoad, so the tool
+# list marks every other tool false and only the tools a relay marks true load up front.
+SERVE_MCP_ALWAYS_LOAD_ARG = "--always-load"
 # Read by the static relay entry in an enterprise managed-mcp.json; see
 # docs/CLAUDE_MANAGED_MCP.md.
 MANAGED_MCP_RELAY_PYTHON_ENV = "OMNIGENT_MCP_RELAY_PYTHON"
@@ -392,8 +423,16 @@ TOOLS_CHANGED_READY_TIMEOUT_S = 30.0
 _RELAY_SESSION_SETTLE_TIMEOUT_S = TOOLS_CHANGED_READY_TIMEOUT_S
 _RELAY_SESSION_SETTLE_POLL_S = 0.1
 _TOOLS_CHANGED_POST_TIMEOUT_S = 10.0
-# The control POST carries an empty JSON object; anything larger is not ours.
+# The control POST carries a small JSON object; anything larger is not ours.
 _TOOLS_CHANGED_BODY_MAX_BYTES = 4096
+# Longest a tools-changed POST may wait for Claude to list the tools again.
+TOOLS_RELIST_MAX_WAIT_S = 10.0
+# Numbers the tools/list requests this serve-mcp process has begun, and keeps the
+# newest number answered, so a tools-changed POST waits only for a list built after
+# it arrived: an answer begun earlier may still carry the old relay's tools.
+_TOOLS_LISTED = threading.Condition()
+_tools_lists_begun = 0
+_newest_tools_list_served = 0
 # Active dispatch budget; each call excludes its own bounded approval waits.
 _TOOL_CALL_TIMEOUT_S = 300.0
 # A tool's own longer timeout raises its budget, plus time for the result to
@@ -1162,6 +1201,10 @@ class ClaudeTranscriptItem:
 
     transcript_path: str | None = field(default=None, compare=False)
     transcript_offset: int | None = field(default=None, compare=False)
+    # When Claude wrote the record, from its own ``timestamp``; ``None`` when absent.
+    recorded_at: float | None = field(default=None, compare=False)
+    # For a parent prompt, whether the forwarder saw its turn still open when posting it.
+    turn_open: bool | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -1699,6 +1742,13 @@ class ClaudeNativeToolRelay:
         self._managed_memory_tools = managed_memory_tools
         self._advertised_tool_names = _relay_info_tool_names(relay_info)
         self._tool_executor = tool_executor
+
+    def advertised(self) -> bool:
+        """Whether ``tool_relay.json`` still advertises this relay, not a newer session's."""
+        relay_file = self._bridge_dir / _TOOL_RELAY_FILE
+        return not self._closed.is_set() and (
+            _read_json_file(relay_file).get("url") == self._advertised_url
+        )
 
     def close(self) -> None:
         """
@@ -2697,7 +2747,9 @@ def update_permission_hook_auth_headers(
     return True
 
 
-def build_mcp_config(bridge_dir: Path, *, python_executable: str | None = None) -> _JsonObject:
+def build_mcp_config(
+    bridge_dir: Path, *, python_executable: str | None = None, always_load: bool = False
+) -> _JsonObject:
     """
     Build the Claude Code MCP config for the Omnigent bridge server.
 
@@ -2705,24 +2757,36 @@ def build_mcp_config(bridge_dir: Path, *, python_executable: str | None = None) 
     :param python_executable: Python executable to run, e.g.
         ``"/path/to/.venv/bin/python"``. ``None`` uses
         :data:`sys.executable`.
+    :param always_load: Load this server's tools up front, except the ones the
+        relay leaves deferred; see :func:`_relay_mcp_tool_schemas`.
     :returns: JSON-serializable Claude MCP config.
     """
     return {
         "mcpServers": {
             _MCP_SERVER_NAME: _serve_mcp_entry(
-                python_executable or sys.executable, str(bridge_dir), str(_TRUSTED_PARENT)
+                python_executable or sys.executable,
+                str(bridge_dir),
+                str(_TRUSTED_PARENT),
+                always_load=always_load,
             )
         }
     }
 
 
 def _serve_mcp_entry(
-    python: str, bridge_dir: str, tmpdir: str, *, socket_dir: str | None = None
+    python: str,
+    bridge_dir: str,
+    tmpdir: str,
+    *,
+    socket_dir: str | None = None,
+    always_load: bool = False,
 ) -> _JsonObject:
     """One Claude Code MCP server entry that runs ``serve-mcp`` for a bridge directory.
 
     :param socket_dir: Directory for its control socket, or ``None`` for the shared
         harness socket root.
+    :param always_load: Set server-level alwaysLoad and tell serve-mcp to defer every
+        tool that isn't marked, since the flag alone would load the whole server.
     """
     from omnigent.runtime.harnesses.paths import HARNESS_TMP_PARENT_ENV_VAR
 
@@ -2734,18 +2798,20 @@ def _serve_mcp_entry(
     }
     if socket_dir is not None:
         env[HARNESS_TMP_PARENT_ENV_VAR] = socket_dir
-    return {
-        "command": python,
-        "args": [
-            "-I",
-            "-m",
-            "omnigent.harnesses.claude_native.bridge",
-            "serve-mcp",
-            "--bridge-dir",
-            bridge_dir,
-        ],
-        "env": env,
-    }
+    args = [
+        "-I",
+        "-m",
+        "omnigent.harnesses.claude_native.bridge",
+        "serve-mcp",
+        "--bridge-dir",
+        bridge_dir,
+    ]
+    if always_load:
+        args.append(SERVE_MCP_ALWAYS_LOAD_ARG)
+    entry: _JsonObject = {"command": python, "args": args, "env": env}
+    if always_load:
+        entry["alwaysLoad"] = True
+    return entry
 
 
 def managed_mcp_relay_entry() -> _JsonObject:
@@ -3010,35 +3076,32 @@ def build_hook_settings(
     # curl hook can beat it, and a native sub-agent's parent gets no output.
     turn_end_hook = {"type": "command", "command": python_command}
     context_hooks = {}
-    # Claude Code saves a hook's context over its cap and shows a preview, so the session
-    # start context is two hooks: the binding guidance first, then the rest.
-    for key, subcommand, filename, extra_args in (
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    # Claude Code saves a hook's context over its cap and shows a preview, and a coordinator
+    # can't read that file. So the session start context and each update are two parts, the
+    # binding guidance first, then the rest, and each part is cut into pieces under the cap,
+    # one hook per piece.
+    context_specs: list[tuple[str, str, str, tuple[str, ...]]] = [
         ("framework-context", "framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE, ()),
-        (
-            "startup-context-binding",
-            "startup-context",
-            CLAUDE_STARTUP_CONTEXT_FILE,
-            ("--part", "binding"),
-        ),
-        (
-            "startup-context-rest",
-            "startup-context",
-            CLAUDE_STARTUP_CONTEXT_FILE,
-            ("--part", "rest"),
-        ),
-        (
-            "instructions-update",
-            "instructions-update",
-            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-            ("--part", "binding"),
-        ),
-        (
-            "instructions-update-rest",
-            "instructions-update",
-            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-            ("--part", "rest"),
-        ),
+    ]
+    for subcommand, filename, prefix in (
+        ("startup-context", CLAUDE_STARTUP_CONTEXT_FILE, "startup-context"),
+        ("instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE, "instructions-update"),
     ):
+        for part in ("binding", "rest"):
+            for index in range(HOOK_CONTEXT_CHUNKS):
+                context_specs.append(
+                    (
+                        f"{prefix}-{part}-{index}",
+                        subcommand,
+                        instructions_update_chunk_file(part, index)
+                        if subcommand == "instructions-update"
+                        else filename,
+                        ("--part", part, "--chunk", str(index)),
+                    )
+                )
+    for key, subcommand, filename, extra_args in context_specs:
         context_parts = [
             python,
             "-I",
@@ -3087,8 +3150,11 @@ def build_hook_settings(
             {
                 "hooks": [
                     session_start_hook,
-                    context_hooks["startup-context-binding"],
-                    context_hooks["startup-context-rest"],
+                    *(
+                        context_hooks[f"startup-context-{part}-{index}"]
+                        for part in ("binding", "rest")
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ),
                 ]
             }
         ],
@@ -3105,8 +3171,11 @@ def build_hook_settings(
                 "hooks": [
                     hook,
                     context_hooks["framework-context"],
-                    context_hooks["instructions-update"],
-                    context_hooks["instructions-update-rest"],
+                    *(
+                        context_hooks[f"instructions-update-{part}-{index}"]
+                        for part in ("binding", "rest")
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ),
                 ]
             }
         ],
@@ -5111,7 +5180,11 @@ def augment_claude_args(
         if not managed_mcp_relay_configured():
             _logger.warning(MANAGED_MCP_RELAY_MISSING_WARNING)
     else:
-        mcp_config = build_mcp_config(bridge_dir, python_executable=python_executable)
+        # Always on: the relay lists every tool deferred unless it marks it, and
+        # Claude Code reads the server flag only at launch, before it knows the agent.
+        mcp_config = build_mcp_config(
+            bridge_dir, python_executable=python_executable, always_load=True
+        )
         args.extend(["--mcp-config", json.dumps(mcp_config, separators=(",", ":"))])
     args.extend(["--settings", str(settings_path)])
     args = _merge_append_system_prompt(args, append_system_prompt, bridge_dir=bridge_dir)
@@ -6358,9 +6431,13 @@ def read_transcript_items_from_offset(
             pending_settled_at=pending_settled_at,
             include_sidechains=include_sidechains,
         )
+        recorded_at = _transcript_timestamp(entry.get("timestamp"))
         parsed = [
             replace(
-                item, transcript_path=str(transcript_path), transcript_offset=record.byte_offset
+                item,
+                transcript_path=str(transcript_path),
+                transcript_offset=record.byte_offset,
+                recorded_at=recorded_at,
             )
             for item in parsed
         ]
@@ -8973,7 +9050,8 @@ def post_tools_changed(
     *,
     timeout_s: float = TOOLS_CHANGED_READY_TIMEOUT_S,
     cancelled: threading.Event | None = None,
-) -> None:
+    await_relist_s: float = 0.0,
+) -> bool:
     """
     Notify Claude Code that the MCP tool list changed.
 
@@ -8986,7 +9064,9 @@ def post_tools_changed(
     :param timeout_s: Seconds to wait for the bridge control endpoint
         to publish itself, e.g. ``30.0``; ``0`` probes once without waiting.
     :param cancelled: Stops waiting when the notifying task is cancelled.
-    :returns: None.
+    :param await_relist_s: Also wait up to this many seconds, at most
+        ``TOOLS_RELIST_MAX_WAIT_S``, for Claude to list the tools again.
+    :returns: Whether Claude listed the tools again within *await_relist_s*.
     :raises RuntimeError: If the bridge server is not ready, cannot
         be reached, or rejects the notification.
     """
@@ -9001,24 +9081,35 @@ def post_tools_changed(
     if not isinstance(token, str):
         raise RuntimeError("Claude native bridge server file is missing token")
     try:
+        wait_s = min(max(await_relist_s, 0.0), TOOLS_RELIST_MAX_WAIT_S)
         connection = _control_connection(server)
+        if wait_s:
+            # The server holds its answer while Claude lists the tools again.
+            connection.timeout = _TOOLS_CHANGED_POST_TIMEOUT_S + wait_s
         try:
             connection.request(
                 "POST",
                 "/tools-changed",
-                body=b"{}",
+                body=json.dumps({"await_relist_s": wait_s}).encode() if wait_s else b"{}",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
                 },
             )
-            status = connection.getresponse().status
+            response = connection.getresponse()
+            status = response.status
+            answer = response.read() if wait_s else b"{}"
         finally:
             connection.close()
     except (OSError, HTTPException) as exc:
         raise RuntimeError(f"failed to notify Claude tool list change: {exc}") from exc
     if status >= 400:
         raise RuntimeError(f"tools-changed POST failed with HTTP {status}")
+    try:
+        decoded = json.loads(answer or b"{}")
+    except ValueError:
+        return False
+    return isinstance(decoded, dict) and decoded.get("relisted") is True
 
 
 def _control_connection(server: _JsonObject) -> HTTPConnection:
@@ -9457,8 +9548,9 @@ def _user_prompt_visible(pane: str) -> bool:
     lines = [line for line in pane.splitlines() if line.strip()]
     rules = [i for i, line in enumerate(lines) if _is_box_rule(line)]
     region = "\n".join(lines[rules[-2] + 1 :] if len(rules) >= 2 else lines)
-    # Narrow panes can wrap inside the decision footer's words.
-    footer = "".join(region.split())
+    # The footer is the dialog's last rows, so transcript text above can't pass for it. Narrow
+    # panes can wrap inside its words, and 2.1.358 lowercases them.
+    footer = "".join("".join(region.splitlines()[-3:]).split()).lower()
     # A short pane can clip the plan decision's footer entirely.
     plan_region = "\n".join(lines[rules[-1] + 1 :]) if rules else ""
     plan_exit = re.search(
@@ -9474,8 +9566,8 @@ def _user_prompt_visible(pane: str) -> bool:
         or "Do you want to " in region
         or "Yes, and don't ask again" in region
         or (
-            any(hint in footer for hint in ("Entertoselect", "Entertosubmit"))
-            and "Esctocancel" in footer
+            any(hint in footer for hint in ("entertoselect", "entertosubmit"))
+            and "esctocancel" in footer
         )
     )
 
@@ -10058,7 +10150,7 @@ def _dialog_controls_below_composer(pane: str) -> bool:
     # A status line or sub-agent row can quote the footer under a live box, so it counts only
     # with a selected option between the dialog's top rule (or the pane top) and the box.
     tail_compact = "".join("".join(tail).split())
-    if "Esctocancel" in tail_compact:
+    if "esctocancel" in tail_compact.lower():
         dialog_top = rules[-3] + 1 if len(rules) >= 3 else 0
         above_box = lines[dialog_top : rules[-2]]
         if any(_SELECTED_DIALOG_OPTION_RE.match(line) for line in above_box):
@@ -11301,7 +11393,7 @@ def main(argv: list[str] | None = None) -> None:
     """
     args = _parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == "serve-mcp":
-        _serve_mcp(Path(args.bridge_dir))
+        _serve_mcp(Path(args.bridge_dir), always_load=args.always_load)
         return
     raise SystemExit(f"unknown command: {args.command}")
 
@@ -11318,16 +11410,24 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve-mcp")
     serve.add_argument("--bridge-dir", required=True)
+    serve.add_argument(SERVE_MCP_ALWAYS_LOAD_ARG, dest="always_load", action="store_true")
     return parser.parse_args(argv)
 
 
-def _serve_mcp(bridge_dir: Path) -> None:
+#: Set once by ``serve-mcp`` when its launch config sets server-level alwaysLoad.
+_SERVE_MCP_ALWAYS_LOAD = False
+
+
+def _serve_mcp(bridge_dir: Path, *, always_load: bool = False) -> None:
     """
     Run the MCP stdio server and the local control HTTP endpoint.
 
     :param bridge_dir: Bridge directory path.
+    :param always_load: Whether the launch config set server-level alwaysLoad.
     :returns: None when stdin closes.
     """
+    global _SERVE_MCP_ALWAYS_LOAD
+    _SERVE_MCP_ALWAYS_LOAD = always_load
     os.environ[BRIDGE_DIR_ENV_VAR] = str(bridge_dir)
     config = _read_json_file(bridge_dir / _CONFIG_FILE)
     if not isinstance(config, dict):
@@ -11507,7 +11607,19 @@ def _handler_factory(
             # Drain the body before answering: the client writes it after the
             # headers, and closing first turns that write into EPIPE on a Unix
             # socket (TCP only surfaced it as a reset after the response).
-            self.rfile.read(length)
+            raw_body = self.rfile.read(length)
+            try:
+                body = json.loads(raw_body or b"{}")
+            except ValueError:
+                body = {}
+            wait = body.get("await_relist_s") if isinstance(body, dict) else None
+            wait_s = (
+                min(max(float(wait), 0.0), TOOLS_RELIST_MAX_WAIT_S)
+                if isinstance(wait, (int, float)) and not isinstance(wait, bool)
+                else 0.0
+            )
+            with _TOOLS_LISTED:
+                begun_before = _tools_lists_begun
             notification_queue.put(
                 {
                     "jsonrpc": "2.0",
@@ -11515,7 +11627,13 @@ def _handler_factory(
                     "params": {},
                 }
             )
-            self._send_json({"ok": True})
+            relisted = False
+            if wait_s > 0:
+                with _TOOLS_LISTED:
+                    relisted = _TOOLS_LISTED.wait_for(
+                        lambda: _newest_tools_list_served > begun_before, timeout=wait_s
+                    )
+            self._send_json({"ok": True, "relisted": relisted})
 
         def _send_json(self, payload: _JsonObject) -> None:
             """
@@ -12557,6 +12675,7 @@ def _handle_and_write_mcp_request(
     heartbeat = _McpProgressHeartbeat(progress_token, stdout_lock, framed=framed)
     if method == "initialize":
         _startup_trace.record("initialize_received")
+    list_number = _begin_tools_list() if method == "tools/list" else 0
     try:
         with heartbeat:
             result = _handle_mcp_request(method, params, bridge_dir)
@@ -12580,8 +12699,33 @@ def _handle_and_write_mcp_request(
                 _startup_trace.record("initialize_answered")
             elif method == "tools/list":
                 _startup_trace.record("tools_list_served")
+                _record_tools_listed(list_number)
     finally:
         request_slots.release()
+
+
+def _begin_tools_list() -> int:
+    """
+    Number one tools/list request before it reads the relay.
+
+    :returns: The request's number, e.g. ``3``.
+    """
+    global _tools_lists_begun
+    with _TOOLS_LISTED:
+        _tools_lists_begun += 1
+        return _tools_lists_begun
+
+
+def _record_tools_listed(list_number: int) -> None:
+    """
+    Mark a tools/list answer sent and wake any tools-changed POST waiting for it.
+
+    :param list_number: The number ``_begin_tools_list`` gave the request.
+    """
+    global _newest_tools_list_served
+    with _TOOLS_LISTED:
+        _newest_tools_list_served = max(_newest_tools_list_served, list_number)
+        _TOOLS_LISTED.notify_all()
 
 
 def _handle_mcp_request(
@@ -12614,7 +12758,7 @@ def _handle_mcp_request(
             ),
         }
     if method == "tools/list":
-        return {"tools": _relay_mcp_tool_schemas(bridge_dir)}
+        return {"tools": _relay_mcp_tool_schemas(bridge_dir, always_load=_SERVE_MCP_ALWAYS_LOAD)}
     if method == "tools/call":
         return _call_mcp_tool(params, bridge_dir)
     if method == "ping":
@@ -12622,19 +12766,42 @@ def _handle_mcp_request(
     return {}
 
 
-def _relay_mcp_tool_schemas(bridge_dir: Path) -> list[_JsonObject]:
+def _relay_mcp_tool_schemas(bridge_dir: Path, *, always_load: bool = False) -> list[_JsonObject]:
     """
     Return the active relay tools in MCP list shape.
 
     :param bridge_dir: Bridge directory path used to read
         ``tool_relay.json``.
+    :param always_load: The launch config set server-level alwaysLoad. Then every tool
+        gets an explicit flag: true only where the relay marked it, false elsewhere.
+        Without this, the server-level flag would load all of the relay's tools, and
+        a tool that had no flag would still count as loaded.
     :returns: MCP tool descriptors, one per named relay tool.
     """
-    return [
+    tools = [
         _mcp_tool_schema_from_spec(tool_spec)
         for tool_spec in _read_relay_tool_specs(bridge_dir)
         if isinstance(tool_spec.get("name"), str) and tool_spec.get("name")
     ]
+    if not always_load:
+        return tools
+    return [_with_explicit_always_load(tool) for tool in tools]
+
+
+def _with_explicit_always_load(descriptor: _JsonObject) -> _JsonObject:
+    """
+    Return a tool descriptor whose ``_meta`` states its alwaysLoad flag outright.
+
+    :param descriptor: MCP tool descriptor, e.g. ``{"name": "x", "_meta": {...}}``.
+    :returns: A copy with ``_meta[ALWAYS_LOAD_META_KEY]`` set to ``True`` only when the
+        relay marked the tool, and ``False`` otherwise.
+    """
+    meta = descriptor.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    return {
+        **descriptor,
+        "_meta": {**meta, ALWAYS_LOAD_META_KEY: meta.get(ALWAYS_LOAD_META_KEY) is True},
+    }
 
 
 def _mcp_tool_schema_from_spec(tool_spec: _JsonObject) -> _JsonObject:
@@ -12659,6 +12826,10 @@ def _mcp_tool_schema_from_spec(tool_spec: _JsonObject) -> _JsonObject:
         and tool_spec.get("annotations") == {"readOnlyHint": True}
     ):
         descriptor["annotations"] = {"readOnlyHint": True}
+    meta = tool_spec.get("_meta")
+    if isinstance(meta, dict) and meta:
+        # Claude Code reads this to keep the tool out of tool search.
+        descriptor["_meta"] = meta
     return descriptor
 
 
@@ -12957,6 +13128,9 @@ def _normalize_relay_tool_specs(
         }
         if name in managed_memory_tools and name in MEMORY_READ_TOOL_NAMES:
             spec["annotations"] = {"readOnlyHint": True}
+        meta = tool.get("_meta")
+        if isinstance(meta, dict) and meta:
+            spec["_meta"] = meta
         normalized.append(spec)
     return normalized
 

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.bridge import CodexNativeBridgeState
     from omnigent.inner.claude_model_access import ClaudeModelAccess
-    from omnigent.runner.mcp_manager import RunnerMcpManager
+    from omnigent.runner.mcp_manager import McpSchemasResult, RunnerMcpManager
     from omnigent.runner.tool_dispatch import UnknownSessionWorkspace
     from omnigent.terminals.registry import TerminalRegistry
 
@@ -196,7 +196,11 @@ from omnigent.runner.native import orchestration as _native_runtime
 from omnigent.runner.native.interrupt import NativeInterruptRunner
 from omnigent.runner.native_controls import build_native_controls
 from omnigent.runner.policy_proxy import _evaluate_policy_via_omnigent
-from omnigent.runner.proxy_mcp_manager import McpTurnContext, ProxyMcpManager
+from omnigent.runner.proxy_mcp_manager import (
+    McpTurnContext,
+    ProxyMcpManager,
+    without_tool_meta,
+)
 from omnigent.runner.resource_registry import (
     SessionResourceRegistry,
     TerminalExitEvent,
@@ -303,6 +307,8 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 _logger = logging.getLogger(__name__)
 _CATCH_UP_ACCEPTED_RERUNS = itertools.count(1)
 _BRIDGE_NOTIFICATIONS = DedicatedExecutor(max_workers=2, thread_name_prefix="runner-bridge-notify")
+# How long a Claude-native turn waits for Claude to list a just-published relay's tools.
+RELAY_TOOLS_LISTED_WAIT_S = 5.0
 
 # Allow process termination and forwarder cleanup to finish before DELETE proceeds.
 _SESSION_INIT_CANCEL_TIMEOUT_S = 20.0
@@ -2143,6 +2149,10 @@ def create_runner_app(
     _session_tool_schemas_routing: dict[str, tuple[bool, bool]] = {}
     _session_mcp_spec_hash: dict[str, str] = {}  # session_id → last MCP spec hash
     _session_comment_relays: dict[str, _CommentRelayBinding] = {}
+    # session_id → set once Claude has listed its newly published relay's tools, the
+    # announcement ended, or no bridge was up yet (Claude then lists them at startup).
+    # A turn waits on it before its prompt.
+    _relay_tools_listed: dict[str, asyncio.Event] = {}
 
     # Process-lifetime monotonic fill-generation counter per session id.
     # Incremented (never popped) at delete_session so a fill parked across a
@@ -7338,6 +7348,7 @@ def create_runner_app(
         if binding is None or binding.relay is not relay:
             return
         del _session_comment_relays[session_id]
+        _relay_tools_listed.pop(session_id, None)
         relay.close()
 
     async def _ensure_comment_relay_started(
@@ -7495,12 +7506,12 @@ def create_runner_app(
             host_chrome_tools=HOST_CHROME_BROWSER_TOOLS if host_chrome else None,
         )
         # Only the runner's built-ins can receive native memory permissions.
-        managed_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
-        if relay_spec is not None and relay_spec.mcp_servers:
-            # Native terminals consume the persistent relay, not per-turn schemas.
-            mcp = await ProxyMcpManager(session_id, server_client).schemas_for(relay_spec)
-            managed_memory_tools = managed_memory_tools.difference(mcp.tool_names)
-            relay_schemas.extend(mcp.schemas)
+        builtin_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
+        builtin_schemas = list(relay_schemas)
+        managed_memory_tools = frozenset(builtin_memory_tools)
+        remaining_mcp: asyncio.Future[McpSchemasResult] | None = None
+
+        def _with_mcp(mcp: McpSchemasResult) -> tuple[list[_JsonObject], frozenset[str]]:
             for service, error in mcp.failures.items():
                 _logger.warning(
                     "Native relay MCP %r unavailable: %s",
@@ -7508,6 +7519,19 @@ def create_runner_app(
                     error,
                     extra={"session_id": session_id},
                 )
+            return (
+                [*builtin_schemas, *mcp.schemas],
+                frozenset(builtin_memory_tools.difference(mcp.tool_names)),
+            )
+
+        if relay_spec is not None and relay_spec.mcp_servers:
+            # Native terminals consume the persistent relay, not per-turn schemas. The
+            # relay goes up with the Factory tools as soon as they answer; a slow session
+            # route is re-advertised once it lists.
+            mcp, remaining_mcp = await ProxyMcpManager(session_id, server_client).schemas_staged(
+                relay_spec
+            )
+            relay_schemas, managed_memory_tools = _with_mcp(mcp)
             current = _session_comment_relays.get(session_id)
             if (
                 current is not None
@@ -7519,6 +7543,8 @@ def create_runner_app(
                 and current.memory_suppressed == memory_suppressed
                 and current.bridge_dir == bridge_dir
             ):
+                if remaining_mcp is not None:
+                    remaining_mcp.cancel()
                 return
 
         _captured_session_id = session_id
@@ -7658,6 +7684,8 @@ def create_runner_app(
                 session_id,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
 
         try:
@@ -7688,9 +7716,11 @@ def create_runner_app(
                 exc_info=True,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
         superseded = _session_comment_relays.get(session_id)
-        _session_comment_relays[session_id] = _CommentRelayBinding(
+        published = _session_comment_relays[session_id] = _CommentRelayBinding(
             relay=relay,
             spec_entry=spec_entry,
             bridge_dir=bridge_dir,
@@ -7707,7 +7737,9 @@ def create_runner_app(
         if superseded is not None and superseded.relay is not relay:
             superseded.relay.close()
 
-        async def _notify_tools_changed() -> None:
+        async def _notify_tools_changed(
+            await_relist_s: float = 0.0, settled: asyncio.Event | None = None
+        ) -> None:
             from threading import Event
 
             cancelled = Event()
@@ -7717,10 +7749,16 @@ def create_runner_app(
                 while True:
                     try:
                         await _BRIDGE_NOTIFICATIONS.run(
-                            post_tools_changed, bridge_dir, timeout_s=0.0, cancelled=cancelled
+                            post_tools_changed,
+                            bridge_dir,
+                            timeout_s=0.0,
+                            cancelled=cancelled,
+                            await_relist_s=await_relist_s,
                         )
                         break
                     except ClaudeBridgeNotReady:
+                        if settled is not None:
+                            settled.set()
                         remaining = deadline - loop.time()
                         if remaining <= 0:
                             raise
@@ -7739,16 +7777,66 @@ def create_runner_app(
             finally:
                 # Cancelling an executor future does not stop its worker thread.
                 cancelled.set()
+                if settled is not None:
+                    settled.set()
 
         if await_notify:
             await _notify_tools_changed()
         else:
+            # Only a Claude-native turn waits for the relist. Other harnesses pass
+            # their own bridge dir and would hold a shared notification worker
+            # for nothing.
+            await_relist = explicit_bridge_dir is None
+            tools_listed = asyncio.Event() if await_relist else None
             with scheduled_run_scope(None, session_id=session_id):
                 _notify_task = asyncio.create_task(
-                    _notify_tools_changed(), name=f"tools-changed:{session_id}"
+                    _notify_tools_changed(
+                        RELAY_TOOLS_LISTED_WAIT_S if await_relist else 0.0, tools_listed
+                    ),
+                    name=f"tools-changed:{session_id}",
                 )
             _background_tasks.add(_notify_task)
             _notify_task.add_done_callback(_background_tasks.discard)
+            if tools_listed is not None:
+                _relay_tools_listed[session_id] = tools_listed
+
+        if remaining_mcp is not None:
+            pending_mcp = remaining_mcp
+
+            async def _advertise_remaining_mcp() -> None:
+                full = await pending_mcp
+                tools, memory_tools = _with_mcp(full)
+                # A newer publication, or another session taking the bridge (a clear or
+                # fork), owns the advertisement now. Checked with no await before the write.
+                if (
+                    _session_comment_relays.get(session_id) is not published
+                    or not relay.advertised()
+                    or (
+                        bridge_owner_session_ids is not None
+                        and _bridge_names_other_session(bridge_dir, bridge_owner_session_ids)
+                    )
+                ):
+                    return
+                try:
+                    relay.update_tools(
+                        tools, _relay_tool_executor, managed_memory_tools=memory_tools
+                    )
+                except OSError:
+                    _logger.warning(
+                        "Couldn't advertise the remaining MCP tools: session=%s",
+                        session_id,
+                        exc_info=True,
+                        extra={"session_id": session_id},
+                    )
+                    return
+                await _notify_tools_changed()
+
+            with scheduled_run_scope(None, session_id=session_id):
+                _remaining_task = asyncio.create_task(
+                    _advertise_remaining_mcp(), name=f"relay-remaining-mcp:{session_id}"
+                )
+            _background_tasks.add(_remaining_task)
+            _remaining_task.add_done_callback(_background_tasks.discard)
 
     async def _run_turn_bg(
         msg_body: _JsonObject,
@@ -8214,7 +8302,9 @@ def create_runner_app(
                         for t in _session_tool_schemas.get(conv, [])
                         if not _is_mcp_tool_schema(t)
                     ]
-                    _session_tool_schemas[conv] = _builtin_tools + list(mcp_result.schemas)
+                    _session_tool_schemas[conv] = _builtin_tools + without_tool_meta(
+                        list(mcp_result.schemas)
+                    )
                     _session_mcp_spec_hash[conv] = _mcp_hash
                 except (
                     httpx.HTTPError,
@@ -8267,6 +8357,12 @@ def create_runner_app(
                 await_notify=False,
                 session_labels=startup_labels,
             )
+            listed = _relay_tools_listed.pop(conv, None)
+            if listed is not None and not listed.is_set():
+                # A prompt Claude reads before it lists the new relay's tools finds
+                # them only by search, so the first turn after a publish waits.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(listed.wait(), timeout=RELAY_TOOLS_LISTED_WAIT_S)
         elif harness_name == "codex-native":
             from omnigent.harnesses.codex_native.bridge import (
                 CODEX_NATIVE_BRIDGE_ID_LABEL_KEY,
@@ -8724,7 +8820,7 @@ def create_runner_app(
             if _eager_spec_error is None and _turn_spec is not None:
                 try:
                     _mcp = await _turn_mcp.schemas_for(cast(AgentSpec, _turn_spec))
-                    _mcp_schemas = _mcp.schemas
+                    _mcp_schemas = without_tool_meta(list(_mcp.schemas))
                     _mcp_tool_names = _mcp.tool_names
                     for _srv, _err in _mcp.failures.items():
                         _logger.warning(

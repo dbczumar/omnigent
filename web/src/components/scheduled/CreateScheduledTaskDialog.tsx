@@ -155,7 +155,11 @@ import { withBasePath } from "@/lib/basePath";
 import { isBootFallbackInfo } from "@/lib/bootCapabilities";
 import { isFeatureEnabled, pickerCuration, sandboxOptionLabel } from "@/lib/capabilities";
 import { FactoryWatcherProvider, useFactoryWatcher } from "@/hooks/useFactoryWatcher";
-import { useCreateScheduledTask, useUpdateScheduledTask } from "@/hooks/useScheduledTasks";
+import {
+  useCreateScheduledTask,
+  useScheduledTasks,
+  useUpdateScheduledTask,
+} from "@/hooks/useScheduledTasks";
 import { partitionPickerEntries, selectableSessionAgents } from "@/lib/agentGrouping";
 import { useWorkspaceTrustPreAnsweredHarnesses } from "@/lib/agentLabels";
 import {
@@ -210,8 +214,13 @@ import { codexApprovalModeFromSession } from "@/lib/codexApprovalMode";
 import type { AutomationSourceSession } from "@/lib/automationFromSession";
 import { DEFAULT_AUTOMATION_PROJECT } from "@/lib/automationSessions";
 import type { Session } from "@/lib/types";
-import { AutomationAgentIcon, type AutomationAgent, useAutomationAgents } from "./automationAgents";
-import { AgentEntryLine } from "@/components/omniAgents/AgentEntry";
+import {
+  AutomationAgentIcon,
+  type AutomationAgent,
+  recentFirstAgents,
+  useAutomationAgents,
+} from "./automationAgents";
+import { AutomationAgentPicker } from "./AutomationAgentPicker";
 
 const PROVIDER_DEFAULT = "provider-default";
 const PERMISSION_SELECT_DEFAULT = "__agent_default__";
@@ -450,11 +459,26 @@ function ScheduledTaskDialogContent({
     !factoryIntakePreset &&
     initialProject === undefined;
   const automationAgentsQuery = useAutomationAgents(open && offersAgents);
-  const automationAgents = offersAgents ? (automationAgentsQuery.data ?? []) : [];
+  // The caller's automations say which agents they aim at most recently. Read once if the
+  // Automations page hasn't already, without starting its poll.
+  const recentAutomations = useScheduledTasks({
+    active: false,
+    loadIfMissing: open && offersAgents,
+  });
+  const automationAgents = useMemo(
+    () =>
+      offersAgents
+        ? recentFirstAgents(automationAgentsQuery.data ?? [], recentAutomations.data)
+        : [],
+    [offersAgents, automationAgentsQuery.data, recentAutomations.data],
+  );
   const automationAgentsLoading = offersAgents && automationAgentsQuery.isPending;
   const [pickedOmniAgentId, setPickedOmniAgentId] = useState<string | null>(initialAgentId ?? null);
   const omniAgent =
-    automationAgents.find((agent) => agent.id === pickedOmniAgentId) ?? automationAgents[0] ?? null;
+    automationAgents.find((agent) => agent.id === pickedOmniAgentId) ??
+    automationAgents.find((agent) => agent.builtin === "omni") ??
+    automationAgents[0] ??
+    null;
   // The agent this automation is aimed at: the one picked for a new automation, or the
   // saved one on an edit, which keeps it.
   const agentTarget: AutomationAgent | null =
@@ -464,6 +488,7 @@ function ScheduledTaskDialogContent({
           id: editingTask.omniAgent.id,
           name: editingTask.omniAgent.name,
           builtin: editingTask.omniAgent.builtin,
+          icon: editingTask.omniAgent.icon,
         }
       : null);
   const startsFromSessionId = fromSession?.id ?? editingTask?.sourceSessionId ?? null;
@@ -613,6 +638,15 @@ function ScheduledTaskDialogContent({
     changeAgentMenuOpen(false);
     return true;
   });
+  const [omniAgentMenuOpen, setOmniAgentMenuOpen] = useState(false);
+  function changeOmniAgentMenuOpen(next: boolean) {
+    setOmniAgentMenuOpen(next);
+    handleSelectOpenChange(next);
+  }
+  useScheduleEscape(open && omniAgentMenuOpen, () => {
+    changeOmniAgentMenuOpen(false);
+    return true;
+  });
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   function changeProjectMenuOpen(next: boolean) {
     setProjectMenuOpen(next);
@@ -638,6 +672,7 @@ function ScheduledTaskDialogContent({
     setWorkspaceBrowserOpen(false);
     setProjectMenuOpen(false);
     setAgentMenuOpen(false);
+    setOmniAgentMenuOpen(false);
     setScheduleMenuOpen(false);
     setEndingMenuOpen(false);
     setMcpMenuOpen(false);
@@ -799,12 +834,11 @@ function ScheduledTaskDialogContent({
     () => (editingTask?.rrule ? parseRRuleToScheduleModel(editingTask.rrule) : null),
     [editingTask],
   );
-  // A new automation's default schedule runs at a random minute, so the automations that keep
-  // it don't all start together. The minute is chosen once per draft, after /v1/info settles,
-  // and replaces only the untouched default. With automation_random_minute off, it stays 9:00.
-  const randomDraftMinute = isFeatureEnabled(info, "automation_random_minute");
+  // A new automation's default schedule starts at the next whole hour, so its first run is
+  // soon and on a round time. The hour is chosen once per draft and replaces only the
+  // untouched default.
   const draftScheduleRef = useRef<ScheduleModel>(DEFAULT_SCHEDULE_MODEL);
-  const draftMinuteChosenRef = useRef(false);
+  const draftTimeChosenRef = useRef(false);
 
   // Seed Name/Prompt on the closed→open transition ONLY. Keying off the
   // transition (not `open` being true) means we never clobber the user's edits
@@ -818,7 +852,7 @@ function ScheduledTaskDialogContent({
       typedSinceOpenRef.current = false;
       typeDrafts.current = {};
       draftScheduleRef.current = DEFAULT_SCHEDULE_MODEL;
-      draftMinuteChosenRef.current = false;
+      draftTimeChosenRef.current = false;
       setSourceSwitch(null);
       editSourceDrafts.current = {};
       setSwitchedWorkerSettings(null);
@@ -941,8 +975,8 @@ function ScheduledTaskDialogContent({
         setScheduleUnsupported(
           !(initialTrigger && !sourceSession) && Boolean(initialSchedule) && prefilled === null,
         );
-        // A schedule the draft opens with keeps its minute, even one this form can't show.
-        draftMinuteChosenRef.current =
+        // A schedule the draft opens with keeps its time, even one this form can't show.
+        draftTimeChosenRef.current =
           !(initialTrigger && !sourceSession) && Boolean(initialSchedule);
         setHostId("");
         setWorkspace("");
@@ -975,13 +1009,12 @@ function ScheduledTaskDialogContent({
   ]);
 
   useEffect(() => {
-    if (!open || isEdit || curationPending || draftMinuteChosenRef.current) return;
-    draftMinuteChosenRef.current = true;
-    if (!randomDraftMinute) return;
-    const randomized = randomMinuteScheduleModel();
-    draftScheduleRef.current = randomized;
-    setSchedule((current) => (current === DEFAULT_SCHEDULE_MODEL ? randomized : current));
-  }, [open, isEdit, curationPending, randomDraftMinute]);
+    if (!open || isEdit || draftTimeChosenRef.current) return;
+    draftTimeChosenRef.current = true;
+    const nextHour = nextHourScheduleModel(new Date());
+    draftScheduleRef.current = nextHour;
+    setSchedule((current) => (current === DEFAULT_SCHEDULE_MODEL ? nextHour : current));
+  }, [open, isEdit]);
 
   // A new task starts on a server sandbox when one is offered, so it doesn't
   // depend on the creator's machine being online at fire time; otherwise it pins
@@ -2653,58 +2686,38 @@ function ScheduledTaskDialogContent({
                   <div className="grid min-w-0 grid-cols-1 gap-3 sm:col-span-6 sm:grid-cols-6">
                     {agentTarget !== null ? (
                       <div className="flex flex-col gap-2 sm:col-span-6">
-                        <Select
-                          value={agentTarget.id}
-                          componentId="tasks.scheduled.omni_agent"
-                          onValueChange={setPickedOmniAgentId}
-                          onOpenChange={handleSelectOpenChange}
+                        <AutomationAgentPicker
+                          agents={automationAgents}
+                          selectedId={agentTarget.id}
+                          onSelect={setPickedOmniAgentId}
+                          open={omniAgentMenuOpen}
+                          onOpenChange={changeOmniAgentMenuOpen}
                           disabled={isEdit || curationPending || mutationPending}
                         >
-                          <span className="inline-flex w-full sm:w-1/2">
-                            <SelectTrigger asChild hideIcon>
-                              <ComposerHarnessTrigger
-                                label="Agent"
-                                model={agentTarget.name}
-                                icon={
-                                  <>
-                                    {/* The label shows, as it does on the mockup: the agent's
-                                        name alone doesn't say what's being picked. */}
-                                    <span
-                                      className="text-muted-foreground"
-                                      data-testid="task-omni-agent-label"
-                                    >
-                                      Agent
-                                    </span>
-                                    <AutomationAgentIcon agent={agentTarget} className="size-4" />
-                                  </>
-                                }
-                                className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
-                                data-testid="task-omni-agent-trigger"
-                              />
-                            </SelectTrigger>
-                          </span>
-                          <SelectContent position="popper" align="start">
-                            <PickerSectionHeader>Agent</PickerSectionHeader>
-                            {automationAgents.map((agent) => (
-                              <SelectItem
-                                key={agent.id}
-                                value={agent.id}
-                                data-testid={`task-omni-agent-option-${agent.id}`}
-                              >
-                                <span className="flex min-w-0 items-start gap-2">
-                                  <AutomationAgentIcon agent={agent} className="mt-0.5 size-4" />
-                                  <span className="flex min-w-0 flex-col">
-                                    {agent.name}
-                                    <AgentEntryLine
-                                      agent={agent}
-                                      testId={`task-omni-agent-entry-${agent.id}`}
-                                    />
-                                  </span>
+                          <ComposerHarnessTrigger
+                            label="Agent"
+                            model={agentTarget.name}
+                            icon={
+                              <>
+                                {/* The label shows, as it does on the mockup: the agent's
+                                    name alone doesn't say what's being picked. */}
+                                <span
+                                  className="text-muted-foreground"
+                                  data-testid="task-omni-agent-label"
+                                >
+                                  Agent
                                 </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                                <AutomationAgentIcon
+                                  agent={agentTarget}
+                                  className="size-4"
+                                  size={16}
+                                />
+                              </>
+                            }
+                            className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
+                            data-testid="task-omni-agent-trigger"
+                          />
+                        </AutomationAgentPicker>
                         <p
                           className="text-sm text-muted-foreground"
                           data-testid="task-omni-agent-note"
@@ -3658,8 +3671,9 @@ const TRIGGER_SCHEDULE_MODEL: ScheduleModel = {
 
 const HOURLY_SCHEDULE_MODEL: ScheduleModel = { ...DEFAULT_SCHEDULE_MODEL, preset: "hourly" };
 
-function randomMinuteScheduleModel(): ScheduleModel {
-  return { ...DEFAULT_SCHEDULE_MODEL, minute: Math.floor(Math.random() * 60) };
+/** The default schedule at the hour after `now`'s: 2:17 PM starts at 3:00 PM, 11:40 PM at midnight. */
+function nextHourScheduleModel(now: Date): ScheduleModel {
+  return { ...DEFAULT_SCHEDULE_MODEL, hour: (now.getHours() + 1) % 24, minute: 0 };
 }
 
 /** How an older task with no pinned host reads; the task detail page uses the same words. */

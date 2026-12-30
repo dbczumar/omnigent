@@ -1,7 +1,7 @@
 // How a failed send reads, including a 429's calm "not sent" text with or without a wait.
 import { describe, expect, it } from "vitest";
-import { describeSendFailure } from "./sendFailure";
-import { ApiError } from "./sessionsApi";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "./sendFailure";
+import { ApiError, ServerUnreachableError } from "./sessionsApi";
 
 describe("describeSendFailure", () => {
   it.each([
@@ -46,5 +46,27 @@ describe("describeSendFailure", () => {
     const { message, code } = describeSendFailure(error);
     expect(code).toBe("wrong_replica");
     expect(message).not.toMatch(/replica|header|slice/i);
+  });
+});
+
+describe("isServerOutage", () => {
+  it("counts a dropped connection and a gateway with no server behind it, not other errors", () => {
+    expect(isServerOutage(new ServerUnreachableError())).toBe(true);
+    expect(isServerOutage(new ApiError("502 Bad Gateway", 502, null))).toBe(true);
+    expect(isServerOutage(new ApiError("504 Gateway Timeout", 504, null))).toBe(true);
+    expect(isServerOutage(new ApiError("temporarily unavailable", 503, null))).toBe(false);
+    expect(isServerOutage(new ApiError("runner_unavailable", 503, "runner_unavailable"))).toBe(
+      false,
+    );
+    expect(isServerOutage(new TypeError("Cannot read properties of undefined"))).toBe(false);
+  });
+});
+
+describe("isRunnerReattaching", () => {
+  it("counts only a wrong_replica refusal, the server asking for a retry", () => {
+    expect(isRunnerReattaching(new ApiError("retry", 400, "wrong_replica"))).toBe(true);
+    expect(isRunnerReattaching(new ApiError("host is offline", 409, "host_offline"))).toBe(false);
+    expect(isRunnerReattaching(new ServerUnreachableError())).toBe(false);
+    expect(isRunnerReattaching(new ApiError("Session not found", 404, "not_found"))).toBe(false);
   });
 });

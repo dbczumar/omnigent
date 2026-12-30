@@ -46,6 +46,7 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -211,13 +212,14 @@ _CHAT_ANCESTORS = 5
 
 
 def _recording_chat(
-    factory: FactoryRuntime, project: Project, ticket: Ticket
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, placed: bool = True
 ) -> Conversation | None:
-    """The placed session on this board that recorded *ticket*, or the task above it.
+    """The session on this board that recorded *ticket*, or the task above it.
 
     That's the agent chat that recorded the task, or the session that filed the ticket,
     such as the back office filing work under the task. Its host and folder are where the
-    task's workers start when nothing saves one.
+    task's workers start when nothing saves one, so by default only a *placed* one, on a
+    host, counts.
     """
     from omnigent.omni_agents import agent_block
     from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
@@ -230,7 +232,9 @@ def _recording_chat(
         if not session_id:
             return None
         session = sessions.get_conversation(session_id)
-        if session is None or session.project_id != project.id or not session.host_id:
+        if session is None or session.project_id != project.id:
+            return None
+        if placed and not session.host_id:
             return None
         # Only the owner's sessions: the label is board-writable, and a collaborator's
         # host isn't the owner's to start on.
@@ -265,6 +269,43 @@ def _recording_chat(
             return None
         current = factory.tickets.get_ticket(project.id, parent.ticket_id)
     return None
+
+
+def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str | None:
+    """The mode of the session that recorded *ticket*, which its worker runs no looser than.
+
+    ``None`` when no session recorded it, as for a task filed from the Tasks page. A session
+    whose mode can't be read, and a standing job's run, count as ones that ask.
+    """
+    from omnigent.omni_agents.automations import SOURCE_TICKET_LABEL_KEY
+    from omnigent.server.scheduled.harness_settings import source_permission_mode
+    from omnigent.stores.conversation_store import (
+        SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+        SCHEDULED_TASK_RUN_LABEL_KEY,
+    )
+
+    # A standing job runs with no one watching, so what it files asks before it changes
+    # anything: "check my PRs" never pushes, comments or merges on its own.
+    source = next(
+        (
+            label.get("value")
+            for label in ticket.labels
+            if label.get("key") == SOURCE_TICKET_LABEL_KEY
+        ),
+        None,
+    )
+    if isinstance(source, str) and source.startswith("via "):
+        return "default"
+    chat = _recording_chat(factory, project, ticket, placed=False)
+    if chat is None:
+        return None
+    if (
+        SCHEDULED_TASK_RUN_LABEL_KEY in chat.labels
+        or SCHEDULED_TASK_ORIGIN_LABEL_KEY in chat.labels
+    ):
+        return "default"
+    mode = source_permission_mode(chat)
+    return "default" if mode in (None, "custom") else mode
 
 
 #: How old a session with no host and no runner must be before it counts as stranded,
@@ -393,14 +434,20 @@ def kickoff_text(
     branch: str | None = None,
     *,
     priority: int = PRIORITY_NONE,
+    shared_folder: bool = False,
+    categories: list[str] | None = None,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
-    own *branch* when it has one."""
+    own *branch* when it has one, or, in a *shared_folder*, that it has none.
+
+    *categories*, the board's, is given only for a ticket with no category of its own: the
+    worker names one, since whoever filed the ticket may not have.
+    """
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
         f"Work only T-{number}, end to end. Read it with ticket_get, move it to the stage "
-        "that fits, and post milestones on it. Comments and answers on it come to this "
+        "that fits, and post progress on it. Comments and answers on it come to this "
         "session. It ends when the ticket reaches an end stage, so save anything later "
         "tickets need in memory."
     )
@@ -409,7 +456,24 @@ def kickoff_text(
             f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
             "Commit and push only there."
         )
+    elif shared_folder:
+        text += f"\n{NO_WORKTREE_KICKOFF}"
+    if categories is not None:
+        text += f"\n{category_ask(number, categories)}"
     return text
+
+
+#: What a ticket's worker with no worktree of its own is told, and what its ticket says.
+NO_WORKTREE_KICKOFF = (
+    "You have no git worktree of your own: you started in your host's folder, which other "
+    "sessions share. The ticket already says so. Don't commit, rebase or switch branches "
+    "here; make your own branch in a worktree of your own first, or report on the ticket "
+    "that you can't."
+)
+NO_WORKTREE_COMMENT = (
+    "This worker has no git worktree of its own: none could be made for it, so it started "
+    "in its host's shared folder and won't commit there until it has a branch of its own."
+)
 
 
 def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
@@ -723,8 +787,10 @@ class TicketWorkers:
         host starts it where that ticket's workers would.
         """
         from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.coordinator_tools import ensure_coordinator_tools
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
+        from omnigent.runtime import get_policy_store
         from omnigent.server.auth import LEVEL_MANAGE
 
         factory = self._factory
@@ -753,6 +819,19 @@ class TicketWorkers:
                     session is not None
                     and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
                 )
+                if live and session is not None:
+                    # A coordinator that kept running through a restart was started before
+                    # its allowlist could be, so it gets it here, on the board's next write.
+                    try:
+                        await asyncio.to_thread(
+                            ensure_coordinator_tools, get_policy_store(), session.id
+                        )
+                    except Exception:
+                        _logger.warning(
+                            "Couldn't give coordinator %s its tool allowlist",
+                            session.id,
+                            exc_info=True,
+                        )
                 if live and (session.host_id is not None or session.runner_id is not None):
                     return None
                 ticket = (
@@ -825,6 +904,7 @@ class TicketWorkers:
     ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
+        from omnigent.omni_agents.scope import is_task
         from omnigent.server.auth import LEVEL_MANAGE
 
         request = _background_request(self._app)
@@ -834,6 +914,7 @@ class TicketWorkers:
         placement = await asyncio.to_thread(
             _task_placement, self._app, self._factory, project, ticket
         )
+        ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
         started = await start_identity_session(
             request,
             self._factory,
@@ -848,12 +929,14 @@ class TicketWorkers:
                 branch_name=None if review or office else ticket_branch_name(ticket.number),
                 chat_host_id=placement[0] if placement is not None else None,
                 chat_workspace=placement[1] if placement is not None else None,
+                permission_ceiling=ceiling,
             ),
         )
         session_id = started["session_id"]
         # Before the link, which is what lets the ticket's activity, such as the review
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
+        shared_folder = False
         if review:
             kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
         elif office:
@@ -865,7 +948,19 @@ class TicketWorkers:
                 else None
             )
             branch = started_session.git_branch if started_session is not None else None
-            kickoff = kickoff_text(ticket.number, ticket.title, branch, priority=ticket.priority)
+            shared_folder = branch is None and started.get("shared_folder") is True
+            kickoff = kickoff_text(
+                ticket.number,
+                ticket.title,
+                branch,
+                priority=ticket.priority,
+                shared_folder=shared_folder,
+                categories=(
+                    await asyncio.to_thread(self._board_categories, project)
+                    if is_task(ticket) and ticket_category(ticket.labels) is None
+                    else None
+                ),
+            )
         await self._deliver(project, session_id, kickoff, "start", ticket.id)
         await asyncio.to_thread(
             self._factory.tickets.link_session,
@@ -874,8 +969,47 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
+        if shared_folder:
+            await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
         self._refresh_agent_sessions(project)
         return session_id
+
+    def _board_categories(self, project: Project) -> list[str]:
+        """The categories on *project*'s recent tasks; none when they can't be read."""
+        try:
+            return board_categories(self._factory.tickets, project.id)
+        except Exception:
+            _logger.warning("Couldn't read the categories on %s", project.id, exc_info=True)
+            return []
+
+    def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
+        """Comment on *ticket*, as its worker, that the worker has no worktree of its own.
+
+        Once per worker: a retried start that joins the same session doesn't say it again.
+        """
+        from omnigent.factory.access import agent_caller
+        from omnigent.factory.tickets import comment_on_ticket
+
+        try:
+            said = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            if any(
+                event.actor.session_id == session_id
+                and event.payload.get("text") == NO_WORKTREE_COMMENT
+                for event in said
+            ):
+                return
+            caller = agent_caller(
+                self._factory, project, session_id, None, credential_owner=project.user_id
+            )
+            comment_on_ticket(
+                self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
+            )
+        except Exception:
+            _logger.warning(
+                "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
+            )
 
     def _refresh_agent_sessions(self, project: Project) -> None:
         """Bring a just-linked agent worker its task's person's preferences."""
@@ -965,7 +1099,7 @@ class TicketWorkers:
 
     async def _mark_unplaced(self, project: Project, ticket_id: str, *, unplaced: bool) -> None:
         """Flag the task Stuck because no host could take its turn, or clear that flag."""
-        from omnigent.factory.milestones import STUCK_LABEL
+        from omnigent.factory.sub_tasks import STUCK_LABEL
         from omnigent.factory.ticket_store import EventActor, TicketChange
         from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
 

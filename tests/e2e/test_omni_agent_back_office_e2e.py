@@ -3,9 +3,9 @@
 Runs like the mandate history test: a real server, no LLM, and each session calling the
 Factory tool gateway the way its tool bridge does. The front lead records a code change
 as a task; the server starts a back-office session for it, which adds the role the work
-needs and files a child ticket for that role, and the server starts a worker on the
-child. Then the coordinator bounces a misfiled ticket to the back office with a reason,
-and a back-office session starts for it.
+needs and files a child ticket for that role under the task, and the server starts a
+worker on the child. Then the coordinator bounces a misfiled ticket to the back office
+with a reason, and a back-office session starts for it.
 """
 
 from __future__ import annotations
@@ -119,6 +119,8 @@ def test_the_back_office_routes_a_task_to_a_new_role_and_takes_back_misfiled_wor
             instructions="Make code changes in the agent's repository.",
         )
     )
+    # Filed under the task in the same call, so the work is never a top-level row: the task
+    # lists it as a child as soon as the ticket exists.
     child = _json(
         _tool(
             server,
@@ -128,9 +130,14 @@ def test_the_back_office_routes_a_task_to_a_new_role_and_takes_back_misfiled_wor
             labels=[{"key": "assignee", "value": "Engineer"}],
         )
     )
-    _tool(server, office, "ticket_child_place", ticket_id=task, child_ticket_id=child["id"])
     family = _json(_tool(server, office, "ticket_children", ticket_id=task))
     assert [link["ticket_id"] for link in family["children"]] == [child["id"]]
+    assert (
+        _json(_tool(server, office, "ticket_children", ticket_id=child["id"]))["parent"][
+            "ticket_id"
+        ]
+        == task
+    )
 
     # A worker from the new role starts on the child.
     assert _worker(server, agent, child["id"], role["id"])

@@ -233,7 +233,7 @@ export function FactoryRulesOverview({
                     )}
                     {isEndStage(settings.stages.stages, stage) && (
                       <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
-                        Ends · {stage.outcome === "cancelled" ? "Cancelled" : "Done"}
+                        Ends · {stage.outcome === "cancelled" ? "Canceled" : "Done"}
                       </span>
                     )}
                   </div>

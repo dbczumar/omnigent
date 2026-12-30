@@ -6,6 +6,10 @@ and their workers alike. The runner writes them as real files into the folders t
 session's harness watches. After a skill is created, edited or deleted, the store's change
 listener pushes the new set to the running sessions the way a mandate edit is pushed, and a
 session launched later reads the current set at its init.
+
+A person's chat with the agent and its automation runs also get Omnigent's read-only system
+skills (:mod:`omnigent.omni_agents.system_skills`), the procedures for each of the agent's
+modes. Role sessions don't: their own guidance covers their work.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.skills import AgentSkill, add_skills_listener, read_skills
+from omnigent.omni_agents.system_skills import is_system_skill, system_skills
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -109,4 +115,9 @@ class AgentSkillsProvider:
                 # An empty list, not None: the runner then clears skills it still holds.
                 return []
             skills = read_skills(self._runtime, project.id)
-        return [skill_wire(skill) for skill in skills]
+        # A stored skill under a system skill's name, saved before the name was reserved,
+        # never stands in for it.
+        offered = [skill for skill in skills if not is_system_skill(skill.name)]
+        if not (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
+            offered.extend(system_skills())
+        return [skill_wire(skill) for skill in offered]

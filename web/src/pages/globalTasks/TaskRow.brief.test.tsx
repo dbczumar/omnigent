@@ -40,7 +40,7 @@ afterEach(cleanup);
 it.each([
   ["Question: ", task({ ask: { reason: "question", question: "q", responders: [ME] } })],
   ["Question on “Pick a day”: ", task({})],
-])("a row's question brief %s starts the question with its text", (prefix, base) => {
+])("a row's hover keeps the question brief %s with its text", (prefix, base) => {
   render(
     <MemoryRouter>
       <TaskRow
@@ -50,8 +50,65 @@ it.each([
       />
     </MemoryRouter>,
   );
-  const row = screen.getByTestId("global-task-t-1");
-  expect(row).toHaveTextContent(`${prefix}Which day trip?`);
-  expect(row).not.toHaveTextContent(ME);
-  expect(row).not.toHaveTextContent("you Which");
+  // The latest update is the row's hover: the question's text, without the viewer's address.
+  const hover = screen.getByTestId("global-task-t-1").getAttribute("title") ?? "";
+  expect(hover).toContain(`${prefix}Which day trip?`);
+  expect(hover).not.toContain(ME);
+  expect(hover).not.toContain("you Which");
+});
+
+it.each([
+  "Moved to Build",
+  "Moved to Build (stage removed)",
+  "Priority: high",
+  "Priority: none",
+  "Updated the ticket",
+  "Linked pull requests",
+  "Gave product-ok sign-off",
+])("a row's hover leaves out board bookkeeping like %s", (update) => {
+  render(
+    <MemoryRouter>
+      <TaskRow
+        task={task({ latest_update: update })}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />
+    </MemoryRouter>,
+  );
+  const hover = screen.getByTestId("global-task-t-1").getAttribute("title") ?? "";
+  expect(hover).not.toContain(update);
+});
+
+it("a row's hover leaves out a move to a long stage name with punctuation", () => {
+  const stage = "Waiting on security review: v1.2, then QA";
+  render(
+    <MemoryRouter>
+      <TaskRow
+        task={task({
+          latest_update: `Moved to ${stage}`,
+          stage: { id: "s-long", name: stage, is_complete: false, outcome: null },
+        })}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("global-task-t-1").getAttribute("title") ?? "").not.toContain(
+    "Moved to",
+  );
+});
+
+it("a row's hover keeps an update that moves something other than the task's stage", () => {
+  render(
+    <MemoryRouter>
+      <TaskRow
+        task={task({ latest_update: "Moved to Postgres" })}
+        onOpen={() => undefined}
+        context={{ viewerId: ME }}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("global-task-t-1").getAttribute("title")).toContain(
+    "Moved to Postgres",
+  );
 });

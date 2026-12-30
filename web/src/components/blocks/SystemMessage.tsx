@@ -26,6 +26,7 @@ const KIND_ICON: Record<
   interrupted: BanIcon,
   reminder: AlarmClockIcon,
   watch_notice: AlertCircleIcon,
+  host_note: InfoIcon,
   generic: InfoIcon,
 };
 
@@ -60,16 +61,17 @@ export function SystemMessageView({ message }: SystemMessageViewProps) {
   const hasBody = message.body.trim().length > 0;
   // A fired reminder reads as one of the user's own reminders, not a runtime
   // system event, so its row drops the "System:" prefix and carries the
-  // reminder's title and local fire time instead.
+  // reminder's title and local fire time instead. A host note is a quiet status
+  // line of its own, so it drops the prefix too.
   const label = message.kind === "reminder" ? reminderLabel(message) : message.label;
-  const labelContent =
-    message.kind === "reminder" ? (
-      label
-    ) : (
-      <>
-        <strong className="font-semibold">System:</strong> {label}
-      </>
-    );
+  const bareLabel = message.kind === "reminder" || message.kind === "host_note";
+  const labelContent = bareLabel ? (
+    label
+  ) : (
+    <>
+      <strong className="font-semibold">System:</strong> {label}
+    </>
+  );
 
   return (
     <div

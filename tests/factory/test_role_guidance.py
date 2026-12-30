@@ -15,13 +15,16 @@ from omnigent.factory.helper_limit import (
     DEFAULT_MAX_CONCURRENT_HELPERS,
     MAX_CONCURRENT_HELPERS_SETTING,
 )
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import (
     FactoryInstructionsProvider,
     identity_block,
     mandate_block,
 )
 from omnigent.factory.role_guidance import (
+    _MESSAGE_HANDOFF,
+    _MESSAGE_HANDOFF_BULLET,
+    _MESSAGE_HANDOFF_INTRO,
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
     COORDINATOR_SECTION,
@@ -150,6 +153,15 @@ def test_setup_skill_continues_the_brief_and_gates_home_on_guidance_and_agreemen
         "Don't try another identity or settings write",
     ):
         assert required in home
+
+
+@ROLE_TEXTS
+def test_every_role_asks_one_question_per_decision(text: str) -> None:
+    """Guards that a worker doesn't re-ask a decision the chat or another worker already asked."""
+    flat = _flat(text)
+    assert "Before you add `needs-human`, read the ticket's open `ask` and its recent comments" in flat
+    assert "If someone already asked about the same decision, don't ask it again" in flat
+    assert "wait for that answer, or use it if it's already given" in flat
 
 
 @ROLE_TEXTS
@@ -430,8 +442,16 @@ def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_
         flat = _flat(worker)
         assert "its own git worktree, on a branch made for that ticket" in flat
         assert "you're in a shared folder: don't commit" in flat
+        assert "or say on the ticket that you can't" in flat
         assert "rebase onto the current base branch" in flat
         assert "re-run your tests" in flat
+        # A broken base tip in untouched files never stops a reviewed, tested merge.
+        assert "doesn't hold up your merge, and isn't a reason to ask the person" in flat
+        assert "every approval the ticket needs is in place" in flat
+        assert "merge it as pushed if you may merge" in flat
+        assert "Name the tip break in your ticket comment" in flat
+        assert "Never skip a hook or bypass a required check" in flat
+        assert "as a blocker, not a `needs-human` ask" in flat
         flat = _flat(lead)
         assert "Don't plan around which tickets touch which files" in flat
         assert 'don\'t add "waiting on" links' in flat
@@ -551,6 +571,50 @@ def test_every_role_coordinates_independent_tickets_through_child_workers(role: 
         "keep approvals and sign-offs in your main session",
     ):
         assert required in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker"])
+def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> None:
+    """Assignment starts a ticket's worker there, so no role starts one per ticket itself."""
+    identity = SimpleNamespace(id=role, is_lead=role == "lead")
+    text = _flat(for_session(identity, router_id="router", agent_board=True))
+    assert "one worker per ticket as a child session" not in text
+    assert "default `sys_session_create` placement" not in text
+    assert "assigning a ticket to a role starts a fresh session from that role for it" in text
+    assert "Don't start a worker for a ticket yourself: assign the ticket" in text
+    assert "assign the ticket and follow up on it" in text
+    assert "keep approvals and sign-offs in your main session" in text.lower()
+    # The helper limit itself still applies.
+    assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker", "back office", None])
+def test_on_an_agent_board_a_handoff_is_the_assignment_not_a_message(role: str | None) -> None:
+    """Assigning starts the worker there, so messaging the role's session too starts it twice."""
+    ids = {"back office": BACK_OFFICE_IDENTITY_UUID}
+    identity = (
+        None if role is None else SimpleNamespace(id=ids.get(role, role), is_lead=role == "lead")
+    )
+    raw_board = for_session(identity, router_id="router", agent_board=True, coordinator=True)
+    raw_elsewhere = for_session(identity, router_id="router")
+    for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET):
+        assert message not in raw_board
+    assert any(
+        message in raw_elsewhere
+        for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET)
+    )
+    board = _flat(raw_board)
+    elsewhere = _flat(raw_elsewhere)
+    assert "sys_session_message" not in board
+    assert "omnigent_factory__identity_session" not in board
+    assert "Handing work to a role" in board
+    assert "don't also message a role's session" in board.lower()
+    if role == "lead":
+        assert "assigning a ticket to a role starts its worker" in board
+        assert "omnigent_factory__ticket_sessions" in board
+    # Where a role is one long-lived session, the handoff is still a message.
+    assert "sys_session_message" in elsewhere
+    assert "don't also message a role's session" not in elsewhere.lower()
 
 
 def test_lead_reuses_roles_for_parallel_tickets() -> None:
@@ -685,8 +749,9 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert WORKER_CONFLICTS_SECTION not in text
     assert COORDINATOR_SECTION not in text
     flat = _flat(text)
-    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+    for step in ("identity_create", "project_ticket_file", "needs-human"):
         assert step in flat
+    assert "filed under this task in that same call" in flat
     assert "Never do the work yourself" in flat
     plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
     assert BACK_OFFICE_SECTION not in plain

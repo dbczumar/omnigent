@@ -1309,6 +1309,7 @@ def create_hosts_router(
             default_effort,
             default_model,
             read_project,
+            saved_launch_defaults,
         )
         from omnigent.server.omni_agents import shared_agent_projects
 
@@ -1347,9 +1348,16 @@ def create_hosts_router(
             models = result.get("models") if result.get("status") == "ok" else None
             return models if isinstance(models, list) else []
 
+        saved_model, saved_effort = saved_launch_defaults(project)
+        model = await default_model(
+            canonical, model_options, host_id=host.host_id, saved=saved_model
+        )
         return {
-            "model": await default_model(canonical, model_options, host_id=host.host_id),
-            "effort": default_effort(canonical),
+            "model": model,
+            "effort": default_effort(
+                canonical,
+                saved=saved_effort if saved_model is None or model == saved_model else None,
+            ),
         }
 
     @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")

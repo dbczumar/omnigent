@@ -4,7 +4,13 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
-import { factoryKeys, listRelatedTickets, type FactoryStage } from "@/lib/factoryApi";
+import { factoryTicketPath } from "@/lib/factoryTicketReferences";
+import {
+  factoryKeys,
+  listRelatedTickets,
+  type FactoryStage,
+  type RelatedTicket,
+} from "@/lib/factoryApi";
 import { Link, useSearchParams } from "@/lib/routing";
 import { projectTicketPanelSearch } from "./projectHomeNavigation";
 import { FactoryTicketNumberLabel, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
@@ -47,7 +53,7 @@ export function FactoryRelatedTickets({
         {tickets.map((ticket) => (
           <li key={ticket.id}>
             <Link
-              to={projectTicketPanelSearch(ticket.id, search)}
+              to={relatedTicketTarget(ticket, projectId, search)}
               className="flex min-w-0 items-center gap-2 rounded-md py-0.5 underline-offset-2 hover:underline group-data-[columns=2]/ticket:p-3"
             >
               <FactoryTicketNumberLabel number={ticket.number} className="shrink-0" />
@@ -58,7 +64,7 @@ export function FactoryRelatedTickets({
                 {ticket.title}
               </span>
               <Badge variant="outline" className="shrink-0">
-                {stageName(ticket.stage_id)}
+                {ticket.stage_name ?? stageName(ticket.stage_id)}
               </Badge>
             </Link>
           </li>
@@ -91,6 +97,18 @@ export function FactoryRelatedTickets({
       )}
     </section>
   );
+}
+
+/** Opens a related ticket over this board, or on its own board when it lives elsewhere. */
+function relatedTicketTarget(
+  ticket: RelatedTicket,
+  projectId: string,
+  search: URLSearchParams,
+): string {
+  const board = ticket.project_id;
+  if (!board || board === projectId) return projectTicketPanelSearch(ticket.id, search);
+  if (ticket.number) return factoryTicketPath(board, `T-${ticket.number}`);
+  return `/projects/${encodeURIComponent(board)}${projectTicketPanelSearch(ticket.id)}`;
 }
 
 /** Copies the absolute link that opens this ticket on its project's board. */

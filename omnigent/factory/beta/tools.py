@@ -64,6 +64,7 @@ from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, WRAPPER_TAGS, defuse_tags
 from omnigent.factory.memory_layout import (
     PROJECT_MEMORY_ENTRY_CONVENTIONS,
+    PROJECT_DECISIONS_PREFIX,
     PROJECT_MEMORY_FOLDERS,
     PROJECT_MEMORY_LAYOUT_HELP,
 )
@@ -209,17 +210,15 @@ TOOLS: dict[str, BetaTool] = {
     ),
     "mandate_propose": BetaTool(
         "Propose a replacement project mandate for a person to review and accept. "
-        "It replaces this session's earlier proposals that still wait. In an Omni Agent's "
-        "own project, it instead writes the agent's mandate at once, kept in a history "
-        "Managers can undo. Needs Editor access.",
+        "It replaces this session's earlier proposals that still wait. Needs Editor access.",
         {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "expected_mandate": {
                     "type": "string",
-                    "description": "The mandate the text was written from. In an Omni "
-                    "Agent's project, nothing is written if the mandate changed since.",
+                    "description": "The mandate the text was written from. An Omni Agent's "
+                    "board saves nothing if the mandate changed since; other projects ignore it.",
                 },
             },
             "required": ["text"],
@@ -527,6 +526,8 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
                     + ". Consider moving this entry to one of them."
                 )
             return "Memory saved."
+        if in_prefix(path, PROJECT_DECISIONS_PREFIX):
+            raise BetaStoreError("Only a person removes a project decision")
         return "Memory deleted." if memory.delete(path) else "Memory entry not found."
     entry = memory.read(path)
     return _memory_output(entry) if entry is not None else "Memory entry not found."

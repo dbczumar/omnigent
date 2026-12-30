@@ -200,8 +200,8 @@ function serve({
   let remainingRoutingRefusals = routingRefusals;
   let projectConfig = config;
   const state = {
-    milestones: [] as Record<string, unknown>[],
-    milestoneProgress: null as Record<string, unknown> | null,
+    subtasks: [] as Record<string, unknown>[],
+    subtaskProgress: null as Record<string, unknown> | null,
     enabled,
     agents: [{ id: "intake-agent", name: "intake", harness: null as string | null, skills: [] }],
     ownedProjects: [{ id: PROJECT_ID, name: "Payments" }] as ProjectSummary[],
@@ -671,12 +671,12 @@ function serve({
     // Project settings' repository picker lists GitHub repos; none are connected here.
     if (path === "/v1/connections/github/repos" && method === "GET")
       return json({ connected: false, repos: [] });
-    // The ticket panel's milestones section reads the ticket's children as milestones.
-    if (path === `${TICKET}/milestones` && method === "GET")
+    // The ticket panel's sub-tasks section reads the ticket's children as sub-tasks.
+    if (path === `${TICKET}/sub-tasks` && method === "GET")
       return json({
         task_id: TICKET_ID,
-        progress: state.milestoneProgress,
-        data: state.milestones,
+        progress: state.subtaskProgress,
+        data: state.subtasks,
       });
     // The new-chat agent picker lists Omni Agents; this journey has none.
     if (path === "/v1/omni-agents" && method === "GET") return json({ data: [] });
@@ -2050,7 +2050,7 @@ it.each(["missing", "cached", "refused"])(
         expect(row.querySelector('[data-harness-icon="codex"]')).toHaveClass("size-5");
       } else expect(row.querySelector(".lucide-bot")).not.toBeNull();
     }
-    expect(screen.getByText("System")).toBeVisible();
+    expect(screen.getByText("Omnigent")).toBeVisible();
     expect(server.requests.some((request) => request.includes("/v1/sessions/"))).toBe(false);
     expect(screen.getAllByRole("img", { name: "Agent" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Hide 1 agent note" })).toHaveAttribute(
@@ -2986,7 +2986,7 @@ it.each(["note", "edit"])(
   },
 );
 
-it("shows an automatic board check as System, not as the project owner who authorizes it", async () => {
+it("shows an automatic board check as Omnigent, not as the project owner who authorizes it", async () => {
   // The entry keeps the owner's user id for authorization; the feed only changes its display.
   const server = serve();
   server.events.push(
@@ -3008,12 +3008,12 @@ it("shows an automatic board check as System, not as the project owner who autho
     screen
       .getAllByTestId("factory-ticket-event")
       .find((item) => item.dataset.ticketEventPosition === position)!;
-  expect(within(entry("1")).getByText("System")).toBeVisible();
+  expect(within(entry("1")).getByText("Omnigent")).toBeVisible();
   expect(within(entry("1")).queryByTestId("factory-avatar")).toBeNull();
   expect(within(entry("2")).getByTestId("factory-avatar")).toBeVisible();
 });
 
-it("says a move its milestones made was automatic, and links the child ticket a task gained", async () => {
+it("says a move its sub-tasks made was automatic, and links the child ticket a task gained", async () => {
   // The watcher's entries keep the owner's user id, so without the flag they read "You".
   const server = serve();
   server.events.push(
@@ -3066,8 +3066,8 @@ it("says a move its milestones made was automatic, and links the child ticket a 
 
 it("shows a ticket's sub-tasks in its board panel, as the agent's page does", async () => {
   const server = serve();
-  server.milestoneProgress = { done: 1, total: 2, state: "in_progress" };
-  server.milestones = [
+  server.subtaskProgress = { done: 1, total: 2, state: "in_progress" };
+  server.subtasks = [
     {
       project_id: PROJECT_ID,
       ticket_id: "t-spec",
@@ -3609,6 +3609,22 @@ it.each<{ levels?: FactoryShareLevel[]; owner: boolean; checkLayout?: boolean }>
     expect(server.shares).toEqual(otherShares);
   },
 );
+
+it("keeps the project share copy and User ID label outside an agent", async () => {
+  serve();
+  await resolveIdentity();
+  mount(<SettingsView />);
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share Payments" });
+  expect(
+    within(dialog).getByText(/Viewers can read the board\. Editors can also file, edit/),
+  ).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Email" })).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).not.toHaveClass(
+    "mobile-touch-target",
+  );
+});
 
 it("warns, without blocking, when Manager is chosen on an agent that runs as its owner", async () => {
   const server = serve();

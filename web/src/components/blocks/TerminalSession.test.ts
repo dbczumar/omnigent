@@ -917,6 +917,44 @@ describe("TerminalSession", () => {
     notice.mockRestore();
   });
 
+  it("sends nothing typed while hidden, and takes input again once shown", async () => {
+    const { session, container, socket } = makeSession();
+    const term = (session as unknown as { term: Terminal }).term;
+    const input = container.querySelector("textarea")!;
+    socket.open();
+    session.setInputLabel("Terminal input: claude main");
+    session.setInputEnabled(false);
+    expect(input).toHaveAttribute("aria-label", "Terminal input: claude main");
+    expect(input.tabIndex).toBe(-1);
+    // As the rig did: a chat message typed into the hidden input, then Enter.
+    input.value = "hello from the chat";
+    input.dispatchEvent(
+      new InputEvent("input", {
+        data: "hello from the chat",
+        inputType: "insertText",
+        bubbles: true,
+      }),
+    );
+    for (const type of ["keydown", "keypress"]) {
+      input.dispatchEvent(
+        new KeyboardEvent(type, { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }),
+      );
+    }
+    expect(binaryFrames(socket)).toEqual([]);
+    // A program asking where the cursor is still gets its answer while hidden.
+    await new Promise<void>((resolve) => {
+      term.write("\x1b[6n", resolve);
+    });
+    expect(binaryFrames(socket)).toEqual([new TextEncoder().encode("\x1b[1;1R")]);
+    session.setInputEnabled(true);
+    expect(input.tabIndex).toBe(0);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }),
+    );
+    expect(binaryFrames(socket).at(-1)).toEqual(new TextEncoder().encode("\r"));
+    session.dispose();
+  });
+
   it("warns again after a connection that accepted no typing closes", () => {
     const notice = vi.spyOn(toast, "warning").mockReturnValue("disconnected");
     const { session, socket } = makeSession();

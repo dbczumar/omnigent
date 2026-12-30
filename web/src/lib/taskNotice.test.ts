@@ -4,6 +4,7 @@ import { itemsToBlocks } from "./itemsToBlocks";
 import { buildBubbles } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
+  BUDGET_STOP_NOTICE_EVENT_TYPE,
   readTaskNotice,
   resolveStuckNotices,
   splitTaskReferences,
@@ -28,6 +29,17 @@ const NOTICE_ITEM = {
 describe("readTaskNotice", () => {
   it("reads the text of a notice item", () => {
     expect(readTaskNotice(NOTICE_ITEM)).toEqual({ text: TEXT });
+  });
+
+  it("reads a budget stop notice as a notice", () => {
+    const text = "Daily check stopped: the model's budget (gpt-x) is used up.";
+    expect(
+      readTaskNotice({
+        ...NOTICE_ITEM,
+        event_type: BUDGET_STOP_NOTICE_EVENT_TYPE,
+        resource: { text },
+      }),
+    ).toEqual({ text });
   });
 
   it("ignores other resource events and a blank notice", () => {
@@ -79,6 +91,35 @@ describe("task outcome lines", () => {
         ticketId: "ticket_1",
       },
     ]);
+  });
+});
+
+describe("a done line with the task's whole result", () => {
+  const DETAIL = "## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry.";
+  const ITEM = {
+    ...NOTICE_ITEM,
+    event_type: TASK_OUTCOME_EVENT_TYPE,
+    resource: {
+      text: "T-12 is done: What changed Each writer gets its own folder…",
+      outcome: "done",
+      detail: DETAIL,
+    },
+  };
+
+  it("carries the result to the line's bubble, persisted or live", () => {
+    expect(readTaskNotice(ITEM)).toMatchObject({ detail: DETAIL });
+    const persisted = buildBubbles(itemsToBlocks([ITEM as unknown as ConversationItem]), null);
+    expect(persisted).toEqual([expect.objectContaining({ kind: "task_notice", detail: DETAIL })]);
+    expect(parseEvent("response.output_item.done", { item: ITEM })).toMatchObject({
+      type: "task_notice",
+      detail: DETAIL,
+    });
+  });
+
+  it("reads no result on a line without one", () => {
+    expect(
+      readTaskNotice({ ...ITEM, resource: { ...ITEM.resource, detail: " " } }),
+    ).not.toHaveProperty("detail");
   });
 });
 

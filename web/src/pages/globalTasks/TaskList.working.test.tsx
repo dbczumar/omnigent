@@ -75,7 +75,7 @@ it("spins only the open tasks a worker has a turn running on", async () => {
   );
 
   const working = await screen.findByTestId("task-row-working-running");
-  expect(working.getAttribute("aria-label")).toBe("Working");
+  expect(working.getAttribute("aria-label")).toBe("Working now");
   expect(screen.getByTestId("global-task-running")).not.toHaveTextContent("In progress");
   for (const id of ["idle", "done", "asking", "other"]) {
     expect(screen.getByTestId(`global-task-${id}`)).toBeTruthy();

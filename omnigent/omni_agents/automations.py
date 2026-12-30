@@ -18,6 +18,7 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import logging
 import re
 import threading
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.priority import priority_level, priority_name
 from omnigent.omni_agents import agent_block, agent_name
+from omnigent.runner.launch_failure import budget_exhausted_message, is_budget_exhausted_reply
 from omnigent.server.scheduled.schedule import (
     is_trigger_automation,
     original_trigger_key,
@@ -58,6 +60,11 @@ SOURCE_TICKET_LABEL_KEY = "source"
 # automation adds to that task while it's open.
 THREAD_TICKET_LABEL_KEY = "thread"
 ADDED_TO_PREFIX = "Added to "
+# A turn the model's budget refused. Its run failed with this code, and the agent's owner
+# hears once per automation and model, keyed by a label on their thread.
+BUDGET_ERROR_CODE = "budget_exhausted"
+BUDGET_OUTCOME_LINE = "Stopped: this model's budget is used up."
+BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 # Open tasks one owner's automations made on an agent's board stay few; the scan for a
 # repeat's task reads at most this many.
 _THREAD_SCAN_MAX = 500
@@ -67,8 +74,9 @@ _THREAD_SCAN_MAX = 500
 # while another is still working would share its turn.
 MATCH_LABEL_PREFIX = "omni_agent.match:"
 MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
-# Like the per-minute cap on a task's ungrouped event runs.
-MAX_MATCH_RUNS = 10
+# A check's items each become a task with its own worker, so few run on their own; the
+# rest are named in the check's outcome for the person to pick up.
+MAX_MATCH_RUNS = 3
 
 _LABEL_VALUE_MAX_CHARS = 256
 _TITLE_MAX_CHARS = 160
@@ -361,7 +369,9 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
         "line:\n"
         "  THREAD: <its id or link>\n"
-        "A repeat of it is then added to the open task instead of making a new one.\n"
+        "A repeat of it is then added to the open task instead of making a new one. "
+        "Without a THREAD line, a task with the same title as this automation's open one "
+        "is added to that one.\n"
         "</omni-agent-automation>"
     )
 
@@ -466,10 +476,26 @@ def _same_thread(left: str, right: str) -> bool:
     return left.casefold() == right.casefold()
 
 
+def _same_title(left: str, right: str) -> bool:
+    def plain(title: str) -> str:
+        return " ".join(title.split()).rstrip(" .").casefold()
+
+    return plain(left) == plain(right)
+
+
 def open_thread_ticket(
-    factory: FactoryRuntime, project: Project, task: ScheduledTask, thread: str
+    factory: FactoryRuntime,
+    project: Project,
+    task: ScheduledTask,
+    thread: str | None,
+    *,
+    title: str | None = None,
 ) -> Ticket | None:
     """The open task *task* made on the agent's board for *thread*, or ``None``.
+
+    Without a *thread*, it's the open task with no thread that has the same *title*, so
+    a run that keeps reporting the same problem, such as a sign-in it can't get past,
+    adds to one task instead of filing another each time.
 
     Only the automation's owner requests what it files, so their open tasks are read; the
     source label tells this automation's from their others'. A task in an end stage is
@@ -493,8 +519,15 @@ def open_thread_ticket(
         )
         for ticket in page.items:  # newest first
             labels = {label["key"]: label.get("value", "") for label in ticket.labels}
-            if labels.get(SOURCE_TICKET_LABEL_KEY) == source and _same_thread(
-                labels.get(THREAD_TICKET_LABEL_KEY, ""), thread
+            if labels.get(SOURCE_TICKET_LABEL_KEY) != source:
+                continue
+            if thread is not None:
+                if _same_thread(labels.get(THREAD_TICKET_LABEL_KEY, ""), thread):
+                    return ticket
+            elif (
+                title is not None
+                and THREAD_TICKET_LABEL_KEY not in labels
+                and _same_title(ticket.title, title)
             ):
                 return ticket
         read += len(page.items)
@@ -584,6 +617,73 @@ def _file_task(
     return ticket.id
 
 
+def _stop_for_budget(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    conversation_id: str,
+    outcome_key: str,
+) -> None:
+    """End a run whose turn the model's budget refused, and tell the agent's owner why.
+
+    A continued session's run was already ``succeeded`` when its prompt was delivered,
+    so the flip starts from there; a run that failed already is left as it is.
+    """
+    conversation = conversation_store.get_conversation(conversation_id, label_keys=())
+    model = conversation.model_override if conversation is not None else None
+    if task_store is not None:
+        task_store.update_run(
+            run.id,
+            status="failed",
+            finished_at=int(time.time()),
+            error=budget_exhausted_message(None, None),
+            error_code=BUDGET_ERROR_CODE,
+            from_status="succeeded",
+        )
+    conversation_store.set_labels(conversation_id, {outcome_key: BUDGET_OUTCOME_LINE})
+    _notify_owner_of_budget_stop(
+        task=task,
+        project=project,
+        factory=factory,
+        conversation_store=conversation_store,
+        model=model,
+    )
+
+
+def _notify_owner_of_budget_stop(
+    *,
+    task: ScheduledTask,
+    project: Project,
+    factory: FactoryRuntime | None,
+    conversation_store: ConversationStore,
+    model: str | None,
+) -> None:
+    """Put one notice in the agent owner's thread per automation and model."""
+    from omnigent.omni_agents.notice import budget_stop_notice_text, record_budget_stop_notice
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+
+    agent = OmniAgent.from_project(project)
+    if factory is None or agent is None or not project.user_id:
+        return
+    thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
+        project.user_id, agent
+    )
+    if thread_id is None:
+        return
+    key_source = f"{task.id}:{model or ''}".encode()
+    label_key = BUDGET_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
+    record_budget_stop_notice(
+        conversation_store,
+        thread_id,
+        label_key,
+        budget_stop_notice_text(task.name, model),
+    )
+
+
 def resolve_run_outcome(
     *,
     task: ScheduledTask,
@@ -593,12 +693,16 @@ def resolve_run_outcome(
     project: Project,
     wait_s: float = 0.0,
     require_reply: bool = False,
+    error_code: str | None = None,
+    task_store: ScheduledTaskStore | None = None,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
     :param wait_s: How long to wait for the run's reply to reach the server.
     :param require_reply: Record nothing when the session has no reply after its newest
         prompt, which a later turn's end can still bring.
+    :param error_code: The turn's failure code, when it failed; a budget refusal ends the run.
+    :param task_store: Where a run the budget ended is marked failed.
     :returns: Whether this call recorded the outcome.
     """
     conversation_id = run.conversation_id
@@ -614,11 +718,33 @@ def resolve_run_outcome(
         return False
     try:
         deadline = time.monotonic() + wait_s
+        budget_error = error_code == BUDGET_ERROR_CODE
         reply = _final_reply(conversation_store, conversation_id)
         # A reply without the outcome line may be an intermediate message.
-        while not has_outcome_line(reply) and time.monotonic() < deadline:
+        # A failed turn's code can arrive before its transcript, so wait for it either way:
+        # the guard below reads the turn's own prompt.
+        while (
+            not (has_outcome_line(reply) or is_budget_exhausted_reply(reply))
+            and time.monotonic() < deadline
+        ):
             time.sleep(_TRANSCRIPT_POLL_S)
             reply = _final_reply(conversation_store, conversation_id)
+        if budget_error or is_budget_exhausted_reply(reply):
+            if not is_agent_run_turn(conversation_store, conversation_id):
+                # A person's own turn ran out of budget, so this run didn't end on it.
+                conversation_store.delete_label(conversation_id, resolving_key)
+                return False
+            _stop_for_budget(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                conversation_id=conversation_id,
+                outcome_key=outcome_key,
+            )
+            return True
         if require_reply and reply is None:
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -642,7 +768,9 @@ def resolve_run_outcome(
         outcome = parse_outcome(reply)
         labels = {outcome_key: outcome.line}
         thread = run_thread(run, reply)
-        open_task = _find_open_task(factory, project, task, thread)
+        # Each item a check listed is its own problem, whatever its run calls it.
+        title = outcome.task_title if source is None else None
+        open_task = _find_open_task(factory, project, task, thread, title)
         if open_task is not None and _added_to_task(
             factory,
             project,
@@ -675,16 +803,21 @@ def resolve_run_outcome(
 
 
 def _find_open_task(
-    factory: FactoryRuntime | None, project: Project, task: ScheduledTask, thread: str | None
+    factory: FactoryRuntime | None,
+    project: Project,
+    task: ScheduledTask,
+    thread: str | None,
+    title: str | None,
 ) -> Ticket | None:
-    """The open task a repeat of *thread* adds to; a failed read files a new one instead."""
-    if factory is None or thread is None:
+    """The open task a repeat of *thread*, or of a threadless *title*, adds to; a failed
+    read files a new one instead."""
+    if factory is None or (thread is None and title is None):
         return None
     try:
-        return open_thread_ticket(factory, project, task, thread)
+        return open_thread_ticket(factory, project, task, thread, title=title)
     except Exception:
         _logger.warning(
-            "omni agent: couldn't look for task %s's open task on a thread", task.id, exc_info=True
+            "omni agent: couldn't look for task %s's open task", task.id, exc_info=True
         )
         return None
 
@@ -833,6 +966,7 @@ def sweep_unrecorded_outcomes(
                             factory=factory,
                             project=project,
                             require_reply=True,
+                            task_store=task_store,
                         )
                     ):
                         recorded += 1
@@ -871,6 +1005,7 @@ def run_finished_hook(
     get_task: Callable[[str], ScheduledTask | None],
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
+    task_store: ScheduledTaskStore | None = None,
 ) -> Callable[[ScheduledTaskRun], None]:
     """Build the hook the run-completion path calls when a run succeeds.
 
@@ -885,6 +1020,7 @@ def run_finished_hook(
             conversation_store=conversation_store,
             factory=factory_getter(),
             require_reply=False,
+            task_store=task_store,
         )
 
     return on_finished
@@ -896,15 +1032,19 @@ def turn_ended_hook(
     get_run: Callable[[str], ScheduledTaskRun | None],
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
-) -> Callable[[str], None]:
+    task_store: ScheduledTaskStore | None = None,
+) -> Callable[[str, str, str | None], None]:
     """Build the hook that records a continued session's run when the session's turn ends.
 
     Such a run succeeds once its prompt is delivered, so the run-completion path never
-    sees its end. The session names its newest run in a label.
+    sees its end. The session names its newest run in a label. A failed turn is recorded
+    only when the model's budget refused it.
     """
     from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
-    def on_turn_ended(conversation_id: str) -> None:
+    def on_turn_ended(
+        conversation_id: str, run_status: str = "succeeded", error_code: str | None = None
+    ) -> None:
         run_id = conversation_store.get_labels(
             conversation_id, (SCHEDULED_TASK_RUN_LABEL_KEY,)
         ).get(SCHEDULED_TASK_RUN_LABEL_KEY)
@@ -914,7 +1054,12 @@ def turn_ended_hook(
         if conversation_store.get_labels(conversation_id, (outcome_key,)):
             return
         run = get_run(run_id)
-        if run is None or run.status != "succeeded" or run.conversation_id != conversation_id:
+        if run is None or run.conversation_id != conversation_id:
+            return
+        if run_status == "failed":
+            if error_code != BUDGET_ERROR_CODE:
+                return
+        elif run.status != "succeeded":
             return
         _record_in_background(
             run,
@@ -922,6 +1067,8 @@ def turn_ended_hook(
             conversation_store=conversation_store,
             factory=factory_getter(),
             require_reply=True,
+            error_code=error_code,
+            task_store=task_store,
         )
 
     return on_turn_ended
@@ -934,6 +1081,8 @@ def _record_in_background(
     conversation_store: ConversationStore,
     factory: FactoryRuntime | None,
     require_reply: bool,
+    error_code: str | None = None,
+    task_store: ScheduledTaskStore | None = None,
 ) -> None:
     """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
     task = get_task(run.scheduled_task_id)
@@ -958,6 +1107,8 @@ def _record_in_background(
                 project=project,
                 wait_s=_TRANSCRIPT_WAIT_S,
                 require_reply=require_reply,
+                error_code=error_code,
+                task_store=task_store,
             ),
         ),
         name=f"omni-agent-outcome-{run.id}",
@@ -1011,12 +1162,15 @@ def task_agent_fields(
         or agent_level(factory, agent_project, viewer) is None
     ):
         return {"omni_agent_id": None, "omni_agent": None}
+    from omnigent.server.omni_agents import agent_icon
+
     return {
         "omni_agent_id": agent_project.id,
         "omni_agent": {
             "id": agent_project.id,
             "name": agent_name(agent_project.name, agent_project.config),
             "builtin": block.get("builtin"),
+            "icon": agent_icon(agent_project.id, block.get("builtin"), block.get("icon")),
             "can_manage": can_manage_agent(factory, agent_project, viewer),
         },
     }

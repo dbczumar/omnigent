@@ -26,6 +26,7 @@ import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail, type FocusedTaskRef } from "@/store/taskFocus";
 import { ticketAssignee } from "@/projectHome/factoryTicketLabels";
 import { readFactorySettings, useFactoryFeature } from "@/projectHome/useFactoryProject";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const SUMMARY_QUERY_OPTIONS = {
@@ -129,11 +130,15 @@ async function loadSummary(
   }
 }
 
-/** A task in an Omni Agent's chat, opened the way its Tasks panel opens one. */
+/**
+ * A task in an Omni Agent's chat, opened the way its Tasks panel opens one: in the viewer's
+ * chat about it, or beside this chat when they can't chat about it.
+ */
 async function openAgentChatTask(
   conversationId: string,
   projectId: string,
   ticketId: string,
+  navigate: (to: string) => void,
   number?: number | null,
 ): Promise<void> {
   const ticket = await getTicket(projectId, ticketId);
@@ -143,9 +148,13 @@ async function openAgentChatTask(
     number: number ?? ticket.number ?? null,
     title: ticket.title,
   };
-  openTask(conversationId, task);
-  showTaskDetail(conversationId);
-  openTasksTab(conversationId);
+  try {
+    await openAgentTask({ id: projectId }, task, navigate, conversationId);
+  } catch {
+    openTask(conversationId, task);
+    showTaskDetail(conversationId);
+    openTasksTab(conversationId);
+  }
 }
 
 /**
@@ -163,14 +172,15 @@ export function AgentTaskLink({
   ticket: { reference: string } | { ticketId: string };
   children: ReactNode;
 }) {
+  const navigate = useNavigate();
   const open = async () => {
     try {
       if ("ticketId" in ticket) {
-        await openAgentChatTask(conversationId, projectId, ticket.ticketId);
+        await openAgentChatTask(conversationId, projectId, ticket.ticketId, navigate);
         return;
       }
       const found = await getTicketByNumber(projectId, ticket.reference);
-      await openAgentChatTask(conversationId, projectId, found.id, found.number);
+      await openAgentChatTask(conversationId, projectId, found.id, navigate, found.number);
     } catch {
       // Not readable by this person: the chat stays as it was.
     }

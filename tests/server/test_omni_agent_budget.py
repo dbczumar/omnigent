@@ -10,13 +10,15 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from omnigent.factory.identities import router_identity
 from omnigent.factory.runtime import SessionTurnEnd
-from omnigent.factory.ticket_store import Ticket
+from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED, Ticket
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -200,8 +202,18 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
     assert row["needs_you"] is True
     assert row["ask"]["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
     assert set(row["ask"]["responders"]) == {ALICE, BOB}
-    assert item.title == "This agent is near its monthly spend limit"
+    assert item.title == "Omni is near its monthly spend limit"
     assert item.description.startswith("This agent is close to its monthly spend limit.")
+    # The agent's own rule is in its guidance; the description people read leaves it out.
+    assert "Agents leave it alone" not in item.description
+    # The server wrote it, so its activity names the system rather than a person.
+    events = await agent.client.get(
+        f"/v1/projects/{agent.id}/tickets/{item.id}/events", headers=HEADERS
+    )
+    assert events.status_code == 200, events.text
+    (created,) = [e for e in events.json()["data"] if e["kind"] == "created"]
+    assert created["system"] is True
+    assert created["user_id"] is None and created["session_id"] is None
     # The board is shared more widely than spend, so the question names no amounts.
     assert "near its monthly spend limit" in row["ask"]["question"]
     assert "$" not in row["ask"]["question"]
@@ -225,6 +237,52 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
 
 
 @pytest.mark.asyncio
+async def test_a_heads_up_filed_before_titles_named_the_agent_is_still_reworded(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that an open 80% heads-up titled "This agent is near…" still becomes the named
+    "reached" ask, rather than being taken for one a person reworded."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            omni_budget, "_near_title", lambda _project: omni_budget._UNNAMED_NEAR_TITLE
+        )
+        _spend(agent, worker, 0.85)
+        _turn_end(agent, worker)
+        (near,) = _items(agent)
+    assert near.title == "This agent is near its monthly spend limit"
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "Omni has reached its monthly spend limit"
+
+
+@pytest.mark.asyncio
+async def test_a_heads_up_filed_under_the_agents_old_name_is_still_reworded(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that renaming the agent between 80% and the limit doesn't leave its heads-up
+    saying "near" while its work is paused."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    with monkeypatch.context() as patched:
+        patched.setattr(omni_budget, "_named", lambda _project: "Release helper")
+        _spend(agent, worker, 0.85)
+        _turn_end(agent, worker)
+        (near,) = _items(agent)
+    assert near.title == "Release helper is near its monthly spend limit"
+
+    _spend(agent, worker, 0.3)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "Omni has reached its monthly spend limit"
+
+
+@pytest.mark.asyncio
 async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any) -> None:
     """Guards that spend passing the limit after the 80% heads-up turns that one item into
     the "reached" ask, without filing another, and that answering it still closes it."""
@@ -232,7 +290,7 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
     _spend(agent, worker, 0.85)
     _turn_end(agent, worker)
     (near,) = _items(agent)
-    assert near.title == "This agent is near its monthly spend limit"
+    assert near.title == "Omni is near its monthly spend limit"
     before = (await _tasks(agent))[near.id]["ask"]
 
     _spend(agent, worker, 0.3)
@@ -240,13 +298,13 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
     await _settle(agent)
     (item,) = _items(agent)
     assert item.id == near.id
-    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.title == "Omni has reached its monthly spend limit"
     assert item.description.startswith("This agent has reached its monthly spend limit, so ")
     row = (await _tasks(agent))[item.id]
     assert row["needs_you"] is True
-    assert (
-        "has reached its monthly spend limit, so its new work is paused"
-        in (row["ask"]["question"])
+    # It names the agent, since a creator's panel shows its agents' asks too.
+    assert row["ask"]["question"].startswith(
+        "Omni has reached its monthly spend limit, so its new work is paused"
     )
     assert "$" not in row["ask"]["question"]
     assert row["ask"]["options"] == before["options"]
@@ -296,7 +354,7 @@ async def test_crossing_the_limit_leaves_an_answered_heads_up_alone(agent: Any) 
     (item,) = _items(agent)
     assert item.id == near.id
     assert item.stage_id == closed.stage_id
-    assert item.title == "This agent is near its monthly spend limit"
+    assert item.title == "Omni is near its monthly spend limit"
     assert agent.stopped == [worker]
 
 
@@ -526,7 +584,7 @@ async def test_a_limit_set_at_or_below_spend_asks_and_pauses(agent: Any) -> None
     assert rows[item.id]["needs_you"] is True
     assert rows[task]["paused"] == "budget"
     # Spend is already over the limit, so the heads-up says it's reached, not near.
-    assert item.title == "This agent has reached its monthly spend limit"
+    assert item.title == "Omni has reached its monthly spend limit"
     assert item.description.startswith("This agent has reached its monthly spend limit, so ")
     question = rows[item.id]["ask"]["question"]
     assert "has reached its monthly spend limit, so its new work is paused" in question
@@ -595,3 +653,184 @@ async def test_a_raised_limit_brings_back_a_stopped_worker(agent: Any) -> None:
     assert order == again == [running]
     assert len(sent) == 2 and sent[0][:2] == sent[1][:2]
     assert sent[0][0] == worker and "carry on" in sent[0][2]
+
+
+def _router(agent: Any) -> str:
+    """A live router session on the agent's board, the one that gets its coordinator's turns."""
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    identity_id = router_identity(agent.factory, project)
+    if identity_id is None:
+        identity_id = agent.factory.identities.create_identity(
+            agent.id, actor_user_id=ALICE, name="Lead"
+        ).id
+    session = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    SqlAlchemyConversationStore(agent.db_uri).set_labels(
+        session, {PROJECT_IDENTITY_LABEL_KEY: identity_id}
+    )
+    assert agent.factory.identities.set_active_session(agent.id, identity_id, session)
+    return session
+
+
+class _Sent:
+    """Records every turn the board sends: the notice path's and the budget's own."""
+
+    def __init__(self, agent: Any) -> None:
+        self.turns: list[tuple[str, str]] = []
+        self._push = agent.app.state.factory_push
+        self._real = self._push._deliver
+        self._agent = agent
+
+    def __enter__(self) -> _Sent:
+        async def record(session_id: str, request: TurnDeliveryRequest) -> bool | None:
+            self.turns.append((session_id, request.text))
+            return await self._real(session_id, request)
+
+        class Delivery:
+            async def deliver(
+                self_inner: Any, session_id: str, request: TurnDeliveryRequest
+            ) -> bool:
+                self.turns.append((session_id, request.text))
+                return True
+
+        self._push._deliver = record
+        self._agent.app.state.turn_delivery = Delivery()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._push._deliver = self._real
+
+
+class _Workers:
+    def __init__(self, sessions: dict[str, str]) -> None:
+        self._sessions = sessions
+
+    async def reconcile(self, _project_id: str, ticket_id: str) -> str | None:
+        return self._sessions.get(ticket_id)
+
+
+@pytest.mark.asyncio
+async def test_setting_and_removing_a_limit_on_an_idle_agent_starts_no_turn(agent: Any) -> None:
+    """Guards that the spend limit's notices are system items: a limit set just above an idle
+    agent's spend files the heads-up for its Managers, and removing it closes that. With a
+    live router, neither wakes it, and neither changes spend."""
+    factory = agent.factory
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    router = _router(agent)
+    _spend(agent, worker, 0.85)
+    project = factory.project(agent.id, refresh_gate=False)
+    spent_before = omni_budget.read_budget(factory, project, fresh=True).spent_micros
+
+    with _Sent(agent) as sent:
+        set_low = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 900_000}, headers=HEADERS
+        )
+        assert set_low.status_code == 200, set_low.text
+        await _settle(agent)
+        await agent.app.state.factory_push.run_pass()
+        (item,) = _items(agent)
+        row = (await _tasks(agent))[item.id]
+        assert row["needs_you"] is True
+        assert set(row["ask"]["responders"]) == {ALICE, BOB}
+        listed = factory.tickets.list_events(agent.id, item.id, limit=20).items
+        assert {event.notification_state for event in listed} == {NOTIFICATION_SKIPPED}
+
+        removed = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _settle(agent)
+        await agent.app.state.factory_push.run_pass()
+        assert omni_budget._budget_items(factory, project, every_stage=False) == []
+
+    assert router not in [session for session, _ in sent.turns]
+    assert sent.turns == []
+    assert omni_budget.read_budget(factory, project, fresh=True).spent_micros == spent_before
+
+
+@pytest.mark.asyncio
+async def test_removing_the_limit_resumes_workers_without_waking_the_router(agent: Any) -> None:
+    """Guards resume when every held ticket has a worker: spend at the old limit, the
+    removal brings the worker back, and the live router gets no turn."""
+    running = await _file(agent, "Ship the spring release")
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    router = _router(agent)
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    agent.app.state.ticket_workers = _Workers({running: worker})
+
+    with _Sent(agent) as sent:
+        removed = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _settle(agent)
+
+    assert [session for session, _ in sent.turns if session == router] == []
+    assert [session for session, text in sent.turns if session == worker and "carry on" in text]
+
+
+@pytest.mark.asyncio
+async def test_removing_the_limit_tells_the_router_only_about_held_tickets(agent: Any) -> None:
+    """Guards the triage turn: a resumed ticket with no worker is put to the live router
+    once, by name, while a ticket that has a worker gets only its worker's turn."""
+    running = await _file(agent, "Ship the spring release")
+    held = await _file(agent, "Write the changelog")
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    router = _router(agent)
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    agent.app.state.ticket_workers = _Workers({running: worker})
+
+    with _Sent(agent) as sent:
+        removed = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _settle(agent)
+
+    router_turns = [text for session, text in sent.turns if session == router]
+    assert len(router_turns) == 1
+    assert "triage" in router_turns[0]
+    held_ticket = agent.factory.tickets.get_ticket(agent.id, held)
+    assert held_ticket is not None
+    assert f"T-{held_ticket.number}" in router_turns[0]
+    assert f"T-{agent.factory.tickets.get_ticket(agent.id, running).number}" not in router_turns[0]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_answer_to_the_heads_up_wakes_no_router(agent: Any) -> None:
+    """Guards that a person answering the heads-up below the limit closes it and starts no
+    turn on the board's live router."""
+    router = _router(agent)
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 900_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    await _settle(agent)
+    await agent.app.state.factory_push.run_pass()
+    (item,) = _items(agent)
+
+    with _Sent(agent) as sent:
+        answered = await agent.client.post(
+            f"/v1/projects/{agent.id}/tickets/{item.id}/comments",
+            json={"text": omni_budget.WAIT_OPTION},
+            headers=HEADERS,
+        )
+        assert answered.status_code == 200, answered.text
+        await _settle(agent)
+        await agent.app.state.factory_push.run_pass()
+
+    closed = agent.factory.tickets.get_ticket(agent.id, item.id)
+    assert closed is not None and closed.stage_id != item.stage_id
+    # The answer is settled as skipped: it isn't left for the router's fallback.
+    answers = [
+        event
+        for event in agent.factory.tickets.list_events(agent.id, item.id, limit=20).items
+        if event.kind == "comment"
+    ]
+    assert answers and {event.notification_state for event in answers} == {NOTIFICATION_SKIPPED}
+    assert [session for session, _ in sent.turns if session == router] == []

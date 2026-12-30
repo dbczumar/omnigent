@@ -383,7 +383,7 @@ function StageEditor({
             </SortableContext>
             {group.key === END_GROUP && (
               <p className="text-sm text-muted-foreground">
-                Done counts as delivered; Cancelled is finished but not delivered.
+                Done counts as delivered; Canceled is finished but not delivered.
               </p>
             )}
             <Button
@@ -590,7 +590,7 @@ function StageRow({
             Done
           </RadioGroupSwatch>
           <RadioGroupSwatch value="cancelled" className="h-7 w-auto px-2.5 text-xs font-medium">
-            Cancelled
+            Canceled
           </RadioGroupSwatch>
         </RadioGroup>
       )}
