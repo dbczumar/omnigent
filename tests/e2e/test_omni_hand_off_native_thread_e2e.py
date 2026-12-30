@@ -38,9 +38,6 @@ def _mock_claude_env(mock_url: str) -> dict[str, str]:
     return {
         "ANTHROPIC_BASE_URL": mock_url,
         "ANTHROPIC_AUTH_TOKEN": "mock-key",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-        # Keep a machine-managed Claude policy from replacing the mock provider.
-        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
     }
 
 

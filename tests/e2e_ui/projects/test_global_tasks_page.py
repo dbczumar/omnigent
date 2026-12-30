@@ -142,7 +142,6 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
             env={
                 "ANTHROPIC_BASE_URL": mock_llm_server_url,
                 "ANTHROPIC_AUTH_TOKEN": "mock-key",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             },
         ) as host,
     ):
