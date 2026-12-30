@@ -395,7 +395,8 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
         "that isn't recurring work with its own process, below, is a small job",
         # It's made before its open questions are asked, so the watch route can't ask first.
         "even when which repos or sources are still open",
-        "plus each open question for its first run to ask once on its board; never ask them before the agent is made",
+        "plus each open question for its first run to ask once on its board; "
+        "never ask them before the agent is made",
     )
     automations = skill_text("omni-automations")
     assert automations.index("Recurring work that needs a process of its own") < automations.index(

@@ -466,8 +466,8 @@ _CREATE_SCHEMA = {
         "with project_ticket_file. For recurring work, aim its automation at it by passing "
         "its id as project_id to sys_scheduled_task_create. Make it right away, even while "
         "details such as which repos or sources are open: list them in `instructions` so its "
-        "first run asks them once, on its board, never before it's made. Returns its id, name, managers "
-        "and `announcement`: the one line to tell the person. Only works in an Omni "
+        "first run asks them once, on its board, never before it's made. Returns its id, name, "
+        "managers and `announcement`: the one line to tell the person. Only works in an Omni "
         "Agent's sessions."
     ),
     "inputSchema": AgentCreate.model_json_schema(),
