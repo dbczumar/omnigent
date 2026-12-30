@@ -761,8 +761,8 @@ async def test_cross_host_child_journey(client_for, db_uri, replicas, request, t
                 )
                 request.node.user_properties.append(("source_project_reads", source_project_reads))
                 # Authorization reads the project once; the Omni Agent scope checks that run
-                # before every Factory tool call read it once each.
-                assert source_project_reads == 3, source_statements
+                # before every Factory tool call share one more read.
+                assert source_project_reads == 2, source_statements
             request.node.user_properties.extend(
                 [
                     ("sql_select", selects),

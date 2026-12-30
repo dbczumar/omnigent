@@ -209,7 +209,11 @@ vi.mock("@/projectHome/ProjectSessionPanel", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/ticketActivityUpdates", () => ({ watchTicketActivity: vi.fn() }));
+vi.mock("@/lib/ticketActivityUpdates", () => ({
+  watchTicketActivity: vi.fn(),
+  watchTicketSet: vi.fn(() => ({ set: vi.fn(), stop: vi.fn() })),
+  factoryUpdatesRoutedProject: () => null,
+}));
 // Drafts are kept once the server has said who's signed in.
 vi.mock("@/lib/identity", async (importOriginal) => ({
   ...(await importOriginal<typeof IdentityModule>()),

@@ -2,15 +2,24 @@ import { getApiBasePath, getBasePath } from "./basePath";
 import { SLICE_KEY_PARAM } from "./routingKey";
 import { projectNameFromHomePath } from "@/projectHome/projectHomeNavigation";
 
-const PROJECT_FILE_CONTENT = /^\/v1\/projects\/([^/]+)\/files\/[^/]+\/content$/;
+const PROJECT_FILE_CONTENT_PATH = /^\/v1\/projects\/([^/]+)\/files\/([^/]+)\/content$/;
 
-/** The project id of a same-origin project-file content URL, or null for any other URL. */
-function projectFileProjectId(url: URL): string | null {
-  if (url.origin !== window.location.origin) return null;
-  for (const base of ["", getBasePath(), getApiBasePath()]) {
-    if (!url.pathname.startsWith(base)) continue;
-    const match = PROJECT_FILE_CONTENT.exec(url.pathname.slice(base.length));
-    if (match) return decodeURIComponent(match[1]);
+/**
+ * The project and file of a same-origin content URL with no other path, or null for any other
+ * URL. Callers decide which id shapes they accept.
+ */
+export function projectFileContentIds(href: string): { projectId: string; fileId: string } | null {
+  try {
+    const url = new URL(href, document.baseURI);
+    if (url.origin !== window.location.origin) return null;
+    for (const base of ["", getBasePath(), getApiBasePath()]) {
+      if (!url.pathname.startsWith(base)) continue;
+      const match = PROJECT_FILE_CONTENT_PATH.exec(url.pathname.slice(base.length));
+      if (match)
+        return { projectId: decodeURIComponent(match[1]!), fileId: decodeURIComponent(match[2]!) };
+    }
+  } catch {
+    // A malformed href is not a project file.
   }
   return null;
 }
@@ -27,7 +36,7 @@ export function withProjectSliceKey(href: string): string {
   try {
     const url = new URL(href, document.baseURI);
     if (url.searchParams.has(SLICE_KEY_PARAM)) return href;
-    const projectId = projectFileProjectId(url);
+    const projectId = projectFileContentIds(href)?.projectId ?? null;
     if (projectId === null) return href;
     // Keep the existing query encoding intact for saved links and pins.
     url.search += `${url.search ? "&" : "?"}${SLICE_KEY_PARAM}=${encodeURIComponent(projectId)}`;
@@ -77,7 +86,7 @@ export function projectFileLinkWithoutSliceKey(
   if (!href || href.trimStart().startsWith("#")) return null;
   try {
     const url = new URL(href, document.baseURI);
-    const projectId = projectFileProjectId(url);
+    const projectId = projectFileContentIds(href)?.projectId ?? null;
     if (projectId === null) return null;
     if (usage === "navigation") return projectHrefWithoutSliceKey(url, href);
     if (url.searchParams.getAll(SLICE_KEY_PARAM).some((key) => key !== projectId)) return null;

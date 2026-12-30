@@ -841,6 +841,19 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert "don't leave it sitting" in coordinator
 
 
+def test_an_agent_boards_lead_gets_no_project_setup_steps() -> None:
+    """An agent's board is set up when the agent is made, so its Lead never onboards it."""
+    lead = SimpleNamespace(id=LEAD_IDENTITY_UUID, is_lead=True)
+    agent = for_session(lead, router_id=LEAD_IDENTITY_UUID, agent_board=True)
+    plain = for_session(lead, router_id=LEAD_IDENTITY_UUID)
+    for setup_text in ("### Project setup", "`setup-project`", "setup brief"):
+        assert setup_text in plain
+        assert setup_text not in agent
+    assert "You are this project's Lead. You route the work that comes in" in agent
+    for section in ("## Routing", "## Coordination", "### Sign-offs"):
+        assert section in agent
+
+
 def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: FactoryRuntime) -> None:
     """On an agent's board the router gets the coordinator's guidance and compacts sooner."""
     from omnigent.factory.role_guidance import COORDINATOR_SECTION

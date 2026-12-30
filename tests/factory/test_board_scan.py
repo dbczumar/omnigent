@@ -1723,6 +1723,16 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_server_stops_noting_waits(scan_board):
+    board, clock = scan_board
+    worker = _worker(board, clock)
+    noting = worker._board_scan._note_waits_set
+    assert noting in board.factory._ticket_listeners
+    await worker.stop()
+    assert noting not in board.factory._ticket_listeners
+
+
+@pytest.mark.asyncio
 async def test_a_server_without_the_lease_keeps_no_timed_wait_notes(scan_board):
     # Every server sees the writes it serves, but only the lease holder wakes waits: the
     # others drop their notes rather than keep one for every wait set through them.

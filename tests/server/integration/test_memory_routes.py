@@ -496,10 +496,11 @@ async def test_memory_list_pages_through_the_real_server(
     auth_client: httpx.AsyncClient, db_uri: str
 ):
     session = await _create_session_as(auth_client, "", "alice")
-    auth_client.headers.update({**ALICE, **_bind_runner(db_uri, session["id"])})
+    # The person's own writes carry no runner token: a token-only call is an agent's.
     paths = [f"/notes/{i:03d}" for i in range(101)]
     for path in paths:
         assert (await _write(auth_client, ALICE, path, "x")).status_code == 200
+    auth_client.headers.update({**ALICE, **_bind_runner(db_uri, session["id"])})
 
     first = await _tool(auth_client, session["id"], "memory_list")
     second = await _tool(
@@ -523,6 +524,8 @@ async def test_memory_tools_are_refused_once_the_session_is_shared_with_an_edito
     result = await _tool(auth_client, session["id"], "memory_write", path="/a", content="x")
 
     assert result["error"] == "server returned 403"
+    # The person's own check carries no runner token: a token-only call is an agent's.
+    del auth_client.headers[RUNNER_TUNNEL_TOKEN_HEADER]
     assert (await auth_client.get("/v1/memory/entries", headers={**ALICE})).json()["entries"] == []
 
 
@@ -540,6 +543,8 @@ async def test_memory_tools_are_refused_once_the_session_is_shared_with_a_commen
     result = await _tool(auth_client, session["id"], "memory_write", path="/a", content="x")
 
     assert result["error"] == "server returned 403"
+    # The person's own check carries no runner token: a token-only call is an agent's.
+    del auth_client.headers[RUNNER_TUNNEL_TOKEN_HEADER]
     assert (await auth_client.get("/v1/memory/entries", headers={**ALICE})).json()["entries"] == []
 
 

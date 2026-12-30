@@ -199,6 +199,7 @@ import { commentSelectionLines } from "@/shell/commentSelectionHandoff";
 import { FileTypeIcon } from "@/shell/FileTypeIcon";
 import { WorkspaceHistoryChevrons } from "./WorkspaceHistoryChevrons";
 import { LOCAL_CHANGES_LABEL, type PlaceIcon, placeTitle, truncateMiddle } from "./placeTitle";
+import { useProjectFileTabTitles } from "@/projectHome/ProjectFileViewer";
 import type { TabId, WorkspacePlace } from "./workspacePlace";
 import { isUnknownTab, type WorkspaceTab, type WorkspaceTabRecord } from "./workspaceTab";
 import { isOnlyEmptyNewTab, LAST_NEW_TAB_REASON, type RecentPlace } from "./workspaceTabsStore";
@@ -831,6 +832,11 @@ function WorkspaceTabsPanelImpl({
   const filePaths = knownTabs.flatMap((tab) =>
     tab.place.kind === "files" && tab.place.path !== undefined ? [tab.place.path] : [],
   );
+  const projectFileTitles = useProjectFileTabTitles(filePaths);
+  const projectFileLabelOf = (place: WorkspacePlace) =>
+    place.kind === "files" && place.path !== undefined
+      ? projectFileTitles.get(place.path)
+      : undefined;
   const chromeTitleOf = (railTab: ChromeRailTab | undefined): TabTitle => {
     const label = railTab?.label ?? CHROME_BROWSER_LABEL;
     return { label, tooltip: label, icon: PLACE_ICONS.chrome, connecting: false };
@@ -843,6 +849,7 @@ function WorkspaceTabsPanelImpl({
       binding?.kind === "browser-view" ? browserPages.pageFor(binding.viewKey) : undefined;
     const title = placeTitle(place, {
       otherFilePaths: filePaths.filter((path) => !(place.kind === "files" && place.path === path)),
+      projectFileLabel: projectFileLabelOf(place),
       terminal: place.kind === "terminal" ? { label: terminalLabel(place.key) } : undefined,
       agentName: place.kind === "agent" ? agentLabels[subagentTabId(place.id)] : undefined,
       // Side chats are numbered in strip order, as the classic strip numbers them.
@@ -898,6 +905,7 @@ function WorkspaceTabsPanelImpl({
   const recentOf = (recent: RecentPlace): NewTabRecent => {
     const placed = placeTitle(recent.place, {
       otherFilePaths: filePaths,
+      projectFileLabel: projectFileLabelOf(recent.place),
       agentName:
         recent.place.kind === "agent" ? agentLabels[subagentTabId(recent.place.id)] : undefined,
       chatTitle: recent.place.kind === "chat" ? "Side chat" : undefined,

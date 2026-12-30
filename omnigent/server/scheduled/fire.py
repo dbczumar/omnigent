@@ -1227,12 +1227,7 @@ async def _run_fire_for_task_body(
     if task.continues_session:
         if not managed:
             try:
-                conv = await asyncio.to_thread(
-                    deps.conversation_store.get_conversation, task.session_id
-                )
-                await _await_host_reconnect(
-                    deps, task, session_host_id=getattr(conv, "host_id", None)
-                )
+                await _await_host_reconnect(deps, task, continues_session=True)
             except _CannotLaunchScheduledFire as exc:
                 await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
                 return
@@ -2670,12 +2665,12 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
 
 
 async def _await_host_reconnect(
-    deps: FireDeps, task: ScheduledTask, *, session_host_id: str | None = None
+    deps: FireDeps, task: ScheduledTask, *, continues_session: bool = False
 ) -> str | None:
     """Wait briefly for an eligible host and return its reusable selection.
 
-    :param session_host_id: The host of the session a continuing run joins, which
-        is the one host that run can use, e.g. ``"host_1"``.
+    :param continues_session: Whether the run joins *task*'s session, whose host is
+        the one host that run can use.
     """
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
@@ -2692,6 +2687,11 @@ async def _await_host_reconnect(
         grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
         if grace_s <= 0:
             return None
+    # Read only once a wait can happen: every poll of a continuing task comes through here.
+    session_host_id = None
+    if continues_session:
+        conv = await asyncio.to_thread(deps.conversation_store.get_conversation, task.session_id)
+        session_host_id = getattr(conv, "host_id", None)
 
     async def available_host() -> str | None:
         if session_host_id is not None:

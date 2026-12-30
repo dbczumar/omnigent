@@ -350,6 +350,9 @@ def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> s
 #: How old a session with no host and no runner must be before it counts as stranded,
 #: so a start still placing itself is left alone.
 STRANDED_AFTER_SECONDS = 120
+#: How long a caller that saw a coordinator start with no host waits before replacing it,
+#: so a start that is still binding its host is left alone.
+HOSTLESS_BRIEF_REPLACE_AFTER_SECONDS = 10
 
 
 def _host_runs_harness(host: Any, harness: str | None) -> bool:
@@ -417,8 +420,10 @@ def _task_placement(
     from omnigent.omni_agents import agent_block
 
     hosts = getattr(app.state, "host_store", None)
-    if hosts is None or agent_block(project.config) is None:
+    if hosts is None:
         return None
+    if agent_block(project.config) is None:
+        return _source_task_placement(app, factory, project, harness)
 
     def usable(host_id: str) -> bool:
         host = hosts.get_host(host_id)
@@ -457,6 +462,27 @@ def _task_placement(
     target = _least_busy_owned_host(app, factory, owned, harness)
     # The host makes the agent's own folder at launch, as it does for its chats.
     return (target or owned[0].host_id), chat_folder(project)
+
+
+def _source_task_placement(
+    app: Any, factory: FactoryRuntime, project: Project, harness: str | None
+) -> tuple[str, str | None] | None:
+    """Where a project made from an agent's task starts its sessions: where that task's
+    own sessions would, since the board saves no host of its own."""
+    from omnigent.omni_agents import agent_block
+    from omnigent.omni_agents.task_projects import linked_task
+
+    link = linked_task(project)
+    store = factory.project_store
+    if link is None or store is None or project.user_id is None:
+        return None
+    board_id, ticket_id = link
+    # Only the owner's own agent: the link is config, never a way onto another's hosts.
+    board = store.get(board_id, user_id=project.user_id)
+    if board is None or board.user_id != project.user_id or agent_block(board.config) is None:
+        return None
+    task = factory.tickets.get_ticket(board.id, ticket_id)
+    return _task_placement(app, factory, board, task, harness)
 
 
 #: Most recently active sessions read on an agent's board to find its own chat's host.
@@ -655,12 +681,17 @@ def _no_connected_host_for_role(
 
 
 def _stranded_placement(
-    project: Project, session: Conversation, placement: tuple[str, str | None] | None
+    project: Project,
+    session: Conversation,
+    placement: tuple[str, str | None] | None,
+    *,
+    min_age: float | None = None,
 ) -> bool:
     """Whether *session* never got a host and *placement*'s host can take its place.
 
     Such a session can't run, so it's replaced by one there: only on a board that saves
-    no host, once the session has had time to place itself.
+    no host, once the session has had *min_age* seconds (by default
+    ``STRANDED_AFTER_SECONDS``) to place itself.
     """
     import time
 
@@ -671,7 +702,8 @@ def _stranded_placement(
         and not session.archived
         and session.host_id is None
         and session.runner_id is None
-        and time.time() - session.created_at >= STRANDED_AFTER_SECONDS
+        and time.time() - session.created_at
+        >= (STRANDED_AFTER_SECONDS if min_age is None else min_age)
         and not project.config.get("host_id")
         and not uses_sandbox_placement({}, project.config)
     )
@@ -1085,14 +1117,24 @@ class TicketWorkers:
         task.add_done_callback(self._tasks.discard)
 
     async def keep_coordinator(
-        self, project: Project, *, ticket_id: str | None = None
+        self,
+        project: Project,
+        *,
+        ticket_id: str | None = None,
+        brief: tuple[str, str] | None = None,
+        replace_hostless: bool = False,
     ) -> str | None:
         """Start the board's coordinator when it has no live session.
 
         Returns the started session's id, or ``None`` when the coordinator is live or the
         board has none. One start per project at a time, so a burst of writes starts one.
         With *ticket_id*, the ticket whose write prompted the check, a board that saves no
-        host starts it where that ticket's workers would.
+        host starts it where that ticket's workers would. *brief*, a ``(text, key)`` pair,
+        is sent to the coordinator whether it starts or is already live, in place of the
+        restart turn, and the session it went to is returned; *key* makes a repeat of the
+        same brief one turn. With *replace_hostless*, for a caller that already saw it start
+        without one, a live coordinator that never got a host is replaced once a host can
+        take it and it's a few seconds old, not only after the usual wait.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.coordinator_tools import ensure_coordinator_tools
@@ -1141,6 +1183,9 @@ class TicketWorkers:
                             exc_info=True,
                         )
                 if live and (session.host_id is not None or session.runner_id is not None):
+                    if brief is not None:
+                        await self._deliver(project, session.id, brief[0], brief[1], None)
+                        return session.id
                     return None
                 ticket = (
                     await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
@@ -1156,8 +1201,18 @@ class TicketWorkers:
                     if (
                         archive is None
                         or project.user_id is None
-                        or not _stranded_placement(project, session, placement)
+                        or not _stranded_placement(
+                            project,
+                            session,
+                            placement,
+                            min_age=HOSTLESS_BRIEF_REPLACE_AFTER_SECONDS
+                            if replace_hostless
+                            else None,
+                        )
                     ):
+                        if brief is not None:
+                            await self._deliver(project, session.id, brief[0], brief[1], None)
+                            return session.id
                         return None
                     _logger.info("Replacing hostless coordinator %s", session.id)
                     await archive(_background_request(self._app), project.user_id, session.id)
@@ -1166,12 +1221,16 @@ class TicketWorkers:
                     factory,
                     FactoryCaller(project.user_id, project, LEVEL_MANAGE),
                     role.id,
-                    trigger="coordinator_restart",
+                    trigger="coordinator_restart" if brief is None else "coordinator_brief",
                     chat_placement=placement,
                 )
                 session_id = started["session_id"]
                 if started.get("created") is False:
-                    # It joined a start already under way, such as a person's: not ours to brief.
+                    # It joined a start already under way, such as a person's: not ours to
+                    # brief, though a brief carries someone's ask, so it still goes.
+                    if brief is not None:
+                        await self._deliver(project, session_id, brief[0], brief[1], None)
+                        return session_id
                     return None
                 # Only a task the coordinator owns reads Stuck when no host takes its brief.
                 owned = (
@@ -1181,9 +1240,8 @@ class TicketWorkers:
                     and identity_key(_assigned_role(ticket)) == identity_key(role.id)
                     else None
                 )
-                await self._deliver(
-                    project, session_id, COORDINATOR_RESTART_TEXT, "coordinator", owned
-                )
+                text, brief_key = brief or (COORDINATOR_RESTART_TEXT, "coordinator")
+                await self._deliver(project, session_id, text, brief_key, owned)
                 _logger.info("Started coordinator %s for %s", session_id, project.id)
                 return session_id
         finally:

@@ -631,8 +631,14 @@ _RUNNER_RELAY_READY_TIMEOUT_S = 5.0
 _RUNNER_FORWARD_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=10.0)
 
 
+# Item types only the server writes: an approval verdict records a person's answer,
+# so a client posting one would show an answer nobody gave.
+SERVER_WRITTEN_ITEM_TYPES: frozenset[str] = frozenset({"approval_verdict"})
+
 # Event types clients post; ``/v1/info`` advertises these as ``session_event_types``.
-CLIENT_SESSION_EVENT_TYPES: frozenset[str] = frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) | {
+CLIENT_SESSION_EVENT_TYPES: frozenset[str] = (
+    frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) - SERVER_WRITTEN_ITEM_TYPES
+) | {
     _INTERRUPT_TYPE,
     _APPROVAL_TYPE,
     _MCP_ELICITATION_TYPE,

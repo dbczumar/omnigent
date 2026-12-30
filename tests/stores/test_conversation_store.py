@@ -12698,6 +12698,36 @@ def test_append_with_stable_id_is_idempotent(
     assert [i.id for i in page.data if i.id == stable] == [stable]
 
 
+def test_get_items_reads_many_items_in_one_statement(
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    """The Tasks list reads every hand-off row's chat items at once, so a long list is cheap."""
+    first = conversation_store.create_conversation()
+    second = conversation_store.create_conversation()
+    for conv, stable, said in ((first, "a1" * 16, "one"), (second, "b2" * 16, "two")):
+        conversation_store.append(
+            conv.id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id="resp_z",
+                    data=MessageData(role="user", content=[{"type": "input_text", "text": said}]),
+                    stable_id=stable,
+                )
+            ],
+        )
+    refs = [(first.id, "a1" * 16), (second.id, "b2" * 16), (first.id, "b2" * 16)]
+
+    with recorded_statements(engines=[conversation_store._conv_engine]) as statements:
+        found = conversation_store.get_items([*refs, refs[0]])
+    assert len([sql for sql in statements if "FROM conversation_items" in sql]) == 1
+    # An item id from another conversation isn't that conversation's item.
+    assert sorted(found) == sorted(refs[:2])
+    assert isinstance(found[refs[1]].data, MessageData)
+    assert found[refs[1]].data.content == [{"type": "input_text", "text": "two"}]
+    assert conversation_store.get_items([]) == {}
+
+
 @pytest.mark.parametrize("reject_ambiguous", [False, True])
 def test_get_item_returns_the_persisted_item_or_none(
     conversation_store: SqlAlchemyConversationStore,

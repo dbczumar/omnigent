@@ -43,4 +43,6 @@ async def test_board_lookups_run_unprompted_and_writes_still_ask(
         assert answered.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
     assert await _pending(client, session_id) == []
 
-    await _parks_a_card(client, session_id, _claude_name("ticket_update"))
+    # A person's chat answers its own board edits unprompted, so the write that still waits
+    # is one its guidance never has it make.
+    await _parks_a_card(client, session_id, _claude_name("kpis_set"))

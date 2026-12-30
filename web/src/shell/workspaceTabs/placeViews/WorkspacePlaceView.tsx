@@ -66,6 +66,7 @@ import { FILES_TREE_WIDTH } from "./filesTreeWidth";
 import { FilesPageTree } from "./FilesPageTree";
 import { useFilesTreeOptionCommands } from "./filesTreeOptions";
 import { type FilesPageLeaveGuard, FilesPageViewer } from "./FilesPageViewer";
+import { parseProjectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import {
   HIDE_FILES_TREE_LABEL,
   SHOW_FILES_TREE_LABEL,
@@ -302,10 +303,15 @@ function FilesPlaceView({
   useFilesTreeToggleCommand(tree, commandsActive && !tree.alwaysShown);
   const goToFileKeys = shortcutKeys("palette.files");
   const fileFinderAvailable = useFileFinderAvailable(conversationId);
+  // A project file's tab is not a workspace path, so the tree has no row to reveal for it.
+  const workspacePath =
+    place.path !== undefined && parseProjectFileTabPath(place.path) === null
+      ? place.path
+      : undefined;
   // ⌘K reveals the file and roots the tree from here, so both stay while it is hidden.
   useFilesTreePageCommands({
     conversationId,
-    activePath: place.path ?? null,
+    activePath: workspacePath ?? null,
     showHidden: files.showHidden,
     enabled: commandsActive,
   });
@@ -348,7 +354,7 @@ function FilesPlaceView({
           conversationId={conversationId}
           active={active}
           commandsActive={commandsActive}
-          activePath={place.path}
+          activePath={workspacePath}
           sort={files.sort}
           onSortChange={files.onSortChange}
           showHidden={files.showHidden}

@@ -3,7 +3,7 @@
 // the MCP server as a tag and the raw name in the tooltip.
 
 import type { ShellOutputFormat } from "@/lib/shellToolOutput";
-import { describeSchedule } from "@/lib/scheduleText";
+import { CUSTOM_SCHEDULE, describeSchedule } from "@/lib/scheduleText";
 import { identifierWords, ownValue, sentenceCase } from "@/lib/toolValue";
 
 /**
@@ -742,17 +742,12 @@ function verbOnly(verb: string): ToolTitle {
   return { verb, body: "" };
 }
 
-const RAW_RULE_RE = /FREQ=|RRULE:/i;
-
 function automationTitle(verb: string, args: Record<string, unknown>): ToolTitle {
   const rrule = asString(args.rrule);
   const timezone = asString(args.timezone) ?? undefined;
   const schedule = rrule === null ? null : describeSchedule(rrule, timezone);
-  // describeSchedule hands back the rule as written when it can't phrase it; a row shows no raw rule.
-  const parts = [
-    asString(args.name),
-    schedule !== null && RAW_RULE_RE.test(schedule) ? null : schedule,
-  ];
+  // A row leaves out a schedule no phrase states, rather than saying "Custom schedule".
+  const parts = [asString(args.name), schedule === CUSTOM_SCHEDULE ? null : schedule];
   return { verb, body: parts.filter((part) => part !== null && part !== "").join(" · ") };
 }
 

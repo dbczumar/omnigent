@@ -601,7 +601,7 @@ class ProjectMemory:
             raise BetaStoreError("Memory is unavailable for this project")
         return {"path": path, "bytes": len(saved["text"].encode("utf-8"))}
 
-    def read(self, path: str) -> dict[str, str] | None:
+    def read(self, path: str) -> dict[str, Any] | None:
         validate_path(path)
         doc = self.store.get_doc(self.project_id, "memory", memory_key(path))
         return _entry(doc) if doc is not None else None

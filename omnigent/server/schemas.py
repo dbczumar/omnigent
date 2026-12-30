@@ -32,6 +32,7 @@ from pydantic.json_schema import JsonValue, SkipJsonSchema
 from omnigent.entities import (
     DEFAULT_GENERATED_TITLE_MAX_CHARS,
     USER_SESSION_TITLE_MAX_CHARS,
+    ApprovalVerdictData,
     CompactionData,
     ConversationItem,
     ErrorData,
@@ -4491,6 +4492,12 @@ class SessionTerminalCommandItem(_SessionItemCommon, TerminalCommandData):
     type: Literal["terminal_command"]
 
 
+class SessionApprovalVerdictItem(_SessionItemCommon, ApprovalVerdictData):
+    """``approval_verdict`` item: common fields plus ``ApprovalVerdictData``."""
+
+    type: Literal["approval_verdict"]
+
+
 class SessionItem(
     RootModel[
         Annotated[
@@ -4504,7 +4511,8 @@ class SessionItem(
             | SessionResourceEventItem
             | SessionRoutingDecisionItem
             | SessionSlashCommandItem
-            | SessionTerminalCommandItem,
+            | SessionTerminalCommandItem
+            | SessionApprovalVerdictItem,
             Field(discriminator="type"),
         ]
     ]

@@ -109,6 +109,7 @@ from omnigent.tools.builtins.async_inbox import (
     SysReadInboxTool,
 )
 from omnigent.tools.builtins.browser import BROWSER_TOOL_NAMES
+from omnigent.tools.builtins.databricks_sign_in import SysDatabricksSignInTool
 from omnigent.tools.builtins.download_file import DownloadFileTool
 from omnigent.tools.builtins.list_comments import ListCommentsTool
 from omnigent.tools.builtins.list_files import ListFilesTool
@@ -429,6 +430,8 @@ _PROJECT_TOOLS = frozenset(
     }
 )
 _UI_TOOLS = frozenset({UiOpenFileTool.name()})
+# A workspace sign-in check, run on this host for the session's own work.
+_SIGN_IN_TOOLS = frozenset({SysDatabricksSignInTool.name()})
 
 # The title bound the rename tool advertises to the LLM — read once from the
 # tool schema so the dispatcher can never drift from the published contract.
@@ -618,6 +621,7 @@ _NATIVE_RELAY_BUILTIN_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _ASYNC_INBOX_TOOLS
     | _SUBAGENT_TOOLS
     | _LIST_MODELS_TOOLS
@@ -1218,6 +1222,7 @@ _ALL_LOCAL_TOOLS = (
     | _SESSION_SELF_WRITE_TOOLS
     | _PROJECT_TOOLS
     | _UI_TOOLS
+    | _SIGN_IN_TOOLS
     | _WEB_FETCH_TOOLS
     | _WEB_SEARCH_TOOLS
     | _WEB_READ_TOOLS
@@ -9825,6 +9830,10 @@ async def execute_tool(
             )
         elif tool_name in _UI_TOOLS:
             output = await _open_file_via_rest(args, conversation_id, server_client)
+        elif tool_name in _SIGN_IN_TOOLS:
+            from omnigent.runner.databricks_sign_in import execute_databricks_sign_in
+
+            output = await execute_databricks_sign_in(args)
         elif tool_name == SysSessionCompactTool.name():
             if args:
                 output = json.dumps({"error": "sys_session_compact takes no arguments"})

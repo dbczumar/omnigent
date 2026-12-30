@@ -62,6 +62,7 @@ import { isRemoteVideoUrl, isVideoFile } from "@/lib/video";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { withBasePath } from "@/lib/basePath";
 import {
+  projectFileContentIds,
   projectFileLinkWithoutSliceKey,
   projectViewerLinkWithoutSliceKey,
   withProjectSliceKey,
@@ -139,6 +140,7 @@ import {
 } from "@/shell/fileCommands/FilePathContextMenu";
 import { isOutputFilePath } from "@/shell/fileCommands/outputFilePath";
 import { usePullRequestMetadataSession } from "@/lib/pullRequestMetadata/react";
+import { ProjectFileLink } from "@/components/blocks/ProjectFileLink";
 
 // Streamdown hands each component override the source hast node alongside the
 // element's own props. Overrides here spread their props onto a DOM element, so
@@ -304,7 +306,7 @@ function useWorkspaceFileOpener(text: string, explicitLink = false): WorkspaceFi
  * independent of whether `MessageResponse` re-renders its parent.
  */
 // Inline code that is a link's text leaves the right-click to the link's own menu.
-const InsideMarkdownLinkContext = createContext(false);
+export const InsideMarkdownLinkContext = createContext(false);
 
 function WorkspacePathInlineCode({
   children: codeChildren,
@@ -376,9 +378,12 @@ function WorkspacePathInlineCode({
 // slot replaces its link component wholesale, so both must be reproduced here:
 // index.css keys the pointer cursor and the table-cell `overflow-wrap` rule
 // (which stops a link-only table column collapsing to ~2ch) on the attribute.
-const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
+export const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
 /** What Streamdown marks its links with, which the chat's link styles select. */
 const STREAMDOWN_LINK_DATA = { "data-streamdown": "link" };
+
+/** The shape of the ids a project file's panel tab is built from. */
+const PANEL_PROJECT_FILE_ID = /^[0-9a-f]{32}$/;
 
 function githubPullRequest(href: string | undefined): string | null {
   if (!href) return null;
@@ -573,6 +578,38 @@ export function WorkspaceFileLink({
   const { root, home } = useChatLinkWorkspacePaths();
 
   if (!path) {
+    // A project file's content link opens in the workspace panel, as its file card does. Only
+    // 32-hex ids reach the panel, the shape its tab token is built from.
+    const projectFile = target ? projectFileContentIds(target) : null;
+    if (
+      projectFile &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.projectId) &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.fileId) &&
+      !props.download
+    ) {
+      const projectDestination = withBasePath(projectHref ?? target ?? "");
+      return (
+        <ChatLinkPin href={projectDestination} conversationId={conversationId} label={children}>
+          <ProjectFileLink
+            projectId={projectFile.projectId}
+            fileId={projectFile.fileId}
+            anchor={{
+              ...props,
+              ...STREAMDOWN_LINK_DATA,
+              href: projectDestination,
+              className: cn(STREAMDOWN_LINK_CLASS, className),
+              title,
+              children,
+            }}
+            onOtherClick={
+              props.target === "_blank"
+                ? (event) => followLinkWithPopupFallback(event, projectDestination, conversationId)
+                : undefined
+            }
+          />
+        </ChatLinkPin>
+      );
+    }
     const pullRequestRef = parsePullRequestRefHref(href);
     if (pullRequestRef) {
       return (

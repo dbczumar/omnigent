@@ -832,6 +832,7 @@ class FactoryNotifications:
 
     async def stop(self) -> None:
         self._unsubscribe()
+        self._board_scan.close()
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

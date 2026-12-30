@@ -120,6 +120,7 @@ def test_a_worker_needing_a_new_sign_in_never_hands_the_person_a_command() -> No
     for banned_ask in ("run a command", "terminal", "find a session", "forward a port"):
         assert banned_ask in rule
     assert "one plain line" in rule
+    assert "`sys_databricks_sign_in`" in rule and "the one question it returns" in rule
     # The rule itself carries no shell text a model could copy into the ask.
     for shell_text in ("! ", "`!", "ssh", "-l ", "auth login", "localhost"):
         assert shell_text not in rule

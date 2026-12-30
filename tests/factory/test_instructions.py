@@ -940,6 +940,22 @@ def test_a_cold_offer_check_reads_the_project_and_its_lead_once(
     assert sum("FROM project_identities" in statement for statement in reads) == 1
 
 
+def test_an_agent_boards_lead_is_not_offered_project_setup(
+    db_uri: str, runtime: FactoryRuntime
+) -> None:
+    """An Omni Agent's board is set up when the agent is made, so its Lead skips setup."""
+    project_id = _project(db_uri)
+    assert SqlAlchemyProjectStore(db_uri).update(
+        project_id, user_id=None, config={"omni_agent": {"v": 1}}
+    )
+
+    offered = FactoryInstructionsProvider(runtime).current_skills(
+        _session(project_id, LEAD_IDENTITY_UUID)
+    )
+
+    assert offered == frozenset()
+
+
 @pytest.mark.parametrize(
     "harness,configured,running,changed",
     [

@@ -94,10 +94,12 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import agent_block as omni_agent_block
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.memory import personal_root
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
@@ -331,6 +333,43 @@ _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 # The ``Retry-After`` a ``RATE_LIMITED`` error sends when the limit gave no hint, and
 # the most it sends: 60 s, matching its "try again in a minute".
 _RATE_LIMITED_RETRY_AFTER_S = 60
+
+
+async def _repin_budget_stopped_worker(
+    app: FastAPI, conversation_store: ConversationStore, session_id: str
+) -> str | None:
+    """Move a worker whose last turn ran out of budget onto a model with budget."""
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    if conv is None:
+        return None
+    return await repin_budget_exhausted_session(
+        conv, conversation_store, getattr(app.state, "host_registry", None)
+    )
+
+
+def _omni_agent_memory_root(app: FastAPI, conversation: "Conversation") -> str | None:
+    """The memory subtree a session on an Omni Agent's board keeps to, else ``None``.
+
+    A helper session isn't filed in a project itself, so the nearest filing in its
+    lineage decides; one whose lineage can't be read is refused.
+    """
+    factory = getattr(app.state, "factory", None)
+    if factory is None:
+        return None
+    resolved, project_id = app.state.agent_session_scope.filed_project(conversation.id)
+    if not resolved:
+        raise OmnigentError(
+            "This session's parent sessions can't be read, so its memory is unavailable",
+            code=ErrorCode.FORBIDDEN,
+        )
+    if project_id is None:
+        return None
+    project = factory.project(project_id, refresh_gate=False)
+    if project is None or omni_agent_block(project.config) is None:
+        return None
+    return personal_root(project.id)
 
 
 def _rate_limited_retry_after_s(exc: OmnigentError) -> int:
@@ -4058,6 +4097,9 @@ def create_app(
                     ticket_workers.replace_worker if ticket_workers is not None else None
                 ),
                 start_role=ticket_workers.start_role if ticket_workers is not None else None,
+                repin_budget_stopped=partial(
+                    _repin_budget_stopped_worker, app, conversation_store
+                ),
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
                     if getattr(app.state, "session_inputs", None) is not None
@@ -6723,6 +6765,7 @@ def create_app(
                 conversation_store=conversation_store,
                 permission_store=permission_store,
                 user_settings_store=user_settings_store,
+                agent_root=lambda conversation: _omni_agent_memory_root(app, conversation),
             ),
             prefix="/v1",
             tags=["memory"],
@@ -7588,6 +7631,8 @@ def create_app(
             return "stale", None
         if fresh.labels.get(RUNNER_AUTO_RELAUNCH_LABEL_KEY) == runner_id:
             return "fail", None
+        if fresh.host_id is None:
+            return "fail", None
         host_conn = host_registry.get(fresh.host_id)
         host = (
             await asyncio.to_thread(host_store.get_host, fresh.host_id)
@@ -7625,7 +7670,7 @@ def create_app(
         except Exception:  # Never leave the session connecting past its bound.
             _logger.warning("Runner relaunch failed for session %s", conv.id, exc_info=True)
             current = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
-            if current is None or current.runner_id == runner_id:
+            if current is None or current.runner_id is None or current.runner_id == runner_id:
                 return "fail", None
             runner_connect_watchdog.disarm(current.runner_id)
             return "fail_relaunch", current.runner_id

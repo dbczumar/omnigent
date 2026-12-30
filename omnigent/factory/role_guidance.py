@@ -672,11 +672,15 @@ project's roles and helper sessions, and the ticket is the record people read.
     + _BOARD_BASICS
 )
 
+_LEAD_SKILL_INTRO = (
+    "## Lead skill\nYou are this project's Lead. You route the work that comes in and "
+    "coordinate it until it's done."
+)
+
 #: The Lead's skill: it routes the project's incoming work and coordinates it.
 LEAD_SKILL = "\n\n".join(
     (
-        "## Lead skill\nYou are this project's Lead. You route the work that comes in and "
-        "coordinate it until it's done. For what the `setup-project` skill itself would "
+        f"{_LEAD_SKILL_INTRO} For what the `setup-project` skill itself would "
         "create, until the owner agrees to your plan, create no tickets, roles or Spaces, "
         "and start no role sessions. Research, questions and the mandate proposal are fine. "
         "A message that describes the project or asks for setup is the setup brief, and "
@@ -727,6 +731,12 @@ with their source and hand out that work yourself, as you do any other ticket.
         COORDINATION_SECTION,
         _BOARD_BASICS,
     )
+)
+
+#: An Omni Agent's board is set up when the agent is made and never goes through
+#: ``setup-project``, so its Lead skips the setup gate and steps.
+AGENT_BOARD_LEAD_SKILL = "\n\n".join(
+    (_LEAD_SKILL_INTRO, ROUTING_SECTION, COORDINATION_SECTION, _BOARD_BASICS)
 )
 
 #: A router other than the Lead: it routes incoming work and works its own tickets, but
@@ -1030,7 +1040,9 @@ def for_session(
         text = _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
         return _agent_board_handoffs(text) if agent_board else text
     if identity.is_lead:
-        text = _kind_policy_applied(LEAD_SKILL, settings)
+        text = _kind_policy_applied(
+            AGENT_BOARD_LEAD_SKILL if agent_board else LEAD_SKILL, settings
+        )
         if spaces_on:
             stored = settings or {}
             home_space_id = home_space_id_or_none(stored.get(HOME_SPACE_SETTING))
