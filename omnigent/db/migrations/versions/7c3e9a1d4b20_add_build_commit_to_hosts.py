@@ -24,13 +24,20 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _hosts_columns() -> set[str]:
+    return {column["name"] for column in sa.inspect(op.get_bind()).get_columns("hosts")}
+
+
 def upgrade() -> None:
     """Add the nullable ``build_commit`` column to ``hosts``.
 
     Batch mode so the DDL runs on SQLite too, and so the project's
     migration-safety test (which requires every schema change to go
-    through ``batch_alter_table``) passes.
+    through ``batch_alter_table``) passes. Skips the column if it exists, since
+    tests re-stamp ``alembic_version`` back past this revision on a head schema.
     """
+    if "build_commit" in _hosts_columns():
+        return
     with op.batch_alter_table("hosts") as batch_op:
         batch_op.add_column(sa.Column("build_commit", sa.String(64), nullable=True))
 
@@ -40,5 +47,7 @@ def downgrade() -> None:
 
     Batch mode so ``DROP COLUMN`` works on SQLite.
     """
+    if "build_commit" not in _hosts_columns():
+        return
     with op.batch_alter_table("hosts") as batch_op:
         batch_op.drop_column("build_commit")

@@ -584,20 +584,16 @@ function FactoryTicketPanelBody({
         label.key === WAITING_LABEL && label.value.trim() === `on ${handedTo}, which does it`,
     ),
   );
-  // These show as their own rows, and an agent's bookkeeping isn't the person's to read; the
-  // label editor still edits them.
+  // These show as their own rows, and an agent's bookkeeping isn't the person's to read, as on
+  // the cards; the recorded-wait line says what a wait is for. The label editor still edits them.
   const rowLabels = ticket.labels
     .filter(
       (label) =>
         label.key !== ASSIGNEE_LABEL &&
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
         !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
-        !((agent || handedTo) && AGENT_BOOKKEEPING_LABELS.has(label.key)) &&
-        // For a person, the recorded-wait line says what a wait is for, so it isn't a chip too.
-        !(
-          label.key === WAITING_LABEL &&
-          (handOffWait || ((agent || handedTo) && label.value.trim()))
-        ),
+        !AGENT_BOOKKEEPING_LABELS.has(label.key) &&
+        label.key !== WAITING_LABEL,
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (
@@ -1155,8 +1151,11 @@ function FactoryTicketPanelBody({
               }
             }}
           />
-          {/* A hand-off's wait is on the agent its Handed to row names. */}
-          {!handOffWait && <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />}
+          {/* A hand-off's wait is on the agent its Handed to row names, and a task's State
+              that already says Waiting on you needn't say it waits a second time. */}
+          {!handOffWait && !(agent && shownState === "Waiting on you") && (
+            <FactoryTicketWaitCard projectId={projectId} labels={ticket.labels} />
+          )}
           {isEndStage(stages, stage) && (
             <FactoryTicketFinalResult
               projectId={projectId}

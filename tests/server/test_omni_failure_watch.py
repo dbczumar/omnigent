@@ -20,6 +20,8 @@ import pytest
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, FunctionCallData, MessageData, NewConversationItem
+from omnigent.factory import identity_sessions
+from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
 from omnigent.factory.assignees import identity_assignee, project_roles
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.identity_store import (
@@ -42,6 +44,7 @@ from omnigent.factory.ticket_workers import (
     TICKET_WORKER_LABEL_KEY,
     TicketWorkers,
 )
+from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
 from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
     BOARD_CUT_AFTER_S,
@@ -81,6 +84,7 @@ from omnigent.stores.conversation_store import (
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.host_store import HostStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -625,6 +629,7 @@ async def _ticket_with_worker(
     )
     worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
     return SimpleNamespace(
+        client=client,
         factory=factory,
         conversations=conversations,
         tickets=tickets,
@@ -2470,6 +2475,113 @@ async def test_a_failed_sub_task_worker_flags_it_and_its_task_but_leaves_the_han
     assert stuck(omni_id, handed.id) is None
 
 
+@pytest.mark.asyncio
+async def test_a_retry_reply_to_a_budget_stop_restarts_the_work_on_the_model_it_fell_back_from(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_FALLBACK_LABEL_KEY,
+        BUDGET_FALLBACK_TARGET_LABEL_KEY,
+    )
+
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    # The fallback moved the worker off its default, and the fallback's budget ran out too.
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker,
+        model_override="claude-opus-5-6",
+        label_updates={
+            **_BUDGET_FAILURE,
+            BUDGET_FALLBACK_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_FALLBACK_TARGET_LABEL_KEY: "claude-opus-5-6",
+        },
+    )
+    clock = [time.time() + 120]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    def label(key: str) -> str | None:
+        stored = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+        assert stored is not None
+        return label_value(stored, key)
+
+    async def reply(text: str) -> None:
+        answered = await ctx.client.post(
+            f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}/comments",
+            json={"text": text},
+            headers=HEADERS,
+        )
+        assert answered.status_code == 200, answered.text
+
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
+    reference = f"T-{ctx.ticket.number}"
+    # The person answers in words; there's no label to remove.
+    assert label("needs-human") == (
+        f'Work on {reference} stopped: model error (budget). Once that\'s fixed, reply "retry" '
+        "here and it starts again."
+    )
+
+    # Telling it to wait isn't a go-ahead.
+    await reply("Don't retry yet, the budget resets tonight.")
+    await watch.check_once()
+    assert label(STUCK_LABEL) is not None
+    assert delivery.sent == []
+
+    await reply("The model budget is back now, please retry.")
+    await watch.check_once()
+    assert label(STUCK_LABEL) is None and label("needs-human") is None
+    assert "Trying it again, as asked." in _ticket_texts(ctx)
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None
+    # Back on the model whose budget is back; a refusal there may fall back again.
+    assert session.model_override == "claude-opus-5-5"
+    assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
+    await watch.check_once()
+    # One restart, not a second flag for the error it already showed.
+    assert len(delivery.sent) == 1 and "try 1 of" in delivery.sent[0][1].text
+    assert label(STUCK_LABEL) is None
+
+    # Nothing is left to retry, and the earlier reply doesn't retry a later stop.
+    assert not await watch.retry_stopped_work(
+        SqlAlchemyProjectStore(db_uri).get(ctx.project_id, user_id=ALICE), ctx.ticket
+    )
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
+    await watch.check_once()
+    assert label(STUCK_LABEL) is not None and len(delivery.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_keeps_a_model_the_person_picked_after_the_fallback(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_FALLBACK_LABEL_KEY,
+        BUDGET_FALLBACK_TARGET_LABEL_KEY,
+        undo_budget_fallback,
+    )
+
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker,
+        model_override="claude-sonnet-5-5",
+        label_updates={
+            BUDGET_FALLBACK_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_FALLBACK_TARGET_LABEL_KEY: "claude-opus-5-6",
+        },
+    )
+    assert undo_budget_fallback(ctx.conversations, ctx.worker) is None
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None
+    assert session.model_override == "claude-sonnet-5-5"
+    # The fallback is spent either way, so a later refusal may fall back again.
+    assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
+    assert BUDGET_FALLBACK_TARGET_LABEL_KEY not in session.labels
+
+
 def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
     db_uri: str,
 ) -> None:
@@ -2627,6 +2739,7 @@ async def _board_with_work(client_for: Any, db_uri: str) -> Any:  # noqa: F811
     )
     worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
     return SimpleNamespace(
+        app=client._transport.app,
         factory=factory,
         project_id=project_id,
         roles=roles,
@@ -3384,6 +3497,230 @@ async def test_a_board_role_no_host_can_run_is_flagged_at_once_and_not_started(
         "Flagged Stuck: the coordinator can't start: no host can run this harness. No online "
         "host of yours has Codex set up. Set it up on a host, then restart the task.."
     ]
+
+
+_NO_HOST_QUESTION = "No connected host can run coordinator; connect one or change its host"
+_STALE_HOST = uuid.UUID(int=1).hex
+_CAPABLE_HOST = uuid.UUID(int=2).hex
+
+
+def _board_on_harness(db_uri: str, project_id: str, harness: str) -> None:
+    """Make the board's workers start on *harness*, as a board that saves one does."""
+    store = SqlAlchemyProjectStore(db_uri)
+    project = store.get(project_id, user_id=ALICE)
+    assert project is not None
+    block = dict(project.config["omni_agent"])
+    store.update(
+        project_id,
+        user_id=ALICE,
+        config={**project.config, "omni_agent": {**block, WORKER_HARNESS_KEY: harness}},
+    )
+
+
+def _host_reporting(db_uri: str, host_id: str, harness: str, ready: object) -> None:
+    hosts = HostStore(db_uri)
+    hosts.upsert_on_connect(host_id, "host", ALICE)
+    hosts.update_harness_readiness(host_id, {harness: ready})
+
+
+@pytest.mark.asyncio
+async def test_a_board_role_no_connected_host_can_run_is_asked_once_and_its_tries_not_counted(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    started: list[str] = []
+
+    async def start_identity(_request: Any, _factory: Any, _caller: Any, identity_id: str, **_kw):
+        started.append(identity_id)
+        return {"session_id": f"fresh-{identity_id}"}
+
+    monkeypatch.setattr(identity_sessions, "start_identity_session", start_identity)
+    workers = TicketWorkers(board.app, board.factory)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=workers.start_role,
+        clock=lambda: clock[0],
+    )
+
+    # More tries than the cap allows: none starts, and none counts against it.
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 1):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert started == []
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    assert [label["value"] for label in stored.labels if label["key"] == "needs-human"] == [
+        _NO_HOST_QUESTION
+    ]
+    stuck = [
+        event
+        for event in _watch_events(board.tickets, board.project_id, board.ticket.id)
+        if event.payload[MARKER_KEY]["kind"] == "stuck"
+    ]
+    assert len(stuck) == 1
+
+    # Once a host that can run it is connected, the role is started at once: not capped.
+    _host_reporting(db_uri, _STALE_HOST, harness, True)
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert started == [board.roles.router]
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None and "needs-human" not in [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
+async def test_a_board_role_with_a_capable_host_starts_as_before(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    _host_reporting(db_uri, _CAPABLE_HOST, harness, True)
+    started: list[str] = []
+
+    async def start_identity(_request: Any, _factory: Any, _caller: Any, identity_id: str, **_kw):
+        started.append(identity_id)
+        return {"session_id": f"fresh-{identity_id}"}
+
+    monkeypatch.setattr(identity_sessions, "start_identity_session", start_identity)
+    project = board.factory.project(board.project_id)
+    workers = TicketWorkers(board.app, board.factory)
+
+    assert await workers.start_role(project, board.roles.router) == (f"fresh-{board.roles.router}")
+    assert started == [board.roles.router]
+
+
+def _open_task(board: Any, title: str) -> Any:
+    """Another open task on the board, in the same stage and assigned to the same worker."""
+    return board.tickets.create_ticket(
+        board.project_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=board.ticket.stage_id,
+        labels=[{"key": "assignee", "value": identity_assignee(board.builder)}],
+    )
+
+
+def _asked_tickets(board: Any, tickets: list[Any]) -> list[str]:
+    """The ids of *tickets* that carry a needs-human question right now."""
+    asked = []
+    for ticket in tickets:
+        stored = board.tickets.get_ticket(board.project_id, ticket.id)
+        assert stored is not None
+        if "needs-human" in [label["key"] for label in stored.labels]:
+            asked.append(ticket.id)
+    return asked
+
+
+def _capable_watch(board: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch, clock: list[float]):
+    """A failure watch whose role starts go through the real start, recorded, not launched."""
+    started: list[str] = []
+
+    async def start_identity(_request: Any, _factory: Any, _caller: Any, identity_id: str, **_kw):
+        started.append(identity_id)
+        return {"session_id": f"fresh-{identity_id}"}
+
+    monkeypatch.setattr(identity_sessions, "start_identity_session", start_identity)
+    workers = TicketWorkers(board.app, board.factory)
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=workers.start_role,
+        clock=lambda: clock[0],
+    )
+    return watch, started
+
+
+@pytest.mark.asyncio
+async def test_a_no_host_question_is_raised_once_across_open_tasks_and_passes(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    other = _open_task(board, "Write the changelog")
+    watch, started = _capable_watch(board, db_uri, monkeypatch, [time.time()])
+
+    for _ in range(4):
+        await watch.check_once()
+
+    assert started == []
+    assert len(_asked_tickets(board, [board.ticket, other])) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_no_host_question_survives_a_restart_and_clears_once_a_host_can_run_the_role(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    clock = [time.time()]
+    watch, started = _capable_watch(board, db_uri, monkeypatch, clock)
+    await watch.check_once()
+    assert _asked_tickets(board, [board.ticket]) == [board.ticket.id]
+
+    # A restarted watch reads the question back: it doesn't give the role up for good.
+    _host_reporting(db_uri, _STALE_HOST, harness, True)
+    restarted, started = _capable_watch(board, db_uri, monkeypatch, clock)
+    await restarted.check_once()
+
+    assert started == [board.roles.router]
+    assert _asked_tickets(board, [board.ticket]) == []
+
+
+@pytest.mark.asyncio
+async def test_failed_workers_on_several_tasks_raise_one_question_while_no_host_can_run_the_role(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    other = _open_task(board, "Write the changelog")
+    for ticket in (board.ticket, other):
+        worker = _ticket_worker(db_uri, board.project_id, ticket.id, board.builder)
+        board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    watch, started = _capable_watch(board, db_uri, monkeypatch, [time.time()])
+
+    for _ in range(3):
+        await watch.check_once()
+
+    assert started == []
+    assert len(_asked_tickets(board, [board.ticket, other])) == 1
 
 
 @pytest.mark.asyncio

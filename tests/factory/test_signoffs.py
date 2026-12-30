@@ -86,6 +86,37 @@ def _working_as(db_uri: str, project: str, identity: str, *, active: bool = True
     return session.id
 
 
+def test_a_sign_off_keeps_the_latest_update_about_the_work(
+    board: tuple[FactoryRuntime, str],
+) -> None:
+    """A sign-off says nothing about the work, so the update people read stays."""
+    factory, _project = board
+    owner, manager, editor = [_caller(board, person) for person in (OWNER, MANAGER, EDITOR)]
+    ticket = tickets.create_ticket(factory, editor, title="A feature")["id"]
+    tickets.update_ticket(
+        factory,
+        owner,
+        ticket,
+        add_labels=[{"key": "kind", "value": "feature"}, {"key": "needs-human"}],
+    )
+    view = sign_off_actions.get_sign_offs(factory, manager, ticket)
+    sign_off_actions.approve_sign_off(
+        factory, manager, ticket, id="product-ok", snapshot=view["snapshot"]
+    )
+    # With nothing better to show, the sign-off is the update.
+    assert tickets.get_ticket(factory, manager, ticket)["latest_update"] == (
+        "Gave product-ok sign-off"
+    )
+    tickets.update_ticket(factory, editor, ticket, comment="The importer handles big files now")
+    view = sign_off_actions.get_sign_offs(factory, owner, ticket)
+    sign_off_actions.approve_sign_off(
+        factory, owner, ticket, id="product-ok", snapshot=view["snapshot"], withdraw=True
+    )
+    assert tickets.get_ticket(factory, manager, ticket)["latest_update"] == (
+        "The importer handles big files now"
+    )
+
+
 def test_explicit_sign_off_journey(board: tuple[FactoryRuntime, str]) -> None:
     """Snapshot signing preserves existing authority, ask semantics and human audit attribution."""
     from omnigent.errors import ErrorCode

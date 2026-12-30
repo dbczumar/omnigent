@@ -51,6 +51,8 @@ CODEX_COMPACTION_MODEL_FAILED = "codex_compaction_model_failed"
 CODEX_PROVIDER_AUTH_FAILED = "codex_provider_auth_failed"
 # A runner that connected and then exited, as opposed to one that never came up.
 RUNNER_PROCESS_CRASH = "runner_process_crash"
+# A turn cut off when the app server restarted (e.g. a deploy), not when its host dropped.
+SERVER_RESTARTED_ERROR_CODE = "server_restarted"
 # An agent CLI stopped because the host reached its process and thread limit.
 HOST_PROCESS_LIMIT_CODE = "host_process_limit"
 # The gateway launcher could not read the Databricks CLI version, so it never started the agent.
@@ -1028,6 +1030,9 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
         "The connection to the host dropped unexpectedly, so this turn stopped before it finished."
     ),
     "runner_unavailable": "The session's runner isn't connected to the server.",
+    SERVER_RESTARTED_ERROR_CODE: (
+        "The app restarted for an update, so this turn stopped. Resume to pick it up."
+    ),
     "connection_error": "The connection to the agent dropped mid-turn.",
     "context_length_exceeded": "The conversation grew past the model's context window.",
     "output_limit_exceeded": (
