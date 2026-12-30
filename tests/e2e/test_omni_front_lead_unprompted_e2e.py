@@ -1,11 +1,10 @@
-"""E2E: a person's chat with Omni records a hand-off without stopping on a permission prompt.
+"""E2E: a person's chat with Omni answers its own calls unprompted and asks for the rest.
 
 Runs against a real ``omnigent server`` subprocess, the way ``test_omni_agent_list_e2e``
 does. Claude Code asks before an Omnigent tool it hasn't been told to allow, and its
 ``PermissionRequest`` hook turns that into a card the chat waits on. The front lead's
-own calls are answered at once, and any other call is refused at once with a line telling
-it to hand the work off, so the chat never waits. A role session's prompts still wait for
-a person.
+own calls are answered at once; any other call parks an approval card the person answers
+in the chat. A role session's prompts still wait for a person.
 """
 
 from __future__ import annotations
@@ -17,10 +16,7 @@ import httpx
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.guidance import SOURCES_TOOL_NAME, TASK_TOOL_NAME
-from omnigent.omni_agents.unprompted import (
-    FRONT_LEAD_HAND_OFF_MESSAGE,
-    FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS,
-)
+from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
@@ -106,7 +102,7 @@ async def _parks_a_card(
         call.cancel()
 
 
-async def test_the_front_lead_never_waits_on_a_prompt_and_workers_still_ask(
+async def test_the_front_lead_answers_its_own_calls_and_asks_a_person_for_the_rest(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
@@ -146,25 +142,18 @@ async def test_the_front_lead_never_waits_on_a_prompt_and_workers_still_ask(
     placed = await asyncio.wait_for(_hook(chat_id, SUB_TASK_TOOL, client), timeout=30)
     assert placed.json()["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
 
-    # Any other call that would prompt is refused at once, telling it to hand the work off.
+    # Any other call that would prompt parks an approval card the person answers in the
+    # chat, and the hook releases the call once they approve it.
     for tool_name in ("Bash", "Write", "WebFetch", "mcp__omnigent__sys_terminal_launch"):
-        refused = await asyncio.wait_for(_hook(chat_id, tool_name, client), timeout=30)
-        assert refused.status_code == 200, refused.text
-        assert refused.json() == {
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {"behavior": "deny", "message": FRONT_LEAD_HAND_OFF_MESSAGE},
-            }
-        }
-    # A helper the chat started is refused the same way.
+        await _parks_a_card(client, chat_id, tool_name)
+    # A helper the chat started parks its card the same way.
     chat_helper = _session(db_uri, omni_id, ALICE, parent=chat_id)[ORCHESTRATION_SOURCE_HEADER]
-    refused = await asyncio.wait_for(_hook(chat_helper, "Bash", client), timeout=30)
-    assert refused.json()["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    await _parks_a_card(client, chat_helper, "Bash")
     assert await _pending(client, chat_id) == []
     assert await _pending(client, chat_helper) == []
     # Leaving plan mode is the person's call, so it still asks them.
     await _parks_a_card(client, chat_id, "ExitPlanMode")
-    # A question it asks the person parks as a card they answer, rather than being refused.
+    # A question it asks the person parks as a card they answer.
     card = await _parks_a_card(client, chat_id, "AskUserQuestion", QUESTION_INPUT)
     assert card["params"]["ask_user_question"]["questions"][0]["header"] == "Repo"
 

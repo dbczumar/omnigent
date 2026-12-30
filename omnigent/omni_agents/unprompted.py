@@ -1,18 +1,18 @@
 """How Claude Code's permission prompts are answered in a person's chat with an Omni Agent.
 
-A front lead never blocks: work that needs someone's approval is handed off, so only
-that task waits. The calls its guidance has it make in the chat (recording a hand-off,
-its own board and memory, its agents and automations, reading the owner's work sources)
-get Claude Code's default permission prompt answered by the server. Any other call that
-would prompt is refused at once with a line telling it to hand the work off. Read-only
-Factory lookups run unprompted in every session. Role sessions and their helpers keep
-their prompts, and Omnigent's policies still run on the call itself.
+The calls its guidance has it make in the chat (recording a hand-off, its own board and
+memory, its agents and automations, reading the owner's work sources) get Claude Code's
+default permission prompt answered by the server. Every other call that would prompt
+keeps the prompt, which shows in the chat as an approval card the person answers in place,
+so an approved write runs. Read-only Factory lookups run unprompted in every session. Role
+sessions and their helpers keep their prompts, and Omnigent's policies still run on the
+call itself.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.guidance import (
@@ -95,14 +95,6 @@ FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS = frozenset(
 #: and a question the agent asks them, which parks as a card the person answers.
 FRONT_LEAD_PROMPTED_CLAUDE_TOOLS = frozenset({"ExitPlanMode", "EnterPlanMode", "AskUserQuestion"})
 
-#: Why any other call that would prompt was refused, as the agent reads it.
-FRONT_LEAD_HAND_OFF_MESSAGE = (
-    "Not run: this chat never waits on an approval prompt. Hand this work off as a task "
-    f"with {TASK_TOOL_NAME}, where it can wait for approval, or ask the person in plain text "
-    "and end your turn."
-)
-
-
 #: Factory lookups that only read what the caller may already see. They never prompt in any
 #: session or mode: a read can't change anything, and a prompt on one stalls the whole turn.
 READ_ONLY_FACTORY_TOOLS = frozenset(
@@ -131,27 +123,26 @@ def is_read_only_factory_lookup(tool_name: str) -> bool:
     return tool_name in READ_ONLY_FACTORY_CLAUDE_TOOLS
 
 
-def front_lead_prompt_answer(
+def front_lead_auto_allows(
     factory: FactoryRuntime, conversation: Conversation, tool_name: str
-) -> Literal["allow", "deny"] | None:
-    """The server's answer to Claude Code's prompt for *tool_name* in *conversation*.
-
-    ``"allow"`` for a call a person's chat with an agent (or a helper it started) makes
-    unprompted, ``"deny"`` for any other call there, and ``None`` outside such a chat,
-    so the prompt shows. Fails closed: when the session can't be read, the prompt shows."""
-    if tool_name in FRONT_LEAD_PROMPTED_CLAUDE_TOOLS:
-        return None
+) -> bool:
+    """Whether *conversation* is a person's chat with an agent (or a helper it started)
+    and *tool_name* is one it calls without a prompt. Any other call keeps its prompt,
+    which the person answers in the chat. Fails closed, so the prompt shows."""
+    if (
+        tool_name in FRONT_LEAD_PROMPTED_CLAUDE_TOOLS
+        or tool_name not in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+    ):
+        return False
     try:
         if agent_project_id(factory, conversation) is None:
-            return None
+            return False
         root_id = conversation.root_conversation_id or conversation.id
         # A helper whose root can't be read might be a worker's, so it keeps the prompt.
         if root_id != conversation.id and factory.session_conversation(root_id) is None:
-            return None
-        if is_team_session(factory, conversation):
-            return None
+            return False
+        return not is_team_session(factory, conversation)
     except Exception:
         # Any failure to read the session or project leaves Claude Code's prompt in place.
         _logger.warning("Couldn't tell whether %s is a front lead", conversation.id, exc_info=True)
-        return None
-    return "allow" if tool_name in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS else "deny"
+        return False
