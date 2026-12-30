@@ -33,6 +33,7 @@ from omnigent.omni_agents.hand_offs import (
     open_hand_offs,
     sent_hand_offs,
 )
+from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import EventActor, TicketChange, factory_settings
 
 if TYPE_CHECKING:
@@ -398,7 +399,7 @@ def sync_from_event(factory: FactoryRuntime, board: Project, event: TicketEvent)
     for hand-offs not yet linked, which the failure watch's pass links.
     A failure is logged and not retried: the failure watch's pass copies the same state.
     """
-    if event.kind == "created":
+    if event.kind == "created" or not is_agent_board(board):
         return
     try:
         _sync_from_event(factory, board, event)

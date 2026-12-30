@@ -36,10 +36,10 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
-    UNTIMED_WAIT_QUIET_SECONDS,
     agent_label,
     assignee_person,
     assignee_role,
+    check_wait_value,
     genuine_activity,
     needs_link,
     parse_wait,
@@ -52,6 +52,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
 from omnigent.factory.ticket_store import EventActor, PendingNotification, ScanEvent, Ticket
+from omnigent.factory.waits import release_waits
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -77,6 +78,18 @@ UNTIMED_WAIT_NOTE = (
     'The "waiting" label has no ISO time with a zone. Replace it with a label that starts with '
     "an ISO time with a zone, then the note, so the scanner can remind you when it is due."
 )
+
+
+def _refused_wait(labels: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a ``waiting`` label holds free text that no wait form accepts."""
+    raw = next((label.get("value", "") for label in labels if label["key"] == "waiting"), None)
+    if raw is None:
+        return False
+    try:
+        check_wait_value(raw)
+    except ValueError:
+        return True
+    return False
 
 
 def reminder_id(
@@ -400,6 +413,8 @@ class BoardScan:
                 return  # Before opening the sealed settings, as reminders are off.
             configured = await asyncio.to_thread(factory_settings, project.config)
             stage_list = project_stages(configured)
+            # Waits on other tickets end on every board the scan reminds on, watched or not.
+            await asyncio.to_thread(release_waits, self._runtime, project, stage_list)
             board = stage_list.stages
             rules = stall_rules(project.config, board)
             if not rules.enabled:
@@ -461,7 +476,7 @@ class BoardScan:
                     )
                     for ticket in page.items
                 )
-                # A role's untimed wait past the first stage stays quiet until a day of silence.
+                # A role's untimed wait past the first stage is judged like an idle card.
                 untimed = (
                     set()
                     if finished
@@ -689,12 +704,9 @@ class BoardScan:
                         ticket.id,
                         roles.sessions.get(assignee_role(ticket.labels)),
                         reminder_key,
-                        not triage
-                        and age >= max(minutes * 60, UNTIMED_WAIT_QUIET_SECONDS if quiet else 0),
+                        not triage and age >= minutes * 60,
                         self._clock(),
                     )
-                    if quiet and age < UNTIMED_WAIT_QUIET_SECONDS:
-                        continue
                     # Which key the first reminder used says whether a live role got it.
                     first_reminder = next((event for event in events if event.id == role_id), None)
                     reminded = first_reminder is not None or any(
@@ -779,7 +791,7 @@ class BoardScan:
                             f"stage: {rules.watched[ticket.stage_id]}. "
                             "Please check the work and decide the next step."
                         )
-                    if quiet:
+                    if quiet and _refused_wait(ticket.labels):
                         text += " " + UNTIMED_WAIT_NOTE
                     await self._append_reminder(
                         ticket,

@@ -1,6 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getOmniAgentThread, listOmniAgents, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
-import { agentDestination } from "./AgentsSection";
+import {
+  agentDestination,
+  getOmniAgentThread,
+  listOmniAgents,
+  OMNI_AGENTS_QUERY_KEY,
+} from "@/lib/omniAgentsApi";
 
 /**
  * Where the sidebar logo goes: the viewer's thread with the built-in Omni, or a

@@ -1756,7 +1756,7 @@ async def test_list_card_stall_clock_follows_the_scanner(
     if scenario == "waiting":
         labels.append({"key": "waiting", "value": "2030-01-01T10:00Z Later"})
     if scenario == "untimed-wait":
-        labels.append({"key": "waiting", "value": "tomorrow Check the schema"})
+        labels.append({"key": "waiting", "value": "budget"})
     ticket = board.factory.tickets.create_ticket(
         board.project,
         title="Stuck work",
@@ -1820,8 +1820,8 @@ async def test_list_card_stall_clock_follows_the_scanner(
     elif scenario in ("waiting", "subagents", "failed-background"):
         assert stall is None
     elif scenario == "untimed-wait":
-        # An untimed wait's clock runs from the last activity, and shows the day it waits.
-        assert stall == {"idle_since": long_ago, "after_s": 24 * 3600}
+        # An untimed wait's clock runs from the last activity, like an idle card's.
+        assert stall == {"idle_since": long_ago, "after_s": 1800}
     elif scenario == "quiet" or scenario == "reminded":
         assert stall == {"idle_since": long_ago, "after_s": 1800}
     else:

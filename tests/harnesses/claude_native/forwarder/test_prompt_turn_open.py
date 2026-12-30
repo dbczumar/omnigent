@@ -36,6 +36,16 @@ def _prompt(text: str, at: float | None) -> dict[str, Any]:
     return record
 
 
+def _after_this_millisecond() -> None:
+    """Return once the clock is past the current millisecond, the unit Claude stamps.
+
+    Orders a prompt's stamp strictly after a turn end recorded just before it.
+    """
+    now_ms = int(time.time() * 1000)
+    while int(time.time() * 1000) <= now_ms:
+        time.sleep(0.001)
+
+
 class _Forwarder:
     """One forwarder's polls over a real bridge dir and transcript, recording its posts."""
 
@@ -47,8 +57,8 @@ class _Forwarder:
         self.dedupe = forwarder._ForwardDedupeState()
         self.state = forwarder.TranscriptForwardState(self.transcript, 0, byte_offset=0)
         self.hooks = forwarder.HookForwardState(0, byte_offset=0)
-        # Claude stamps milliseconds; the forwarder is up well before its first prompt.
-        time.sleep(0.01)
+        # The forwarder is up before its first prompt is stamped.
+        _after_this_millisecond()
 
     async def prompt(self, text: str, at: float | None) -> None:
         _append_transcript(self.transcript, _prompt(text, at))
@@ -62,7 +72,7 @@ class _Forwarder:
 
     def restart(self) -> None:
         self.dedupe = forwarder._ForwardDedupeState()
-        time.sleep(0.01)
+        _after_this_millisecond()
 
 
 @pytest.fixture
@@ -100,7 +110,7 @@ async def test_a_prompt_written_after_the_last_turn_end_is_open(
     # Mirrored before its running edge or UserPromptSubmit hook: still its own open turn.
     await claude.prompt("first", time.time())
     await claude.hook("Stop")
-    time.sleep(0.01)
+    _after_this_millisecond()
     await claude.prompt("second", time.time())
 
     assert _turn_open(posted, "first") is True
@@ -116,7 +126,7 @@ async def test_a_prompt_mirrored_after_its_turn_ended_is_not_open(
     await claude.prompt("first", time.time())
     # The transcript loop lags: the turn ended before its prompt is read.
     written = time.time()
-    time.sleep(0.01)
+    _after_this_millisecond()
     if turn_end == "interrupt":
         await claude.prompt(forwarder._SUBAGENT_INTERRUPT_PREFIX, time.time())
     else:
@@ -125,7 +135,7 @@ async def test_a_prompt_mirrored_after_its_turn_ended_is_not_open(
         # The next turn's submit is already seen; the late prompt still isn't its.
         await claude.hook("UserPromptSubmit")
     await claude.prompt("late", written)
-    time.sleep(0.01)
+    _after_this_millisecond()
     await claude.prompt("next", time.time())
 
     assert _turn_open(posted, "first") is True

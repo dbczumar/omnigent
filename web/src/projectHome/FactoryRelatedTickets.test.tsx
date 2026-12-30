@@ -50,7 +50,7 @@ it("links a ticket on another board to that board and shows its own stage", asyn
       <MemoryRouter>
         <FactoryRelatedTickets
           projectId="board"
-          ticketId="t-1"
+          ticketId="ticket-a"
           relatedIds={["here", "away"]}
           stages={stages}
         />

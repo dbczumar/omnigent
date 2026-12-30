@@ -1307,6 +1307,10 @@ class SqlAlchemyProjectTicketStore:
             rows = select_envelope_rows(session, statement, SqlProjectTicket)
             return {ticket.id: ticket for ticket in map(_ticket, rows)}
 
+    def ticket_numbers_ready(self) -> bool:
+        """Whether tickets have stable numbers yet, so a number names one ticket for good."""
+        return self._ticket_numbers_ready()
+
     def get_ticket_by_number(self, project_id: str, number: int) -> Ticket | None:
         """A project's ticket by its alternate number, or ``None``."""
         project_id = _require_id(project_id, "project")
