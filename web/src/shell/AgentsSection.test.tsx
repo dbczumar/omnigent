@@ -682,3 +682,108 @@ it("restores the order when saving it fails", async () => {
     ).toEqual(["sidebar-agent-deploys", "sidebar-agent-docs"]),
   );
 });
+
+/** Top-level agents agent01 to agentNN, after Omni. */
+function manyAgents(count: number, extra: Partial<OmniAgent> = {}) {
+  return [
+    omni,
+    ...Array.from({ length: count }, (_, i) =>
+      agent(`agent${String(i + 1).padStart(2, "0")}`, extra),
+    ),
+  ];
+}
+
+it("lists the first 8 top-level agents, Omni included, with Show more for the rest", async () => {
+  api.listOmniAgents.mockResolvedValue(manyAgents(29));
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-agent07");
+  expect(screen.getByTestId("sidebar-agent-omni")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-agent08")).toBeNull();
+  expect(screen.queryByTestId("sidebar-agent-agent29")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("agent-show-more"));
+  expect(await screen.findByTestId("sidebar-agent-agent29")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent08")).toBeTruthy();
+  expect(screen.queryByTestId("agent-show-more")).toBeNull();
+});
+
+it("keeps the open, working, and new agents listed past the cap", async () => {
+  api.listOmniAgents.mockResolvedValue(
+    manyAgents(29).map((a) => (a.id === "agent20" ? { ...a, is_new: true } : a)),
+  );
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: ["agent15"],
+    tasks: [{ project_id: "agent15", ticket_id: "t1" }],
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["session", "thread-1"], { labels: { omni_agent_thread: "agent25" } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/c/thread-1"]}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<AgentsSection />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByTestId("sidebar-agent-agent15-working")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent20-new")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent25").getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByTestId("sidebar-agent-agent12")).toBeNull();
+  expect(screen.getByTestId("agent-show-more")).toBeTruthy();
+});
+
+it("saves a reorder made while collapsed with the hidden agents kept in place", async () => {
+  api.listOmniAgents.mockResolvedValue(manyAgents(29));
+  api.saveOmniAgentOrder.mockResolvedValue(undefined);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-agent03-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-agent03-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledTimes(1));
+  const expected = Array.from({ length: 29 }, (_, i) => `agent${String(i + 1).padStart(2, "0")}`);
+  expect(api.saveOmniAgentOrder.mock.calls[0][0]).toEqual([
+    ...expected.filter((id) => id !== "agent03"),
+    "agent03",
+  ]);
+});
+
+it("keeps an agent moved past the cap listed", async () => {
+  const agents = manyAgents(29);
+  api.listOmniAgents.mockResolvedValue(agents);
+  api.saveOmniAgentOrder.mockImplementation(async (ids: string[]) => {
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    api.listOmniAgents.mockResolvedValue([omni, ...ids.map((id) => byId.get(id)!)]);
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-agent03-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-agent03-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByTestId("sidebar-agent-agent08")).toBeTruthy());
+  expect(screen.getByTestId("sidebar-agent-agent03")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-agent20")).toBeNull();
+});
+
+it("reveals an agent row's menu on hover or focus, not at rest on desktop", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  const menu = await screen.findByTestId("sidebar-agent-deploys-menu");
+  // The menu sits in the row's group/agent; touch screens of any width keep it shown.
+  expect(menu.parentElement).toHaveClass("group/agent");
+  for (const cls of [
+    "md:opacity-0",
+    "md:group-hover/agent:opacity-100",
+    "md:group-has-[:focus-visible]/agent:opacity-100",
+    "pointer-coarse:opacity-100",
+  ]) {
+    expect(menu).toHaveClass(cls);
+  }
+});
