@@ -93,6 +93,23 @@ export interface FactoryWorkRules {
   }[];
 }
 
+/** One repo's commit and PR attribution rules, as the project owner set them. */
+export interface FactoryRepoPolicy {
+  /** `owner/name`, compared case-insensitively. */
+  repo: string;
+  /** Public repos also get the sign-off and trailer checks. */
+  public: boolean;
+  /** `Name <email>` for `Signed-off-by`, or null when none is set up. */
+  signoff: string | null;
+  /** Other trailer lines allowed, each one `Key: value` line. */
+  allowed_trailers: string[];
+  /** Text that must never appear in a commit message or PR body. */
+  forbidden_text: string[];
+}
+
+/** Most repos one project's attribution policy lists; the server enforces the same cap. */
+export const REPO_ATTRIBUTION_MAX_REPOS = 20;
+
 /** `GET /v1/projects/{id}/factory`: the settings, as the caller's level sees them. */
 export interface FactorySettings {
   /** Completion identity from the same normalized stage settings as the final-result read. */
@@ -119,6 +136,10 @@ export interface FactorySettings {
   work_rules_error?: string;
   /** Returned only to the project owner; absence does not mean no readers. */
   board_readers?: string[];
+  /** The owner's commit and PR attribution per repo; owner only, and older servers omit it. */
+  repo_attribution?: { repos: FactoryRepoPolicy[] };
+  /** Set when the stored attribution policy can't be read; owner only. */
+  repo_attribution_error?: string;
   /** Returned only to the project owner; null or omitted when no Home space is linked. */
   home_space_id?: string | null;
   /** The Space the Lead built for Home, offered to the owner; owner only, and older servers omit it. */
@@ -1789,6 +1810,23 @@ export async function setBoardReaders(
   const body = await response.text();
   const settings = body ? (JSON.parse(body) as FactorySettings | null) : null;
   return settings?.stages && Array.isArray(settings.board_readers) ? settings : null;
+}
+
+/** Replace the project's commit and PR attribution policy (owner only, in person). */
+export function updateRepoAttribution(
+  projectId: string,
+  repos: FactoryRepoPolicy[],
+): Promise<FactorySettings> {
+  // Replaying the whole list later could overwrite a newer edit from another device.
+  return send(
+    projectPath(projectId, "/factory/settings"),
+    "PATCH",
+    { repo_attribution: { repos } },
+    false,
+    {
+      retryRateLimited: false,
+    },
+  );
 }
 
 /** Set the helper limit each role is asked to keep to (Manager or owner, in person). */

@@ -1154,3 +1154,144 @@ it.each([false, true])(
     expect(screen.queryByText(reject ? "Link copied" : "Couldn't copy the link")).toBeNull();
   },
 );
+
+const attributionPolicy = {
+  repo: "example-org/example-repo",
+  public: true,
+  signoff: "Jane Example <jane@example.com>",
+  allowed_trailers: [],
+  forbidden_text: ["Example Assistant"],
+};
+
+it("lets the owner see and save the commit and PR attribution policy", async () => {
+  const writes = serveSettings(false);
+  const { refreshSettings } = renderRules(
+    "rules_section=advanced",
+    LEVEL_MANAGE,
+    { repo_attribution: { repos: [attributionPolicy] } },
+    true,
+  );
+  expect(await screen.findByRole("heading", { name: "Commit and PR attribution" })).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Repo 1" })).toHaveValue(attributionPolicy.repo);
+  fireEvent.change(screen.getByRole("textbox", { name: `${attributionPolicy.repo} sign-off` }), {
+    target: { value: "Jane Example <jane@users.example.com>" },
+  });
+  fireEvent.change(
+    screen.getByRole("textbox", { name: `${attributionPolicy.repo} forbidden text` }),
+    { target: { value: "Example Assistant\n\n  @corp.example.com  " } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add a repo" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Repo 2" }), {
+    target: { value: "example-org/private-repo" },
+  });
+  fireEvent.click(screen.getByRole("checkbox", { name: "example-org/private-repo is public" }));
+  expect(screen.getByText("Not saved yet.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
+  await waitFor(() =>
+    expect(writes).toEqual([
+      {
+        repo_attribution: {
+          repos: [
+            {
+              ...attributionPolicy,
+              signoff: "Jane Example <jane@users.example.com>",
+              forbidden_text: ["Example Assistant", "@corp.example.com"],
+            },
+            {
+              repo: "example-org/private-repo",
+              public: false,
+              signoff: null,
+              allowed_trailers: [],
+              forbidden_text: [],
+            },
+          ],
+        },
+      },
+    ]),
+  );
+  // The page passes the refreshed settings back down, as the settings query does.
+  refreshSettings(writes[0] as Partial<FactorySettings>);
+  await waitFor(() => expect(screen.queryByText("Not saved yet.")).not.toBeInTheDocument());
+  expect(screen.queryByText(/changed elsewhere/)).toBeNull();
+});
+
+it("removes a repo and saves the shorter list", async () => {
+  const writes = serveSettings(false);
+  renderRules(
+    "rules_section=advanced",
+    LEVEL_MANAGE,
+    { repo_attribution: { repos: [attributionPolicy] } },
+    true,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: `Remove ${attributionPolicy.repo}` }));
+  expect(screen.getByText("No repos listed.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
+  await waitFor(() => expect(writes).toEqual([{ repo_attribution: { repos: [] } }]));
+});
+
+it("hides the attribution policy from anyone but the owner", async () => {
+  serveSettings(false);
+  renderRules(
+    "rules_section=advanced",
+    LEVEL_MANAGE,
+    { repo_attribution: { repos: [attributionPolicy] } },
+    false,
+  );
+  expect(await screen.findByRole("region", { name: "Advanced" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Commit and PR attribution" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Repo 1" })).toBeNull();
+});
+
+it("shows the server's refusal inline and keeps the draft", async () => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/factory/settings") && init?.method === "PATCH") {
+      return Response.json(
+        {
+          detail: [
+            {
+              type: "value_error",
+              loc: ["body", "repo_attribution"],
+              msg: "Value error, example-org/example-repo: the sign-off or an allowed trailer contains forbidden text",
+            },
+          ],
+        },
+        { status: 422 },
+      );
+    }
+    if (url.endsWith("/factory/session-defaults")) return Response.json(sessionDefaults);
+    return Response.json({ data: [], next_cursor: null });
+  });
+  renderRules(
+    "rules_section=advanced",
+    LEVEL_MANAGE,
+    { repo_attribution: { repos: [attributionPolicy] } },
+    true,
+  );
+  const signoff = await screen.findByRole("textbox", {
+    name: `${attributionPolicy.repo} sign-off`,
+  });
+  fireEvent.change(signoff, { target: { value: "Example Assistant <jane@example.com>" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/contains forbidden text/);
+  expect(signoff).toHaveValue("Example Assistant <jane@example.com>");
+});
+
+it("tells the owner when the stored attribution policy can't be read", async () => {
+  const writes = serveSettings(false);
+  renderRules(
+    "rules_section=advanced",
+    LEVEL_MANAGE,
+    {
+      repo_attribution: { repos: [] },
+      repo_attribution_error: "Stored repo_attribution is invalid. Save it again.",
+    },
+    true,
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Stored repo_attribution is invalid. Save it again.",
+  );
+  expect(screen.getByText("Saving with no repos listed clears the policy.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
+  await waitFor(() => expect(writes).toEqual([{ repo_attribution: { repos: [] } }]));
+});
