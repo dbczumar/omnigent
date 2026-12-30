@@ -52,8 +52,12 @@ def test_a_deleted_agents_name_can_be_used_again(page: Page, live_server: str) -
     page.get_by_test_id("delete-agent-confirm").click()
     expect(page.get_by_test_id(f"sidebar-agent-{old_id}")).to_have_count(0)
 
+    # The server is shared by the whole module and worker, and an agent's DELETE archives it
+    # (purge is the permanent path), so other tests' agents may be archived here. Only this
+    # agent must be gone from the archive, which is what deletion promises.
     page.goto(f"{live_server}/settings/archived?tab=agents")
-    expect(page.get_by_text("No archived agents.")).to_be_visible()
+    expect(page.get_by_text("Loading…")).to_have_count(0)
+    expect(page.get_by_test_id("archived-agent-row").filter(has_text=name)).to_have_count(0)
     again = _create_agent(live_server, name)
     again.raise_for_status()
     assert str(again.json()["id"]) != old_id
