@@ -12,7 +12,7 @@ from omnigent.factory.stages import CANCELLED
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.omni_agents import task_outcomes
-from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.omni_agents.hand_offs import ASKED_BY_LABEL, HAND_OFF_CHAT_LABEL
 from omnigent.omni_agents.task_outcomes import (
     TASK_OUTCOME_EVENT_TYPE,
     outcome_line,
@@ -62,6 +62,17 @@ def _recorded_task(tickets: Any, project_id: str, chat_id: str, title: str = "Ex
         stage_id="open",
         actor=EventActor(),
         labels=[{"key": HAND_OFF_CHAT_LABEL, "value": chat_id}],
+    )
+
+
+def _label_ticket(tickets: Any, project_id: str, ticket_id: str, key: str, value: str) -> None:
+    tickets.edit_ticket(
+        project_id,
+        ticket_id,
+        actor=EventActor(),
+        edit=lambda _p, locked, _latest: TicketChange(
+            labels=[*locked.labels, {"key": key, "value": value}]
+        ),
     )
 
 
@@ -483,3 +494,83 @@ def test_a_chat_in_another_project_gets_no_line(db_uri: str) -> None:
     _move(tickets, project.id, task.id, "done")
     post_outcome(factory, project, _last_event(tickets, project.id, task.id))
     assert _texts(db_uri, foreign_chat) == []
+
+
+@pytest.mark.parametrize("kept_stage", ["open", "done"])
+def test_a_cancelled_repeat_of_the_chats_task_reads_as_a_duplicate(
+    db_uri: str, kept_stage: str
+) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    kept = _recorded_task(tickets, project.id, chat_id, title="Rotate the deploy key")
+    if kept_stage == "done":
+        # A finished twin is still the task the chat kept.
+        _move(tickets, project.id, kept.id, "done")
+    repeat = _recorded_task(tickets, project.id, chat_id, title=" rotate the DEPLOY key ")
+    _move(tickets, project.id, repeat.id, "canceled", final="I closed only the duplicate.")
+    post_outcome(factory, project, _last_event(tickets, project.id, repeat.id))
+
+    assert _texts(db_uri, chat_id)[-1] == (
+        f"T-{repeat.number} was closed as a duplicate of T-{kept.number}."
+    )
+    assert _outcome_items(db_uri, chat_id)[-1].data.resource["outcome"] == "cancelled"
+
+
+@pytest.mark.parametrize(
+    "other", ["another chat", "another title", "another asker", "cancelled", "long before"]
+)
+def test_a_cancelled_task_without_a_live_twin_keeps_the_usual_line(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    from omnigent.factory import ticket_store
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    title = "Rotate the deploy key"
+    twin_chat = _chat(db_uri, project.id) if other == "another chat" else chat_id
+    twin_title = "Rotate the API key" if other == "another title" else title
+    if other == "long before":
+        real_now = ticket_store.now_epoch
+        monkeypatch.setattr(ticket_store, "now_epoch", lambda: real_now() - 6 * 60)
+    twin = _recorded_task(tickets, project.id, twin_chat, title=twin_title)
+    monkeypatch.undo()
+    if other == "another asker":
+        # Asked for by another agent's chat: that asker hears only from its own task.
+        _label_ticket(tickets, project.id, twin.id, ASKED_BY_LABEL, uuid.uuid4().hex)
+    if other == "cancelled":
+        _move(tickets, project.id, twin.id, "canceled")
+    task = _recorded_task(tickets, project.id, chat_id, title=title)
+    _move(tickets, project.id, task.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    assert _texts(db_uri, chat_id)[-1] == f"T-{task.number} couldn't be finished."
+
+
+def test_a_repeat_is_found_on_a_busy_board_past_its_newest_tickets(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from omnigent.factory import ticket_store
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    kept = _recorded_task(tickets, project.id, chat_id, title="Rotate the deploy key")
+    repeat = _recorded_task(tickets, project.id, chat_id, title="Rotate the deploy key")
+    real_now = ticket_store.now_epoch
+    monkeypatch.setattr(ticket_store, "now_epoch", lambda: real_now() + 30 * 60)
+    for index in range(120):
+        tickets.create_ticket(
+            project.id, title=f"Later {index}", description="", stage_id="open", actor=EventActor()
+        )
+    monkeypatch.undo()
+    _move(tickets, project.id, repeat.id, "canceled")
+    post_outcome(factory, project, _last_event(tickets, project.id, repeat.id))
+
+    assert _texts(db_uri, chat_id) == [
+        f"T-{repeat.number} was closed as a duplicate of T-{kept.number}."
+    ]

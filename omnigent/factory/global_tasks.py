@@ -51,6 +51,7 @@ from omnigent.factory.sub_tasks import (
     sub_task_progress,
     task_ask,
 )
+from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
@@ -195,6 +196,11 @@ def _task_row(
         "stuck": not done
         and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
         "stuck_reason": None if done else stuck_reason,
+        # A session working the task right now and what it says it's doing; set for an
+        # open task the list read, from the sessions linked to it that the viewer can read.
+        "running": False,
+        "step": None,
+        "worker_session_ids": [],
     }
 
 
@@ -308,6 +314,42 @@ def _staffed_tickets(
         _logger.warning("Could not read task session links (%s)", type(exc).__name__)
         return {(project_id, key) for project_id, keys in waiting.items() for key in keys}
     return staffed
+
+
+def _task_workers(
+    factory: FactoryRuntime,
+    projects: dict[str, tuple[Project, int]],
+    tickets: list[Ticket],
+    stages: dict[str, Stages],
+    user_id: str | None,
+) -> dict[tuple[str, str], TicketWorkers]:
+    """The workers of each open task, read as the board's cards read theirs: per board, a
+    fixed number of batched reads for each page of its tickets."""
+    store = factory.conversation_store
+    if store is None:
+        return {}
+    access = FactoryAccess(
+        auth_provider=None, conversation_store=store, permission_store=factory.permission_store
+    )
+    by_project: dict[str, list[str]] = {}
+    for ticket in tickets:
+        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]:
+            by_project.setdefault(ticket.project_id, []).append(ticket.id)
+    found: dict[tuple[str, str], TicketWorkers] = {}
+    for project_id, ticket_ids in by_project.items():
+        project, level = projects[project_id]
+        caller = FactoryCaller(user_id, project, level)
+        try:
+            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
+                links = factory.tickets.card_session_ids(
+                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                )
+                for ticket_id, workers in ticket_workers(caller, access, links).items():
+                    found[(project_id, ticket_id)] = workers
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # A board whose sessions can't be read shows its tasks as not running.
+            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    return found
 
 
 def _with_progress(
@@ -472,7 +514,7 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
 def _receiving_agent(
     factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
 ) -> dict[str, str | None]:
-    """The avatar of the agent a task was handed to, so a row can show who has it."""
+    """The agent a task was handed to, so its row can show who has it and open its chat."""
     from omnigent.omni_agents import agent_name
     from omnigent.omni_agents.hand_offs import hand_off_delivered
 
@@ -485,7 +527,7 @@ def _receiving_agent(
     board = factory.project(board_id, refresh_gate=False) if board_id else None
     block = agent_block(board.config) if board is not None else None
     if board is None or block is None:
-        return {"agent_icon": None, "agent_builtin": None}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
     # The thread label is writable from the board: the request the server sent there proves
     # it, and before that its board is only taken when it's the agent the row names.
     trusted = (
@@ -494,8 +536,12 @@ def _receiving_agent(
         or hand_off_delivered(factory, ticket.id, thread_id)
     )
     if not trusted:
-        return {"agent_icon": None, "agent_builtin": None}
-    return {"agent_icon": _icon(board, block), "agent_builtin": _builtin(block)}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+    return {
+        "agent_id": board.id,
+        "agent_icon": _icon(board, block),
+        "agent_builtin": _builtin(block),
+    }
 
 
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
@@ -896,6 +942,28 @@ def list_tasks(
     if category is not None:
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
+    # Only for the rows shown: the worker reads cost a few queries per board.
+    listed_keys = {(row["project_id"], row["id"]) for row in rows}
+    for key in list(listed_keys):
+        listed_keys.update(
+            (sub_task.project.id, sub_task.ticket.id)
+            for sub_task in sub_tasks.get(key, [])
+            if sub_task.ticket is not None and sub_task.project is not None
+        )
+        target = receiver_of.get(key)
+        if target is not None and target in folded:
+            listed_keys.add(target)
+    workers_of = _task_workers(
+        factory,
+        projects,
+        [ticket for ticket in tickets if (ticket.project_id, ticket.id) in listed_keys],
+        stages,
+        user_id,
+    )
+    for key, workers in workers_of.items():
+        built[key]["running"] = workers.running
+        built[key]["step"] = workers.step
+        built[key]["worker_session_ids"] = workers.session_ids
     # After every row is final, so a sub-task reads as it would listed on its own.
     attached: set[tuple[str, str]] = set()
     # A receiver already shown as a sub-task of its own parent is never shown twice.

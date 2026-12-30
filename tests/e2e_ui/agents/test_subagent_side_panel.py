@@ -218,7 +218,7 @@ def test_composer_indicator_opens_subagent_tab_beside_parent(
     expect(pane.get_by_text(_CHILD_REPLY, exact=True)).to_be_visible(timeout=60_000)
     _hold_for_recording(page, 1000)
 
-    composer = pane.get_by_role("textbox", name="Reply to this session...")
+    composer = pane.get_by_role("textbox", name="Reply to this session")
     expect(composer).to_be_enabled(timeout=30_000)
     composer.click()
     composer.press_sequentially(f"followup-{sub.nonce}: does logout revoke it?", delay=25)

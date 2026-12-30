@@ -245,6 +245,7 @@ async def test_a_handed_off_row_carries_the_receiving_agents_avatar(
             await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
         row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+        assert row["hand_off"]["agent_id"] == builder_id
         assert row["hand_off"]["agent_icon"] == builder_row["agent_icon"] is not None
         assert row["hand_off"]["agent_builtin"] is None
         assert row["agent_icon"] != builder_row["agent_icon"]
@@ -298,6 +299,7 @@ async def test_a_hand_off_thread_on_an_agent_the_row_doesnt_name_gives_no_avatar
     listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == ticket.id)
     assert row["hand_off"]["agent"] == "Someone else"
+    assert row["hand_off"]["agent_id"] is None
     assert row["hand_off"]["agent_icon"] is None
 
 

@@ -15,13 +15,16 @@ from omnigent.factory.helper_limit import (
     DEFAULT_MAX_CONCURRENT_HELPERS,
     MAX_CONCURRENT_HELPERS_SETTING,
 )
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import (
     FactoryInstructionsProvider,
     identity_block,
     mandate_block,
 )
 from omnigent.factory.role_guidance import (
+    _MESSAGE_HANDOFF,
+    _MESSAGE_HANDOFF_BULLET,
+    _MESSAGE_HANDOFF_INTRO,
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
     COORDINATOR_SECTION,
@@ -574,6 +577,35 @@ def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> N
     assert "keep approvals and sign-offs in your main session" in text.lower()
     # The helper limit itself still applies.
     assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker", "back office", None])
+def test_on_an_agent_board_a_handoff_is_the_assignment_not_a_message(role: str | None) -> None:
+    """Assigning starts the worker there, so messaging the role's session too starts it twice."""
+    ids = {"back office": BACK_OFFICE_IDENTITY_UUID}
+    identity = (
+        None if role is None else SimpleNamespace(id=ids.get(role, role), is_lead=role == "lead")
+    )
+    raw_board = for_session(identity, router_id="router", agent_board=True, coordinator=True)
+    raw_elsewhere = for_session(identity, router_id="router")
+    for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET):
+        assert message not in raw_board
+    assert any(
+        message in raw_elsewhere
+        for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET)
+    )
+    board = _flat(raw_board)
+    elsewhere = _flat(raw_elsewhere)
+    assert "sys_session_message" not in board
+    assert "omnigent_factory__identity_session" not in board
+    assert "Handing work to a role" in board
+    assert "don't also message a role's session" in board.lower()
+    if role == "lead":
+        assert "assigning a ticket to a role starts its worker" in board
+        assert "omnigent_factory__ticket_sessions" in board
+    # Where a role is one long-lived session, the handoff is still a message.
+    assert "sys_session_message" in elsewhere
+    assert "don't also message a role's session" not in elsewhere.lower()
 
 
 def test_lead_reuses_roles_for_parallel_tickets() -> None:
