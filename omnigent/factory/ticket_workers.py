@@ -197,6 +197,21 @@ def ticket_worker_id(
     return session.id if session is not None else None
 
 
+def worker_still_on(
+    factory: FactoryRuntime, project: Project, ticket_id: str, identity_id: str
+) -> bool:
+    """Whether the role's newest worker for the ticket was started on it and never let go.
+
+    Archived or not: a worker that died is still on its ticket until the ticket ends it.
+    """
+    for session, involvement in _workers(factory, project, ticket_id):
+        if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id and not _reviews(
+            involvement
+        ):
+            return involvement not in (_ENDED, _REPLACED, _MOVED)
+    return False
+
+
 def open_ticket_worker(
     factory: FactoryRuntime,
     project: Project,

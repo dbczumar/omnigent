@@ -1,8 +1,9 @@
 """Keep an agent board's workers alive, and never let one fail silently.
 
 Every pass looks at each in-flight ticket on an agent's board: a ticket past its first
-stage, not finished, assigned to a role. It finds the ticket's worker session and sorts
-it into one of four states:
+stage, not finished, assigned to a role. An agent's task stays in its first stage while
+its worker runs, so there a ticket counts once a worker was started on it. It finds the
+ticket's worker session and sorts it into one of four states:
 
 * ok: running or idle, with recent progress on the ticket;
 * prompt: waiting on a permission prompt, which only a person can answer;
@@ -78,6 +79,7 @@ from omnigent.factory.ticket_workers import (
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
+    worker_still_on,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
@@ -756,10 +758,17 @@ class FailureWatch:
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
             if not rules.enabled or not in_flight:
                 return
+            initial = stages.initial.id
+            # An agent's first stage is where its tasks are worked, not a backlog.
+            scanned = (
+                [initial, *in_flight]
+                if ticket_workers_on(project.config) and initial not in in_flight
+                else in_flight
+            )
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
                 page = await asyncio.to_thread(
-                    self._factory.tickets.scan_ticket_page, project.id, in_flight, after=after
+                    self._factory.tickets.scan_ticket_page, project.id, scanned, after=after
                 )
                 for ticket in page.items:
                     # A wait that has ended is cleared here, so its worker is checked as usual.
@@ -778,6 +787,11 @@ class FailureWatch:
                             # Read on, only so the flag lifts once its worker is back.
                             and not _restart_flagged(ticket)
                         )
+                    ):
+                        continue
+                    # A first-stage ticket nobody started has no worker to keep up yet.
+                    if ticket.stage_id == initial and not await asyncio.to_thread(
+                        worker_still_on, self._factory, project, ticket.id, role
                     ):
                         continue
                     # A stage that opted out of stall reminders opts out of stall restarts.
