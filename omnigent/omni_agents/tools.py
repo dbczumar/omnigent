@@ -2212,7 +2212,7 @@ class OmniTaskTools:
                         agent.id,
                         exc_info=True,
                     )
-            if thread is not None:
+            if thread is not None and factory.conversation_store is not None:
                 ensure_thread_presentation(factory.conversation_store, thread, factory.agent_store)
             rows.append(
                 {
