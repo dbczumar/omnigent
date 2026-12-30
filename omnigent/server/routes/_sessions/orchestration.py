@@ -64,6 +64,7 @@ from omnigent.entities import (
     TerminalCommandData,
 )
 from omnigent.entities.conversation import (
+    SIDE_CHAT_INFO_ORIGIN,
     FunctionCallData,
     FunctionCallOutputData,
     TerminalCommandSubmission,
@@ -5064,6 +5065,11 @@ async def _persist_external_conversation_item_unlocked(
                 and match_method != "fifo_fallback"
             ):
                 item = item.model_copy(update={"created_by": drained.created_by})
+            # A hidden send's mirror stays hidden, as its pending entry was recorded.
+            if drained.is_meta and isinstance(item.data, MessageData) and not item.data.is_meta:
+                item = item.model_copy(
+                    update={"data": item.data.model_copy(update={"is_meta": True})}
+                )
             # A text match also keeps what sent the message, e.g. a /loop run's origin.
             if (
                 drained.origin is not None
@@ -8789,10 +8795,13 @@ async def _persist_side_chat_info(
     :returns: The stored item's id.
     """
     turn_id = f"turn_{uuid.uuid4().hex}"
+    info = body.model_copy(
+        update={"data": {**body.data, "origin": SIDE_CHAT_INFO_ORIGIN}},
+    )
     persisted = await asyncio.to_thread(
         conversation_store.append,
         session_id,
-        [_build_new_item(body, turn_id, created_by=created_by)],
+        [_build_new_item(info, turn_id, created_by=created_by)],
     )
     _publish_input_consumed(session_id, persisted[0])
     return persisted[0].id
@@ -12503,6 +12512,8 @@ async def _dispatch_session_event_to_runner_impl(
                 stable_id=web_stable_id,
                 background_titles_enabled=background_titles_enabled,
                 origin=message_origin,
+                # A hidden instruction is stored as meta, so its mirror must be too.
+                is_meta=body.data.get("is_meta") is True,
             )
             if queues_message
             else None

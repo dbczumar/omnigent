@@ -1506,6 +1506,7 @@ async def test_side_chat_summary_reaches_its_main_chat_without_a_turn(auth_clien
 
     delivered = await _send(auth_client, side, source, "Side chat summary")
     assert delivered.get("queued") is False, delivered
+    assert delivered.get("delivered") is True, delivered
     assert delivered.get("item_id"), delivered
     # Nothing is forwarded to the main session's runner, so no turn starts there.
     assert "Side chat summary" not in json.dumps(captured)

@@ -54,6 +54,7 @@ from omnigent.debug_logging import (
     runner_primary_session_id,
     set_current_session_id,
 )
+from omnigent.entities.conversation import SIDE_CHAT_INFO_ORIGIN
 from omnigent.entities.scheduled_task import ScheduledRunLogContext
 from omnigent.entities.session_resources import (
     DEFAULT_ENVIRONMENT_ID,
@@ -208,7 +209,13 @@ from omnigent.runner.resource_registry import (
     trim_terminal_output,
 )
 from omnigent.runner.resource_routes import register_resource_routes
-from omnigent.runner.session_history import build_session_history, is_cancellation_marker
+from omnigent.runner.session_history import (
+    append_unseen_side_chat_info,
+    build_session_history,
+    is_cancellation_marker,
+    note_side_chat_info_items,
+    turn_trigger_items,
+)
 from omnigent.runner.session_init_protocol import (
     RunnerSessionInitEnvelope,
     parse_runner_session_init_envelope,
@@ -4865,11 +4872,13 @@ def create_runner_app(
         recovery_turn = "none"
         if history and not execution_seen and session_id not in _active_turns:
             _session_histories[session_id] = history
-            last = history[-1]
-            last_type = last.get("type")
-            last_role = last.get("role")
+            # A side-chat summary is information, so the turn it follows decides resumption.
+            trigger_items = turn_trigger_items(session_id, history)
+            last = trigger_items[-1] if trigger_items else None
+            last_type = last.get("type") if last is not None else None
+            last_role = last.get("role") if last is not None else None
             # A turn the user stopped ends on its cancellation marker: nothing to resume.
-            needs_turn = (
+            needs_turn = last is not None and (
                 (
                     last_type == "message"
                     and last_role == "user"
@@ -10550,6 +10559,13 @@ def create_runner_app(
 
                 new_item = _history_message_from_body(message_body)
                 if conversation_id in _session_histories:
+                    await append_unseen_side_chat_info(
+                        server_client,
+                        conversation_id,
+                        _session_histories[conversation_id],
+                        _convert_raw_items_to_input,
+                        _last_server_item_id.get(conversation_id),
+                    )
                     _session_histories[conversation_id].append(new_item)
                 elif _is_native_harness(conversation_id):
                     # Native harnesses mirror their own transcript and take only the latest input.
@@ -12187,18 +12203,32 @@ def create_runner_app(
                         break
                 if not all_new:
                     continue
+                note_side_chat_info_items(session_id, all_new)
+                cached_ids = {item.get("id") for item in _session_histories.get(session_id, [])}
+                # A side-chat summary the history already holds would otherwise be added twice.
+                all_new = [
+                    raw
+                    for raw in all_new
+                    if not (
+                        raw.get("origin") == SIDE_CHAT_INFO_ORIGIN and raw.get("id") in cached_ids
+                    )
+                ]
+                if not all_new:
+                    continue
                 new_items = _convert_raw_items_to_input(all_new)
                 _session_histories.setdefault(session_id, []).extend(
                     new_items,
                 )
+                # A side-chat summary joins the history but never starts a turn.
+                trigger_items = turn_trigger_items(session_id, new_items)
                 if (
                     session_id not in _active_turns
-                    and new_items
-                    and new_items[-1].get("role") == "user"
+                    and trigger_items
+                    and trigger_items[-1].get("role") == "user"
                 ):
                     if (
                         _message_already_taken(
-                            session_id, {"persisted_item_id": new_items[-1].get("id")}
+                            session_id, {"persisted_item_id": trigger_items[-1].get("id")}
                         )
                         is not None
                     ):
