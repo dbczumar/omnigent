@@ -7,6 +7,7 @@ import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
+import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
   approvalWait,
   askKey,
@@ -48,12 +49,15 @@ const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {
-  return useQuery({
-    queryKey: globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" }),
+  const queryKey = globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" });
+  const query = useQuery({
+    queryKey,
     queryFn: ({ signal }) => listTasks(scope as TaskListScope, signal),
     enabled: scope != null,
     refetchInterval: TASK_LIST_REFETCH_MS,
   });
+  useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  return query;
 }
 
 /** Per-row additions a host passes in, so every list renders the same row. */
