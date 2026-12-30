@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -185,6 +186,9 @@ def _open_task_and_send(page: Page, base_url: str, db_uri: str, suffix: str) -> 
     # the task with its detail, and the message carries the task.
     row.tap()
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
+    # The first message starts a Claude chat on the host, which needs the CLI installed.
+    if shutil.which("claude") is None:
+        pytest.skip("claude CLI is required to start the agent's first chat")
     # A phone's composer drops the agent's name from its hint; the header names the agent.
     page.get_by_placeholder("Ask anything…").fill("Start on this.")
     page.get_by_role("button", name="Start session", exact=True).click()

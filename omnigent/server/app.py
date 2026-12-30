@@ -94,10 +94,12 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import agent_block as omni_agent_block
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.memory import personal_root
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
@@ -337,6 +339,29 @@ async def _repin_budget_stopped_worker(
     return await repin_budget_exhausted_session(
         conv, conversation_store, getattr(app.state, "host_registry", None)
     )
+
+
+def _omni_agent_memory_root(app: FastAPI, conversation: "Conversation") -> str | None:
+    """The memory subtree a session on an Omni Agent's board keeps to, else ``None``.
+
+    A helper session isn't filed in a project itself, so the nearest filing in its
+    lineage decides; one whose lineage can't be read is refused.
+    """
+    factory = getattr(app.state, "factory", None)
+    if factory is None:
+        return None
+    resolved, project_id = app.state.agent_session_scope.filed_project(conversation.id)
+    if not resolved:
+        raise OmnigentError(
+            "This session's parent sessions can't be read, so its memory is unavailable",
+            code=ErrorCode.FORBIDDEN,
+        )
+    if project_id is None:
+        return None
+    project = factory.project(project_id, refresh_gate=False)
+    if project is None or omni_agent_block(project.config) is None:
+        return None
+    return personal_root(project.id)
 
 
 def _rate_limited_retry_after_s(exc: OmnigentError) -> int:
@@ -6715,6 +6740,7 @@ def create_app(
                 conversation_store=conversation_store,
                 permission_store=permission_store,
                 user_settings_store=user_settings_store,
+                agent_root=lambda conversation: _omni_agent_memory_root(app, conversation),
             ),
             prefix="/v1",
             tags=["memory"],
