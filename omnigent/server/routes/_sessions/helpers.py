@@ -13725,6 +13725,14 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "Tool monitoring labels are server-owned", code=ErrorCode.INVALID_INPUT
         )
+    if not at_creation:
+        from omnigent.server.omni_agents import THREAD_LABEL_KEY
+
+        # Only the thread claim marks a session as a person's chat with an agent.
+        if any(key.casefold() == THREAD_LABEL_KEY for key in labels):
+            raise OmnigentError(
+                "The agent thread label is server-owned", code=ErrorCode.INVALID_INPUT
+            )
     from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL
 
     if MANAGER_TARGET_LABEL in labels:
