@@ -1681,7 +1681,19 @@ class FactoryNotifications:
             )
             if wakes_now(wake):
                 urgent.add(event.id)
-        return urgent
+        # A ticket's other pending news rides along with its urgent event, so a final
+        # update arrives with the move that came with it.
+        woken = {event.ticket_id for event in events if event.id in urgent}
+        return {
+            event.id
+            for event in events
+            if event.id in urgent
+            or (
+                event.ticket_id in woken
+                and event.notification_state == NOTIFICATION_DIGEST_PENDING
+                and not (event.actor.session_id is None and event.actor.agent_id is None)
+            )
+        }
 
     @contextlib.contextmanager
     def _planning_unit(self, project: Project) -> Iterator[list[bool]]:
