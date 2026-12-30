@@ -18,12 +18,17 @@ from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
+    AgentOutcome,
     OutcomeSweep,
     agent_run_brief,
     event_thread,
+    finding_outcome,
     has_outcome_line,
     install_match_run_requester,
+    item_link,
+    match_label_key,
     match_source,
+    match_trigger_key,
     outcome_label_keys,
     parse_matches,
     parse_outcome,
@@ -727,9 +732,10 @@ def test_a_check_that_finds_several_items_runs_each_on_its_own_one_after_another
             factory=factory,
             project=agent_project,
         )
+        # A quick answer to an item still leaves its task row, titled by the answer.
         assert run_outcome_fields(store, factory, first_run, agent_project.id)[
             "agent_outcome"
-        ] == ("Restarted the db replica. No task")
+        ] == ("Made a task: Restarted the db replica.")
         assert len(requested) == 2
         second = match_source(requested[1])
         assert second is not None
@@ -762,6 +768,117 @@ def test_a_check_that_finds_several_items_runs_each_on_its_own_one_after_another
         assert len(requested) == 2
     finally:
         install_match_run_requester(None)
+
+
+def test_a_quick_answer_to_a_listed_item_files_a_task_linked_to_the_item(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Replied to the question.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    check_run_id = "e" * 32
+    item = "Question from a teammate https://chat.example.com/archives/C1/p2 about the rollout."
+    store.set_labels(conversation_id, {match_label_key(check_run_id, 0): item})
+    run = _run(
+        conversation_id,
+        trigger_key=match_trigger_key(conversation_id, check_run_id, 0),
+    )
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+
+    assert resolve_run_outcome(
+        task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    fields = run_outcome_fields(store, factory, run, agent_project.id)
+    assert fields["agent_outcome"] == "Made a task: Replied to the question."
+    ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
+    assert ticket is not None
+    assert ticket.description == item
+    assert {"key": "source_link", "value": "https://chat.example.com/archives/C1/p2"} in (
+        ticket.labels
+    )
+    assert {"key": "source", "value": "via PagerDuty · Triage incidents"} in ticket.labels
+
+
+def test_a_quick_answer_to_an_omnigent_event_stays_in_its_run_history(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Closed the stale thread.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    run = _run(
+        conversation_id,
+        trigger_key=SessionEvent(SESSION_EVENT_TYPES[0], "s" * 32, "occ1").trigger_key,
+    )
+
+    assert resolve_run_outcome(
+        task=_task(user_id=ALICE),
+        run=run,
+        conversation_store=store,
+        factory=factory,
+        project=agent_project,
+    )
+    assert run_outcome_fields(store, factory, run, agent_project.id) == {
+        "agent_outcome": "Closed the stale thread. No task",
+        "agent_ticket": None,
+    }
+
+
+def test_a_repeat_of_a_listed_item_without_a_thread_adds_to_its_open_task(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Replied once.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    item = "Review request https://github.example.com/o/r/pull/9 for the cache change."
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    first_run_id, second_run_id = "e" * 32, "f" * 32
+    for run_id, index in ((first_run_id, 0), (second_run_id, 1)):
+        store.set_labels(conversation_id, {match_label_key(run_id, index): item})
+        run = _run(
+            conversation_id,
+            run_id=run_id,
+            trigger_key=match_trigger_key(conversation_id, run_id, index),
+        )
+        assert resolve_run_outcome(
+            task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+        )
+    tickets = factory.tickets.list_tickets(agent_project.id).items
+    assert [ticket.title for ticket in tickets] == ["Replied once."]
+    second = run_outcome_fields(
+        store, factory, _run(conversation_id, run_id=second_run_id), agent_project.id
+    )
+    assert second["agent_outcome"].startswith("Added to ")
+
+
+@pytest.mark.parametrize(
+    ("text", "link"),
+    [
+        ("Question https://example.com/a/1 about it.", "https://example.com/a/1"),
+        ("PR (https://github.com/o/r/pull/9).", "https://github.com/o/r/pull/9"),
+        (
+            "<https://x.example.com/archives/C1/p2|the thread>",
+            "https://x.example.com/archives/C1/p2",
+        ),
+        ("**https://a.example.com/c**", "https://a.example.com/c"),
+        ("No link in this item", None),
+        (None, None),
+    ],
+)
+def test_an_item_links_to_its_first_web_link(text: str | None, link: str | None) -> None:
+    assert item_link(text) == link
+
+
+def test_a_finding_keeps_a_task_outcome_and_titles_a_quick_one_by_its_line() -> None:
+    task_outcome = AgentOutcome(
+        line="Made a task: Renew", task_title="Renew", task_description="x"
+    )
+    assert finding_outcome(task_outcome, "item") is task_outcome
+    quick = finding_outcome(AgentOutcome(line="Replied once. No task"), "the item")
+    assert quick == AgentOutcome(
+        line="Made a task: Replied once.",
+        task_title="Replied once.",
+        task_description="the item",
+    )
 
 
 class _RequestStore:

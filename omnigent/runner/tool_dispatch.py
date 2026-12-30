@@ -547,6 +547,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
     }
@@ -6561,6 +6562,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6682,6 +6684,20 @@ async def _execute_scheduled_task_tool(
                 headers=mutation_headers,
                 timeout=30.0,
             )
+        elif tool_name == "sys_scheduled_task_run":
+            task_id = args.get("scheduled_task_id")
+            task_url = _scheduled_task_url(task_id) if task_id else None
+            if task_url is None:
+                return json.dumps(
+                    {
+                        "error": f"{tool_name} requires a scheduled_task_id "
+                        "from sys_scheduled_task_list"
+                    }
+                )
+            run_url = task_url
+            resp = await server_client.post(
+                f"{task_url}/run", headers=mutation_headers, timeout=30.0
+            )
         elif tool_name in ("sys_scheduled_task_update", "sys_scheduled_task_delete"):
             task_id = args.get("scheduled_task_id")
             if not task_id:
@@ -6726,12 +6742,56 @@ async def _execute_scheduled_task_tool(
         return json.dumps({"error": f"{tool_name} failed: {exc}"})
 
     if resp.status_code >= 400:
+        if tool_name == "sys_scheduled_task_run":
+            message = _server_error_message(resp)
+            if message:
+                return json.dumps({"error": message})
         return json.dumps(
             {"error": f"server returned {resp.status_code}", "details": resp.text[:1000]}
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, run_url, started))
     return json.dumps(resp.json())
+
+
+def _server_error_message(resp: httpx.Response) -> str | None:
+    """The ``error.message`` of an OmnigentError reply, or ``None`` when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else None
+
+
+async def _run_started_result(
+    server_client: httpx.AsyncClient, task_url: str, started: object
+) -> dict[str, object]:
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
+    body = started if isinstance(started, dict) else {}
+    name: str | None = None
+    try:
+        task = await server_client.get(task_url, timeout=30.0)
+        if task.status_code < 400 and isinstance(task.json(), dict):
+            name = task.json().get("name")
+    except (httpx.HTTPError, ValueError):
+        name = None
+    return {
+        "started": True,
+        "scheduled_task_id": body.get("id"),
+        "automation": name,
+        "run_id": body.get("run_id"),
+    }
 
 
 def _with_prompt_previews(listing: object) -> object:

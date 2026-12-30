@@ -399,6 +399,11 @@ RUNTIME_MESSAGE_ORIGIN = "runtime"
 # runners replaying them may carry it.
 FAILURE_WATCH_ORIGIN = "failure_watch"
 
+# Origin the server stamps on a side chat's summary to its main chat. It is information
+# only: a runner reads it as "no reply expected", so it never starts a turn. Clients may not
+# send it, since it would let a message skip its turn.
+SIDE_CHAT_INFO_ORIGIN = "side_chat_info"
+
 
 def without_failure_watch_origin(data: Any) -> Any:
     """Drop the failure watch's origin from client-supplied item data, whatever the gates."""

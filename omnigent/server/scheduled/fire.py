@@ -659,9 +659,11 @@ UNATTENDED_RUN_NOTE = (
     "get past the restriction. If you have the sys_journal tools, start by reading your "
     "journal with sys_journal_read; if the session has no plan, write one with "
     "sys_journal_write_plan (one step is fine); and before your final reply, write a "
-    "status for each step you worked on with sys_journal_write_status. Lead your final "
-    "reply with unresolved decisions and assumptions, prioritizing those the user is most "
-    "likely to want to change, then summarize what you did and anything you couldn't do.\n"
+    "status for each step you worked on with sys_journal_write_status. If the goal above "
+    "asks for a reply of a set length or format, your final reply follows that. "
+    "Otherwise, lead your final reply with unresolved decisions and assumptions, "
+    "prioritizing those the user is most likely to want to change, then summarize what "
+    "you did and anything you couldn't do.\n"
     "</omnigent-automation-context>"
 )
 
@@ -2639,7 +2641,11 @@ async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> Schedu
         # already-resolved absolute path (many consumers do plain ``Path`` math /
         # ``startswith('/')`` on it without expanding ``~``), so a stat round-trip
         # here mirrors how the normal session-create path stores canonical_path.
-        workspace = await _resolve_default_workspace(deps, host_id)
+        folder = await _agent_folder(deps, task)
+        if folder is not None:
+            workspace = await _resolve_agent_folder(deps, host_id, folder)
+        else:
+            workspace = await _resolve_default_workspace(deps, host_id)
     if host_id is task.host_id and workspace is task.workspace:
         return task
     return replace(task, host_id=host_id, workspace=workspace)
@@ -2784,6 +2790,61 @@ async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
         error_code="no_online_host",
         offline_host=not refused_connected_host,
     )
+
+
+async def _agent_folder(deps: FireDeps, task: ScheduledTask) -> str | None:
+    """The home-relative folder of the agent *task* runs as, or ``None``.
+
+    Its chats run there, so its runs see the same instruction and memory files instead
+    of the host's home, which every other chat shares. A run that continues a session
+    stays in that session's folder.
+    """
+    from omnigent.omni_agents.folders import chat_folder
+
+    if task.project_id is None or task.session_id is not None:
+        return None
+    owner = task.user_id if task.user_id is not None else deps.single_user_owner
+    try:
+        project = None
+        if deps.project_store is not None:
+            project = await asyncio.to_thread(
+                deps.project_store.get, task.project_id, user_id=owner
+            )
+        if project is None:
+            # An agent someone shared, while the owner may still manage it, as filing checks.
+            factory = getattr(deps.app_state, "factory", None)
+            project = await asyncio.to_thread(
+                omni_agent_automations.read_agent_project, factory, task.project_id, owner=owner
+            )
+            if project is not None and not await asyncio.to_thread(
+                omni_agent_automations.can_manage_agent, factory, project, owner
+            ):
+                return None
+    except Exception:
+        _logger.exception("scheduled fire: task %s could not read its agent's folder", task.id)
+        return None
+    return chat_folder(project) if project is not None else None
+
+
+async def _resolve_agent_folder(deps: FireDeps, host_id: str, folder: str) -> str:
+    """Create the agent's *folder* on the host if it's missing, and return its path there.
+
+    :raises _CannotLaunchScheduledFire: When the host is gone or can't make it.
+    """
+    from omnigent.omni_agents.folders import materialize_agent_folder
+
+    host_conn = deps.host_registry.get(host_id) if deps.host_registry is not None else None
+    if host_conn is None:
+        # The home lookup reports a missing registry or an offline host.
+        return await _resolve_default_workspace(deps, host_id)
+    try:
+        return await materialize_agent_folder(
+            host_registry=deps.host_registry, host_conn=host_conn, folder=folder
+        )
+    except ValueError as exc:
+        raise _CannotLaunchScheduledFire(
+            str(exc), error_code="default_workspace_unresolved"
+        ) from exc
 
 
 async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:

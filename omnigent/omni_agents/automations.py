@@ -56,6 +56,9 @@ TICKET_LABEL_PREFIX = "omni_agent.ticket:"
 # file the task twice.
 RESOLVING_LABEL_PREFIX = "omni_agent.resolving:"
 SOURCE_TICKET_LABEL_KEY = "source"
+# The web link of the item a task came from, such as a message or a pull request, so the
+# task row can open it.
+SOURCE_LINK_TICKET_LABEL_KEY = "source_link"
 # The thread or incident a task an automation made belongs to; a repeat of it from the same
 # automation adds to that task while it's open.
 THREAD_TICKET_LABEL_KEY = "thread"
@@ -149,6 +152,7 @@ def is_agent_run_turn(conversation_store: ConversationStore, conversation_id: st
     return False
 
 
+_ITEM_LINK = re.compile(r"https?://[^\s<>`'\"|*\[\]]+")
 _OUTCOME_LINE = re.compile(r"^\s*OUTCOME:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _TASK_LINE = re.compile(r"^\s*TASK:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _PRIORITY_LINE = re.compile(r"^\s*PRIORITY:\s*(?P<level>\w+)\W*$", re.IGNORECASE)
@@ -431,6 +435,32 @@ def has_outcome_line(text: str | None) -> bool:
     )
 
 
+def item_link(item: str | None) -> str | None:
+    """The first web link an item names, such as its message or pull request, or ``None``."""
+    found = _ITEM_LINK.search(item or "")
+    if found is None:
+        return None
+    link = found.group(0).rstrip(".,;:)")
+    # A link cut to fit the label would point somewhere else, so it's left out.
+    return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
+
+
+def finding_outcome(outcome: AgentOutcome, item: str | None) -> AgentOutcome:
+    """Make an item the automation found a task, even when the run answered it quickly.
+
+    Without this, an item handled in one line leaves its only record in the run's chat.
+    The one line becomes the task's title, and the item's own text its description.
+    """
+    if outcome.task_title is not None:
+        return outcome
+    title = outcome.line.removesuffix(" No task").strip()[:_TITLE_MAX_CHARS] or "Handled an item"
+    return AgentOutcome(
+        line=f"Made a task: {title}",
+        task_title=title,
+        task_description=(item or "").strip()[:_DESCRIPTION_MAX_CHARS],
+    )
+
+
 def _quick_line(text: str) -> str:
     text = text.strip()
     if not text.endswith((".", "!", "?")):
@@ -577,6 +607,13 @@ def outcome_label_keys(run_id: str) -> tuple[str, str, str]:
     )
 
 
+def _item_text(conversation_store: ConversationStore, source: MatchSource) -> str | None:
+    """The item a check listed for this match run, as the check recorded it."""
+    return conversation_store.get_labels(source.conversation_id, (source.label_key,)).get(
+        source.label_key
+    )
+
+
 def _final_reply(conversation_store: ConversationStore, conversation_id: str) -> str | None:
     from omnigent.server.routes._sessions.helpers import _latest_assistant_text_from_store
 
@@ -592,8 +629,10 @@ def _file_task(
     outcome: AgentOutcome,
     conversation_id: str,
     thread: str | None = None,
+    link: str | None = None,
 ) -> str:
-    """File the run's task on the agent's board, noting its *thread*; returns the ticket id."""
+    """File the run's task on the agent's board, noting its *thread* and *link*; returns the
+    ticket id."""
     from omnigent.factory.stages import project_stages
     from omnigent.omni_agents.escalation import labels_for_new_ticket
     from omnigent.planes.project_records import EventActor, factory_settings
@@ -603,6 +642,8 @@ def _file_task(
     labels = [{"key": SOURCE_TICKET_LABEL_KEY, "value": source_label(task)}]
     if thread is not None:
         labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
+    if link is not None:
+        labels.append({"key": SOURCE_LINK_TICKET_LABEL_KEY, "value": link})
     ticket = factory.tickets.create_ticket(
         project.id,
         title=outcome.task_title,
@@ -777,9 +818,16 @@ def resolve_run_outcome(
                 {outcome_key: f"Found {len(matches)} items; they couldn't run on their own."},
             )
             return True
+        item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
+        link = item_link(item)
+        # A run on an item a check listed leaves a task row, however quickly it ends.
+        if source is not None:
+            outcome = finding_outcome(outcome, item)
         labels = {outcome_key: outcome.line}
-        thread = run_thread(run, reply)
+        # An item with no thread line repeats under its own link, so a check that keeps
+        # listing it adds to one task instead of filing one per run.
+        thread = run_thread(run, reply) or (normalize_thread(link) if source is not None else None)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
         # A ticket named by an attempt that failed before recording its outcome.
@@ -806,7 +854,7 @@ def resolve_run_outcome(
                 )[:_LABEL_VALUE_MAX_CHARS]
             else:
                 labels[ticket_key] = _file_task(
-                    factory, project, task, outcome, conversation_id, thread
+                    factory, project, task, outcome, conversation_id, thread, link
                 )
                 # Named at once, so a retry after a failed write below doesn't file it again.
                 conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})

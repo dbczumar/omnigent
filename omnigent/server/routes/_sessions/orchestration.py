@@ -64,6 +64,7 @@ from omnigent.entities import (
     TerminalCommandData,
 )
 from omnigent.entities.conversation import (
+    SIDE_CHAT_INFO_ORIGIN,
     FunctionCallData,
     FunctionCallOutputData,
     TerminalCommandSubmission,
@@ -5077,6 +5078,11 @@ async def _persist_external_conversation_item_unlocked(
                 and match_method != "fifo_fallback"
             ):
                 item = item.model_copy(update={"created_by": drained.created_by})
+            # A hidden send's mirror stays hidden, as its pending entry was recorded.
+            if drained.is_meta and isinstance(item.data, MessageData) and not item.data.is_meta:
+                item = item.model_copy(
+                    update={"data": item.data.model_copy(update={"is_meta": True})}
+                )
             # A text match also keeps what sent the message, e.g. a /loop run's origin.
             if (
                 drained.origin is not None
@@ -8850,6 +8856,39 @@ def _side_chat_source_id(conv: Conversation) -> str | None:
     return source_id
 
 
+async def _persist_side_chat_info(
+    session_id: str,
+    body: SessionEventInput,
+    conversation_store: ConversationStore,
+    *,
+    created_by: str | None,
+) -> str:
+    """
+    Append a side chat's summary to its main session as information, with no turn.
+
+    The summary is stored and published like any delivered message, so the main chat
+    shows it as a row from the side chat. Nothing is forwarded to the runner, because a
+    summary the sender already said needs no reply: the runner would start a turn on it.
+
+    :param session_id: The main session that receives the summary, e.g. ``"conv_abc123"``.
+    :param body: The delivered ``message`` event built from the peer message.
+    :param conversation_store: Store the item is appended to.
+    :param created_by: Identity recorded on the item, or ``None`` without auth.
+    :returns: The stored item's id.
+    """
+    turn_id = f"turn_{uuid.uuid4().hex}"
+    info = body.model_copy(
+        update={"data": {**body.data, "origin": SIDE_CHAT_INFO_ORIGIN}},
+    )
+    persisted = await asyncio.to_thread(
+        conversation_store.append,
+        session_id,
+        [_build_new_item(info, turn_id, created_by=created_by)],
+    )
+    _publish_input_consumed(session_id, persisted[0])
+    return persisted[0].id
+
+
 _SIDE_CHAT_RECOVERY_ATTEMPTS = 3
 
 
@@ -12556,6 +12595,8 @@ async def _dispatch_session_event_to_runner_impl(
                 stable_id=web_stable_id,
                 background_titles_enabled=background_titles_enabled,
                 origin=message_origin,
+                # A hidden instruction is stored as meta, so its mirror must be too.
+                is_meta=body.data.get("is_meta") is True,
                 state_at_submit=(
                     "startup"
                     if startup_input is not None
@@ -16703,12 +16744,51 @@ def agent_home_factory_active(request: Request) -> bool:
     )
 
 
+def _runs_on_users_host(
+    creator_host_id: str | None,
+    body: SessionCreateInput,
+    destination: Host | None,
+    host_store: HostStore | None,
+) -> bool:
+    """
+    Whether *body* runs on the creator's host or moves between hosts its user connected.
+
+    A managed sandbox is never the user's choice for a mode another host runs in.
+
+    :param creator_host_id: The creator's host, or ``None`` when it has none.
+    :param body: The create request, after its placement was resolved.
+    :param destination: The owned host the create already loaded for ``body.host_id``.
+    :param host_store: Persistent host registrations, or ``None`` when unavailable.
+    :returns: ``True`` when the creator's mode was chosen for where *body* runs.
+    """
+    if creator_host_id is None or body.host_id is None:
+        return False
+    if body.host_id == creator_host_id:
+        return True
+    if (
+        host_store is None
+        or body.host_type != "external"
+        or destination is None
+        or destination.host_id != body.host_id
+    ):
+        return False
+    creator_host = host_store.get_host(creator_host_id)
+    return (
+        creator_host is not None
+        and creator_host.sandbox_provider is None
+        and destination.sandbox_provider is None
+        and creator_host.user_id == destination.user_id
+    )
+
+
 def _creator_permission_launch_options(
     creator: Conversation,
     body: SessionCreateInput,
     *,
     harness: str | None,
     conversation_store: ConversationStore,
+    destination: Host | None,
+    host_store: HostStore | None,
     agent_store: AgentStore,
     agent_cache: AgentCache | None,
 ) -> tuple[list[str] | None, dict[str, str]] | None:
@@ -16719,6 +16799,8 @@ def _creator_permission_launch_options(
     :param body: The create request, after its placement was resolved.
     :param harness: The new session's harness, e.g. ``"codex-native"``.
     :param conversation_store: Store used to find the creator's host.
+    :param destination: The owned host the create already loaded for ``body.host_id``.
+    :param host_store: Store used to tell the user's hosts from managed sandboxes.
     :param agent_store: Store used to resolve the creator's harness.
     :param agent_cache: Cache used to load the creator's spec.
     :returns: Launch args and labels, or ``None`` for the new session's agent default.
@@ -16737,7 +16819,7 @@ def _creator_permission_launch_options(
         creator_harness=_resolve_harness(
             creator, agent_store=agent_store, agent_cache=agent_cache
         ),
-        on_creator_host=creator_host_id is not None and body.host_id == creator_host_id,
+        on_users_host=_runs_on_users_host(creator_host_id, body, destination, host_store),
     )
 
 
@@ -17557,7 +17639,7 @@ async def _create_session_from_existing_agent(
             approval_spec, "an identity's session", harness_override=selected_harness
         )
     validate_sandbox_profile_harness(harness=selected_harness, sandbox_profile=sandbox_profile)
-    await validate_create_harness_readiness(
+    placement_host = await validate_create_harness_readiness(
         harness=selected_harness,
         host_id=body.host_id,
         parent_session_id=body.parent_session_id,
@@ -17726,6 +17808,8 @@ async def _create_session_from_existing_agent(
             body,
             harness=selected_harness,
             conversation_store=conversation_store,
+            destination=placement_host,
+            host_store=getattr(request.app.state, "host_store", None),
             agent_store=agent_store,
             agent_cache=agent_cache,
         )

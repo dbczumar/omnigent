@@ -10,6 +10,7 @@ in-process store.
 * ``sys_scheduled_task_list`` — list the caller's tasks.
 * ``sys_scheduled_task_update`` — update a task's mutable fields.
 * ``sys_scheduled_task_delete`` — delete a task.
+* ``sys_scheduled_task_run`` — start one run of a task now.
 * ``sys_reminder_set`` — send a message into the calling session once, at a
   given time. It is a scheduled task with a one-time ``COUNT=1`` rule that
   continues the session, so it survives runner exits, unlike ``sys_timer_set``.
@@ -371,8 +372,9 @@ class SysScheduledTaskCreateTool(Tool):
                             "type": "number",
                             "description": (
                                 "Optional per-firing cost budget in USD. Omit unless the "
-                                "user explicitly requests a cost limit; do not invent a "
-                                "budget. Reaching the limit blocks further model requests "
+                                "user explicitly requests a cost limit or a loaded skill "
+                                "sets one; do not invent a budget. Reaching the limit blocks "
+                                "further model requests "
                                 "and tool calls and may leave the task incomplete. "
                                 "Omit for no automation-specific cap."
                             ),
@@ -403,19 +405,25 @@ class SysScheduledTaskCreateTool(Tool):
                         "workspace": {
                             "type": "string",
                             "description": (
-                                "For connected_host: an optional existing absolute runner "
-                                "start path; omit for the host's home directory. For "
-                                "managed_sandbox: an optional repository URL, optionally "
-                                "with #branch; omit for the provider default."
+                                "Usually omit: runs made from an agent's own chat start in "
+                                "the agent's folder on that chat's host. For connected_host: an "
+                                "existing absolute runner start path, only when the user "
+                                "names one; otherwise runs start in the host's home "
+                                "directory. For managed_sandbox: an optional repository "
+                                "URL, optionally with #branch; omit for the provider "
+                                "default. Don't write host paths into the prompt; a run "
+                                "starts where its files are."
                             ),
                         },
                         "host_id": {
                             "type": "string",
                             "description": (
                                 "Optional PIN of a connected host to run on, from the "
-                                "current workspace's host list. Omit to run on the owner's "
-                                "online host at fire time; a failed run is recorded if none "
-                                "is online. Existing managed sandbox hosts cannot be pinned."
+                                "current workspace's host list. Omit to run on the host "
+                                "of the agent's chat that creates the task, or else on the "
+                                "owner's online host at fire time; a failed run is recorded "
+                                "if none is online. Existing managed sandbox hosts cannot be "
+                                "pinned."
                             ),
                         },
                         "execution_target": {
@@ -610,7 +618,8 @@ class SysScheduledTaskUpdateTool(Tool):
                             "description": (
                                 "New per-firing cost budget in USD. Omit to preserve the "
                                 "current setting. Set or change a limit only when the user "
-                                "explicitly requests it; do not invent a budget. Send JSON "
+                                "explicitly requests it or a loaded skill says to; do not "
+                                "invent a budget. Send JSON "
                                 "null only when the user requests removing the cap. "
                                 "Reaching the limit blocks further model requests and tool "
                                 "calls and may leave the task incomplete."
@@ -854,6 +863,48 @@ def reminder_name(message: str, title: str | None = None) -> str:
     if len(first_line) > REMINDER_NAME_CHARS:
         first_line = first_line[: REMINDER_NAME_CHARS - 3] + "..."
     return f"Reminder: {first_line}"
+
+
+class SysScheduledTaskRunTool(Tool):
+    """Run a scheduled task now. Dispatched to ``POST /v1/scheduled-tasks/{id}/run``."""
+
+    @classmethod
+    def name(cls) -> str:
+        """:returns: ``"sys_scheduled_task_run"``."""
+        return "sys_scheduled_task_run"
+
+    @classmethod
+    def description(cls) -> str:
+        """:returns: Human-readable description of the tool."""
+        return (
+            "Run a scheduled task (an automation) now, the same as its Run now button. Use it "
+            "for an automation's first pass and whenever a person asks to run or check an "
+            "automation now, instead of doing the automation's work in this chat. The run's "
+            "results land through the run as usual. Returns the started run."
+        )
+
+    def get_schema(self) -> dict[str, Any]:
+        """:returns: The OpenAI-format tool schema."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name(),
+                "description": self.description(),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "scheduled_task_id": {
+                            "type": "string",
+                            "description": (
+                                "The automation to run now (from sys_scheduled_task_list)."
+                            ),
+                        },
+                    },
+                    "required": ["scheduled_task_id"],
+                    "additionalProperties": False,
+                },
+            },
+        }
 
 
 class SysReminderSetTool(Tool):

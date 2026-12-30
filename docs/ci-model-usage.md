@@ -30,6 +30,7 @@ without model calls.
 | `security-triage` | Native agent |
 | `vscode-release-pr` | Direct chat drafting request |
 | `flake-stress-e2e` | Live test clients and policy calls |
+| `real-agent-e2e` | Live learning and journeys suites |
 
 `issue-prioritization-v2.yml` requires the calling workflow's pipeline as an input;
 its callers remain distinct. The bounded probe uses `usage-attribution-probe`.

@@ -408,7 +408,9 @@ def _introduce_schema() -> dict[str, Any]:
             "Set your own name, icon, one-line description and starting instructions. The "
             "person's header and Agents list show the name and icon at once. Only in a "
             "person's chat with you, for its owner or a Manager. Returns your new name and "
-            "icon. Only works in an Omni Agent's sessions."
+            "icon. If your purpose is ongoing and you have no watches yet, set them up now "
+            "(load the `omni-new-agent` skill). "
+            "Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }
@@ -755,6 +757,19 @@ def hand_off_ask(number: int | str) -> str:
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
         "done or waiting."
     )
+
+
+def _start_stage_id(project: Project) -> str | None:
+    """The board's in-progress lane, where a task that starts now is filed; ``None`` when the
+    board has no such lane, so the task stays in the first stage as before."""
+    from omnigent.factory.stages import project_stages
+
+    for stage in project_stages(factory_settings(project.config)).stages:
+        if not stage.is_complete and (
+            stage.id == "in_progress" or stage.name.casefold() == "in progress"
+        ):
+            return stage.id
+    return None
 
 
 def hand_off_line(
@@ -1238,6 +1253,14 @@ class OmniTaskTools:
         category = settled_category(record.category, in_use) if record.category else None
         if category is not None:
             labels.append({"key": CATEGORY_LABEL, "value": category})
+        # A task to start now goes straight to the in-progress lane, so it spins for its
+        # worker at once instead of sitting in To do until the worker's first move. Work held
+        # for the person's go stays where it's filed.
+        start_stage = (
+            await to_thread_joined(_start_stage_id, project)
+            if back_office and not record.wait_for_go
+            else None
+        )
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -1246,6 +1269,7 @@ class OmniTaskTools:
                 "description": details,
                 "labels": labels,
                 **({"priority": priority_level(record.priority)} if record.priority else {}),
+                **({"stage_id": start_stage} if start_stage is not None else {}),
             },
             actor,
             request=request,

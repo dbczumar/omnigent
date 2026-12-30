@@ -19064,6 +19064,54 @@ describe("a send cut off by a reload", () => {
     await sending;
   });
 
+  it("posts a hidden instruction as meta and shows it in no bubble", async () => {
+    seedSession("conv_child");
+    await useChatStore.getState().switchTo("conv_child");
+    await useChatStore
+      .getState()
+      .send(
+        "Summarise this side chat and send it to the main chat with sys_session_message.",
+        "agent_xyz",
+        undefined,
+        { pinnedConversationId: "conv_child", hidden: true },
+      );
+    const post = fetchMock.mock.calls.find(([input]) =>
+      String(input).endsWith("/v1/sessions/conv_child/events"),
+    );
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post![1]!.body)).data).toMatchObject({ role: "user", is_meta: true });
+    expect(conversationRegistry.peek("conv_child")!.getState().pendingUserMessages).toEqual([]);
+  });
+
+  it("flushes a queued hidden instruction still hidden", async () => {
+    seedSession("conv_held");
+    await useChatStore.getState().switchTo("conv_held");
+    useChatStore.setState({
+      queuedMessages: [
+        {
+          queueId: "q_hidden",
+          text: "Summarise this side chat and send it to the main chat.",
+          stableId: "f".repeat(32),
+          conversationId: "conv_held",
+          agentId: "agent_xyz",
+          hidden: true,
+        },
+      ],
+    });
+    useChatStore.getState().maybeFlushQueuedHead("conv_held");
+    await vi.waitFor(() => {
+      const post = fetchMock.mock.calls.find(([input]) =>
+        String(input).endsWith("/v1/sessions/conv_held/events"),
+      );
+      expect(post).toBeDefined();
+      expect(JSON.parse(String(post![1]!.body)).data).toMatchObject({
+        role: "user",
+        is_meta: true,
+      });
+    });
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
+
   it("doesn't keep a send made before identity resolves", async () => {
     // Its sender could never be checked against the next page's viewer.
     vi.mocked(getCurrentUserId).mockReturnValue(null);

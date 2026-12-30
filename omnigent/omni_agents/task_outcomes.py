@@ -185,6 +185,39 @@ def _worktree_notice(text: str) -> bool:
     return text.strip().startswith(NO_WORKTREE_COMMENT.split(":", 1)[0])
 
 
+def _says_what_was_delivered(text: str) -> bool:
+    """Whether *text* is a result, not a count, a board summary or delivery plumbing."""
+    from omnigent.factory.tickets import names_a_session
+
+    # A note naming a session is about delivery plumbing, for engineers.
+    return (
+        bool(text)
+        and not _COUNT_BRIEF.match(text)
+        and not _BOARD_SUMMARY.match(text)
+        and not names_a_session(text)
+    )
+
+
+def final_update_text(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str:
+    """The ticket's newest final update since it was last reopened that says what it delivered.
+
+    Empty when it has none: its other notes may say what it was still waiting on.
+    """
+    events = _since_reopened(
+        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    )
+    for event in events:
+        text = str(event.payload.get("text") or "").strip()
+        if (
+            event.kind == "comment"
+            and event.payload.get("final") is True
+            and not _worktree_notice(text)
+            and _says_what_was_delivered(text)
+        ):
+            return text
+    return ""
+
+
 def _own_update(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
 ) -> str:
@@ -241,12 +274,7 @@ def _own_update(
     for_people = [text for text in for_people if not names_a_session(text)]
     written = [text for text in written if not names_a_session(text)]
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
-        if (
-            text
-            and not _COUNT_BRIEF.match(text)
-            and not _BOARD_SUMMARY.match(text)
-            and not names_a_session(text)
-        ):
+        if _says_what_was_delivered(text):
             return text
     return ""
 

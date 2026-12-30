@@ -252,6 +252,8 @@ class DrainedInput:
     stable_id: str | None = None
     background_titles_enabled: bool = True
     interrupted: bool = False
+    # A hidden instruction: stored as meta, so the mirror keeps it out of the transcript.
+    is_meta: bool = False
     # Reconstructed entries without original delivery metadata must remain unknown.
     input_enqueued_at_ms: int | None = None
     delivery_attempt_id: str | None = None
@@ -342,6 +344,7 @@ class _Entry:
     origin: str | None = None
     stable_id: str | None = None
     background_titles_enabled: bool = True
+    is_meta: bool = False
     # Lambda (not ``_now`` directly) so a monkeypatched ``_now`` is
     # resolved at construction time rather than bound at class def.
     created_at: float = field(default_factory=lambda: _now())
@@ -462,6 +465,7 @@ def record(
     *,
     background_titles_enabled: bool = True,
     origin: str | None = None,
+    is_meta: bool = False,
     state_at_submit: str | None = None,
 ) -> str:
     """
@@ -522,6 +526,7 @@ def record(
             origin=message_label(origin),
             stable_id=stable_id,
             background_titles_enabled=background_titles_enabled,
+            is_meta=is_meta,
             input_enqueued_at_ms=recorded_ms,
             predecessor_gap_ms=(
                 max(0, recorded_ms - previous_ms) if previous_ms is not None else None
@@ -1079,6 +1084,7 @@ def restore(conversation_id: str, drained: DrainedInput) -> None:
         origin=drained.origin,
         stable_id=drained.stable_id,
         background_titles_enabled=drained.background_titles_enabled,
+        is_meta=drained.is_meta,
         interrupted=drained.interrupted,
         uncertain=drained.uncertain,
         input_enqueued_at_ms=drained.input_enqueued_at_ms,
@@ -1399,7 +1405,8 @@ def snapshot_and_dropped(conversation_id: str) -> tuple[list[dict[str, Any]], in
                 **({"origin": entry.origin} if entry.origin is not None else {}),
             }
             for _pending_id, entry in _active_entries(entries, now)
-            if not entry.interrupted
+            # A hidden instruction has no bubble to re-hydrate; it still drains on its mirror.
+            if not entry.interrupted and not entry.is_meta
         ]
         return snapshot, _cap_drops.get(conversation_id, 0)
 
@@ -1413,6 +1420,7 @@ def _drained_input(entry: _Entry) -> DrainedInput:
         origin=entry.origin,
         stable_id=entry.stable_id,
         background_titles_enabled=entry.background_titles_enabled,
+        is_meta=entry.is_meta,
         interrupted=entry.interrupted,
         uncertain=entry.uncertain,
         input_enqueued_at_ms=entry.input_enqueued_at_ms,
