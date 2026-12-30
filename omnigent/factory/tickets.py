@@ -1452,6 +1452,7 @@ def update_ticket(
 
     # The rule-conflict answer this write settles, set by the edit that runs once.
     decided: list[Ask] = []
+
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
@@ -1669,6 +1670,7 @@ def comment_on_ticket(
 
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
+
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))

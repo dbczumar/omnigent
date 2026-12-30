@@ -1408,7 +1408,7 @@ describe("run history", () => {
   });
 
   it("titles a trigger automation's run group with the automation's name, not the session's marker", () => {
-    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
       sessionId ? { title: "[automation job] Nightly triage" } : null,
     );
     setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
@@ -1425,7 +1425,7 @@ describe("run history", () => {
   });
 
   it("names a renamed trigger automation's run group with its current name", () => {
-    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
       sessionId ? { title: "[automation job] Old name" } : null,
     );
     setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
@@ -1439,7 +1439,7 @@ describe("run history", () => {
   });
 
   it("keeps a run group's session title that someone gave it", () => {
-    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+    sessionSnapshot.mockImplementation((sessionId: string | null | undefined) =>
       sessionId ? { title: "My triage thread" } : null,
     );
     setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
