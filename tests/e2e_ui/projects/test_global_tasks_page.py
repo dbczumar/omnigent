@@ -363,6 +363,7 @@ def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned
     expect(page.get_by_test_id(f"task-row-category-{tagged_id}")).to_have_text(
         "Incidents", timeout=60_000
     )
+    expect(page.get_by_test_id(f"task-row-line-{plain_id}")).to_be_visible()
 
     def box(test_id: str) -> dict[str, float]:
         found = page.get_by_test_id(test_id).bounding_box()
