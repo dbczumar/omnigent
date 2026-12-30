@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.stages import CANCELLED, DONE
 from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL, HAND_OFF_THREAD_LABEL
@@ -76,7 +77,7 @@ async def test_a_finished_hand_off_is_not_reopened_by_the_chat(
     try:
         omni_id, task_id, chat = await _sent_copy(client, db_uri)
         # Builder's finish moves the chat's copy into Omni's end stage.
-        end = _stages(db_uri, omni_id).end_stages[0].id
+        end = next(s.id for s in _stages(db_uri, omni_id).end_stages if s.outcome == DONE)
         tickets = SqlAlchemyProjectTicketStore(db_uri)
         tickets.update_ticket(omni_id, task_id, actor=EventActor(user_id=ALICE), stage_id=end)
 
@@ -91,6 +92,36 @@ async def test_a_finished_hand_off_is_not_reopened_by_the_chat(
         assert failed and text == FINISHED_HAND_OFF_REOPEN
         stored = tickets.get_ticket(omni_id, task_id)
         assert stored is not None and stored.stage_id == end
+    finally:
+        for undo in unregister:
+            undo()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_hand_off_can_still_be_reopened_by_the_chat(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id, task_id, chat = await _sent_copy(client, db_uri)
+        cancelled = next(
+            s.id for s in _stages(db_uri, omni_id).end_stages if s.outcome == CANCELLED
+        )
+        tickets = SqlAlchemyProjectTicketStore(db_uri)
+        tickets.update_ticket(
+            omni_id, task_id, actor=EventActor(user_id=ALICE), stage_id=cancelled
+        )
+        first = _first_stage(db_uri, omni_id)
+
+        failed, receipt = await _call(
+            client, chat, "ticket_update", ticket_id=task_id, stage_id=first
+        )
+
+        assert not failed, receipt
+        stored = tickets.get_ticket(omni_id, task_id)
+        assert stored is not None and stored.stage_id == first
     finally:
         for undo in unregister:
             undo()
@@ -120,15 +151,22 @@ async def test_an_open_hand_off_still_takes_a_comment_from_the_chat(
 def test_only_a_finished_hand_off_moved_back_to_open_is_reopened() -> None:
     handed_off = [{"key": HANDED_OFF_LABEL, "value": "Builder"}]
     ends = ["done", "cancelled"]
+    done = ["done"]
 
-    assert reopens_finished_hand_off({"labels": handed_off, "stage_id": "done"}, "working", ends)
+    assert reopens_finished_hand_off(
+        {"labels": handed_off, "stage_id": "done"}, "working", ends, done
+    )
     # A task with no hand-off is its own board's to reopen.
-    assert not reopens_finished_hand_off({"labels": [], "stage_id": "done"}, "working", ends)
+    assert not reopens_finished_hand_off({"labels": [], "stage_id": "done"}, "working", ends, done)
+    # A cancelled hand-off can be reopened, so a mistaken cancel can be undone.
+    assert not reopens_finished_hand_off(
+        {"labels": handed_off, "stage_id": "cancelled"}, "working", ends, done
+    )
     # A hand-off still open is not reopened by a move within its open stages.
     assert not reopens_finished_hand_off(
-        {"labels": handed_off, "stage_id": "working"}, "done", ends
+        {"labels": handed_off, "stage_id": "working"}, "done", ends, done
     )
     # Moving between two end stages doesn't reopen anything.
     assert not reopens_finished_hand_off(
-        {"labels": handed_off, "stage_id": "done"}, "cancelled", ends
+        {"labels": handed_off, "stage_id": "done"}, "cancelled", ends, done
     )
