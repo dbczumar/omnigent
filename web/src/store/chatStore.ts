@@ -5734,7 +5734,11 @@ function scheduleServerOutageRetry(conversationId: string): void {
     const held = store.queuedMessages.some(
       (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
     );
-    if (!held) return;
+    if (!held) {
+      // Removed or sent since the hold: the next outage starts its own budget.
+      serverOutageSince.delete(conversationId);
+      return;
+    }
     const since = serverOutageSince.get(conversationId) ?? Date.now();
     if (Date.now() - since >= SERVER_OUTAGE_BUDGET_MS) {
       failServerOutageSends(conversationId);
@@ -5754,7 +5758,9 @@ function scheduleServerOutageRetry(conversationId: string): void {
 function settleServerOutage(conversationId: string): void {
   const stillHeld = useChatStore
     .getState()
-    .queuedMessages.some((m) => m.conversationId === conversationId && m.serverOutage === true);
+    .queuedMessages.some(
+      (m) => m.conversationId === conversationId && m.serverOutage === true && m.waitingForHost,
+    );
   if (stillHeld) return;
   serverOutageSince.delete(conversationId);
   setterFor(conversationId)((s) => ({

@@ -1,6 +1,6 @@
 import { WRONG_REPLICA_CODE } from "./apiError";
 import { formatDuration } from "./relativeTime";
-import { ApiError } from "./sessionsApi";
+import { ApiError, ServerUnreachableError } from "./sessionsApi";
 
 // Mirrors the server's ErrorCode.RUNNER_UNAVAILABLE (omnigent/errors.py) —
 // the 503 returned by POST /events when a host-bound runner never connects
@@ -18,7 +18,7 @@ export function isServerOutage(err: unknown): boolean {
   if (err instanceof ApiError) {
     return err.code === null && (err.status === 502 || err.status === 504);
   }
-  return err instanceof TypeError;
+  return err instanceof ServerUnreachableError;
 }
 
 /**
