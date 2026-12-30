@@ -187,6 +187,7 @@ async def test_a_stalled_hand_off_note_is_a_quiet_system_line_and_the_agent_repl
             # It tells the agent to act on the stall itself and say so after, not to ask.
             assert _TITLE in body and "Don't ask them what to do" in body, body
             assert "take it on with your own workers" in body and "whether to" not in body, body
+            assert "that it's no longer needed" in body, body
             poll_until(
                 lambda: any(
                     "Don't ask them what to do" in json.dumps(request)

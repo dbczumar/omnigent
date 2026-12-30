@@ -1276,7 +1276,8 @@ class FailureWatch:
                 f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
                 "handed it over, so it's flagged Stuck.\n\n{details}\n\nThe chat already shows "
                 f"the person that {reference} is stuck and why. Don't ask them what to do: send "
-                f"it to {agent} once more, or take it on with your own workers. Then tell them "
+                f"it to {agent} once more, or take it on with your own workers and tell its "
+                "thread with `sys_session_message` that it's no longer needed. Then tell them "
                 f"in one line, such as \"{agent} didn't start it, so I've taken it on.\" Ask "
                 "only if both need something only they can give."
             ),

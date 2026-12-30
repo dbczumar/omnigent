@@ -1073,6 +1073,8 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     # their answer.
     assert "whether to" not in notice and "Don't ask them what to do" in notice
     assert "send it to Builder once more, or take it on with your own workers" in notice
+    # Taking it on tells the receiving thread, so both don't do it if Builder starts later.
+    assert "tell its thread with `sys_session_message` that it's no longer needed" in notice
     assert "tell them in one line, such as \"Builder didn't start it" in notice
     assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
         "Sent again to Builder's thread: its thread took the request.",
@@ -1240,6 +1242,7 @@ async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_
     assert "Draft the release notes" in notice
     # A resend meets the same error, so the chat takes it on and says so after.
     assert "whether to" not in notice and "take it on with your own workers" in notice
+    assert "no longer needed" not in notice
 
     # One already flagged as not started gets the cause once Builder's chat fails.
     second, second_thread = hand_off("Book the venue")
