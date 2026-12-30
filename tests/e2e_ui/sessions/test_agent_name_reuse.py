@@ -59,6 +59,10 @@ def test_a_deleted_agents_name_can_be_used_again(page: Page, live_server: str) -
         page.get_by_test_id("archived-agents").or_(page.get_by_text("No archived agents."))
     ).to_be_visible()
     expect(page.get_by_test_id("archived-agent-row").filter(has_text=name)).to_have_count(0)
+    # The list reads as empty when its fetch fails too, so ask the server directly as well.
+    deleted = httpx.get(f"{live_server}/v1/omni-agents/deleted", timeout=20)
+    deleted.raise_for_status()
+    assert old_id not in {str(agent["id"]) for agent in deleted.json()["data"]}
     again = _create_agent(live_server, name)
     again.raise_for_status()
     assert str(again.json()["id"]) != old_id

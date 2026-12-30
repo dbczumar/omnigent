@@ -43,8 +43,7 @@
       "omnigent.server.accounts_store:",
       "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.clear_project_id",
       "omnigent.stores.host_store:HostStore._repoint_rotated_scheduled_tasks",
-      "omnigent.omni_agents.deletion:",
-      "omnigent.omni_agents.check_in:"
+      "omnigent.omni_agents.deletion:"
     ]
   },
   "session_scopes": {
@@ -80,7 +79,8 @@
       "omnigent.server.routes.scheduled_tasks:"
     ],
     "scheduled_tasks": [
-      "omnigent.server.proactive_agent:"
+      "omnigent.server.proactive_agent:",
+      "omnigent.omni_agents.check_in:"
     ]
   },
   "implementations": {
