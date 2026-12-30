@@ -1036,6 +1036,25 @@ describe("AppShell header", () => {
     expect(screen.getByRole("button", { name: /sidebar/i })).toBeInTheDocument();
   });
 
+  it("offers Skip to content as the first Tab stop, which focuses the page past the sidebar", () => {
+    mockConversations([]);
+    renderShell("/");
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    const tabbable = [
+      ...document.body.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([type="hidden"]), textarea, select, [tabindex]',
+      ),
+    ].filter((element) => element.tabIndex >= 0);
+    expect(tabbable[0]).toBe(skip);
+    fireEvent.click(skip);
+    const main = screen.getByRole("main");
+    expect(main).toHaveFocus();
+    expect(window.location.hash).toBe("");
+    // Once focus leaves, a click in the page's empty space can't focus it again.
+    act(() => main.blur());
+    expect(main).not.toHaveAttribute("tabindex");
+  });
+
   it("keeps the sidebar while a lazy page's chunk loads", () => {
     mockConversations([]);
     const PendingChunkPage = lazy(() => new Promise<never>(() => {}));

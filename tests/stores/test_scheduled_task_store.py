@@ -1754,6 +1754,48 @@ def test_update_run_is_idempotent_on_already_terminal(
     assert run.error_code is None
 
 
+def test_update_run_from_status_flips_only_a_run_in_that_status(
+    store: SqlAlchemyScheduledTaskStore,
+) -> None:
+    """A budget refusal flips a continued run from ``succeeded``, and only from there."""
+    run_id = _seed_running_run(store, "flip")
+    assert store.update_run(run_id, status="succeeded", finished_at=202) is not None
+    assert (
+        store.update_run(
+            run_id,
+            status="failed",
+            finished_at=303,
+            error_code="budget_exhausted",
+            from_status="running",
+        )
+        is None
+    )
+    flipped = store.update_run(
+        run_id,
+        status="failed",
+        finished_at=303,
+        error="out of budget",
+        error_code="budget_exhausted",
+        from_status="succeeded",
+    )
+    assert flipped is not None
+    assert (flipped.status, flipped.error, flipped.error_code) == (
+        "failed",
+        "out of budget",
+        "budget_exhausted",
+    )
+    assert (
+        store.update_run(
+            run_id,
+            status="failed",
+            finished_at=404,
+            error_code="incomplete",
+            from_status="succeeded",
+        )
+        is None
+    )
+
+
 def test_update_run_unknown_run_returns_none(
     store: SqlAlchemyScheduledTaskStore,
 ) -> None:
