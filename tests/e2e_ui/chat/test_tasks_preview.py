@@ -345,14 +345,10 @@ def test_the_preview_reads_next_after_the_agent_answers_mid_plan(
 
     expect(page.get_by_text(answer, exact=True)).to_be_visible(timeout=60_000)
     preview = page.locator(_PREVIEW)
-    expect(preview).to_have_text(
-        re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000
-    )
+    expect(preview).to_have_text(re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000)
     # The snapshot path agrees after a reload.
     page.reload()
-    expect(preview).to_have_text(
-        re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000
-    )
+    expect(preview).to_have_text(re.compile(r"^Plan1/2·Next: Add the TTL branch$"), timeout=15_000)
 
 
 def test_a_finished_plan_leaves_the_preview_at_the_next_message(
