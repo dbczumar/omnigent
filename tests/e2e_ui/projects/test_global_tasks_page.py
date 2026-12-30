@@ -126,7 +126,7 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
 @_PHONE
 @pytest.mark.timeout(300)
 def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
-    page: Page, board_server: tuple[str, str], tmp_path: Path
+    page: Page, board_server: tuple[str, str], tmp_path: Path, mock_llm_server_url: str
 ) -> None:
     base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
@@ -134,7 +134,17 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     # "Connect a host to start" until one is online.
     with (
         httpx.Client(base_url=base_url) as client,
-        isolated_host(tmp_path / "host", base_url) as host,
+        # Claude's own gateway auth, aimed at the mock: a host whose Claude reads as signed
+        # out can't take the Claude chat the first message starts.
+        isolated_host(
+            tmp_path / "host",
+            base_url,
+            env={
+                "ANTHROPIC_BASE_URL": mock_llm_server_url,
+                "ANTHROPIC_AUTH_TOKEN": "mock-key",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            },
+        ) as host,
     ):
         host.wait_online(client, timeout=60)
         _open_task_and_send(page, base_url, db_uri, suffix)
