@@ -1492,24 +1492,33 @@ def seeded_agent_thread(
     """
     respawned_runner = _ensure_runner_online(live_server, tmp_path_factory)
     runner_id = str(_server_state["runner_id"])
-    agent = httpx.post(f"{live_server}/v1/omni-agents", json={}, timeout=20.0)
-    agent.raise_for_status()
-    agent_id, project_id = str(agent.json()["id"]), str(agent.json()["project_id"])
-    create_resp = post_session_bundle(
-        httpx.post,
-        f"{live_server}/v1/sessions",
-        _build_hello_world_bundle(),
-        metadata={"project_id": project_id, "labels": {"omni_agent_thread": agent_id}},
-        timeout=30.0,
-    )
-    create_resp.raise_for_status()
-    session_id = create_resp.json()["session_id"]
-    bind_session_runner(httpx.patch, live_server, session_id, runner_id, timeout=10.0)
+    agent_id: str | None = None
+    session_id: str | None = None
     try:
+        agent = httpx.post(f"{live_server}/v1/omni-agents", json={}, timeout=20.0)
+        agent.raise_for_status()
+        agent_id, project_id = str(agent.json()["id"]), str(agent.json()["project_id"])
+        create_resp = post_session_bundle(
+            httpx.post,
+            f"{live_server}/v1/sessions",
+            _build_hello_world_bundle(),
+            metadata={
+                "project_id": project_id,
+                "labels": {"omni_agent_thread": agent_id},
+                # Else the session takes the agent's saved folder, which nothing creates here.
+                "workspace": str(tmp_path_factory.mktemp("agent_thread")),
+            },
+            timeout=30.0,
+        )
+        create_resp.raise_for_status()
+        session_id = str(create_resp.json()["session_id"])
+        bind_session_runner(httpx.patch, live_server, session_id, runner_id, timeout=10.0)
         yield (live_server, session_id)
     finally:
-        httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
-        httpx.delete(f"{live_server}/v1/omni-agents/{agent_id}", timeout=10.0)
+        if session_id is not None:
+            httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
+        if agent_id is not None:
+            httpx.delete(f"{live_server}/v1/omni-agents/{agent_id}", timeout=10.0)
         if respawned_runner is not None:
             respawned_runner.terminate()
             try:

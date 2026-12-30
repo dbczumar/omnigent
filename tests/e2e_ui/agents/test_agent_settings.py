@@ -80,6 +80,7 @@ def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
     )
     row = page.get_by_test_id("sidebar-agents").get_by_test_id(f"sidebar-agent-{agent['id']}")
     expect(row).to_contain_text(new_name)
+    httpx.delete(f"{base_url}/v1/sessions/{thread_id}", timeout=10.0)
 
 
 def _screenshot(page: Page, name: str) -> None:
