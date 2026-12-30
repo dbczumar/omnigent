@@ -97,8 +97,7 @@ async def _drive(base_url: str, session_id: str, viewport_width: int) -> None:
             await expect(label).to_have_text(_DISPLAY_NAME)
             await page.get_by_test_id("composer-config-gear").click()
             if viewport_width < 1181:
-                # Phones keep a config row; desktop lists the models directly.
-                await page.get_by_test_id("composer-agent-edit").click()
+                # Phones list the models on the menu's first page.
                 row = page.locator(f'[role="menuitemcheckbox"][data-model-id="{_MODEL_ID}"]')
                 await expect(row).to_have_text(_DISPLAY_NAME)
                 await expect(row).to_have_attribute("aria-checked", "true")

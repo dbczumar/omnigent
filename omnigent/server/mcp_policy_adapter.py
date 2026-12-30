@@ -14,6 +14,7 @@ from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import offered_factory_tools
+from omnigent.omni_agents.guidance import preloaded_factory_tools
 from omnigent.server.auth import LEVEL_EDIT, AuthProvider
 from omnigent.server.mcp_gateway import gateway_backend
 from omnigent.server.mcp_identity import mcp_policy_actor, runner_authorized
@@ -255,8 +256,9 @@ class McpPolicyAdapter:
                     )
                 except Exception:
                     _logger.warning("Listing Factory tools without the project", exc_info=True)
-            return offered_factory_tools(
-                factory.tool_schemas(), project.config if project is not None else None
+            config = project.config if project is not None else None
+            return preloaded_factory_tools(
+                offered_factory_tools(factory.tool_schemas(), config), config
             )
         backend = gateway_backend(request.app.state.mcp_registry, request.app.state)
         tools = await backend.list_tools(context.service, context.credential_user)

@@ -50,8 +50,13 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool that records which of another agent's tasks a handed-off task became.
+HAND_OFF_LINK_TOOL_NAME = "omni_hand_off_link"
 #: The tool a new agent names itself with in its first turn.
 INTRODUCE_TOOL_NAME = "omni_agent_introduce"
+#: The tool ``_meta`` flag that keeps a tool out of Claude Code's tool search, so the tool is
+#: in the prompt from the first turn instead of after a search.
+ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad"
 #: The tool that sets the agent's one-line description, which people see beside its name.
 DESCRIBE_TOOL_NAME = "omni_agent_describe"
 #: The tool that sets up an automation; the chat shows its result as the automation's chip.
@@ -189,6 +194,28 @@ placeholder name. Before you reply, call `{INTRODUCE_TOOL_NAME}` once:
 or clearly implies: what you do, how, and what you never do.
 Then reply to the request as that agent, already doing your job, as the rest of this \
 guidance says. Don't mention the naming; the person sees your new name at once."""
+
+
+def preloaded_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict[str, Any]]:
+    """Load the naming tool up front while its agent is unnamed, and only then.
+
+    The first turn names the agent before it replies, so the tool can't wait behind a
+    search. Once named, the agent's tools are deferred as usual.
+    """
+    block = agent_block(config)
+    if block is None or block.get("unnamed") is not True:
+        return tools
+    return [
+        (
+            {
+                **tool,
+                "_meta": {**(tool.get("_meta") or {}), ALWAYS_LOAD_META_KEY: True},
+            }
+            if tool.get("name") == INTRODUCE_TOOL_NAME
+            else tool
+        )
+        for tool in tools
+    ]
 
 
 def _chosen_look_note(block: dict[str, object], name: str) -> str:

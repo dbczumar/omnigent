@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { WorkingIndicatorRow } from "@/components/chat/chatBubbleParts";
+import { StoppedResponsesProvider } from "@/components/chat/StoppedTurnLine";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import {
   TerminalFirstContextProvider,
@@ -586,6 +587,18 @@ describe("BubbleView dispatch", () => {
     // note so a truncated turn doesn't read as a complete answer.
     render(<BubbleView bubble={assistantText("partial", "cancelled")} />);
     expect(screen.getByTestId("assistant-interrupted-indicator")).toHaveTextContent("Interrupted");
+  });
+
+  it("leaves a turn the person stopped to its Stopped line", () => {
+    // The Stopped line after it already says how the turn ended.
+    const bubble = assistantText("partial", "cancelled");
+    if (bubble.kind !== "assistant") throw new Error("expected an assistant bubble");
+    render(
+      <StoppedResponsesProvider value={new Set([bubble.responseId])}>
+        <BubbleView bubble={bubble} />
+      </StoppedResponsesProvider>,
+    );
+    expect(screen.queryByTestId("assistant-interrupted-indicator")).toBeNull();
   });
 
   it("surfaces a failed turn's error as a destructive pill, never raw text", () => {

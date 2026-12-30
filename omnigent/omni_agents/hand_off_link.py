@@ -12,7 +12,9 @@ Linking happens on the failure watch's pass, which also heals tickets recorded b
 existed. The receiver's own event path only copies the state onto tickets already linked.
 
 Only a ticket on the agent's own board, filed from or for a hand-off the server delivered, is
-ever linked or read, since the labels are writable from the board.
+ever linked or read, since the labels are writable from the board. The one exception is a
+ticket the person named for the hand-off in their chat: the server records that in the chat,
+and the record, not the label, is what keeps the link.
 """
 
 from __future__ import annotations
@@ -26,9 +28,11 @@ from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
+    HAND_OFF_NAMED_EVENT,
     HAND_OFF_THREAD_LABEL,
     hand_off_delivered,
     hand_off_failure_reason,
+    hand_off_named_item_id,
     hand_off_stall_reason,
     open_hand_offs,
     sent_hand_offs,
@@ -108,8 +112,32 @@ def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str
     return chat_id, thread_id, thread.project_id
 
 
+def _named(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
+    """The receiver the chat's ticket links to, if the person named that one in the chat."""
+    ref = link_of(sender)
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    store = factory.conversation_store
+    if ref is None or chat_id is None or store is None:
+        return None
+    item = store.get_item(chat_id, hand_off_named_item_id(sender.id, ref[1]))
+    data = getattr(item, "data", None)
+    resource = getattr(data, "resource", None)
+    if (
+        item is None
+        or item.type != "resource_event"
+        or getattr(data, "event_type", None) != HAND_OFF_NAMED_EVENT
+        or not isinstance(resource, dict)
+        or resource.get("project_id") != ref[0]
+    ):
+        return None
+    return factory.tickets.get_ticket(ref[0], ref[1])
+
+
 def _linked(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     """The receiver the chat's ticket links to, if the link is still one of its hand-offs."""
+    named = _named(factory, sender)
+    if named is not None:
+        return named
     ref = link_of(sender)
     hand_off = _hand_off_of(factory, sender)
     if ref is None or hand_off is None:
@@ -166,6 +194,41 @@ def _taken_by_others(
     return taken
 
 
+def _title_key(ticket: Ticket) -> str:
+    return " ".join(ticket.title.casefold().split()).rstrip(" .…")
+
+
+def _same_request(sender: Ticket, receiver: Ticket) -> bool:
+    """Whether *receiver*'s title is *sender*'s: an agent files the request it was handed as is."""
+    sent, filed = _title_key(sender), _title_key(receiver)
+    return bool(sent and filed) and (
+        sent == filed or sent.startswith(filed) or filed.startswith(sent)
+    )
+
+
+def _only_hand_off(factory: FactoryRuntime, sender: Ticket, chat_id: str, board_id: str) -> bool:
+    """Whether *sender* is the one task its chat ever handed to that agent."""
+    store = factory.conversation_store
+    chat = store.get_conversation(chat_id) if store is not None else None
+    if chat is None:
+        return False
+    return all(other.id == sender.id for other in sent_hand_offs(factory, chat, board_id))
+
+
+def _link_holds(
+    factory: FactoryRuntime, sender: Ticket, receiver: Ticket, acknowledged: str | None
+) -> bool:
+    """Whether a link still has what made it: the agent named the ticket, or it is the
+    request by its title, or nothing else of the chat's went to that agent."""
+    named = _named_number(acknowledged) if acknowledged is not None else None
+    if named is not None:
+        return named == receiver.number
+    if _same_request(sender, receiver):
+        return True
+    hand_off = _hand_off_of(factory, sender)
+    return hand_off is not None and _only_hand_off(factory, sender, hand_off[0], hand_off[2])
+
+
 def _receiver_for(
     factory: FactoryRuntime, sender: Ticket, acknowledged: str | None
 ) -> Ticket | None:
@@ -173,22 +236,30 @@ def _receiver_for(
 
     Boards count their own numbers, so the number can't be the key: the receiver is the
     board's ticket filed from the chat, or for its thread, after the hand-off. When the
-    acknowledgement names a number, only that candidate counts. Without one, a candidate is
-    taken only when it is the one receiver no other hand-off of the chat is linked to.
+    acknowledgement names a number, only that candidate counts. Without one, as when the agent
+    filed its ticket but never replied in the chat, a candidate no other hand-off of the chat is
+    linked to is taken only when it is the one with the request's title, or the one there is
+    when the chat handed that agent nothing else: the order the pass reads hand-offs in mustn't
+    give one request another's ticket.
     """
     hand_off = _hand_off_of(factory, sender)
-    if hand_off is None or acknowledged is None:
+    if hand_off is None:
         return None
     chat_id, thread_id, board_id = hand_off
     candidates = _board_candidates(factory, board_id, chat_id, thread_id, sender.created_at)
     if not candidates:
         return None
-    named = _named_number(acknowledged)
+    named = _named_number(acknowledged) if acknowledged is not None else None
     if named is not None:
         return next((ticket for ticket in candidates if ticket.number == named), None)
     taken = _taken_by_others(factory, sender, chat_id, board_id)
     free = [ticket for ticket in candidates if (ticket.project_id, ticket.id) not in taken]
-    return free[0] if len(free) == 1 else None
+    titled = [ticket for ticket in free if _same_request(sender, ticket)]
+    if len(titled) == 1:
+        return titled[0]
+    if len(free) == 1 and not titled and _only_hand_off(factory, sender, chat_id, board_id):
+        return free[0]
+    return None
 
 
 def _actor(project: Project) -> EventActor:
@@ -225,6 +296,19 @@ def _link(factory: FactoryRuntime, project: Project, sender: Ticket, receiver: T
                 {"key": HAND_OFF_TASK_LABEL, "value": f"{target[0]}:{target[1]}"},
             ],
             payload=_marker("hand_off_linked"),
+        )
+
+    written = factory.tickets.edit_ticket(project.id, sender.id, actor=_actor(project), edit=edit)
+    if written is not None and written[1]:
+        factory.ticket_events_written(written[0], written[1])
+
+
+def _unlink(factory: FactoryRuntime, project: Project, sender: Ticket) -> None:
+    def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+        if link_of(locked) is None:
+            return TicketChange()
+        return TicketChange(
+            labels=_without(locked, HAND_OFF_TASK_LABEL), payload=_marker("hand_off_unlinked")
         )
 
     written = factory.tickets.edit_ticket(project.id, sender.id, actor=_actor(project), edit=edit)
@@ -279,20 +363,41 @@ def linked_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     return _linked(factory, sender)
 
 
-def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | None:
-    """A reference to *receiver* while it waits on a person in an open stage, else ``None``.
+#: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.
+_ASKING_SUB_TASKS = 20
 
-    The chat's row points at the asking ticket instead of repeating its question.
-    """
-    if not _has(receiver, NEEDS_HUMAN_LABEL):
+
+def _open_ask_ref(factory: FactoryRuntime, ticket: Ticket) -> dict[str, str] | None:
+    if not _has(ticket, NEEDS_HUMAN_LABEL):
         return None
-    board = factory.project(receiver.project_id, refresh_gate=False)
+    board = factory.project(ticket.project_id, refresh_gate=False)
     if board is None:
         return None
-    stage = project_stages(factory_settings(board.config)).get(receiver.stage_id)
+    stage = project_stages(factory_settings(board.config)).get(ticket.stage_id)
     if stage is None or stage.is_complete:
         return None
-    return {"project_id": receiver.project_id, "ticket_id": receiver.id}
+    return {"project_id": ticket.project_id, "ticket_id": ticket.id}
+
+
+def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | None:
+    """A reference to the ticket waiting on a person for *receiver*, else ``None``.
+
+    That is *receiver* itself or one of its open sub-tasks, since the receiving agent often
+    asks on the sub-task it is working. The chat's row points at the asking ticket instead
+    of repeating its question.
+    """
+    own = _open_ask_ref(factory, receiver)
+    if own is not None:
+        return own
+    family = factory.tickets.get_family(receiver.project_id, receiver.id)
+    if family is None:
+        return None
+    for ref in family.children[:_ASKING_SUB_TASKS]:
+        child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
+        asking = _open_ask_ref(factory, child) if child is not None else None
+        if asking is not None:
+            return asking
+    return None
 
 
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:
@@ -383,13 +488,69 @@ def sync_hand_off(
     :returns: The linked receiver, or ``None`` when there is none, and whether this sync closed
         the chat's ticket.
     """
+    named = _named(factory, sender)
+    if named is not None:
+        # The person said which ticket it is, so no guess or later acknowledgement undoes it.
+        return named, _sync(factory, project, sender, named)
     receiver = _linked(factory, sender)
+    if receiver is not None and not _link_holds(factory, sender, receiver, acknowledged):
+        # Linked by an earlier, looser guess to another request's ticket: drop it and look again.
+        _unlink(factory, project, sender)
+        receiver = None
     if receiver is None:
         receiver = _receiver_for(factory, sender, acknowledged)
         if receiver is None:
             return None, False
         _link(factory, project, sender, receiver)
     return receiver, _sync(factory, project, sender, receiver)
+
+
+def named_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
+    """The receiver the person named for *sender* in their chat; ``None`` when they didn't."""
+    return _named(factory, sender)
+
+
+def link_as_named(
+    factory: FactoryRuntime, project: Project, sender: Ticket, receiver: Ticket, person: str
+) -> bool:
+    """Link *sender* to the *receiver* the person named for it in their chat, then sync.
+
+    The record goes in the chat the hand-off was sent from, where nothing on the board can
+    write it. The caller checks *receiver* is on the agent's board and was filed after it.
+
+    :returns: Whether the sync closed *sender*.
+    """
+    from omnigent.entities import NewConversationItem
+    from omnigent.entities.conversation import ResourceEventData
+
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    store = factory.conversation_store
+    if chat_id is None or store is None:
+        raise ValueError("the task wasn't handed off from a chat")
+    stable_id = hand_off_named_item_id(sender.id, receiver.id)
+    store.append(
+        chat_id,
+        [
+            NewConversationItem(
+                type="resource_event",
+                stable_id=stable_id,
+                response_id="hand_off_named_" + stable_id,
+                data=ResourceEventData(
+                    event_type=HAND_OFF_NAMED_EVENT,
+                    resource_id=receiver.id,
+                    resource_type="hand_off",
+                    resource={
+                        "project_id": receiver.project_id,
+                        "ticket_id": sender.id,
+                        "named_by": person,
+                    },
+                ),
+            )
+        ],
+    )
+    _link(factory, project, sender, receiver)
+    linked = factory.tickets.get_ticket(sender.project_id, sender.id)
+    return _sync(factory, project, linked or sender, receiver)
 
 
 def sync_from_event(factory: FactoryRuntime, board: Project, event: TicketEvent) -> None:
