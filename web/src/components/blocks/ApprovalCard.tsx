@@ -75,7 +75,7 @@ import {
 import { askUserQuestionSignature } from "@/lib/askUserQuestionDrafts";
 import { splitSentSessionMentions } from "@/lib/composerMentions";
 import { isNativePolicyName, nativePolicyDisplayName } from "@/lib/nativeCodingAgents";
-import { type BashCommandSubject, bashCommandOf } from "@/lib/approvalSubject";
+import { type BashCommandSubject, bashCommandOf, gatedCallSubject } from "@/lib/approvalSubject";
 import { formatPreview } from "@/lib/previewFormat";
 import { scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
 import type { RenderItem } from "@/lib/renderItems";
@@ -509,6 +509,8 @@ interface ApprovalCardProps {
   exitPlanMode?: Record<string, unknown> | null;
   /** The full file-edit tool call; when it describes a change, the card shows it as a diff. */
   fileEdit?: FileEditRequest | null;
+  /** The whole gated tool input, for Claude-native calls whose content preview is cut short. */
+  gatedToolInput?: Record<string, unknown> | null;
   /** Working directory the gated tool runs in, when the producer sent one. */
   cwd?: string | null;
   /**
@@ -593,6 +595,7 @@ export function ApprovalCard({
   askUserQuestion,
   exitPlanMode,
   fileEdit,
+  gatedToolInput,
   cwd,
   codexCommand,
   allowAllEdits,
@@ -1162,16 +1165,23 @@ export function ApprovalCard({
     // transcript keeps a record of what was proposed. Cards that carry more than the
     // gated message (a sub-agent requester, a directory list, an Antigravity action
     // description) keep their full body, and so does the inbox, which has its own look.
+    // A directory offer only adds to the body once it is granted (the list shows then), so an
+    // ungranted offer has nothing extra to keep.
     const plainVerdict =
       inChat &&
       !isAskUserQuestion &&
       !isExitPlanMode &&
       !isCodexCommandApproval &&
-      !hasPermissionDirectories &&
+      !acceptedDirectories &&
       !requester &&
       !agyPermission?.actionDescription &&
       (label === "Rejected" || label === "Approved");
     if (plainVerdict) {
+      const subject = gatedCallSubject({
+        message,
+        contentPreview,
+        toolInput: fileEdit?.toolInput ?? gatedToolInput ?? null,
+      });
       return (
         <div
           data-testid="approval-card"
@@ -1183,7 +1193,17 @@ export function ApprovalCard({
           )}
         >
           <span>{label === "Rejected" ? "Declined:" : "Approved:"}</span>{" "}
-          <ElicitationMessage message={message} className="whitespace-pre-line" />
+          {subject === null ? (
+            <ElicitationMessage message={message} className="whitespace-pre-line" />
+          ) : subject.isToolName ? (
+            <strong className="wrap-anywhere font-semibold">{subject.text}</strong>
+          ) : (
+            // pre-wrap keeps the command verbatim (runs of spaces, indentation); the cap keeps
+            // a huge command from flooding the transcript, as on the pending card.
+            <span className="inline-block max-h-64 overflow-y-auto align-top wrap-anywhere whitespace-pre-wrap">
+              {subject.text}
+            </span>
+          )}
           {policyLabel && <span> · {policyLabel}</span>}
         </div>
       );
@@ -1538,6 +1558,7 @@ export function ElicitationCard({
       askUserQuestion={item.askUserQuestion}
       exitPlanMode={item.exitPlanMode}
       fileEdit={item.fileEdit}
+      gatedToolInput={item.gatedToolInput}
       cwd={item.cwd}
       codexCommand={item.codexCommand}
       allowAllEdits={item.allowAllEdits}

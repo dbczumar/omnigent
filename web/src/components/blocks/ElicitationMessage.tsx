@@ -1,10 +1,9 @@
+import { TOOL_NAME_MESSAGE } from "@/lib/approvalSubject";
 import { cn } from "@/lib/utils";
 
 // Gating line of an approval card. Harness bridges announce the gated tool as
 // "<harness> wants to call|use **<tool>**" (routes_hooks.py, _executor_adapter.py); only that
 // exact shape is formatted. Anything else — policy prompts, MCP messages, raw commands — stays verbatim.
-
-const TOOL_NAME_MESSAGE = /^(.+ wants to (?:call|use) )\*\*([^\s*]+)\*\*$/;
 
 export function ElicitationMessage({
   message,
