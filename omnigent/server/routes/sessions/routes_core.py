@@ -5627,6 +5627,27 @@ def register_core_routes(
                                 "projects-changed push failed; client converges on next load",
                                 exc_info=True,
                             )
+                elif evt_type == "tasks_changed":
+                    # Ids only: the reader's own board read supplies the task's content.
+                    project_id, ticket_id = evt.get("project_id"), evt.get("ticket_id")
+                    if not isinstance(project_id, str) or not isinstance(ticket_id, str):
+                        continue
+                    async with emit_lock:
+                        try:
+                            await _send(
+                                {
+                                    "type": "tasks_changed",
+                                    "project_id": project_id,
+                                    "ticket_id": ticket_id,
+                                }
+                            )
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "tasks-changed push failed; client will rely on fallback poll",
+                                exc_info=True,
+                            )
 
         reader_task = asyncio.create_task(_reader(), name="session-updates-reader")
         ticker_task = asyncio.create_task(_ticker(), name="session-updates-ticker")
