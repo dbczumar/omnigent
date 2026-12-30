@@ -15,6 +15,9 @@ export function agentScopeLabel(agent: Pick<OmniAgent, "access" | "owner">): str
   return agent.owner ? `shared with you by ${agent.owner}` : "shared with you";
 }
 
+/** How often a thread rereads the agents list while its agent still has its placeholder name. */
+export const UNNAMED_AGENT_REFETCH_MS = 2_000;
+
 /** The agent behind a thread, from the Agents nav's list; undefined until it loads or if absent. */
 export function useOmniAgent(agentId: string | null): OmniAgent | undefined {
   const { data } = useQuery({
@@ -22,6 +25,12 @@ export function useOmniAgent(agentId: string | null): OmniAgent | undefined {
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
     enabled: agentId !== null,
+    // The rename's push reaches only update streams on the replica that ran the
+    // agent's naming call, so the header can't wait for it.
+    refetchInterval: (query) =>
+      query.state.data?.some((agent) => agent.id === agentId && agent.unnamed === true)
+        ? UNNAMED_AGENT_REFETCH_MS
+        : false,
   });
   return agentId === null ? undefined : data?.find((agent) => agent.id === agentId);
 }
