@@ -683,3 +683,19 @@ it("renders structured choices even when the question lists different choices", 
     expect(post).toHaveBeenCalledWith("Decision: Keep current", expect.anything()),
   );
 });
+
+it("starts the when-line with the time when no one is named", () => {
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, raised_by_user_id: null, raised_at: Date.now() / 1000 }}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const line = screen.getByTestId("factory-ticket-decision").querySelector("p.text-xs");
+  expect(line?.textContent?.trim()).not.toMatch(/^·/);
+  expect(line?.textContent?.trim()).not.toBe("");
+});

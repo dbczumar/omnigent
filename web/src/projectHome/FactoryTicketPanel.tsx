@@ -101,7 +101,7 @@ import {
   FactoryTicketAttachments,
   factoryTicketAttachmentsOptions,
 } from "./FactoryTicketAttachments";
-import { FactoryTaskCost } from "./FactoryTaskCost";
+import { BudgetAskSpend, FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { FactoryTicketDecision, STORED_QUESTION_LIMIT } from "./FactoryTicketDecisionPanel";
 import { askNeedsViewer } from "./factoryTicketDecision";
@@ -967,6 +967,7 @@ function FactoryTicketPanelBody({
           commentBox.current?.focus({ preventScroll: true });
         }}
         askText={fullAskText}
+        afterQuestion={<BudgetAskSpend projectId={projectId} labels={ticket.labels} />}
         onShowAsk={(position) => {
           // The timeline seeks to, scrolls to and highlights the linked entry, and
           // scrolls again on each request, even when that entry was already linked.

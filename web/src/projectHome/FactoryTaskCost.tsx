@@ -56,3 +56,28 @@ export function FactoryTaskCost({
     </div>
   );
 }
+
+// A spend-limit question leaves amounts out, since everyone the board is shared with reads it;
+// the card adds them from the spend read, which the server allows only the owner and Managers.
+export function BudgetAskSpend({
+  projectId,
+  labels,
+}: {
+  projectId: string;
+  labels: { key: string }[];
+}) {
+  const isBudget = labels.some((label) => label.key === BUDGET_LABEL);
+  const spend = useQuery({
+    queryKey: omniAgentSpendQueryKey(projectId),
+    queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),
+    enabled: isBudget,
+    retry: retryTransientErrors,
+  });
+  const data = spend.data;
+  if (!isBudget || !data?.tracked || data.limit_micros == null) return null;
+  return (
+    <p data-testid="factory-ticket-budget-spend" className="text-xs text-muted-foreground">
+      Spent {formatUsd(data.spent_micros)} of its {formatUsd(data.limit_micros)} monthly limit.
+    </p>
+  );
+}
