@@ -565,10 +565,14 @@ def hand_off_view(
     agent = _label(ticket, HANDED_OFF_LABEL)
     if agent is None:
         return None
-    started, acknowledged = hand_off_progress(store, ticket) if store is not None else (None, None)
-    if receiver is not None:
-        started = True
-        acknowledged = f"T-{receiver.number}" if receiver.number else acknowledged
+    if receiver is not None and receiver.number:
+        # The linked ticket answers both, so the thread and chat needn't be read.
+        started, acknowledged = True, f"T-{receiver.number}"
+    elif store is not None:
+        started, acknowledged = hand_off_progress(store, ticket)
+        started = True if receiver is not None else started
+    else:
+        started, acknowledged = (True if receiver is not None else None), None
     return {
         "agent": agent,
         "session_id": _label(ticket, HAND_OFF_THREAD_LABEL),
