@@ -180,6 +180,12 @@ def held_for_go(labels: Sequence[Mapping[str, Any]]) -> bool:
     )
 
 
+def without_wait(labels: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """*labels* for a ticket moving into an end stage: a closed ticket waits on nothing, and
+    the watches that end waits read only open tickets, so a wait kept here would never end."""
+    return [dict(label) for label in labels if label.get("key") != WAITING_LABEL]
+
+
 def wait_ticket_number(value: str) -> int | None:
     """The ticket number a wait on another ticket names, or ``None`` for any other wait."""
     match = _WAIT_ON_TICKET.fullmatch(value.strip())

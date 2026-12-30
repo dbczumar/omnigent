@@ -31,7 +31,12 @@ from typing import TYPE_CHECKING, Any
 from omnigent.factory.access import FactoryCaller
 from omnigent.factory.asks import answers, needs_human
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
-from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL, WAITING_LABEL, system_event
+from omnigent.factory.stall import (
+    HANDED_OFF_LABEL,
+    NEEDS_HUMAN_LABEL,
+    system_event,
+    without_wait,
+)
 from omnigent.factory.sub_tasks import STUCK_LABEL, task_ask
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -577,13 +582,12 @@ def _sync(
         payload = _marker(_SYNCED_KIND)
         if text is not None:
             payload["text"] = text
-        # A closed ticket waits on nothing, so its wait on the receiver goes with it.
-        dropped = (STUCK_LABEL,) if clear_stuck else ()
+        labels = _without(locked, STUCK_LABEL) if clear_stuck else None
         if close is not None:
-            dropped += (WAITING_LABEL,)
+            labels = without_wait(labels if labels is not None else locked.labels)
         return TicketChange(
             stage_id=close,
-            labels=_without(locked, *dropped) if dropped else None,
+            labels=labels,
             payload=payload,
         )
 
