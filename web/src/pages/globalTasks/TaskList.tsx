@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
@@ -300,34 +301,60 @@ function TaskGroup({
   );
 }
 
+/** Keeps a click on a link or file path inside the question from also opening the task. */
+function stopFromControl(event: {
+  target: EventTarget;
+  currentTarget: Element;
+  stopPropagation: () => void;
+}) {
+  // Only a control inside the question: the row around it is a button too.
+  const control =
+    event.target instanceof Element ? event.target.closest("a, button, [role='button']") : null;
+  if (control && event.currentTarget.contains(control)) event.stopPropagation();
+}
+
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  return questionSentence(text).replace(/\s+/g, " ");
+}
+
+/**
+ * {@link shortQuestion} as Markdown: its line breaks stay, so a list in the question still
+ * renders as a list.
+ */
+export function questionSentence(text: string): string {
+  const source = text.trim();
   // Inside code, "?" and "." belong to the code, not the sentence.
   let ticks = 0;
   let start = 0;
-  for (let i = 0; i < flat.length; i += 1) {
-    const char = flat[i];
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
     if (char === "`") {
       ticks += 1;
       continue;
     }
     if (ticks % 2 === 1) continue;
-    const next = flat[i + 1];
+    const next = source[i + 1];
     // A "?" mid-word, as in a URL's query, doesn't end the question.
     if (char === "?" && (next === undefined || /[\s)"'\]]/.test(next))) {
-      return flat.slice(start, i + 1).trim();
+      // The options listed right under a question are part of it.
+      const options = /(?:\n+[ \t]*(?:[-*+]|\d+[.)])[ \t]+[^\n]*)+/y;
+      options.lastIndex = i + 1;
+      const end = options.test(source) ? options.lastIndex : i + 1;
+      return source.slice(start, end).trim();
     }
-    if (
-      (char === "." || char === "!") &&
-      next === " " &&
-      /[A-Z]/.test(flat[i + 2] ?? "") &&
-      !ABBREVIATION_END.test(flat.slice(Math.max(0, i - 4), i + 1))
-    ) {
-      start = i + 2;
+    if (char === "." || char === "!") {
+      const nextSentence = /\s+(?=[A-Z])/y;
+      nextSentence.lastIndex = i + 1;
+      if (
+        nextSentence.test(source) &&
+        !ABBREVIATION_END.test(source.slice(Math.max(0, i - 4), i + 1))
+      ) {
+        start = nextSentence.lastIndex;
+      }
     }
   }
-  return flat;
+  return source;
 }
 
 // "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
@@ -365,7 +392,7 @@ function ProjectLink({
 function askQuestion(asked: GlobalTask, viewerId: string | null): string {
   // Only the question itself: the rest of the ask, and its "Waiting: … Meanwhile: …", stay
   // in the task.
-  return shortQuestion(
+  return questionSentence(
     splitAskContext(
       questionForViewer(
         asked.ask?.question ?? approvalWait(asked) ?? asked.needs_human ?? "Waiting on you",
@@ -415,12 +442,13 @@ function AskItem({
     <div className="flex flex-col gap-2">
       {changed && <QuestionChanged testId={`task-ask-question-changed-${askKey(asked)}`} />}
       {showQuestion && (
-        <span
+        // A div, not a span: the question's markdown can hold lists and code blocks.
+        <div
           className="min-w-0 text-ui wrap-anywhere text-foreground"
           data-testid={`task-ask-question-${askKey(asked)}`}
         >
-          {question}
-        </span>
+          <FilePathAwareMessageResponse mode="static">{question}</FilePathAwareMessageResponse>
+        </div>
       )}
       <AnswerInPlace task={asked} />
     </div>
@@ -642,7 +670,10 @@ export function TaskRow({
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span className="flex min-w-0 items-baseline gap-2">
-            <span
+            {/* A div: the question's Markdown renders block elements. */}
+            <div
+              onClick={stopFromControl}
+              onKeyDown={stopFromControl}
               className={cn(
                 // The question is why the row needs you, so it reads like the title.
                 "min-w-0 text-ui text-foreground",
@@ -653,8 +684,22 @@ export function TaskRow({
               title={question}
               data-testid={`task-row-question-${task.id}`}
             >
-              {question}
-            </span>
+              {/* Closed, the question is one line of inline text; open, it reads as in chat. */}
+              <FilePathAwareMessageResponse
+                // Keyed by the text: a reworded question shows at once, not after the stream throttle.
+                key={question}
+                mode="static"
+                inline={!replyOpen}
+                // The renderer wraps by default; closed, the row stays on one line.
+                className={
+                  replyOpen
+                    ? undefined
+                    : "truncate whitespace-nowrap @max-[640px]:whitespace-normal"
+                }
+              >
+                {question}
+              </FilePathAwareMessageResponse>
+            </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
                 className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
