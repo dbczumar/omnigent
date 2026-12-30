@@ -317,8 +317,12 @@ describe("AgentActivityTray", () => {
     mockAutomations([automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
     renderTray();
     const watch = screen.getByTestId("agent-activity-watch");
-    expect(within(watch).getByText("Gmail emails")).toBeInTheDocument();
+    expect(within(watch).getByText("Gmail")).toBeInTheDocument();
     expect(within(watch).getByText("4m")).toBeInTheDocument();
+    // The full automation name is the chip's title, and its accessible name also carries the
+    // visible age, so a screen reader hears what is shown.
+    expect(watch).toHaveAttribute("title", "Gmail emails");
+    expect(screen.getByRole("img", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
   });
 
@@ -328,6 +332,7 @@ describe("AgentActivityTray", () => {
     const watch = screen.getByTestId("agent-activity-watch");
     expect(within(watch).getByTestId("running-dot")).toBeInTheDocument();
     expect(within(watch).queryByText("4m")).toBeNull();
+    expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
   });
 
   it("leaves out watches of other agents and automations that aren't triggers", () => {
@@ -353,6 +358,27 @@ describe("AgentActivityTray", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Fix the composer draft" })).toBeNull(),
     );
+  });
+
+  it("puts task chips left of source chips, and a source chip is not a button", async () => {
+    mockAutomations([automation({ id: "g1", name: "Omnigent PagerDuty on-call investigator" })]);
+    vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "t9", added: false })]);
+    mockAgentTasks([
+      task({ id: "t9", title: "Fix the composer draft" }),
+      task({ id: "r1", title: "Find why the stall happens", running: true }),
+    ]);
+    renderTray();
+    const tasks = await screen.findByTestId("agent-activity-tasks");
+    const sources = screen.getByTestId("agent-activity-sources");
+    expect(within(tasks).getByRole("button", { name: "Find why the stall happens" })).toBeVisible();
+    // The filed task arrives once the watch's runs load.
+    expect(
+      await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
+    ).toBeVisible();
+    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
+    expect(within(sources).queryByRole("button")).toBeNull();
+    // The task group comes before the source group in the DOM, which is the left-to-right order.
+    expect(tasks.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("does not mark a task a run only added to, or one filed on another board", async () => {
