@@ -1014,6 +1014,13 @@ export interface ConversationState {
    */
   sessionModelOverride: string | null;
   /**
+   * The model the server moved this session to after its model's budget ran out,
+   * while the pane may still run the old one (``omni_agent.budget_moved_model``).
+   * The next message hands it to the pane, so the chip shows it until the harness
+   * reports a model. ``null`` once a pick since the move replaced it.
+   */
+  budgetMovedModel: string | null;
+  /**
    * This session's effective reasoning effort from the server's persisted
    * ``reasoning_effort``. ``null`` when the harness has no effort control or
    * none is set.
@@ -2044,6 +2051,31 @@ function snapshotModelPatch(
     : {};
 }
 
+// Mirrors the server's `budget_moved_model`: a later pick replaces the move.
+const BUDGET_MOVED_MODEL_LABEL = "omni_agent.budget_moved_model";
+
+/** The model a budget fallback moved `session` to that its pane hasn't taken yet. */
+function budgetMovedModelOf(session: Session): string | null {
+  const pending = session.labels?.[BUDGET_MOVED_MODEL_LABEL];
+  return pending && pending === session.modelOverride ? pending : null;
+}
+
+/** Adopt the model a budget fallback moved the session to; the stream doesn't carry it. */
+async function adoptBudgetMove(conversationId: string): Promise<void> {
+  const entry = conversationRegistry.peek(conversationId);
+  if (entry === undefined) return;
+  let session: Session;
+  try {
+    session = await withReadTimeout((signal) => getSessionSlim(conversationId, { signal }));
+  } catch {
+    return;
+  }
+  if (entry.disposed) return;
+  const moved = budgetMovedModelOf(session);
+  if (moved === null) return;
+  entrySetter(entry)({ sessionModelOverride: moved, budgetMovedModel: moved });
+}
+
 /** Adopt the model a fresh session snapshot shows, in case this tab's stream missed it. */
 async function adoptSnapshotModel(conversationId: string): Promise<void> {
   const entry = conversationRegistry.peek(conversationId);
@@ -2790,6 +2822,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   loadingConversation: false,
   conversationLoadError: null,
   sessionModelOverride: null,
+  budgetMovedModel: null,
   sessionReasoningEffort: null,
   sessionModelSeeded: false,
   sessionHostId: null,
@@ -6708,6 +6741,7 @@ function sessionBindingPatch(
   | "llmModel"
   | "pendingModelChange"
   | "sessionModelOverride"
+  | "budgetMovedModel"
   | "sessionHarness"
   | "subAgentName"
   | "costControlModeOverride"
@@ -6743,6 +6777,7 @@ function sessionBindingPatch(
     sessionModelOverride: retainModelSeed
       ? state.sessionModelOverride
       : (session.modelOverride ?? null),
+    budgetMovedModel: retainModelSeed ? state.budgetMovedModel : budgetMovedModelOf(session),
     sessionHarness: session.harness ?? null,
     subAgentName: session.subAgentName ?? null,
     costControlModeOverride: session.costControlModeOverride ?? null,
@@ -11067,6 +11102,7 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         llmModel: event.model,
         sessionModelSeeded: false,
         pendingModelChange: null,
+        budgetMovedModel: null,
       });
       return;
     case "error":
@@ -11504,6 +11540,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
       // claude-native session (chat clears/sets working instantly while
       // the sidebar dot stays stale).
       patchConversationStatusInCache(event.conversationId, event.status);
+      // The server moves a session off a model out of budget before it reports the
+      // failure; the chip shows the model the next turn uses, before any retry.
+      if (event.status === "failed" && event.error?.code === "budget_exhausted") {
+        void adoptBudgetMove(event.conversationId);
+      }
       // On turn completion, refresh the Agents-rail preview for this
       // conversation. A child (added agent) finishing a turn leaves a stale
       // last_message_preview in its parent's child-sessions list (the runner
