@@ -1243,6 +1243,18 @@
   }
 }
 
+/* On a phone an agent chat's header, its portrait loaded or not, has no orb below it, so the same
+   frost covers just the header: solid behind its buttons and the agent's name, fading over 16px past its bottom edge. */
+.session-header-glass[data-agent-chat] {
+  @variant max-md {
+    &::before {
+      bottom: -16px;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
+}
+
 .dark .session-header-glass::before {
   background: linear-gradient(
     135deg,
