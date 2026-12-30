@@ -2161,6 +2161,10 @@ export function AgentHarnessPicker({
               setConfigAgentId(agentId);
             }
       }
+      // A top-level row, so creating an agent is never one level down, and pinned
+      // below the list so a long roster can't push it out of view. A managed
+      // sandbox has no create path, so it isn't offered there.
+      footer={showConfig || showMore || showCustom || curated ? null : createAgentItem}
     >
       {showConfig ? (
         <HarnessPickerConfigPage
@@ -2232,7 +2236,6 @@ export function AgentHarnessPicker({
               Turn some back on in Settings, under Appearance.
             </div>
           </div>
-          {createAgentItem}
         </>
       ) : (
         <>
@@ -2359,9 +2362,6 @@ export function AgentHarnessPicker({
                 </HarnessPickerSubContent>
               </DropdownMenuSub>
             ))}
-          {/* A top-level row, so creating an agent is never one level down. A
-            managed sandbox has no create path, so it isn't offered there. */}
-          {createAgentItem}
         </>
       )}
     </HarnessPicker>

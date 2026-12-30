@@ -72,6 +72,7 @@ from omnigent.factory.stall import (
     stall_rules,
     system_event,
     wait_branch,
+    wait_deploy,
     wait_ticket_number,
 )
 from omnigent.factory.ticket_card_status import _agent_state
@@ -2936,12 +2937,13 @@ def _urgent_ask(ticket: Ticket) -> bool:
 
 
 def _ends_by_itself(ticket: Ticket) -> bool:
-    """A ``waiting`` label on another ticket or a timestamp, which ends without a person."""
+    """A ``waiting`` label that ends without a person: a time, a ticket, a branch or a deploy."""
     raw = label_value(ticket, WAITING_LABEL)
     return raw is not None and (
         parse_wait(ticket.labels) is not None
         or wait_ticket_number(raw) is not None
         or wait_branch(raw) is not None
+        or wait_deploy(raw) is not None
     )
 
 

@@ -262,7 +262,7 @@ export function NewTaskDialog({
             <input
               type="date"
               value={targetDate}
-              aria-label="Target date (optional)"
+              aria-label="Target date"
               data-testid="new-task-target-date"
               className={cn(
                 "peer absolute inset-0 size-full min-w-0 rounded-md bg-transparent pr-3 pl-9 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:supports-[-moz-appearance:none]:pl-3",
@@ -282,7 +282,7 @@ export function NewTaskDialog({
                 aria-hidden
                 className="pointer-events-none absolute right-3 left-9 truncate whitespace-nowrap text-muted-foreground peer-focus:hidden md:supports-[-moz-appearance:none]:right-9 md:supports-[-moz-appearance:none]:left-3"
               >
-                Target date (optional)
+                Target date
               </span>
             )}
           </label>

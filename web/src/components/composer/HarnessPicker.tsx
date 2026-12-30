@@ -250,6 +250,7 @@ export function HarnessPicker({
   cyclePreviewHint,
   onDismissCyclePreview,
   children,
+  footer,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -269,8 +270,11 @@ export function HarnessPicker({
   cyclePreviewHint?: string;
   onDismissCyclePreview?: () => void;
   children: ReactNode;
+  /** Rows kept below the scrolling list, so they stay in view however long it gets. */
+  footer?: ReactNode;
 }) {
   const previewOnly = cyclePreview !== undefined && !open;
+  const pinnedFooter = previewOnly ? null : footer;
   const menuOpen = open || previewOnly;
   const previewFocus = useRef<HTMLElement | null>(null);
   const previewActive = useRef(previewOnly);
@@ -389,7 +393,12 @@ export function HarnessPicker({
           align={contentAlign}
           collisionPadding={12}
           avoidCollisions
-          className={cn(HARNESS_MENU_CLASS_NAME, COMPOSER_HARNESS_MENU_SIZE, contentClassName)}
+          className={cn(
+            HARNESS_MENU_CLASS_NAME,
+            COMPOSER_HARNESS_MENU_SIZE,
+            pinnedFooter != null && "flex flex-col overflow-hidden",
+            contentClassName,
+          )}
           data-testid={testId}
           onPointerDownOutside={interaction.onPointerInteraction}
           onInitialSelectionFocus={previewOnly ? undefined : onInitialSelectionFocus}
@@ -419,7 +428,16 @@ export function HarnessPicker({
             onDismissCyclePreview?.();
           }}
         >
-          {previewOnly ? <CyclePreview section={cyclePreview} hint={cyclePreviewHint} /> : children}
+          {previewOnly ? (
+            <CyclePreview section={cyclePreview} hint={cyclePreviewHint} />
+          ) : pinnedFooter != null ? (
+            <>
+              <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+              <div className="shrink-0">{pinnedFooter}</div>
+            </>
+          ) : (
+            children
+          )}
         </HarnessPickerContent>
       </DropdownMenu>
     </PickerInteractionContext.Provider>
