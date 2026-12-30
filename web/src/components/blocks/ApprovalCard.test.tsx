@@ -3661,7 +3661,7 @@ describe("ApprovalCard — resolved verdict line in the chat", () => {
     render(<ApprovalCard {...props} inChat status="responded" response={{ action: "decline" }} />);
     const line = screen.getByTestId("approval-card");
     expect(line).toHaveAttribute("data-verdict", "declined");
-    expect(line).toHaveTextContent("Declined: Claude wants to call Bash · Claude Code");
+    expect(line).toHaveTextContent("Declined: Bash · Claude Code");
     expect(within(line).getByText("Bash", { selector: "strong" })).toBeDefined();
     expect(line.textContent).not.toContain("**");
     expect(line).toHaveClass("text-muted-foreground", "text-sm", "flex-wrap");
@@ -3673,7 +3673,7 @@ describe("ApprovalCard — resolved verdict line in the chat", () => {
     render(<ApprovalCard {...props} inChat status="responded" response={{ action: "accept" }} />);
     const line = screen.getByTestId("approval-card");
     expect(line).toHaveAttribute("data-verdict", "approved");
-    expect(line).toHaveTextContent("Approved: Claude wants to call Bash · Claude Code");
+    expect(line).toHaveTextContent("Approved: Bash · Claude Code");
   });
 
   it("keeps markers the tool-name shape does not match, so raw command text stays verbatim", () => {
@@ -3721,5 +3721,247 @@ describe("ApprovalCard — resolved verdict line in the chat", () => {
     expect(screen.getByTestId("approval-card")).toHaveAttribute("data-state", "pending");
     expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDefined();
+  });
+});
+
+describe("ApprovalCard — native Claude Code verdict line", () => {
+  type ElicitationItem = Extract<RenderItem, { kind: "elicitation" }>;
+  const elicitationId = "elic_native_tool";
+
+  // Streams a native permission prompt the way the server sends it: the gating message
+  // names the harness, the preview is cut short, and the whole input rides as tool_input.
+  // BlockStream leaves the verdict to the chat store, so it is applied here the same way.
+  function streamedCard(params: Record<string, unknown>, verdict?: "accept" | "decline") {
+    const events = parseEventLines([
+      JSON.stringify({
+        event: "response.elicitation_request",
+        data: {
+          type: "response.elicitation_request",
+          elicitation_id: elicitationId,
+          params: {
+            mode: "form",
+            message: "Claude wants to call **Bash**",
+            phase: "pre_tool_use",
+            policy_name: "claude_native_permission",
+            requestedSchema: {},
+            permission_mode: "default",
+            ...params,
+          },
+        },
+      }),
+    ]);
+    const bubble = buildBubbles(new BlockStream().reduceSync([...events]), null)[0];
+    if (bubble.kind !== "assistant") throw new Error("Expected an assistant bubble");
+    const item = bubble.items[0];
+    if (item.kind !== "elicitation") throw new Error("Expected an elicitation card");
+    return (
+      verdict ? { ...item, status: "responded", response: { action: verdict } } : item
+    ) as ElicitationItem;
+  }
+
+  const renderCard = (item: ElicitationItem) =>
+    render(
+      <TooltipProvider>
+        <ElicitationCard item={item} />
+      </TooltipProvider>,
+    );
+
+  it("collapses an approved Bash prompt to its command on one line", () => {
+    const command = "git status --short";
+    renderCard(
+      streamedCard(
+        {
+          content_preview: `Bash(${JSON.stringify({ command })})`,
+          tool_name: "Bash",
+          tool_input: { command },
+        },
+        "accept",
+      ),
+    );
+
+    const line = screen.getByTestId("approval-card");
+    expect(line).toHaveAttribute("data-verdict", "approved");
+    expect(line).toHaveTextContent(`Approved: ${command} · Claude Code`);
+    expect(line.querySelector(".truncate")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("collapses a declined Bash prompt to its command on one line", () => {
+    const command = "rm -rf build";
+    renderCard(
+      streamedCard(
+        {
+          content_preview: `Bash(${JSON.stringify({ command })})`,
+          tool_name: "Bash",
+          tool_input: { command },
+        },
+        "decline",
+      ),
+    );
+
+    const line = screen.getByTestId("approval-card");
+    expect(line).toHaveAttribute("data-verdict", "declined");
+    expect(line).toHaveTextContent(`Declined: ${command} · Claude Code`);
+    expect(line.querySelector(".truncate")).toBeNull();
+  });
+
+  it("wraps a command longer than the preview in full, without truncating it", () => {
+    const command = `curl -sS https://example.com/${"segment/".repeat(150)}end`;
+    // The server cuts the preview at 1024 characters; the whole command rides as tool_input.
+    const contentPreview = `Bash(${JSON.stringify({ command }).slice(0, 1024)})`;
+    renderCard(
+      streamedCard(
+        { content_preview: contentPreview, tool_name: "Bash", tool_input: { command } },
+        "accept",
+      ),
+    );
+
+    const line = screen.getByTestId("approval-card");
+    expect(line.textContent).toContain(command);
+    expect(line.querySelector(".truncate")).toBeNull();
+    expect(line.querySelector(".wrap-anywhere")).not.toBeNull();
+  });
+
+  it("names the file a collapsed edit touches", () => {
+    const filePath = "/work/project/notes.md";
+    renderCard(
+      streamedCard(
+        {
+          message: "Claude wants to call **Write**",
+          content_preview: `Write(${JSON.stringify({ file_path: filePath, content: "# Notes" })})`,
+          tool_name: "Write",
+          file_edit: {
+            tool_name: "Write",
+            tool_input: { file_path: filePath, content: "# Notes" },
+          },
+        },
+        "accept",
+      ),
+    );
+
+    expect(screen.getByTestId("approval-card")).toHaveTextContent(
+      `Approved: ${filePath} · Claude Code`,
+    );
+  });
+
+  it("names the URL a collapsed fetch reaches", () => {
+    const url = "https://docs.example.com/guide";
+    renderCard(
+      streamedCard(
+        {
+          message: "Claude wants to call **WebFetch**",
+          content_preview: `WebFetch(${JSON.stringify({ url })})`,
+          tool_name: "WebFetch",
+          tool_input: { url },
+        },
+        "accept",
+      ),
+    );
+
+    expect(screen.getByTestId("approval-card")).toHaveTextContent(`Approved: ${url} · Claude Code`);
+  });
+
+  it("falls back to the tool name when the input has nothing to name", () => {
+    renderCard(
+      streamedCard(
+        {
+          message: "Claude wants to call **TodoWrite**",
+          content_preview: "TodoWrite({})",
+          tool_name: "TodoWrite",
+          tool_input: {},
+        },
+        "decline",
+      ),
+    );
+
+    expect(screen.getByTestId("approval-card")).toHaveTextContent(
+      "Declined: TodoWrite · Claude Code",
+    );
+  });
+
+  it("collapses a declined prompt whose directory offer was never granted", () => {
+    const command = "ls /tmp/other";
+    renderCard(
+      streamedCard(
+        {
+          content_preview: `Bash(${JSON.stringify({ command })})`,
+          tool_name: "Bash",
+          tool_input: { command },
+          permission_directories: ["/tmp/other"],
+        },
+        "decline",
+      ),
+    );
+
+    const line = screen.getByTestId("approval-card");
+    expect(line).toHaveAttribute("data-verdict", "declined");
+    expect(line).toHaveTextContent(`Declined: ${command} · Claude Code`);
+    expect(line).not.toHaveTextContent("Requested directory access");
+  });
+
+  it("keeps the full card for a plan review after it is approved", () => {
+    const item = streamedCard(
+      {
+        message: "Claude wants to call **ExitPlanMode**",
+        content_preview: "ExitPlanMode({})",
+        tool_name: "ExitPlanMode",
+        exit_plan_mode: { plan: "# Plan\n\n1. Read the code" },
+      },
+      "accept",
+    );
+    renderCard(item);
+
+    const card = screen.getByTestId("approval-card");
+    expect(card).not.toHaveAttribute("data-verdict");
+    expect(card).toHaveTextContent("Plan approved · Claude Code");
+    expect(card.textContent).not.toContain("Approved: ");
+  });
+
+  it("keeps the full card for an AskUserQuestion after it is answered", () => {
+    const item = streamedCard(
+      {
+        message: "Claude wants to call **AskUserQuestion**",
+        content_preview:
+          'AskUserQuestion({"questions": [{"question": "Which framework?", ' +
+          '"options": [{"label": "React"}, {"label": "Vue"}], "multiSelect": false}]})',
+        tool_name: "AskUserQuestion",
+        ask_user_question: {
+          questions: [
+            {
+              question: "Which framework?",
+              options: [{ label: "React" }, { label: "Vue" }],
+              multiSelect: false,
+            },
+          ],
+        },
+      },
+      "accept",
+    );
+    renderCard(item);
+
+    const card = screen.getByTestId("approval-card");
+    expect(card).not.toHaveAttribute("data-verdict");
+    expect(card.textContent).not.toContain("Approved: ");
+  });
+
+  it("keeps the full card when a granted directory list is shown", () => {
+    render(
+      <ApprovalCard
+        elicitationId="elic_dirs"
+        message="Claude wants to call **Bash**"
+        phase="pre_tool_use"
+        policyName="claude_native_permission"
+        contentPreview={`Bash(${JSON.stringify({ command: "ls /tmp/other" })})`}
+        requestedSchema={{}}
+        inChat
+        permissionDirectories={["/tmp/other"]}
+        status="responded"
+        response={{ action: "accept", content: { allow_directories: true } }}
+      />,
+    );
+
+    const card = screen.getByTestId("approval-card");
+    expect(card).not.toHaveAttribute("data-verdict");
+    expect(card).toHaveTextContent("Allowed directories:");
   });
 });

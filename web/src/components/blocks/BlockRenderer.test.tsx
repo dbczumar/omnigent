@@ -1689,6 +1689,33 @@ describe("BlockRenderer dispatch", () => {
       response,
     });
 
+    it("collapses a native Bash approval to its command, carried on the card", () => {
+      // The whole gated input rides on the card, so a long command is not cut to the preview.
+      const items: RenderItem[] = [
+        {
+          kind: "elicitation",
+          itemId: "el_bash",
+          elicitationId: "elc_bash",
+          message: "Claude wants to call **Bash**",
+          phase: "pre_tool_use",
+          policyName: "claude_native_permission",
+          contentPreview: 'Bash({"command": "npm te',
+          requestedSchema: {},
+          gatedToolInput: { command: "npm test -- --watch=false" },
+          status: "responded",
+          response: { action: "accept" },
+        },
+      ];
+      render(
+        <FileViewerContext.Provider value={FILE_VIEWER_NOOP}>
+          <BlockRenderer items={items} sessionStatus="idle" />
+        </FileViewerContext.Provider>,
+      );
+      expect(screen.getByTestId("approval-card")).toHaveTextContent(
+        "Approved: npm test -- --watch=false · Claude Code",
+      );
+    });
+
     it("keeps resolved approval cards out of the trace fold", () => {
       // A resolved card records what was proposed, so it stays visible in
       // document order instead of hiding inside the "Worked" fold.
