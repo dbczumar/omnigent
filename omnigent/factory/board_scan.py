@@ -80,6 +80,42 @@ def _saved_rotation(state: Mapping[str, Any]) -> tuple[int, str] | None:
     return None
 
 
+class _CatchUp:
+    """Whether a server's rotation has gone round once since it started."""
+
+    _UNSET: Any = object()
+
+    def __init__(self) -> None:
+        self._start: Any = self._UNSET
+        self._last: Any = self._UNSET
+        self._wrapped = False
+        self.done = False
+
+    def running(self, after: tuple[int, str] | None) -> bool:
+        """Whether the rotation, about to resume after *after*, is still catching up."""
+        if self._start is self._UNSET:
+            self._start = after
+        elif after != self._last:
+            # Adopted from another lease holder; a cursor behind this server's last one means
+            # that holder reached the end.
+            behind = after is None or (self._last is not None and after < self._last)
+            self._passed(after, wrapped=behind)
+        return not self.done
+
+    def advanced(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
+        """Note that the rotation stopped after *after*, having reached the end if *wrapped*."""
+        self._last = after
+        self._passed(after, wrapped=wrapped)
+
+    def _passed(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
+        if wrapped:
+            # Back at the start, or round twice: a handoff moved the rotation past the start.
+            self.done = self.done or self._start is None or self._wrapped
+            self._wrapped = True
+        if self._wrapped and after is not None and self._start is not None:
+            self.done = self.done or after >= self._start
+
+
 SCAN_SECONDS = 60
 REMINDERS_PER_PASS = 10
 SCAN_LEASE = "factory-board-stall-scan"
@@ -92,6 +128,11 @@ BOARD_KEYS_PER_TICK = 24
 DUE_BOARDS_PER_TICK = 4
 #: Boards a tick rechecks out of turn for a branch wait, so a push ends it within a tick.
 BRANCH_BOARDS_PER_TICK = 16
+#: The rotation's rate from a server's start until it has gone round once. Only the
+#: rotation notes waits set before the start, for the due and branch-wait passes, so a
+#: restart would otherwise leave them a whole rotation late.
+CATCH_UP_BOARDS_PER_TICK = 16
+CATCH_UP_KEYS_PER_TICK = 96
 SYSTEM_ACTOR = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:board-stall-scanner").hex
 #: The most linked pull requests whose state one tick reads per project.
 MERGE_CHECKS_PER_TICK = 10
@@ -314,6 +355,9 @@ class BoardScan:
         self._rotation_seen: tuple[Any, Any] | None = None
         self._next_at = 0.0
         self._project_after: tuple[int, str] | None = None
+        # Where this server's rotation started, until it has gone round once; see
+        # CATCH_UP_BOARDS_PER_TICK. Unset before its first rotation tick.
+        self._catch_up = _CatchUp()
         self._cycles: dict[tuple[int, str], tuple[str | None, str, set[str]]] = {}
         self._finished_after: dict[tuple[int, str], str | None] = {}
         # Each timed wait the scan has read or a write set, by board and ticket: when it's
@@ -557,14 +601,35 @@ class BoardScan:
         tick: dict[str, Any],
         skip: Collection[tuple[int, str]] = (),
     ) -> None:
-        """Scan up to four active boards from the rotation, recording in *tick* how far it got."""
+        """Scan the rotation's next active boards, recording in *tick* how far it got."""
+        catching_up = self._catch_up.running(self._project_after)
+        active_limit, key_limit = (
+            (CATCH_UP_BOARDS_PER_TICK, CATCH_UP_KEYS_PER_TICK)
+            if catching_up
+            else (ACTIVE_BOARDS_PER_TICK, BOARD_KEYS_PER_TICK)
+        )
+        try:
+            await self._scan_rotation(resolve, deadline, tick, skip, active_limit, key_limit)
+        finally:
+            if catching_up:
+                self._catch_up.advanced(self._project_after, wrapped=tick.get("wrapped", False))
+
+    async def _scan_rotation(
+        self,
+        resolve: ResolveProjects | None,
+        deadline: float,
+        tick: dict[str, Any],
+        skip: Collection[tuple[int, str]],
+        active_limit: int,
+        key_limit: int,
+    ) -> None:
         keys = await asyncio.to_thread(
             self._runtime.tickets.scan_project_keys,
             self._project_after,
-            BOARD_KEYS_PER_TICK + 1,
+            key_limit + 1,
         )
         tick["keys"] = len(keys)
-        candidates = keys[:BOARD_KEYS_PER_TICK]
+        candidates = keys[:key_limit]
         owned = None
         if resolve is not None:
             if not await asyncio.to_thread(self._open):
@@ -581,7 +646,7 @@ class BoardScan:
             if self._monotonic() >= deadline:
                 tick["outcome"] = "stopped: out of time"
                 return
-            if self._tick_counts["active"] >= ACTIVE_BOARDS_PER_TICK:
+            if self._tick_counts["active"] >= active_limit:
                 return
             self._project_after = (workspace, project_id)
             if (owned is not None and project_id not in owned) or (workspace, project_id) in skip:
@@ -599,8 +664,9 @@ class BoardScan:
                     exc_info=self._delivery is None,
                     extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
                 )
-        if len(keys) <= BOARD_KEYS_PER_TICK:
+        if len(keys) <= key_limit:
             self._project_after = None
+            tick["wrapped"] = True
 
     def _due_boards(self) -> list[tuple[int, str]]:
         """Boards with a timed wait the scan has read or a write set that is due now, oldest
