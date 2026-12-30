@@ -1,6 +1,8 @@
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   FilterIcon,
   FolderIcon,
   PlusIcon,
@@ -17,6 +19,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
@@ -77,6 +80,8 @@ export function GlobalTasksPage() {
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
+  // On a phone, the Filter menu shows one filter's choices in its place, as the ⋯ menu's Move does.
+  const [filterPage, setFilterPage] = useState<FilterKey | null>(null);
   // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
   const [fresh, setFresh] = useState<CreatedTask | null>(null);
   const [lit, setLit] = useState<string | null>(null);
@@ -155,28 +160,67 @@ export function GlobalTasksPage() {
     });
   };
 
+  // A value with no tasks in this view would only empty the list, so it's offered once picked.
+  const filterChoices = (key: FilterKey) => {
+    const choices = options[key].filter(
+      (option) => option.count > 0 || filters[key].includes(option.value),
+    );
+    return (
+      <>
+        <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
+        {choices.length === 0 && (
+          <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
+        )}
+        {choices.map((option) => (
+          <DropdownMenuCheckboxItem
+            key={option.value}
+            checked={filters[key].includes(option.value)}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={() => toggle(key, option.value)}
+            className="mobile-touch-target items-start"
+          >
+            {key === "project" && option.value !== NO_PROJECT && (
+              <FolderIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            )}
+            {/* A long name takes two lines at most, so its count stays in the column. */}
+            <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere whitespace-normal">
+              {option.label}
+            </span>
+            <span
+              className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
+              data-testid={`global-tasks-filter-count-${key}-${option.value}`}
+            >
+              {option.count}
+            </span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </>
+    );
+  };
+
   return (
     <PageScroll
       maxWidthClassName="max-w-4xl"
       className="[scrollbar-gutter:stable]"
       contentClassName="px-4 md:px-8"
     >
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
+      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
+      <div className="mb-6 flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-4">
           <h1 className="text-2xl font-medium">Tasks</h1>
-          <p className="text-ui text-muted-foreground">
-            Work you've handed to agents, and what they need from you.
-          </p>
+          <Button
+            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+            componentId="global-tasks.new"
+            data-testid="global-tasks-new"
+            onClick={() => setNewOpen(true)}
+          >
+            <PlusIcon />
+            New task
+          </Button>
         </div>
-        <Button
-          className={cn("shrink-0", PHONE_TAP_HEIGHT)}
-          componentId="global-tasks.new"
-          data-testid="global-tasks-new"
-          onClick={() => setNewOpen(true)}
-        >
-          <PlusIcon />
-          New task
-        </Button>
+        <p className="text-ui text-muted-foreground">
+          Work you've handed to agents, and what they need from you.
+        </p>
       </div>
 
       <div className="relative mb-4">
@@ -188,7 +232,7 @@ export function GlobalTasksPage() {
           aria-label="Search tasks"
           componentId="global-tasks.search"
           data-testid="global-tasks-search"
-          className="pl-9"
+          className={cn("pl-9", PHONE_TAP_HEIGHT)}
         />
       </div>
 
@@ -220,8 +264,12 @@ export function GlobalTasksPage() {
               value={show}
               onValueChange={(value) => setShow(value as TaskShow)}
             >
-              <DropdownMenuRadioItem value="mine">Mine</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all">Everything I can see</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
+                Mine
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
+                Everything I can see
+              </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -254,7 +302,7 @@ export function GlobalTasksPage() {
             </span>
           ))}
 
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(menuOpen) => !menuOpen && setFilterPage(null)}>
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
@@ -267,46 +315,50 @@ export function GlobalTasksPage() {
               Filter
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            {(Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
-              <DropdownMenuSub key={key}>
-                <DropdownMenuSubTrigger data-testid={`global-tasks-filter-${key}`}>
-                  {FILTER_NAMES[key]}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent
-                  // On a phone it overlaps its parent menu, so names get more than the strip beside it.
-                  sideOffset={isMobile ? -96 : undefined}
-                  className="max-w-(--radix-dropdown-menu-content-available-width)"
+          <DropdownMenuContent align="start" className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}>
+            {isMobile && filterPage !== null ? (
+              <>
+                <DropdownMenuItem
+                  data-testid="global-tasks-filter-back"
+                  className="mobile-touch-target"
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    setFilterPage(null);
+                  }}
                 >
-                  <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
-                  {options[key].length === 0 && (
-                    <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
-                  )}
-                  {options[key].map((option) => (
-                    <DropdownMenuCheckboxItem
-                      key={option.value}
-                      checked={filters[key].includes(option.value)}
-                      onSelect={(event) => event.preventDefault()}
-                      onCheckedChange={() => toggle(key, option.value)}
-                    >
-                      {key === "project" && option.value !== NO_PROJECT && (
-                        <FolderIcon className="size-4 text-muted-foreground" />
-                      )}
-                      {/* A name too long for the screen wraps, so its count stays in the column. */}
-                      <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">
-                        {option.label}
-                      </span>
-                      <span
-                        className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
-                        data-testid={`global-tasks-filter-count-${key}-${option.value}`}
-                      >
-                        {option.count}
-                      </span>
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            ))}
+                  <ChevronLeftIcon className="size-3.5" />
+                  Back
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {filterChoices(filterPage)}
+              </>
+            ) : isMobile ? (
+              (Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
+                <DropdownMenuItem
+                  key={key}
+                  data-testid={`global-tasks-filter-${key}`}
+                  className="mobile-touch-target"
+                  onSelect={(event) => {
+                    event.preventDefault();
+                    setFilterPage(key);
+                  }}
+                >
+                  <span className="flex-1">{FILTER_NAMES[key]}</span>
+                  <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+                </DropdownMenuItem>
+              ))
+            ) : (
+              (Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
+                <DropdownMenuSub key={key}>
+                  <DropdownMenuSubTrigger data-testid={`global-tasks-filter-${key}`}>
+                    {FILTER_NAMES[key]}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-w-(--radix-dropdown-menu-content-available-width)">
+                    {filterChoices(key)}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ))
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
 
@@ -330,11 +382,17 @@ export function GlobalTasksPage() {
                 value={grouping}
                 onValueChange={(value) => setGroupBy(value as GroupBy)}
               >
-                <DropdownMenuRadioItem value="state">State</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
+                  State
+                </DropdownMenuRadioItem>
                 {hasProjects && (
-                  <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
+                    Project
+                  </DropdownMenuRadioItem>
                 )}
-                <DropdownMenuRadioItem value="agent">Agent</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
+                  Agent
+                </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
@@ -343,7 +401,11 @@ export function GlobalTasksPage() {
                 onValueChange={(value) => setDoneDays(Number(value))}
               >
                 {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem key={window.days} value={String(window.days)}>
+                  <DropdownMenuRadioItem
+                    key={window.days}
+                    value={String(window.days)}
+                    className="mobile-touch-target"
+                  >
                     {window.label}
                   </DropdownMenuRadioItem>
                 ))}

@@ -157,7 +157,7 @@ export function NewTaskDialog({
             placeholder="Name your task"
             aria-label="Task title"
             data-testid="new-task-title"
-            className="h-9 px-3 font-heading text-[1.25em] font-[600] md:text-[1.25em]"
+            className="mobile-touch-target h-9 px-3 font-heading text-[1.25em] font-[600] md:text-[1.25em]"
             onChange={(event) => setTitle(event.target.value)}
           />
           <DialogDescription className="sr-only">
@@ -324,12 +324,14 @@ export function NewTaskDialog({
         <DialogFooter>
           <Button
             variant="outline"
+            className="mobile-touch-target"
             componentId="global-tasks.new.cancel"
             onClick={() => onOpenChange(false)}
           >
             Cancel
           </Button>
           <Button
+            className="mobile-touch-target"
             componentId="global-tasks.new.create"
             data-testid="new-task-create"
             disabled={!canCreate}
