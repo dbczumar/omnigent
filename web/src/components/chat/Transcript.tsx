@@ -26,7 +26,13 @@ import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
-import { FAILURE_WATCH_ORIGIN, isSystemUserContent, parseSystemMessage } from "@/lib/systemMessage";
+import {
+  FAILURE_WATCH_ORIGIN,
+  isInterruptMarkerContent,
+  isSystemUserContent,
+  parseSystemMessage,
+} from "@/lib/systemMessage";
+import { continueFailedTurn } from "@/lib/sessionsApi";
 import { isTerminalCommandInput, isTextBlock, orderedTranscriptItemIds } from "@/lib/blocks";
 import {
   type Bubble,
@@ -89,6 +95,10 @@ import {
 } from "@/components/chat/chatBubbleParts";
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
 import { UnansweredTurnNotice } from "@/components/chat/UnansweredTurnNotice";
+import {
+  StoppedTurnContinueProvider,
+  type StoppedTurnContinue,
+} from "@/components/chat/StoppedTurnLine";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
 import { SCROLL_RESTORE_BUDGET_MS } from "@/shell/useScrollRestore";
 
@@ -532,6 +542,30 @@ function TranscriptImpl({
 
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
+  const stoppedTurnContinue = useMemo<StoppedTurnContinue | null>(() => {
+    const id = display.conversationId;
+    if (
+      id === null ||
+      readOnly ||
+      sessionStatus !== "idle" ||
+      showWorkingIndicator ||
+      hasPendingInput ||
+      display.pendingElicitations.length > 0 ||
+      lastStreamBubble?.kind !== "user" ||
+      !isInterruptMarkerContent(lastStreamBubble.content)
+    ) {
+      return null;
+    }
+    return { itemId: lastStreamBubble.itemId, onContinue: () => continueFailedTurn(id) };
+  }, [
+    display.conversationId,
+    display.pendingElicitations.length,
+    hasPendingInput,
+    lastStreamBubble,
+    readOnly,
+    sessionStatus,
+    showWorkingIndicator,
+  ]);
   const hasPinnedBanner = display.hasTasks;
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
@@ -613,20 +647,22 @@ function TranscriptImpl({
                 {display.loadingMoreHistory && <HistoryLoadingIndicator />}
                 <FactoryTicketLinksProvider sessionId={display.conversationId}>
                   <FactoryCardPinsProvider pins={factoryPins}>
-                    <VirtualBubbleList
-                      bubbles={display.streamBubbles}
-                      scrollEl={scroller?.el ?? null}
-                      lastAssistantIndex={lastAssistantIndex}
-                      showsWorking={display.showsWorking}
-                      sessionIdle={sessionStatus === "idle"}
-                      conversationId={display.conversationId}
-                      hasTasks={display.hasTasks}
-                      loadingMoreHistory={display.loadingMoreHistory}
-                      disableVirtualization={disableVirtualization}
-                      recoveryDisabled={readOnly}
-                      messageId={messageId}
-                      onGeometryChange={onGeometryChange}
-                    />
+                    <StoppedTurnContinueProvider value={stoppedTurnContinue}>
+                      <VirtualBubbleList
+                        bubbles={display.streamBubbles}
+                        scrollEl={scroller?.el ?? null}
+                        lastAssistantIndex={lastAssistantIndex}
+                        showsWorking={display.showsWorking}
+                        sessionIdle={sessionStatus === "idle"}
+                        conversationId={display.conversationId}
+                        hasTasks={display.hasTasks}
+                        loadingMoreHistory={display.loadingMoreHistory}
+                        disableVirtualization={disableVirtualization}
+                        recoveryDisabled={readOnly}
+                        messageId={messageId}
+                        onGeometryChange={onGeometryChange}
+                      />
+                    </StoppedTurnContinueProvider>
                     {/* The newest reply's waiting mandate proposal and team, pinned at its end. */}
                     <PinnedFactoryCards pins={factoryPins} />
                   </FactoryCardPinsProvider>
@@ -652,11 +688,11 @@ function TranscriptImpl({
                 ))}
                 {/* Working… shimmer, lit for the whole busy turn. */}
                 <WorkingIndicatorRow
-                  key={display.conversationId ?? "landing"}
+                  key={`working:${display.conversationId ?? "landing"}`}
                   show={showWorkingIndicator}
                 />
                 <UnansweredTurnNotice
-                  key={display.conversationId ?? "landing"}
+                  key={`unanswered:${display.conversationId ?? "landing"}`}
                   conversationId={display.conversationId}
                   readOnly={readOnly}
                   sessionStatus={sessionStatus}
