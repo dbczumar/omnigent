@@ -13,7 +13,6 @@ import os
 import posixpath
 import re
 import tarfile
-import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
@@ -306,6 +305,7 @@ if TYPE_CHECKING:
     from omnigent.db.utils import SchemaOptions
     from omnigent.entities import Agent, Conversation, ScheduledTask
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
+    from omnigent.omni_agents.automations import OutcomeSweep
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import (
         RoleSessions,
@@ -3699,7 +3699,7 @@ def create_app(
 
         # The release flag selects one scheduler for the lifetime of this server.
         scheduler_start_retry: asyncio.Task[None] | None = None
-        outcome_sweep: threading.Timer | None = None
+        outcome_sweep: OutcomeSweep | None = None
         scheduled_task_scheduler: ScheduledTaskScheduler | PersistentTaskScheduler | None = None
         session_triggers.configure(
             scheduled_task_store if automations_enabled and automations_v2_enabled else None,
@@ -4020,6 +4020,9 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                replace_worker=(
+                    ticket_workers.replace_worker if ticket_workers is not None else None
+                ),
                 start_role=ticket_workers.start_role if ticket_workers is not None else None,
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)

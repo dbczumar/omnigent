@@ -536,3 +536,38 @@ def test_fresh_codex_launch_catalog_rejects_stale_rows(
         codex_native_app_server.fresh_codex_launch_catalog(launch=launch, codex_path=str(codex))
         is None
     )
+
+
+def test_mark_launch_default_flags_only_a_configured_pin() -> None:
+    """A configured pin's row carries the flag; Codex's own default and a re-mark don't."""
+    from omnigent.harnesses.codex_native.app_server import mark_launch_default
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
+
+    rows = [{"id": "gpt-5.4", "isDefault": True}, {"id": "gpt-5.2"}]
+
+    configured = mark_launch_default(rows, "gpt-5.2", configured=True)
+    assert configured == [
+        {"id": "gpt-5.4"},
+        {"id": "gpt-5.2", "isDefault": True, CONFIGURED_DEFAULT_KEY: True},
+    ]
+    assert mark_launch_default(rows, None, configured=True) == [
+        {"id": "gpt-5.4", "isDefault": True},
+        {"id": "gpt-5.2"},
+    ]
+    assert mark_launch_default(configured, "gpt-5.4") == [
+        {"id": "gpt-5.4", "isDefault": True},
+        {"id": "gpt-5.2"},
+    ]
+    # A configured pin no row lists is named on every row, and a re-mark of a
+    # hidden-pin catalog under the same pin keeps it.
+    hidden = mark_launch_default(rows, "gpt-5.1", configured=True)
+    assert hidden == [
+        {"id": "gpt-5.4", CONFIGURED_HIDDEN_DEFAULT_KEY: "gpt-5.1"},
+        {"id": "gpt-5.2", CONFIGURED_HIDDEN_DEFAULT_KEY: "gpt-5.1"},
+    ]
+    assert mark_launch_default(hidden, "gpt-5.1", configured=True) == hidden
+    # Omnigent's own pin for the endpoint isn't flagged, listed or not.
+    assert mark_launch_default(rows, "gpt-5.1") == [{"id": "gpt-5.4"}, {"id": "gpt-5.2"}]

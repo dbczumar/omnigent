@@ -627,7 +627,7 @@ def hand_off_ask(number: int | str) -> str:
         "its first concrete piece; later passes watch and report, and file or change "
         "nothing without the person's OK. If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
-        "no task\". If you filed a task and need the person for anything, ask on it with "
+        'no task". If you filed a task and need the person for anything, ask on it with '
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
         "done or waiting."
     )
@@ -1211,7 +1211,7 @@ class OmniTaskTools:
             filed = self._factory.tickets.get_ticket(project_id, ticket_id)
             if filed is not None:
                 link_by_reference(self._factory, filed)
-        except Exception:  # noqa: BLE001 -- The task is filed; linking can wait.
+        except Exception:
             _logger.warning("Couldn't link a hand-off to the task filed for it", exc_info=True)
 
     def _asking_agent(self, session_id: str, owner: str) -> str | None:

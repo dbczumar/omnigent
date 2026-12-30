@@ -152,7 +152,7 @@ async def test_a_reference_to_a_ticket_never_handed_off_links_nothing(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
-    omni_id, omni_chat, deploys, _thread_id, thread = await _deploys(client, db_uri)
+    omni_id, omni_chat, _deploys_id, _thread_id, thread = await _deploys(client, db_uri)
     # Omni's own task: nothing was ever delivered to Deploys for it.
     failed, own = await _call(client, omni_chat, "omni_task_record", title="Tidy the docs")
     assert not failed, own

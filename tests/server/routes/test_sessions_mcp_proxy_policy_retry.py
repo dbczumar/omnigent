@@ -21,10 +21,18 @@ import pytest
 
 from omnigent.entities.conversation import Conversation
 from omnigent.policies.types import EvaluationContext, PolicyResult
+from omnigent.runner.mcp_execution_registry import (
+    MCP_OPERATION_ID_PARAM,
+    RUNNER_MCP_EXECUTION_DETACHED_CODE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
+)
 from omnigent.runtime.policies.engine import PolicyEngine
 from omnigent.server.routes import sessions as sessions_mod
 from omnigent.server.routes._sessions import orchestration
-from omnigent.server.routes._sessions.helpers import MCP_RUNNER_UNREACHABLE_MESSAGE
+from omnigent.server.routes._sessions.helpers import (
+    MCP_RUNNER_UNREACHABLE_MESSAGE,
+    McpRunnerLookup,
+)
 from omnigent.server.routes.sessions import (
     _handle_mcp_tools_call,
     _pending_policy_ask_writes,
@@ -390,6 +398,49 @@ async def test_retry_with_allow_policy_falls_through(
             f"got: {payload['error']['message']!r}. "
             f"If 'Denied by policy', the ALLOW path on retry is broken."
         )
+
+
+@pytest.mark.asyncio
+async def test_approved_retry_survives_a_missing_tunnel_for_the_runners_resend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A no-tunnel detach keeps the approval, so the same resend can still run."""
+    allow_engine = _FixedPolicyEngine(result=PolicyResult(action=PolicyAction.ALLOW, reason=None))
+    monkeypatch.setattr(
+        sessions_mod,
+        "_load_agent_spec_for_session",
+        lambda conv, agent_store: "fake_spec",
+    )
+    monkeypatch.setattr(
+        sessions_mod,
+        "_build_policy_engine_from_spec",
+        _engine_factory_expecting_preload(allow_engine),
+    )
+
+    async def _no_tunnel(*_args: object, **_kwargs: object) -> McpRunnerLookup:
+        return McpRunnerLookup(None, reconnectable=True)
+
+    monkeypatch.setattr(orchestration, "_runner_client_for_mcp", _no_tunnel)
+
+    eid = "elicit_resend_after_no_tunnel"
+    _pending_policy_ask_writes[eid] = _bound_pending_entry({"command": "id -un"})
+    params = {**_forged_retry_params(elicitation_id=eid), MCP_OPERATION_ID_PARAM: "mcpop_resend"}
+    try:
+        for rpc_id in (4, 5):
+            response = await _handle_mcp_tools_call(
+                rpc_id=rpc_id,
+                session_id=_SESSION_ID,
+                params=params,
+                conversation_store=_StubConversationStore(_make_conversation()),  # type: ignore[arg-type]
+                agent_store=_StubAgentStore(),  # type: ignore[arg-type]
+                runner_router=None,
+            )
+            error = _parse_rpc_error(response)
+            assert error["code"] == RUNNER_MCP_EXECUTION_DETACHED_CODE, error
+            assert error["data"] == RUNNER_MCP_EXECUTION_NOT_STARTED_DATA
+            assert eid in _pending_policy_ask_writes
+    finally:
+        _pending_policy_ask_writes.pop(eid, None)
 
 
 @pytest.mark.asyncio

@@ -236,3 +236,45 @@ def test_s8_turn_stopped_before_host_restart_stays_stopped(
         assert not driver.count_text(turn.reply, role="assistant"), "a stopped turn finished"
         time.sleep(5.0)
     driver.round_trip(timeout=contract.RECOVERY_S)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize(
+    ("whole_service", "with_server"),
+    [(False, False), (True, False), (True, True)],
+    ids=["daemon", "service", "service-and-server"],
+)
+def test_s8_question_pending_across_host_restart_is_still_asked(
+    lab_factory: Callable[..., Lab], whole_service: bool, with_server: bool
+) -> None:
+    """A question card waiting on the user outlives the restart, or is asked again.
+
+    It never vanishes with the session left idle. Answered, the turn finishes once.
+    """
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn, _ = driver.start_question_turn()
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        lab.restart_host(
+            whole_service=whole_service, while_down=lab.restart_server if with_server else None
+        )
+        # Past the window in which a cut runner is settled, so a card that is
+        # dropped then has had its chance to vanish.
+        time.sleep(contract.GRACE_S + 30.0)
+        pending = contract.eventually(lambda: driver.pending_question(turn), timeout=_RESUME_S)
+        snapshot = lab.snapshot(driver.session_id)
+        assert pending, (
+            f"the question was neither kept nor asked again: status={snapshot.get('status')} "
+            f"runner_online={snapshot.get('runner_online')}"
+        )
+        question = pending["params"]["ask_user_question"]["questions"][0]["question"]
+        driver.answer(str(pending["elicitation_id"]), question, "Red").raise_for_status()
+        driver.wait_done(turn, timeout=contract.RECOVERY_S)
+        assert driver.count_text(turn.reply, role="assistant") == 1, "the turn replied twice"
+        assert driver.pending_question(turn) is None, "the answered question is still pending"
+    # Claude resends the re-ask prompt with every later turn, and its longer match
+    # token would keep routing them to the spent re-ask queue.
+    lab.model.reset()
+    driver.round_trip(timeout=contract.RECOVERY_S)
