@@ -41,6 +41,11 @@ URGENT_ASK_LABEL = "stuck-urgent"
 ASKED_BY_LABEL = "omni-asked-by"
 #: On that task: the asking chat's ticket the hand-off request named, as ``project:ticket``.
 HAND_OFF_REF_LABEL = "omni-hand-off-ref"
+#: On a hand-off not sent yet because the agent that recorded it is at its monthly spend
+#: limit; the receiving agent's work would spend past it. Sent once the limit allows.
+HAND_OFF_HELD_LABEL = "omni-via-held"
+#: On a held hand-off once sent: when, in epoch seconds, so its stall wait starts then.
+HAND_OFF_SENT_AT_LABEL = "omni-via-sent-at"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -96,6 +101,74 @@ def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
     )
+
+
+def hand_off_held(ticket: Ticket) -> bool:
+    """Whether *ticket* is a hand-off its recording agent's spend limit hasn't let go yet."""
+    return _label(ticket, HAND_OFF_HELD_LABEL) is not None
+
+
+#: The ``event_type`` of the chat item the server writes when it holds a hand-off back.
+HAND_OFF_HELD_EVENT = "omni.hand_off.held"
+
+
+def hand_off_held_item_id(ticket_id: str) -> str:
+    """The id of the chat item that records the server holding *ticket_id*'s hand-off."""
+    seed = f"omni-hand-off-held:{ticket_id}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def record_hold(store: ConversationStore, chat_id: str, held: dict[str, Any]) -> None:
+    """Record in *chat_id* what the held hand-off *held* is to send, and where.
+
+    It goes in the chat, where nothing on the board can write it, so a board edit can't
+    make a hold or aim one at another session.
+    """
+    from omnigent.entities import NewConversationItem
+    from omnigent.entities.conversation import ResourceEventData
+
+    stable_id = hand_off_held_item_id(held["ticket_id"])
+    store.append(
+        chat_id,
+        [
+            NewConversationItem(
+                type="resource_event",
+                stable_id=stable_id,
+                response_id="hand_off_held_" + stable_id,
+                data=ResourceEventData(
+                    event_type=HAND_OFF_HELD_EVENT,
+                    resource_id=held["ticket_id"],
+                    resource_type="hand_off",
+                    resource=held,
+                ),
+            )
+        ],
+    )
+
+
+def held_record(store: ConversationStore, chat_id: str, ticket_id: str) -> dict[str, Any] | None:
+    """What :func:`record_hold` wrote in *chat_id* for *ticket_id*, else ``None``."""
+    item = store.get_item(chat_id, hand_off_held_item_id(ticket_id))
+    data = getattr(item, "data", None)
+    resource = getattr(data, "resource", None)
+    if (
+        item is None
+        or item.type != "resource_event"
+        or getattr(data, "event_type", None) != HAND_OFF_HELD_EVENT
+        or not isinstance(resource, dict)
+        or resource.get("ticket_id") != ticket_id
+    ):
+        return None
+    return resource
+
+
+def hand_off_sent_at(ticket: Ticket) -> float:
+    """When *ticket*'s hand-off request was sent: when it was filed, unless it was held."""
+    sent = _label(ticket, HAND_OFF_SENT_AT_LABEL)
+    try:
+        return max(float(ticket.created_at), float(sent)) if sent else float(ticket.created_at)
+    except ValueError:
+        return float(ticket.created_at)
 
 
 #: A chat recording a task with the same title as its own task this soon after is repeating
@@ -506,7 +579,10 @@ def hand_off_view(
         "their_task": acknowledged or None,
         "asking": asking if receiver is not None else None,
         "since": ticket.created_at,
-        "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
+        # One the spend limit holds was never sent, so it can't have stalled.
+        "stalled": started is False
+        and not hand_off_held(ticket)
+        and now - hand_off_sent_at(ticket) >= HAND_OFF_STALL_SECONDS,
     }
 
 
