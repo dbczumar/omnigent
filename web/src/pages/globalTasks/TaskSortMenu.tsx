@@ -79,6 +79,7 @@ export function TaskSortMenu({
             <DropdownMenuRadioItem
               key={option.value}
               value={option.value}
+              className="mobile-touch-target"
               data-testid={`global-tasks-sort-${option.value}`}
             >
               {option.detail ? (
