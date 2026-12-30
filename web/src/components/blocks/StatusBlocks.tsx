@@ -594,8 +594,9 @@ export function ErrorBanner({
     }
   };
 
+  // On a phone the pill spans the column: its side inset would squeeze the sentence to four lines.
   return (
-    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px]">
+    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px] max-md:px-0">
       <span
         aria-hidden="true"
         className="pointer-events-none absolute top-[20px] right-0 left-0 h-px"
