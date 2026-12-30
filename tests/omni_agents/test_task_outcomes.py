@@ -165,6 +165,28 @@ def test_a_done_task_posts_one_line_and_a_replay_adds_none(db_uri: str) -> None:
     assert _texts(db_uri, chat_id) == [f"T-{task.number} is done: {_FINAL}"]
 
 
+def test_a_task_its_person_opened_tells_its_own_chat_not_the_thread(db_uri: str) -> None:
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    thread_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, thread_id)
+    other = _recorded_task(tickets, project.id, thread_id, title="Other")
+    task_chat = _chat(db_uri, project.id)
+    factory.conversation_store.set_labels(task_chat, {TASK_CHAT_LABEL_KEY: task.id})
+
+    _move(tickets, project.id, task.id, "done", final=_FINAL)
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+    # A task that was never opened still tells the chat that recorded it.
+    _move(tickets, project.id, other.id, "done", final=_FINAL)
+    post_outcome(factory, project, _last_event(tickets, project.id, other.id))
+
+    assert _texts(db_uri, task_chat) == [f"T-{task.number} is done: {_FINAL}"]
+    assert _texts(db_uri, thread_id) == [f"T-{other.number} is done: {_FINAL}"]
+
+
 def test_a_stuck_task_posts_once_per_flag(db_uri: str) -> None:
     project = _omni_project(db_uri)
     factory = _factory(db_uri)

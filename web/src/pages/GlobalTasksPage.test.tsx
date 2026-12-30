@@ -160,11 +160,14 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 function renderPage({
   list = listing,
   omniThread = "c-omni",
+  taskChat = "c-omni-task",
   omniAgents,
   sidebarProjects,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
   omniThread?: string | null | "forbidden";
+  /** The viewer's chat about any of Omni's tasks, or why they can't have one. */
+  taskChat?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
 } = {}) {
@@ -177,6 +180,13 @@ function renderPage({
     if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
     if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
       return respond({ enabled: true });
+    const chatOf = /^\/v1\/omni-agents\/p-omni\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (chatOf) {
+      if (taskChat === "forbidden") {
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+      }
+      return respond({ agent_id: "p-omni", ticket_id: chatOf[1], conversation_id: taskChat });
+    }
     if (url === "/v1/omni-agents/p-omni/thread") {
       if (omniThread === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
@@ -193,7 +203,7 @@ function renderPage({
       <MemoryRouter initialEntries={["/inbox"]}>
         <GlobalTasksPage />
         <Location />
-        <DetailShown conversationId="c-omni" />
+        <DetailShown conversationId="c-omni-task" />
         <Toaster />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -938,25 +948,27 @@ describe("GlobalTasksPage", () => {
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your thread with it, focused on the task", async () => {
+  it("opens an agent's task in your own chat about it, focused on the task", async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
-    expect(getFocusedTask("c-omni")).toEqual({
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
+    // The thread with the agent isn't focused on it.
+    expect(getFocusedTask("c-omni")).toBeNull();
+    expect(getFocusedTask("c-omni-task")).toEqual({
       projectId: "p-omni",
       ticketId: "t-omni",
       number: 5,
       title: "Answer the release question",
     });
     expect(screen.getByTestId("detail-shown").textContent).toBe("true");
-    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni");
+    expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("c-omni-task");
     expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/projects/p-omni"))).toBe(
       false,
     );
   });
 
   it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage({ omniThread: null });
+    renderPage({ omniThread: null, taskChat: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
@@ -965,7 +977,7 @@ describe("GlobalTasksPage", () => {
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ omniThread: "forbidden" });
+    renderPage({ taskChat: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -979,7 +991,9 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => /\/(thread|chat)$/.test(String(path)))).toBe(
+      false,
+    );
   });
 
   it("says why a task its agent's monthly limit holds back is paused in its hover, not on the row", async () => {
@@ -1556,7 +1570,7 @@ describe("GlobalTasksPage", () => {
     const group = screen.getByTestId("global-tasks-group-in-progress");
     expect(within(group).getAllByTestId(/^global-task-/)[0]).toBe(row);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni-task"));
   });
 
   it("files nothing when turning the board on fails, and says why in the dialog", async () => {

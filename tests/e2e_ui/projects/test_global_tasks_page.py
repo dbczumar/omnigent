@@ -140,7 +140,59 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
         _open_task_and_send(page, base_url, db_uri, suffix)
 
 
-def _open_task_and_send(page: Page, base_url: str, db_uri: str, suffix: str) -> None:
+@_DESKTOP
+@pytest.mark.timeout(360)
+def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
+    page: Page, board_server: tuple[str, str], tmp_path: Path
+) -> None:
+    base_url, db_uri = board_server
+    suffix = uuid.uuid4().hex[:6]
+    with (
+        httpx.Client(base_url=base_url) as client,
+        isolated_host(tmp_path / "host", base_url) as host,
+    ):
+        host.wait_online(client, timeout=60)
+        agent_id, task_id, title = _open_task_and_send(page, base_url, db_uri, suffix)
+        thread_id = client.get(f"/v1/omni-agents/{agent_id}/thread").json()["conversation_id"]
+        assert thread_id
+
+        # With a thread, the task opens its own chat, apart from the thread.
+        page.goto(f"{base_url}/inbox")
+        row = page.get_by_test_id(f"global-task-{task_id}")
+        expect(row).to_be_visible(timeout=60_000)
+        row.click()
+        expect(page).to_have_url(re.compile(r"/c/[A-Za-z0-9_-]+$"), timeout=60_000)
+        chat_id = page.url.rsplit("/", 1)[-1]
+        assert chat_id != thread_id
+        tray = page.get_by_test_id("composer-task-tray")
+        expect(tray).to_have_text(
+            re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
+        )
+        # The chat stays about its task, so its tray has no way to end that.
+        expect(tray.get_by_role("button", name="Stop chatting about this task")).to_have_count(0)
+        expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
+        chat = client.get(f"/v1/omni-agents/{agent_id}/tasks/{task_id}/chat").json()
+        assert chat["conversation_id"] == chat_id
+        session = client.get(f"/v1/sessions/{chat_id}").json()
+        assert session["host_id"] == host.host_id
+
+        # Opening the task again brings the same chat back.
+        page.goto(f"{base_url}/inbox")
+        expect(row).to_be_visible(timeout=60_000)
+        row.click()
+        expect(page).to_have_url(re.compile(rf"/c/{chat_id}$"), timeout=60_000)
+        expect(tray).to_have_text(
+            re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
+        )
+
+
+def _open_task_and_send(
+    page: Page, base_url: str, db_uri: str, suffix: str
+) -> tuple[str, str, str]:
+    """Open an agent's task before its thread exists and start the thread from it.
+
+    :returns: The agent's id, the task's id and its title.
+    """
     agent = _post(base_url, "/v1/omni-agents", {"name": f"Helper {suffix}", "description": "x"})
     # Reading the thread first sets the agent's board up, as opening its chat does.
     httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}/thread", timeout=20.0).raise_for_status()
@@ -186,6 +238,7 @@ def _open_task_and_send(page: Page, base_url: str, db_uri: str, suffix: str) -> 
     expect(page.get_by_role("dialog", name=title).get_by_test_id("task-detail")).to_be_visible(
         timeout=60_000
     )
+    return str(agent["id"]), str(task["id"]), title
 
 
 @_DESKTOP

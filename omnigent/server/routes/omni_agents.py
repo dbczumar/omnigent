@@ -47,7 +47,7 @@ from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_ba
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
-from omnigent.omni_agents.scope import TASK_LABEL_KEY
+from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -982,6 +982,66 @@ def create_omni_agents_router(
         response = await asyncio.to_thread(claim)
         arm_check_in(request, made[0] if made else None)
         return response
+
+    def require_task(
+        request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
+    ) -> None:
+        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None:
+            raise OmnigentError(
+                "Task chats need Factory on this server", code=ErrorCode.INVALID_INPUT
+            )
+        ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
+        if ticket is None or (
+            factory.authenticated
+            and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
+        ):
+            raise _not_found()
+
+    @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The caller's chat about one of their tasks, or ``null`` before its first open."""
+        user_id = require_user(request, auth_provider)
+
+        def read() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id)
+            require_task(request, user_id, agent, ticket_id)
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
+            }
+
+        return await asyncio.to_thread(read)
+
+    @router.put("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def claim_task_chat(
+        request: Request, agent_id: str, ticket_id: str, body: ClaimThreadRequest
+    ) -> dict[str, Any]:
+        """Make a new chat the caller's chat about the task, unless they have one.
+
+        ``claimed`` is false when an older chat already is it: its id is returned and the
+        given chat is archived, as for the thread.
+        """
+        user_id = require_user(request, auth_provider)
+
+        def claim() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            require_task(request, user_id, agent, ticket_id)
+            winner, claimed = threads.claim_task_chat(
+                user_id, agent, ticket_id, body.conversation_id
+            )
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": winner,
+                "claimed": claimed,
+            }
+
+        return await asyncio.to_thread(claim)
 
     @router.post("/omni-agents/{agent_id}/tasks")
     async def file_task(

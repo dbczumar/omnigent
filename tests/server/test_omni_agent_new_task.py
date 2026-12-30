@@ -41,7 +41,7 @@ async def _created_agent(client: Any) -> dict[str, Any]:
     return created.json()
 
 
-async def test_a_task_filed_from_new_task_is_picked_up_by_the_back_office(
+async def test_a_task_filed_from_new_task_opens_in_the_agent_chat_and_is_picked_up(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -93,6 +93,14 @@ async def test_a_task_filed_from_new_task_is_picked_up_by_the_back_office(
         assert "omni-task" in labels
         assert labels["assignee"] == identity_assignee(BACK_OFFICE_IDENTITY_UUID)
         assert labels["target-date"] == "2027-01-08"
+
+        # The chat about the task opens for the person who filed it, and not for anyone else.
+        chat_url = f"/v1/omni-agents/{agent_id}/tasks/{ticket_id}/chat"
+        opened = await client.get(chat_url, headers=HEADERS)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["ticket_id"] == ticket_id
+        assert opened.json()["conversation_id"] is None
+        assert (await client.get(chat_url, headers=BOB)).status_code == 404
 
         # The agent picks it up: its back office starts a session on the task.
         await _settled(workers)
