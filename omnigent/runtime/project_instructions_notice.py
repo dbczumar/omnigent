@@ -370,6 +370,35 @@ def _removed_keys(
     return gone
 
 
+def _lost_keys(
+    keys: list[tuple[str, str] | None], earlier: Sequence[str | None]
+) -> list[tuple[str, str]] | None:
+    """The sections of the *earlier* texts whose keys *keys* lacks, or ``None`` when they
+    can't be matched by heading."""
+    removed_keys: list[tuple[str, str]] = []
+    for earlier_text in earlier:
+        before_keys = _section_keys(_sections(earlier_text or ""))
+        if None in before_keys and earlier_text:
+            return None
+        if len(set(before_keys)) != len(before_keys):
+            return None
+        removed_keys += [
+            key
+            for key in before_keys
+            if key is not None and key not in keys and key not in removed_keys
+        ]
+    return removed_keys
+
+
+def _removal_line(keys: list[tuple[str, str] | None], removed_keys: list[tuple[str, str]]) -> str:
+    """The line naming *removed_keys*, or ``""`` when none were removed."""
+    if not removed_keys:
+        return ""
+    titles = [key[1] for key in (*keys, *removed_keys) if key is not None]
+    names = [_removal_title(key, titles) for key in removed_keys]
+    return _REMOVED_LINE_LEAD + ", ".join(_quoted(name) for name in names) + "."
+
+
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[str], str] | None:
     """The sections of *text* that some *earlier* text lacks, and a line naming removed ones.
 
@@ -380,34 +409,34 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     keys = _section_keys(current)
     if None in keys or len(set(keys)) != len(keys):
         return None
-    removed_keys: list[tuple[str, str]] = []
+    removed_keys = _lost_keys(keys, earlier)
+    if removed_keys is None:
+        return None
     changed: set[int] = set()
     for earlier_text in earlier:
         before = _sections(earlier_text or "")
-        before_keys = _section_keys(before)
-        if None in before_keys and earlier_text:
-            return None
-        if len(set(before_keys)) != len(before_keys):
-            return None
         # Compared by (heading, text) pairs: the same body under another parent is a change.
-        before_pairs = set(zip(before_keys, before, strict=True))
+        before_pairs = set(zip(_section_keys(before), before, strict=True))
         changed.update(
             i for i, pair in enumerate(zip(keys, current, strict=True)) if pair not in before_pairs
         )
-        removed_keys += [
-            key
-            for key in before_keys
-            if key is not None and key not in keys and key not in removed_keys
-        ]
     if not changed and not removed_keys:
         # Only the order or spacing changed, which no section can say.
         return None
-    tail = ""
-    if removed_keys:
-        titles = [key[1] for key in (*keys, *removed_keys) if key is not None]
-        names = [_removal_title(key, titles) for key in removed_keys]
-        tail = _REMOVED_LINE_LEAD + ", ".join(_quoted(name) for name in names) + "."
-    return _binding_first(_with_parents(current, keys, changed)), tail
+    return _binding_first(_with_parents(current, keys, changed)), _removal_line(keys, removed_keys)
+
+
+def _whole_text_removal(text: str, launched: tuple[str | None]) -> str:
+    """The removal line for a whole-text update: the launched guidance sections *text* lacks.
+
+    Only guidance the process launched with can be named, so sections the launch added on
+    its own, such as memory guidance, are never dropped.
+    """
+    keys = _section_keys(_sections(text))
+    if None in keys or len(set(keys)) != len(keys):
+        return ""
+    removed_keys = _lost_keys(keys, launched)
+    return _removal_line(keys, removed_keys or [])
 
 
 # Opens the line that names the sections an update removed. Each name is a JSON string, so a
@@ -541,7 +570,10 @@ def compose_session_start_update(text: str | None, *, launched: tuple[str | None
         return ""
     if not text:
         return PROJECT_INSTRUCTIONS_REMOVED_NOTICE
-    whole = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
+    removal = _whole_text_removal(text, launched) if launched is not None else ""
+    whole = (
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text + (f"\n\n{removal}" if removal else "")
+    )
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
         return whole
     changed = _changed_sections(text, launched) if launched is not None else None
