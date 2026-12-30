@@ -106,7 +106,7 @@ describe("TaskActivityMessage", () => {
 
   it("shows a plan change as one line that opens the Tasks tab", () => {
     renderMarker(PLAN_LINE);
-    fireEvent.click(screen.getByRole("button", { name: "Made a plan: Ship the demo · 3 tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Made a plan: Ship the demo · 3 steps" }));
     expect(useSessionTasksActions.getState()).toMatchObject({
       tasksTabToOpen: "conv",
       taskToShow: null,
