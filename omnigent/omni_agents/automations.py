@@ -1233,6 +1233,12 @@ def _claim(conversation_store: ConversationStore, conversation_id: str, key: str
     )
 
 
+def _agent_reported(run: ScheduledTaskRun) -> bool:
+    """Whether *run* failed because its agent reported it couldn't do it. Such a run never
+    succeeds, so only this marks it as still owing its outcome and its owner's notice."""
+    return run.status == "failed" and run.error_code in AGENT_REPORTED_ERROR_CODES.values()
+
+
 def sweep_unrecorded_outcomes(
     *,
     task_store: ScheduledTaskStore,
@@ -1271,7 +1277,7 @@ def sweep_unrecorded_outcomes(
                         continue
                     seen.add(run.conversation_id)
                     if (
-                        run.status == "succeeded"
+                        (run.status == "succeeded" or _agent_reported(run))
                         and (run.finished_at or 0) >= since
                         and resolve_run_outcome(
                             task=task,
@@ -1402,7 +1408,7 @@ def turn_ended_hook(
         if run_status == "failed":
             if error_code != BUDGET_ERROR_CODE:
                 return
-        elif run.status != "succeeded":
+        elif run.status != "succeeded" and not _agent_reported(run):
             return
         _record_in_background(
             run,
