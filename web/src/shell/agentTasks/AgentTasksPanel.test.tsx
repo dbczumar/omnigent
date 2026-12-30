@@ -1141,4 +1141,25 @@ describe("AgentTasksPanel", () => {
     expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
     expect(screen.getByTestId("task-row-agent-t-own")).not.toHaveAttribute("title");
   });
+
+  it("shows the agent its own task was handed to in the agent cell", async () => {
+    renderPanel([
+      task({
+        id: "t-handed",
+        title: "Draft the release notes",
+        agent: "Omni",
+        hand_off: {
+          agent: "Builder",
+          session_id: "s-1",
+          since: 0,
+          stalled: false,
+          started: false,
+          agent_icon: "pogo",
+        },
+      }),
+    ]);
+    const cell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(cell).toHaveAttribute("title", "Builder");
+    expect(cell.firstElementChild).not.toBeNull();
+  });
 });

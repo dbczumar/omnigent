@@ -507,7 +507,9 @@ export function TaskRow({
   const onListAgent =
     listAgentId != null &&
     (task.agent_id ? task.agent_id === listAgentId : task.project_id === listAgentId);
-  const agentName = onListAgent ? null : (task.agent ?? null);
+  // A task the list's agent handed on shows who has it now.
+  const handedTo = onListAgent ? (task.hand_off ?? null) : null;
+  const agentName = handedTo ? handedTo.agent : onListAgent ? null : (task.agent ?? null);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
@@ -606,8 +608,8 @@ export function TaskRow({
           >
             {agentName && (
               <AgentMark
-                icon={task.agent_icon}
-                builtin={task.agent_builtin}
+                icon={handedTo ? handedTo.agent_icon : task.agent_icon}
+                builtin={handedTo ? handedTo.agent_builtin : task.agent_builtin}
                 className="size-[15px]"
               />
             )}
