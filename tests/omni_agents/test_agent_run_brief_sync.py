@@ -36,7 +36,7 @@ GUARDS = [
     "up to two minutes in all; only then say the service is unreachable.\n",
 ]
 TRIGGER_SCOPE = [
-    "If this check finds more than one separate item, don't handle them here: "
+    "If this check finds one or more separate items, don't handle them here: "
     "list each on its own line,\n",
     "  MATCH: <the item's id or link and a short summary>\n",
     "and end there. Each item then runs on its own. Otherwise:\n",

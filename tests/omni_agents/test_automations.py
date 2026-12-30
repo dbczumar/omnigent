@@ -655,6 +655,8 @@ def test_a_trigger_check_may_list_its_items_and_each_item_run_handles_only_its_o
     trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
     check_brief = agent_run_brief(trigger)
     assert "MATCH: <" in check_brief
+    # One item is listed too, so it takes the same per-item path as several.
+    assert "finds one or more separate items" in check_brief
     assert "MATCH" not in agent_run_brief(_task())
     item_brief = agent_run_brief(trigger, match="INC-7 checkout is down")
     assert "only this one:\n  INC-7 checkout is down" in item_brief
@@ -1172,6 +1174,80 @@ def test_each_item_a_check_listed_keeps_its_own_task_whatever_its_title(
         )
         assert item["agent_ticket"]["added"] is False
     assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 2
+
+
+def test_a_check_that_finds_one_item_runs_it_and_files_one_linked_row(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(
+        db_uri, "One new incident.\nMATCH: INC-1 db slow https://pd.example.com/incidents/1"
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=task, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        assert len(requested) == 1
+        assert run_outcome_fields(store, factory, check, agent_project.id)["agent_ticket"] is None
+
+        _append_reply(db_uri, conversation_id, "OUTCOME: Restarted the db replica")
+        item_run = ScheduledTaskRun(
+            id="c" * 32,
+            scheduled_task_id=task.id,
+            status="succeeded",
+            scheduled_at=0,
+            conversation_id=conversation_id,
+            trigger_key=requested[0],
+        )
+        assert resolve_run_outcome(
+            task=task,
+            run=item_run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        fields = run_outcome_fields(store, factory, item_run, agent_project.id)
+        assert fields["agent_outcome"] == "Made a task: Restarted the db replica."
+        ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
+        assert ticket is not None
+        assert {"key": "source_link", "value": "https://pd.example.com/incidents/1"} in (
+            ticket.labels
+        )
+        assert {"key": "source", "value": "via PagerDuty · Triage incidents"} in ticket.labels
+        assert len(factory.tickets.list_tickets(agent_project.id).items) == 1
+        # Nothing further is asked for once the only item has its run.
+        assert len(requested) == 1
+    finally:
+        install_match_run_requester(None)
+
+
+def test_a_check_that_finds_nothing_files_no_row(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Nothing new to handle.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=task, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        assert requested == []
+        assert run_outcome_fields(store, factory, check, agent_project.id) == {
+            "agent_outcome": "Nothing new to handle. No task",
+            "agent_ticket": None,
+        }
+        assert factory.tickets.list_tickets(agent_project.id).items == []
+    finally:
+        install_match_run_requester(None)
 
 
 def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:
