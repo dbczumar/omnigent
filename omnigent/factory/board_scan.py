@@ -39,6 +39,7 @@ from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
 from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
+    NEEDS_HUMAN_LABEL,
     WAITING_LABEL,
     BranchWait,
     DeployWait,
@@ -740,6 +741,29 @@ class BoardScan:
                 if self._timed_waits.get(key) == at:
                     self._timed_waits.pop(key, None)
 
+    async def _asked_on_parent(self, project_id: str, ticket_ids: set[str]) -> set[str]:
+        """Which of *ticket_ids* have a parent with an open question for a person.
+
+        A worker that stops on its parent's question waits on that person too, so it isn't
+        stalled while the question is open, labelled or not.
+        """
+        parents = await asyncio.to_thread(
+            self._runtime.tickets.scan_parent_refs, project_id, sorted(ticket_ids)
+        )
+        if not parents:
+            return set()
+        read = await asyncio.to_thread(
+            self._runtime.tickets.get_tickets_across,
+            sorted({parent.project_id for parent in parents.values()}),
+            sorted({parent.ticket_id for parent in parents.values()}),
+        )
+        asked = {
+            ticket_id
+            for ticket_id, parent in read.items()
+            if any(label.get("key") == NEEDS_HUMAN_LABEL for label in parent.labels)
+        }
+        return {child for child, parent in parents.items() if parent.ticket_id in asked}
+
     def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
         """Remember when each timed wait on *page* is due, and forget the ones that ended."""
         for ticket in page:
@@ -1004,23 +1028,30 @@ class BoardScan:
                     if link_ids
                     else set()
                 )
+                watched = {
+                    ticket.id
+                    for ticket in page.items
+                    if not finished
+                    and stall_watched(
+                        ticket.labels,
+                        ticket.stage_id,
+                        rules.watched,
+                        roles.names,
+                        linked=ticket.id in linked,
+                        prose_wait_ok=(
+                            ticket.stage_id == board[0].id and parse_wait(ticket.labels) is None
+                        ),
+                    )
+                }
+                if watched:
+                    watched -= await self._asked_on_parent(project_id, watched)
                 candidates = [
                     ticket
                     for ticket in page.items
                     if (
                         not finished
                         and (
-                            stall_watched(
-                                ticket.labels,
-                                ticket.stage_id,
-                                rules.watched,
-                                roles.names,
-                                linked=ticket.id in linked,
-                                prose_wait_ok=(
-                                    ticket.stage_id == board[0].id
-                                    and parse_wait(ticket.labels) is None
-                                ),
-                            )
+                            ticket.id in watched
                             or self._triage_candidate(ticket, initial.id if initial else None)
                             or ticket.id in untimed
                         )

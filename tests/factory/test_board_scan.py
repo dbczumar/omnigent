@@ -1206,6 +1206,32 @@ async def test_stall_exclusion_grid(scan_board, excluded):
 
 
 @pytest.mark.asyncio
+async def test_a_worker_stopped_on_its_parents_open_question_is_not_stalled(scan_board):
+    # It reported the wait on a person; it stalls again only once that question is answered.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    parent = _ticket(board, project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        parent["id"],
+        add_labels=[{"key": "needs-human", "value": "OK to publish?"}],
+    )
+    child = _ticket(board, project, role, parent_ticket_id=parent["id"])
+    for _ in range(2):
+        clock.now += 1801
+        await board.worker._board_scan.maybe_scan(leased=False)
+        assert _reminders(board, project, child) == []
+    tickets.update_ticket(
+        board.factory, board.person(project), parent["id"], remove_labels=["needs-human"]
+    )
+    clock.now += 1801
+    await board.worker._board_scan.maybe_scan(leased=False)
+    assert len(_reminders(board, project, child)) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("people", "link_reads"), [(None, 0), ("label", 0), ("unlabelled", 1)])
 async def test_person_tickets_add_at_most_one_batched_link_read_per_page(
     scan_board, people, link_reads

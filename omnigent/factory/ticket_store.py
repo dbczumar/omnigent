@@ -4242,6 +4242,27 @@ class SqlAlchemyProjectTicketStore:
         with self._session("scan_linked_tickets") as session:
             return {keys[found] for found in session.scalars(stmt) if found in keys}
 
+    def scan_parent_refs(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, TicketRef]:
+        """The parent of each of up to a hundred tickets that has one, by ticket id."""
+        if len(ticket_ids) > 100:
+            raise TicketStoreError("parent scan takes at most a hundred tickets")
+        project = parse_id(project_id)
+        keys = {parsed: ticket_id for ticket_id in ticket_ids if (parsed := parse_id(ticket_id))}
+        if project is None or not keys:
+            return {}
+        stmt = select(SqlProjectTicket.id, SqlProjectTicket.parent_ref).where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id == project,
+            SqlProjectTicket.id.in_(list(keys)),
+            SqlProjectTicket.parent_ref.is_not(None),
+        )
+        with self._session("scan_parent_refs") as session:
+            return {
+                keys[ticket]: parent
+                for ticket, stored in session.execute(stmt)
+                if ticket in keys and (parent := _unpack_ref(stored)) is not None
+            }
+
     def has_event(self, project_id: str, ticket_id: str, event_id: str) -> bool:
         """Whether the ticket holds an event with *event_id*, by primary key."""
         key = self._ticket_key(project_id, ticket_id)
