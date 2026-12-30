@@ -36,6 +36,7 @@ const CONVERSATION_STATE_KEY_MAP: Record<keyof ConversationState, true> = {
   loadingConversation: true,
   conversationLoadError: true,
   sessionModelOverride: true,
+  budgetMovedModel: true,
   sessionReasoningEffort: true,
   sessionModelSeeded: true,
   sessionHostId: true,
@@ -76,6 +77,7 @@ const CONVERSATION_STATE_KEY_MAP: Record<keyof ConversationState, true> = {
   restoredSendDraft: true,
   sendLatchedAt: true,
   sendLatchSeenRunning: true,
+  sendLatchStableId: true,
   historyGeneration: true,
   awaitingSideChatFor: true,
 };
@@ -116,6 +118,7 @@ export function createInitialConversationState(): ConversationState {
     loadingConversation: false,
     conversationLoadError: null,
     sessionModelOverride: null,
+    budgetMovedModel: null,
     sessionReasoningEffort: null,
     sessionModelSeeded: false,
     sessionHostId: null,
@@ -156,6 +159,7 @@ export function createInitialConversationState(): ConversationState {
     restoredSendDraft: null,
     sendLatchedAt: null,
     sendLatchSeenRunning: null,
+    sendLatchStableId: null,
     historyGeneration: 0,
     awaitingSideChatFor: null,
   };

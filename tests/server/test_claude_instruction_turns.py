@@ -6,25 +6,33 @@ import gc
 import io
 import json
 import os
+import re
 import sys
 import threading
 import traceback
 import types
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from omnigent.harnesses.claude_native import bridge, hook
+from omnigent.inner.datamodel import TerminalEnvSpec
 from omnigent.runner import create_runner_app
 from omnigent.runner import session_instructions as instructions
-from omnigent.runner.resource_registry import SessionResourceRegistry
+from omnigent.runner.resource_registry import CLAUDE_NATIVE_TERMINAL_ROLE, SessionResourceRegistry
 from omnigent.runner.session_instructions_refresh import refresh_only
 from omnigent.runtime.project_instructions_notice import (
+    AGENT_MANDATE_HEADING,
+    HOOK_CONTEXT_CAP_CHARS,
+    HOOK_CONTEXT_CHUNKS,
     PROJECT_INSTRUCTIONS_REMOVED_NOTICE,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
+    SAVED_FULL_TEXT_NOTICE,
     SAVED_OUTPUT_PREVIEW_NOTICE,
     compose_project_instructions_update,
     deliver_claude_instructions_update,
@@ -32,8 +40,14 @@ from omnigent.runtime.project_instructions_notice import (
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.terminals import TerminalRegistry
 from tests._helpers.native_bridge import isolate_native_bridge_roots
+from tests._helpers.polling import poll_until_async
 from tests.runner.conftest import _FakeProcessManager, _ScriptedHarnessClient, _sse
 from tests.runner.helpers import make_test_terminal_instance
+
+#: Opens each piece of an update cut across several hooks.
+_CHUNK_NOTICE = re.compile(
+    r"\AOmnigent: this context arrives in \d+ blocks; this is block \d+\.\n\n"
+)
 
 
 def _where_work_waits() -> str:
@@ -117,7 +131,7 @@ def test_removal_delivery_stays_retryable_until_completed(
         deliver_claude_instructions_update(bridge_dir, text)
         instructions.remember_pending_instructions(session_id, None)
         pending_file = bridge_dir / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE
-        assert pending_file.read_text() == PROJECT_INSTRUCTIONS_REMOVED_NOTICE
+        assert _update_binding(pending_file) == PROJECT_INSTRUCTIONS_REMOVED_NOTICE
         assert (
             bridge_dir / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE
         ).read_text() == PROJECT_INSTRUCTIONS_REMOVED_NOTICE
@@ -138,6 +152,10 @@ def test_removal_delivery_stays_retryable_until_completed(
         "undelivered",
         "restart",
         "clear",
+        "retired-before-claim",
+        "registry-relaunch",
+        "registry-relaunch-transfer",
+        "registry-relaunch-other-role",
         "relaunch",
         "revert",
         "revert-after-consumed",
@@ -156,6 +174,7 @@ async def test_hidden_update_lifecycle(
     monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
     for state in ("_latest", "_given", "_pending"):
         monkeypatch.setattr(instructions, state, {})
+    monkeypatch.setattr(instructions, "_retired", set())
     old_text = "Old mandate. 日本語"
     new_text = "New mandate. 日本語 <guidance>✓</guidance>" * 300
     store = SqlAlchemyConversationStore(db_uri)
@@ -177,12 +196,28 @@ async def test_hidden_update_lifecycle(
             base_url="http://runner.example.com",
         ) as client:
 
-            def context(phase: str) -> str:
+            def one_hook(phase: str, *args: str) -> str:
                 monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
                 capsys.readouterr()
-                assert hook.main([phase, "--bridge-dir", str(bridge_dir)]) == 0
+                assert hook.main([phase, "--bridge-dir", str(bridge_dir), *args]) == 0
                 output = capsys.readouterr().out
                 return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            def context(phase: str) -> str:
+                if phase != "instructions-update":
+                    return one_hook(phase)
+                # Every piece hook runs, as Claude Code runs them; each fits the inline cap,
+                # so the model reads the update without a saved file.
+                parts = []
+                for part in ("binding", "rest"):
+                    pieces = [
+                        one_hook(phase, "--part", part, "--chunk", str(index))
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ]
+                    assert all(len(piece) <= HOOK_CONTEXT_CAP_CHARS for piece in pieces)
+                    assert not any(SAVED_FULL_TEXT_NOTICE in piece for piece in pieces)
+                    parts.append("".join(_CHUNK_NOTICE.sub("", piece) for piece in pieces))
+                return "\n\n".join(part for part in parts if part)
 
             async def refresh(text: str) -> None:
                 response = await client.post(
@@ -216,7 +251,73 @@ async def test_hidden_update_lifecycle(
 
             instructions.remember_session_instructions(session_id, old_text)
             instructions.remember_given_instructions(session_id, old_text)
-            if mode == "clear":
+            if mode.startswith("registry-relaunch"):
+                instructions.transfer_session_instructions(session_id, "conv_replacement")
+                instance = make_test_terminal_instance("claude", "main", tmp_path)
+                launch = AsyncMock(return_value=instance)
+                monkeypatch.setattr(instance, "start_idle_watcher_thread", lambda **_kwargs: None)
+                launch_terminal = partial(
+                    registry.launch_required_terminal,
+                    session_id=session_id,
+                    terminal_name="claude",
+                    session_key="main",
+                    spec=TerminalEnvSpec(command="claude"),
+                    resource_role=(
+                        None
+                        if mode == "registry-relaunch-other-role"
+                        else CLAUDE_NATIVE_TERMINAL_ROLE
+                    ),
+                )
+                with monkeypatch.context() as failed_launch:
+                    failed_launch.setattr(registry.terminal_registry, "launch", launch)
+                    for error in (RuntimeError("Launch failed."), asyncio.CancelledError()):
+                        launch.side_effect = error
+                        with pytest.raises(type(error)):
+                            await launch_terminal()
+                        assert instructions.claim_instructions_publication(session_id) == 0
+                registry.terminal_registry._by_conversation[session_id] = {
+                    ("claude", "main"): instance
+                }
+                if mode == "registry-relaunch-transfer":
+                    registry.set_session_background_publisher(lambda *_args: None)
+                    registry._terminal_roles[(session_id, "terminal_claude_main")] = (
+                        CLAUDE_NATIVE_TERMINAL_ROLE
+                    )
+                    is_alive = instance.is_alive
+
+                    async def transfer_during_liveness() -> bool:
+                        monkeypatch.setattr(instance, "is_alive", is_alive)
+                        moved = await registry.transfer_terminal(
+                            session_id, "conv_replacement", "terminal_claude_main"
+                        )
+                        assert moved is not None
+                        return True
+
+                    monkeypatch.setattr(instance, "is_alive", transfer_during_liveness)
+                await launch_terminal()
+                if mode != "registry-relaunch":
+                    assert instructions.claim_instructions_publication(session_id) == 0
+                    return
+            if mode == "retired-before-claim":
+                from omnigent.runtime.host_restart import HostRestartNotices
+
+                source = session_id
+                suspended, release = asyncio.Event(), asyncio.Event()
+                apply = HostRestartNotices.apply
+
+                async def hold_before_claim(
+                    notices: Any, conversation_id: str, *args: Any, **kwargs: Any
+                ) -> Any:
+                    if conversation_id == source:
+                        suspended.set()
+                        await release.wait()
+                    return await apply(notices, conversation_id, *args, **kwargs)
+
+                monkeypatch.setattr(HostRestartNotices, "apply", hold_before_claim)
+                await refresh(new_text)
+                source_turn = asyncio.create_task(turn())
+                await asyncio.wait_for(suspended.wait(), timeout=10)
+            if mode in {"clear", "retired-before-claim"}:
                 registry.terminal_registry._by_conversation[session_id] = {
                     ("claude", "main"): make_test_terminal_instance("claude", "main", tmp_path)
                 }
@@ -224,6 +325,9 @@ async def test_hidden_update_lifecycle(
                 target = store.create_conversation(
                     agent_id="a" * 32, labels={bridge.BRIDGE_ID_LABEL_KEY: bridge_id}
                 ).id
+                if mode == "retired-before-claim":
+                    instructions.remember_given_instructions(target, old_text)
+                    instructions.transfer_session_instructions(target, source)
                 moved = await client.post(
                     f"/v1/sessions/{session_id}/resources/terminals/terminal_claude_main/transfer",
                     json={"target_session_id": target},
@@ -231,6 +335,25 @@ async def test_hidden_update_lifecycle(
                 assert moved.status_code == 200
                 session_id = target
                 bridge.write_active_session_id(bridge_dir, target)
+                if mode == "retired-before-claim":
+                    try:
+                        await refresh("Newest mandate.")
+                        await turn()
+                        assert instructions._given[target] == "Newest mandate."
+                    finally:
+                        release.set()
+                        await source_turn
+                    assert _update_binding(
+                        bridge_dir / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE
+                    ).endswith("Newest mandate.")
+                    startup = bridge_dir / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE
+                    assert startup.read_text().endswith("Newest mandate.")
+                    assert instructions._given[source] == old_text
+                    assert source not in instructions._pending
+                    deleted = await client.delete(f"/v1/sessions/{source}")
+                    assert deleted.status_code == 200
+                    assert instructions.claim_instructions_publication(source) > 0
+                    return
                 await turn()
                 assert context("instructions-update") == context("startup-context") == ""
             await refresh(new_text)
@@ -262,9 +385,11 @@ async def test_hidden_update_lifecycle(
                     task = asyncio.create_task(turn())
                     if mode == "cancel-delivery":
                         # The cancelled turn keeps its slot while its writer is still running.
-                        if not await asyncio.to_thread(cancel_sent.wait, 10):
+                        try:
+                            await poll_until_async(cancel_sent.is_set, timeout_s=10)
+                        except AssertionError:
                             # Shows whether a turn await or another thread held the write back.
-                            raise AssertionError(_where_work_waits())
+                            raise AssertionError(_where_work_waits()) from None
                         for _ in range(20):
                             await asyncio.sleep(0)
                         assert not task.done()
@@ -273,15 +398,17 @@ async def test_hidden_update_lifecycle(
                         await task
                     assert task.cancelled() == (mode == "cancel-delivery")
                     if mode == "cancel-delivery":
-                        assert await asyncio.to_thread(written.wait, 10)
+                        await poll_until_async(written.is_set, timeout_s=10)
                         assert not terminal.posted_bodies
                 assert session_id not in runner.state.active_turns
             if mode in {"restart", "relaunch"}:
                 if mode == "restart":
+                    # No launch record after a restart, so the update restates the guidance.
                     instructions._given.clear()
                     await turn()
+                    assert "New mandate." in context("instructions-update")
                     assert context("instructions-update") == ""
-                    assert session_id not in instructions._given
+                    assert instructions._given[session_id] == new_text
                 else:
                     await turn(failed=True)
                 bridge.prepare_bridge_dir(session_id, bridge_id=bridge_id, workspace=tmp_path)
@@ -360,7 +487,9 @@ async def test_hidden_update_lifecycle(
 
                 with monkeypatch.context() as race:
                     race.setattr(Path, "read_text", replace_after_read)
-                    assert expected in context("instructions-update")
+                    # The pieces read after the replacement belong to it, so this prompt may
+                    # carry only the start of the old update; the next carries the replacement.
+                    assert expected[:1000] in context("instructions-update")
                 assert "Replacement guidance." in context("instructions-update")
             else:
                 notice = context("instructions-update")
@@ -392,11 +521,8 @@ def test_a_stale_write_to_a_shared_bridge_never_lands_last(
     )
     instructions.deliver_in_claim_order(shared, "C", publication=newer)
     instructions.deliver_in_claim_order(shared, "B", publication=older)
-    for name in (
-        bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-        bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
-    ):
-        assert (shared / name).read_text().endswith("C")
+    assert _update_binding(shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).endswith("C")
+    assert (shared / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("C")
 
     # A newer write whose prompt file lands but whose startup write fails must still fence
     # an older write that resumes afterwards, and the failed newer write stays retryable.
@@ -416,7 +542,7 @@ def test_a_stale_write_to_a_shared_bridge_never_lands_last(
     with pytest.raises(OSError):
         instructions.deliver_in_claim_order(shared, "D", publication=failing)
     instructions.deliver_in_claim_order(shared, "E", publication=delayed)
-    assert (shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("D")
+    assert _update_binding(shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).endswith("D")
     assert not (shared / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("E")
     startup_fails = False
     instructions.deliver_in_claim_order(shared, "D", publication=failing)
@@ -437,4 +563,263 @@ def test_a_relaunch_barrier_skips_an_older_write_but_not_a_newer_one(
     assert not (shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).exists()
     newest = instructions.claim_instructions_publication()
     instructions.deliver_in_claim_order(shared, "D", publication=newest)
-    assert (shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("D")
+    assert _update_binding(shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).endswith("D")
+
+
+_OMNI_GUIDANCE = "## Omni Agent\nYou are Omni.\n\n" + "Be brief and kind. " * 700
+_OLD_RULE = "Sign replies as Ada."
+_NEW_RULE = "Sign replies as Grace."
+# Claude Code shows the model only a 2 KB preview of hook context over 10,000 characters.
+_HOOK_CONTEXT_CAP = 10_000
+_PREVIEW_CHARS = 2_000
+
+
+def _launch_text(rule: str) -> str:
+    """Launch guidance over the cap, with the mandate and role after it, as a real launch."""
+    mandate = f"{AGENT_MANDATE_HEADING}<project_mandate>\n{rule}\n</project_mandate>"
+    role = (
+        "## Project identity: Lead\nYou run the board.\n\n"
+        "<project_identity_instructions>\nTriage new tickets.\n</project_identity_instructions>"
+    )
+    return "\n\n".join(
+        (
+            _OMNI_GUIDANCE,
+            "## Factory project notice\nThis session is in a Factory project.",
+            mandate,
+            role,
+            "## This agent's skills\nNone yet.",
+        )
+    )
+
+
+async def test_a_mandate_edit_reaches_the_next_reply_in_full(
+    app: Any, db_uri: str, tmp_path: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    isolate_native_bridge_roots(tmp_path / "bridges", monkeypatch)
+    monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
+    for state in ("_latest", "_given", "_pending"):
+        monkeypatch.setattr(instructions, state, {})
+    old_text, new_text = _launch_text(_OLD_RULE), _launch_text(_NEW_RULE)
+    store = SqlAlchemyConversationStore(db_uri)
+    session_id = store.create_conversation(agent_id="a" * 32).id
+    bridge_dir = bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+    terminal = _ScriptedHarnessClient([])
+    registry = SessionResourceRegistry(terminal_registry=TerminalRegistry())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://server.example.com"
+    ) as server:
+        runner = create_runner_app(
+            process_manager=_FakeProcessManager(terminal),
+            server_client=server,
+            resource_registry=registry,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=refresh_only(runner)),
+            base_url="http://runner.example.com",
+        ) as client:
+
+            def delivered(*args: str) -> str:
+                monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+                capsys.readouterr()
+                assert hook.main([*args, "--bridge-dir", str(bridge_dir)]) == 0
+                output = capsys.readouterr().out
+                return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            async def refresh(text: str) -> None:
+                response = await client.post(
+                    f"/v1/sessions/{session_id}/instructions", json={"session_instructions": text}
+                )
+                assert response.status_code == 200
+
+            async def next_reply() -> None:
+                terminal._sse_frames = [
+                    _sse({"type": "response.created", "response": {"id": "response"}}),
+                    _sse(
+                        {
+                            "type": "response.completed",
+                            "response": {"id": "response", "status": "completed"},
+                        }
+                    ),
+                ]
+                result = await client.post(
+                    f"/v1/sessions/{session_id}/events?stream=true",
+                    json={
+                        "type": "message",
+                        "role": "user",
+                        "harness": "claude-native",
+                        "harness_override": "claude-native",
+                        "content": [{"type": "input_text", "text": "Continue."}],
+                    },
+                )
+                assert result.status_code == 200
+
+            # A running Claude: the edit reaches it as the next prompt's hidden update.
+            instructions.remember_session_instructions(session_id, old_text)
+            instructions.remember_given_instructions(session_id, old_text)
+            await refresh(new_text)
+            await next_reply()
+            update = delivered("instructions-update")
+            assert _NEW_RULE in update and len(update) <= _HOOK_CONTEXT_CAP
+            assert update.index(_NEW_RULE) < _PREVIEW_CHARS
+
+            # A relaunch resets the bridge and resumes with the newest launch text, which
+            # Claude hands to SessionStart. The mandate must sit in a payload of its own.
+            bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+            bridge.augment_claude_args(
+                ("--resume", session_id),
+                bridge_dir=bridge_dir,
+                python_executable=sys.executable,
+                append_system_prompt=instructions.latest_session_instructions(session_id),
+            )
+            binding = delivered("startup-context", "--part", "binding")
+            assert _NEW_RULE in binding and len(binding) <= _HOOK_CONTEXT_CAP
+            assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
+            assert _OLD_RULE not in binding
+
+
+async def test_an_unknown_previous_update_still_carries_the_mandate_inline(
+    app: Any, db_uri: str, tmp_path: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    # The process's previous text is unknown, as after a runner restart: the whole text is
+    # over the cap, and the mandate, which is over the preview, must still arrive in full.
+    isolate_native_bridge_roots(tmp_path / "bridges", monkeypatch)
+    monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
+    for state in ("_latest", "_given", "_pending"):
+        monkeypatch.setattr(instructions, state, {})
+    long_rules = _NEW_RULE + " Keep a log of every change." * 150
+    new_text = _launch_text(long_rules)
+    store = SqlAlchemyConversationStore(db_uri)
+    session_id = store.create_conversation(agent_id="a" * 32).id
+    bridge_dir = bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+    terminal = _ScriptedHarnessClient([])
+    registry = SessionResourceRegistry(terminal_registry=TerminalRegistry())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://server.example.com"
+    ) as server:
+        runner = create_runner_app(
+            process_manager=_FakeProcessManager(terminal),
+            server_client=server,
+            resource_registry=registry,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=refresh_only(runner)),
+            base_url="http://runner.example.com",
+        ) as client:
+
+            def delivered(*args: str) -> str:
+                monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+                capsys.readouterr()
+                assert hook.main([*args, "--bridge-dir", str(bridge_dir)]) == 0
+                output = capsys.readouterr().out
+                return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            instructions.remember_session_instructions(session_id, _launch_text(_OLD_RULE))
+            instructions.remember_given_instructions(session_id, _launch_text(_OLD_RULE))
+            instructions.mark_delivery_unresolved(session_id)
+            response = await client.post(
+                f"/v1/sessions/{session_id}/instructions",
+                json={"session_instructions": new_text},
+            )
+            assert response.status_code == 200
+            terminal._sse_frames = [
+                _sse({"type": "response.created", "response": {"id": "response"}}),
+                _sse(
+                    {
+                        "type": "response.completed",
+                        "response": {"id": "response", "status": "completed"},
+                    }
+                ),
+            ]
+            result = await client.post(
+                f"/v1/sessions/{session_id}/events?stream=true",
+                json={
+                    "type": "message",
+                    "role": "user",
+                    "harness": "claude-native",
+                    "harness_override": "claude-native",
+                    "content": [{"type": "input_text", "text": "Continue."}],
+                },
+            )
+            assert result.status_code == 200
+
+            binding = delivered("instructions-update", "--part", "binding")
+            assert long_rules in binding and len(binding) <= _HOOK_CONTEXT_CAP
+            assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
+            assert _OLD_RULE not in binding
+            # The guidance that doesn't bind most follows in its own payload.
+            rest = delivered("instructions-update", "--part", "rest")
+            assert "Be brief and kind." in rest and long_rules not in rest
+
+
+def _update_binding(path: Path) -> str:
+    """The binding part of the update file, which holds both parts as JSON."""
+    return json.loads(path.read_text(encoding="utf-8"))["binding"]
+
+
+async def test_a_session_without_a_launch_record_gets_its_mandate_edit_inline(
+    app: Any, db_uri: str, tmp_path: Any, monkeypatch: Any, capsys: Any
+) -> None:
+    # A fresh runner after a restart: the live Claude has no launch record here, so its text
+    # is unknown. The next prompt's binding payload must still carry the edited mandate.
+    isolate_native_bridge_roots(tmp_path / "bridges", monkeypatch)
+    monkeypatch.setattr("omnigent.harnesses.devin_native.bridge._BRIDGE_ROOT", tmp_path / "devin")
+    for state in ("_latest", "_given", "_pending"):
+        monkeypatch.setattr(instructions, state, {})
+    new_text = _launch_text(_NEW_RULE)
+    store = SqlAlchemyConversationStore(db_uri)
+    session_id = store.create_conversation(agent_id="a" * 32).id
+    bridge_dir = bridge.prepare_bridge_dir(session_id, workspace=tmp_path)
+    terminal = _ScriptedHarnessClient([])
+    registry = SessionResourceRegistry(terminal_registry=TerminalRegistry())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://server.example.com"
+    ) as server:
+        runner = create_runner_app(
+            process_manager=_FakeProcessManager(terminal),
+            server_client=server,
+            resource_registry=registry,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=refresh_only(runner)),
+            base_url="http://runner.example.com",
+        ) as client:
+
+            def delivered(*args: str) -> str:
+                monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+                capsys.readouterr()
+                assert hook.main([*args, "--bridge-dir", str(bridge_dir)]) == 0
+                output = capsys.readouterr().out
+                return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            # The session's launch text was the old mandate, but no launch was recorded here.
+            instructions.remember_session_instructions(session_id, _launch_text(_OLD_RULE))
+            response = await client.post(
+                f"/v1/sessions/{session_id}/instructions",
+                json={"session_instructions": new_text},
+            )
+            assert response.status_code == 200
+            terminal._sse_frames = [
+                _sse({"type": "response.created", "response": {"id": "response"}}),
+                _sse(
+                    {
+                        "type": "response.completed",
+                        "response": {"id": "response", "status": "completed"},
+                    }
+                ),
+            ]
+            result = await client.post(
+                f"/v1/sessions/{session_id}/events?stream=true",
+                json={
+                    "type": "message",
+                    "role": "user",
+                    "harness": "claude-native",
+                    "harness_override": "claude-native",
+                    "content": [{"type": "input_text", "text": "Continue."}],
+                },
+            )
+            assert result.status_code == 200
+
+            binding = delivered("instructions-update", "--part", "binding")
+            assert _NEW_RULE in binding and len(binding) <= _HOOK_CONTEXT_CAP
+            assert binding.index(_NEW_RULE) < _PREVIEW_CHARS
+            assert _OLD_RULE not in binding

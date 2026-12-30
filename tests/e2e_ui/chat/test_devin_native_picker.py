@@ -234,22 +234,20 @@ async def _drive(base_url: str, session_id: str, *, initially_ready: bool) -> No
             await assert_devin_idle(0)
 
             await page.get_by_test_id("new-chat-landing-agent-select").click()
+            if not initially_ready:
+                # The picker offers only what the host can run, so an unconfigured
+                # Devin isn't listed and its catalog is never fetched.
+                await expect(
+                    page.get_by_test_id(f"new-chat-landing-agent-{_DEVIN_AGENT_ID}")
+                ).to_have_count(0)
+                await assert_devin_idle(0)
+                assert not devin_requests
+                return
             await page.get_by_test_id("new-chat-landing-harness-more").click()
             await expect(
                 page.get_by_test_id(f"new-chat-landing-agent-summary-{_DEVIN_AGENT_ID}")
             ).to_have_text("swe-2")
             await assert_devin_idle(0)
-            if not initially_ready:
-                row = page.get_by_test_id(f"new-chat-landing-agent-{_DEVIN_AGENT_ID}")
-                await expect(row).to_have_attribute("aria-disabled", "true")
-                await row.locator("span.truncate").first.hover()
-                await expect(
-                    page.get_by_test_id(f"new-chat-landing-agent-tooltip-{_DEVIN_AGENT_ID}")
-                ).to_contain_text(
-                    "Devin isn't configured on e2e-host — run omni setup on that machine."
-                )
-                assert not devin_requests
-                return
             await (
                 page.get_by_test_id(f"new-chat-landing-agent-config-{_DEVIN_AGENT_ID}")
                 .get_by_text("Edit", exact=True)

@@ -4,6 +4,7 @@
 // in the agent's project labeled with the agent id.
 
 import { authenticatedFetch } from "./identity";
+import type { Ticket } from "./factoryApi";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
@@ -30,6 +31,14 @@ export interface OmniAgent {
   icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
+  /** The model new chats and workers start on, or null for the harness's own pick. */
+  model?: string | null;
+  /** The effort new chats and workers start on, or null for the harness's own. */
+  effort?: string | null;
+  /** The host the agent's board runs on, when one is set. */
+  host_id?: string | null;
+  /** `"managed"` when the agent runs on sandboxes rather than a host. */
+  host_type?: string | null;
   /** The agent that made this one, when an agent did. */
   created_by?: string | null;
   promoted?: boolean;
@@ -37,12 +46,14 @@ export interface OmniAgent {
   parent_id?: string | null;
   /** Made by an agent and not opened yet. */
   is_new?: boolean;
+  /** Still on its placeholder name, which its first turn replaces. */
+  unnamed?: boolean;
+  /** Started by the New agent composer ahead of its first message; unlisted until sent. */
+  warm?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
-  /** When the agent was deleted, for one in the recently deleted list. */
+  /** When the agent was archived, for one in Settings › Archived. */
   deleted_at?: number | null;
-  /** Last moment a deleted agent can be restored. */
-  restore_until?: number | null;
   /** A transfer waiting for its recipient to set the identity; it runs as the owner until then. */
   transfer?: OmniAgentPendingTransfer | null;
   /** Finished transfers, oldest first. */
@@ -75,6 +86,38 @@ export interface OmniAgentThread {
 /** Chat label naming the agent a thread belongs to (server: `THREAD_LABEL_KEY`). */
 export const OMNI_AGENT_THREAD_LABEL = "omni_agent_thread";
 
+/** A task the person files from Tasks › New task onto one of their agents' boards. */
+export interface NewOmniAgentTask {
+  title: string;
+  description: string;
+  /** An ISO day, or null for none. */
+  targetDate: string | null;
+  /** Left out, or "none", for no priority. */
+  priority?: string;
+}
+
+/**
+ * File *task* on the agent's board as the agent files its own tasks: the server labels it
+ * as a task and assigns it to the agent's back office, which starts working it. Returns the
+ * new ticket.
+ */
+export async function fileOmniAgentTask(agentId: string, task: NewOmniAgentTask): Promise<Ticket> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: task.title,
+        description: task.description,
+        target_date: task.targetDate,
+        ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+      }),
+      // A new task only adds, so one the rate limiter refused waits out the limit and is sent again.
+      retryRateLimited: true,
+    }),
+  );
+}
+
 export const OMNI_AGENTS_QUERY_KEY = ["omni-agents"] as const;
 
 /** Label on a ticket that is a task someone gave an agent (server: `TASK_LABEL_KEY`). */
@@ -93,6 +136,19 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** Save the caller's own agents' sidebar order; Omni stays first and isn't ranked. */
+export async function saveOmniAgentOrder(ids: string[]): Promise<void> {
+  const res = await authenticatedFetch(`${BASE}/order`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ordered_agent_ids: ids }),
+    retryRateLimited: true,
+    // A later move sends the whole order, so it supersedes this one.
+    replaces: "omni-agents:me:order",
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
 /** The new-agent chat: nothing is created until its first message is sent. */
 export const NEW_AGENT_PARAM = "new-agent";
 export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;
@@ -102,6 +158,12 @@ export async function createOmniAgent(input: {
   name?: string;
   description?: string;
   instructions?: string;
+  /** A name the person typed before the first message, which the agent keeps. */
+  chosen_name?: string;
+  /** An avatar the person picked before the first message, kept the same way. */
+  icon?: string;
+  /** Started before the first message, so its session is up by send. */
+  warm?: boolean;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {
@@ -113,10 +175,40 @@ export async function createOmniAgent(input: {
   );
 }
 
-export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
-  // The time zone is kept on the thread, so the agent reads today's date as the person does.
+/** Ends a warm start as its first message goes out, so the agent is listed. */
+export async function claimWarmOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/claim-warm`, {
+      method: "POST",
+      retryRateLimited: true,
+    }),
+  );
+}
+
+/**
+ * Deletes a warm start nobody sent to. The server keeps it once it has a person's message,
+ * so a send racing this is safe. *keepalive* lets it outlive a page being closed.
+ */
+export async function discardWarmOmniAgent(
+  agentId: string,
+  { keepalive = false }: { keepalive?: boolean } = {},
+): Promise<void> {
+  await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/discard-warm`, {
+    method: "POST",
+    keepalive,
+    retryRateLimited: true,
+  });
+}
+
+/** With *peek*, only reads the thread: opening it also turns the agent on and arms its check-in. */
+export async function getOmniAgentThread(
+  agentId: string,
+  { peek = false }: { peek?: boolean } = {},
+): Promise<OmniAgentThread> {
+  // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  const query = peek ? "?peek=true" : "";
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread${query}`, {
       headers: timezoneRequestHeaders(),
     }),
   );
@@ -176,8 +268,13 @@ export async function updateOmniAgent(
     name?: string;
     description?: string;
     instructions?: string;
+    icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
+    /** The model new chats and workers start on; null returns to the harness's pick. */
+    model?: string | null;
+    /** The effort new chats and workers start on; null clears it. */
+    effort?: string | null;
   },
 ): Promise<OmniAgent> {
   return json(
@@ -247,6 +344,19 @@ export function canEditOmniAgent(agent: Pick<OmniAgent, "access">): boolean {
   return agent.access === undefined || agent.access === "owner" || agent.access === "manager";
 }
 
+/** Where a click on an agent goes: its thread, or a new chat in its project. */
+export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
+  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
+  const project = `/?project=${encodeURIComponent(agent.name)}`;
+  // Someone else's agent isn't among the viewer's projects, so name it by id.
+  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
+}
+
+/** Whether the caller owns the agent, the only one who may delete it for good. */
+export function ownsOmniAgent(agent: Pick<OmniAgent, "access" | "shared">): boolean {
+  return !agent.shared && (agent.access === undefined || agent.access === "owner");
+}
+
 /** A shared-memory write waiting for the caller's choice. */
 export interface OmniMemorySave {
   id: string;
@@ -283,6 +393,47 @@ export async function answerOmniMemorySave(
   );
 }
 
+/** A skill write waiting for the caller's OK: the change as the agent wrote it. */
+export interface OmniSkillSave {
+  id: string;
+  name: string;
+  /** `delete` asks to remove the skill; `save` to create or change it. */
+  action: "save" | "delete";
+  description: string | null;
+  instructions: string | null;
+  files: string[];
+  removed_files: string[];
+  /** How the person answered it; absent while it waits. */
+  status?: "saved" | "deleted" | "discarded";
+}
+
+export type OmniSkillSaveChoice = "everyone" | "discard";
+
+function skillSaveUrl(agentId: string, saveId: string): string {
+  return `${BASE}/${encodeURIComponent(agentId)}/skill-saves/${encodeURIComponent(saveId)}`;
+}
+
+/** The skill save and any answer, for the person it waits on; anyone else gets a 404. */
+export async function getOmniSkillSave(agentId: string, saveId: string): Promise<OmniSkillSave> {
+  return json(await authenticatedFetch(skillSaveUrl(agentId, saveId)));
+}
+
+export async function answerOmniSkillSave(
+  agentId: string,
+  saveId: string,
+  choice: OmniSkillSaveChoice,
+): Promise<{ status: "saved" | "deleted" | "discarded"; name?: string }> {
+  return json(
+    await authenticatedFetch(skillSaveUrl(agentId, saveId), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }),
+      retryRateLimited: true,
+      replaces: `omni-skill-save:${saveId}:choice`,
+    }),
+  );
+}
+
 /** This month's spend on an agent's project, and what each of its tasks cost. */
 export interface OmniAgentSpend {
   object: "omni_agent.spend";
@@ -306,7 +457,7 @@ export interface OmniAgentSpend {
     /** The rest of the month, which no task's sessions spent; with the tasks it adds up to
      * `spent_micros`. */
     coordination_micros?: number;
-    /** By task: what other agents paid for its milestones on their boards. */
+    /** By task: what other agents paid for its sub-tasks on their boards. */
     via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;
   };
@@ -391,7 +542,7 @@ export async function getOmniAgentDeletion(agentId: string): Promise<OmniAgentDe
   return json(await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/deletion`));
 }
 
-/** Archive the agent and everything it owns; it can be restored for a while. */
+/** Archive the agent and everything it owns, until it's unarchived or deleted. */
 export async function deleteOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}`, {
@@ -429,6 +580,15 @@ export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAg
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
 
 /** The caller's deleted agents that can still be restored, newest first. */
+/** Delete the agent for good with everything archiving it covers; there's no undo. */
+export async function purgeOmniAgent(agentId: string): Promise<void> {
+  const res = await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/purge`, {
+    method: "POST",
+    retryRateLimited: true,
+  });
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
 export async function listDeletedOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]> {
   const body = await json<{ data: OmniAgent[] }>(
     await authenticatedFetch(`${BASE}/deleted`, { signal }),
@@ -617,6 +777,9 @@ export async function updateOmniAgentSkill(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(change),
         retryRateLimited: true,
+        replaces: Object.keys(change).map(
+          (field) => `omni-agent:${agentId}:skill:${name}:${field}`,
+        ),
       },
     ),
   );

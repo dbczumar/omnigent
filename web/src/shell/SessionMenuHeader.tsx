@@ -1,6 +1,7 @@
 import { FolderIcon } from "lucide-react";
 import { PresenceAvatars } from "@/components/PresenceAvatars";
 import { DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import { basename } from "./WorkspacePicker";
 
 export function SessionMenuHeader({
@@ -10,6 +11,7 @@ export function SessionMenuHeader({
   title: string;
   workingDirectory?: string | null;
 }) {
+  const agentName = useAgentFolderName(workingDirectory ?? null);
   return (
     <>
       <DropdownMenuLabel className="flex items-center gap-2 px-2.5 pb-1.5 text-foreground">
@@ -23,7 +25,7 @@ export function SessionMenuHeader({
           aria-label={`Working directory: ${workingDirectory}`}
         >
           <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="min-w-0 truncate">{basename(workingDirectory)}</span>
+          <span className="min-w-0 truncate">{agentName ?? basename(workingDirectory)}</span>
         </DropdownMenuLabel>
       )}
       <DropdownMenuSeparator />

@@ -1114,15 +1114,17 @@ export const PermissionsModal = memo(function PermissionsModal(props: Permission
         <DialogFooter className="sm:justify-between">
           {space &&
             (templateMode && space.template_id ? (
-              <SpaceCopyLinkButton
+              <ShareLinkCopyButton
                 link={(rebase) => spaceTemplateLink(space.template_id ?? "", rebase)}
                 label="Copy template link"
+                componentId="diagnostics.permissions.copy_space_link"
                 onError={setError}
               />
             ) : (
-              <SpaceCopyLinkButton
+              <ShareLinkCopyButton
                 link={(rebase) => spaceLink(space.id, rebase)}
                 label="Copy link"
+                componentId="diagnostics.permissions.copy_space_link"
                 onError={setError}
               />
             ))}
@@ -1232,6 +1234,7 @@ export function UserSuggestionCombobox({
   isSearchSettled = true,
   requireSuggestionSelection = false,
   searchError,
+  inputClassName,
 }: AddUserFieldProps & {
   suggestions: UserSuggestion[];
   isLoading?: boolean;
@@ -1241,6 +1244,7 @@ export function UserSuggestionCombobox({
   requireSuggestionSelection?: boolean;
   /** Optional lookup recovery, supplied by Factory sharing only. */
   searchError?: { retry: () => void };
+  inputClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -1358,7 +1362,7 @@ export function UserSuggestionCombobox({
         }}
         onKeyDown={handleKeyDown}
         placeholder="alice@example.com"
-        className="mt-1 h-8"
+        className={cn("mt-1 h-8", inputClassName)}
         autoComplete="off"
         disabled={disabled}
       />
@@ -1456,13 +1460,16 @@ function getDeepLink(
   }
 }
 
-function SpaceCopyLinkButton({
+/** A share dialog's "Copy link" button: copies *link* and shows "Copied" for 2 s. */
+export function ShareLinkCopyButton({
   link,
   label,
+  componentId,
   onError,
 }: {
   link: (rebasePath: (path: string) => string) => string;
   label: string;
+  componentId: string;
   onError: (message: string | null) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1476,7 +1483,7 @@ function SpaceCopyLinkButton({
     <Button
       variant="ghost"
       className="gap-1.5 text-primary"
-      componentId="diagnostics.permissions.copy_space_link"
+      componentId={componentId}
       onClick={() => {
         onError(null);
         copyText(link(rebasePath)).then(

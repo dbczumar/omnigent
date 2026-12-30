@@ -308,6 +308,78 @@ async def test_events_permission_mode_change_on_native_session_switches_and_echo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extended_timeout", "hint_seconds", "initial_mode", "expected_status"),
+    [
+        (True, 8, "plan", 200),
+        (True, 8, "auto", 200),
+        (False, 8, "plan", 503),
+        (True, 30, "plan", 503),
+    ],
+    ids=["hint-clears", "already-auto", "older-server", "stuck-hint"],
+)
+async def test_permission_mode_change_while_paste_hint_hides_footer(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    extended_timeout: bool,
+    hint_seconds: int,
+    initial_mode: str,
+    expected_status: int,
+) -> None:
+    """Wait for the live mode before sending any key, within the server's request window."""
+    clock = _VirtualClock()
+    start = clock.now
+    keys: list[str] = []
+
+    def capture(_socket: str, _target: str) -> str:
+        claude_native_bridge._check_injection_cancelled()
+        if clock.now - start < hint_seconds:
+            footer = "paste again to expand"
+        else:
+            footer = "⏵⏵ auto mode on" if keys or initial_mode == "auto" else "⏸ plan mode on"
+        return _tui_composer("Press up to edit queued messages").replace("? for shortcuts", footer)
+
+    def send(_socket: str, *args: str) -> None:
+        assert clock.now - start >= hint_seconds
+        keys.append(args[-1])
+
+    # Supply the terminal captures directly so session creation needs no local CLI.
+    monkeypatch.setattr(
+        "omnigent.runner.native.orchestration._auto_create_claude_terminal",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(claude_native_bridge, "_BRIDGE_ROOT", tmp_path)
+    app, _ = await _build_app_for_spec(_harness_spec("claude-native"))
+    async with _runner_client(app) as client:
+        created = await client.post(
+            "/v1/sessions",
+            json={"session_id": _BOOT_SESSION_ID, "agent_id": "880b5afda28ad55ff74cbeb9b5fc67fb"},
+        )
+        assert created.status_code == 201, created.text
+        claude_native_bridge.write_tmux_target(
+            bridge_dir_for_bridge_id(_BOOT_SESSION_ID),
+            socket_path=tmp_path / "tmux.sock",
+            tmux_target="main",
+        )
+        monkeypatch.setattr(claude_native_bridge, "time", clock)
+        monkeypatch.setattr(native_controls, "time", clock)
+        monkeypatch.setattr(claude_native_bridge, "_capture_pane", capture)
+        monkeypatch.setattr(claude_native_bridge, "_run_tmux", send)
+        event: dict[str, Any] = {"type": "permission_mode_change", "permission_mode": "auto"}
+        if extended_timeout:
+            event["extended_tui_timeout"] = True
+        resp = await client.post(f"/v1/sessions/{_BOOT_SESSION_ID}/events", json=event)
+
+    assert resp.status_code == expected_status, resp.text
+    assert clock.now - start < (20 if extended_timeout else 5)
+    if expected_status == 200:
+        assert resp.json() == {"permission_mode": "auto"}
+        assert keys == ([] if initial_mode == "auto" else ["BTab"])
+    else:
+        assert keys == []
+
+
+@pytest.mark.asyncio
 async def test_events_permission_mode_change_returns_503_when_mode_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2834,7 +2906,7 @@ _PASSWORD_PANE_TAIL = (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("stage", "error", "expected_detail"),
+    ("stage", "error", "expected_detail", "blocked_on"),
     [
         pytest.param(
             "wait",
@@ -2845,6 +2917,7 @@ _PASSWORD_PANE_TAIL = (
             "Claude Code's input box never appeared. It may still be starting, or waiting "
             "on a prompt such as a password. Check the terminal, then switch models again."
             + _PASSWORD_PANE_TAIL,
+            "starting",
             id="launcher-password-prompt",
         ),
         pytest.param(
@@ -2856,6 +2929,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude Code can't start until you sign in to Databricks. "
             "Finish the sign-in in the terminal, then switch models again.",
+            "sign_in",
             id="sign-in",
         ),
         pytest.param(
@@ -2866,6 +2940,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude is waiting for an answer to a question or prompt. "
             "Answer it, then switch models again.",
+            "question",
             id="permission-prompt",
         ),
         pytest.param(
@@ -2876,6 +2951,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude Code's terminal is showing a prompt or dialog. Open the terminal, "
             "answer or dismiss it, then switch models again." + _PASSWORD_PANE_TAIL,
+            "dialog",
             id="dialog",
         ),
         pytest.param(
@@ -2886,6 +2962,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "The Claude Code terminal has exited. Relaunch it, then switch models again."
             + _PASSWORD_PANE_TAIL,
+            "exited",
             id="exited",
         ),
     ],
@@ -2895,6 +2972,7 @@ async def test_events_model_change_names_the_step_a_blocked_terminal_needs(
     stage: str,
     error: Exception,
     expected_detail: str,
+    blocked_on: str,
 ) -> None:
     """A switch refused by a terminal awaiting the person names what to do, not the log path."""
 
@@ -2912,7 +2990,11 @@ async def test_events_model_change_names_the_step_a_blocked_terminal_needs(
     )
 
     assert resp.status_code == 503, resp.text
-    expected = {"error": "claude_native_model_failed", "detail": expected_detail}
+    expected = {
+        "error": "claude_native_model_failed",
+        "detail": expected_detail,
+        "blocked_on": blocked_on,
+    }
     if isinstance(
         error,
         claude_native_bridge.ClaudeSignInPending

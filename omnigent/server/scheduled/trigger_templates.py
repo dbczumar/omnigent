@@ -374,7 +374,7 @@ TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS = 2000
 TRIGGER_TEMPLATE_EXAMPLE = (
     '{"source": "pagerduty", "event": "triggered", "scope": "Omnigent", '
     '"scope_operator": "contains", "conditions": [{"field": "urgency", "operator": "is", '
-    '"value": "high"}], "instructions": "Investigate the incident and post what you find."}'
+    '"value": "high"}], "instructions": "Investigate the incident and report what you find."}'
 )
 
 _TRIGGER_TEMPLATE_KEYS = (
@@ -470,7 +470,7 @@ def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
     template = TRIGGER_TEMPLATES[source]
     event = _event(source, config["event"])
     prefix = _scope_prefix(event)
-    label = "person" if prefix == "@" else event.get("scope_label", template["scope_label"])
+    label = "person" if prefix == "@" else str(event.get("scope_label", template["scope_label"]))
     plural = "people" if label == "person" else f"{label}s"
     words_refused = config.get("scopeOperator") != "contains"
     bare_word = "?" if source == "pagerduty" else ""
@@ -554,12 +554,11 @@ def trigger_template_config(
         ],
         **_template_target(template),
         "instructions": template.get("instructions"),
-        "linkBack": (
-            default_link_back(str(template.get("source")), str(template.get("event")))
-            if link_back is None
-            else link_back
-        ),
-        **({"linkBackTouched": True} if link_back is not None else {}),
+        # The form starts some events checked, where the person sees and can clear it; an
+        # agent posts on the person's behalf only when they asked it to.
+        # A non-bool is kept so trigger_config_error refuses it, not read as off.
+        "linkBack": False if link_back is None else link_back,
+        "linkBackTouched": True,
         "worker": {
             "placement": "managed" if managed else "same_host",
             "agentId": None,

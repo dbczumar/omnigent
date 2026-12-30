@@ -54,6 +54,7 @@ from omnigent.factory.beta.store import (
     cipher_unavailable,
 )
 from omnigent.factory.beta.usage import TelemetryOptions, telemetry
+from omnigent.factory.memory_layout import PROJECT_DECISIONS_PREFIX
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, AuthProvider
 from omnigent.server.routes._auth_helpers import require_user
@@ -260,6 +261,10 @@ def memory_routes(router: APIRouter, gate: BetaGate) -> None:
         caller: editor,
     ) -> dict[str, bool]:
         memory = ProjectMemory(request.app.state.factory.beta, caller.project.id)
+        if in_prefix(path, PROJECT_DECISIONS_PREFIX) and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person removes a project decision", code=ErrorCode.FORBIDDEN
+            )
         if agent_block(caller.project.config) is not None and in_prefix(path, "/project"):
             validate_path(path)
             deleted = await asyncio.to_thread(

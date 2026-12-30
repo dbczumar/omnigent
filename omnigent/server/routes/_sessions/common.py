@@ -74,6 +74,7 @@ from omnigent.stores.conversation_store import (
     CODEX_NATIVE_COLLABORATION_MODE_LABEL_KEY,
     RUNNER_LIVENESS_TTL_S,
 )
+from omnigent.turn_source import TURN_PERSON_STARTED_LABEL_KEY
 
 # Pinned to the historical module path so log records keep landing on the
 # ``omnigent.server.routes.sessions`` logger after the split into this package.
@@ -698,6 +699,9 @@ _session_last_running_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCa
 _session_turn_end_notifications: WorkspaceScopedCache[str, tuple[int, deque[str]]] = (
     WorkspaceScopedCache()
 )
+# Turn ends recorded for host recovery, per session, so a prompt mirror still being
+# written when its turn ended can tell it no longer opens that turn.
+_session_recovery_turn_ends: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
 # Intake of the latest failure-label write, and a lock per session while one runs, so a
 # delayed failure record can't restore labels a newer status edge already cleared.
 _session_error_label_intake: WorkspaceScopedCache[str, int] = WorkspaceScopedCache()
@@ -897,7 +901,7 @@ class _MirroredToolCall:
     """
     Tool identity of a forwarder-mirrored ``function_call``.
 
-    Cached by ``call_id`` so a later ``function_call_output`` (which
+    Cached by ``(session_id, call_id)`` so a later ``function_call_output`` (which
     carries only ``call_id`` + ``output``) can recover the tool it
     belongs to and correlate it to a parked permission prompt. See
     :data:`_recent_mirrored_tool_calls`.
@@ -906,17 +910,23 @@ class _MirroredToolCall:
     :param tool_input: Parsed tool arguments, e.g.
         ``{"command": "ls"}``; ``{}`` when the arguments were absent or
         not a JSON object.
+    :param session_id: Session the call was mirrored into, e.g.
+        ``"conv_abc123"``.
+    :param answered: ``True`` once the call's ``function_call_output`` has
+        been seen, so a repeated result cannot resolve a prompt again.
     """
 
     tool_name: str
     tool_input: dict[str, Any]
+    session_id: str = ""
+    answered: bool = False
 
 
 # Workspace-scoped: a native call_id can be derived from the conversation id
 # (e.g. Antigravity's ``agy_call_<conversation_id>_<step>``), which collides
 # across workspaces for an imported session.
-_recent_mirrored_tool_calls: WorkspaceScopedCache[str, _MirroredToolCall] = WorkspaceScopedCache(
-    lambda: cachetools.LRUCache(maxsize=2048)
+_recent_mirrored_tool_calls: WorkspaceScopedCache[tuple[str, str], _MirroredToolCall] = (
+    WorkspaceScopedCache(lambda: cachetools.LRUCache(maxsize=2048))
 )
 
 
@@ -965,6 +975,8 @@ _pending_policy_ask_writes: WorkspaceScopedCache[str, _PendingPolicyAskWrites] =
 
 
 _TURN_ACTOR_LABEL = "omnigent.turn_actor"
+# Whether a person's own message started the live turn; see omnigent.turn_source.
+_TURN_PERSON_STARTED_LABEL = TURN_PERSON_STARTED_LABEL_KEY
 
 
 # Sessions whose in-flight turn's assistant output a PHASE_LLM_RESPONSE
@@ -1428,6 +1440,7 @@ __all__ = [
     "_TERMINAL_RESPONSE_EVENT_TYPES",
     "_TURN_ACTOR_LABEL",
     "_TURN_LEVEL_CAP_LABEL",
+    "_TURN_PERSON_STARTED_LABEL",
     "_UI_ADDED_AGENT_TITLE_PREFIX",
     "_UPLOAD_READ_CHUNK_BYTES",
     "_WATCHER_TASKS",
@@ -1480,6 +1493,7 @@ __all__ = [
     "_session_forwarded_input_ids",
     "_session_last_applied_intake",
     "_session_mcp_startup_cache",
+    "_session_recovery_turn_ends",
     "_session_response_opener_cache",
     "_session_sandbox_status_cache",
     "_session_status_cache",

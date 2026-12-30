@@ -1966,9 +1966,12 @@ class _SessionCreateRequestBase(_SandboxProfileSelection):
 
     @model_validator(mode="after")
     def _check_startup_input(self) -> Self:
-        if self.initial_input is not None and (self.host_type != "managed" or self.initial_items):
+        # Only a create that launches its own runner delivers a saved first input:
+        # a managed sandbox, or a runner launched on the named host.
+        launches_runner = self.host_type == "managed" or self.host_id is not None
+        if self.initial_input is not None and (not launches_runner or self.initial_items):
             raise ValueError(
-                "initial_input requires host_type=managed "
+                "initial_input requires host_type=managed or a host_id "
                 "and cannot be combined with initial_items"
             )
         return self

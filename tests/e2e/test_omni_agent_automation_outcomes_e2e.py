@@ -162,6 +162,13 @@ def test_a_repeat_of_the_same_incident_adds_to_its_open_task(
     _with_server_and_host(tmp_path, mock_llm_server_url, _repeat_joins_open_task)
 
 
+@pytest.mark.timeout(900)
+def test_a_problem_reported_again_without_a_thread_adds_to_its_open_task(
+    tmp_path: Path, mock_llm_server_url: str
+) -> None:
+    _with_server_and_host(tmp_path, mock_llm_server_url, _same_title_joins_open_task)
+
+
 def _with_server_and_host(
     tmp_path: Path,
     mock_llm_server_url: str,
@@ -496,3 +503,43 @@ def _repeat_joins_open_task(
     assert third["agent_ticket"]["id"] != ticket_id
     assert third["agent_ticket"]["added"] is False
     assert len(board()) == 2
+
+
+def _same_title_joins_open_task(
+    http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
+) -> None:
+    """A watch that keeps reporting it can't sign in, with no incident to name, makes one
+    task; each later run adds to it."""
+    agent_id, workspace, omni_agent_id, suffix = _agent_setup(
+        http_client, host_id, tmp_path, mock_llm_url
+    )
+    marker = f"setup-{uuid.uuid4().hex[:10]}"
+    task_id = _create_automation(
+        http_client,
+        name=f"Incident watch {suffix}",
+        prompt=f"automation run {marker}: check for new incidents.",
+        agent_id=agent_id,
+        host_id=host_id,
+        workspace=workspace,
+        omni_agent_id=omni_agent_id,
+    )
+    reply = "TASK: Connect PagerDuty\nNo PagerDuty tools in this session."
+    configure_mock_llm(mock_llm_url, [{"text": reply}] * 3, match=marker)
+
+    rows: list[dict[str, Any]] = []
+
+    def recorded(count: int) -> bool:
+        rows[:] = _runs(http_client, task_id)
+        return len(rows) == count and all(row.get("agent_outcome") for row in rows)
+
+    for count in (1, 2, 3):
+        _run_now(http_client, task_id)
+        poll_until(lambda count=count: recorded(count), timeout_s=300, interval_s=2.0)
+    first, *repeats = reversed(rows)  # oldest first
+    assert first["agent_outcome"] == "Made a task: Connect PagerDuty", first
+    ticket_id = first["agent_ticket"]["id"]
+    for repeat in repeats:
+        assert repeat["agent_outcome"] == "Added to Connect PagerDuty", repeat
+        assert repeat["agent_ticket"]["id"] == ticket_id, repeat
+    tickets = _ok(http_client.get(f"/v1/projects/{omni_agent_id}/tickets", params={"limit": 50}))
+    assert [ticket["id"] for ticket in tickets["data"]] == [ticket_id], tickets

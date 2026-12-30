@@ -13,8 +13,11 @@ from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
     RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
 )
 from omnigent.server.routes import sessions as sessions_mod
+from omnigent.server.routes._sessions import orchestration
+from omnigent.server.routes._sessions.helpers import McpRunnerLookup
 from omnigent.server.routes.sessions import _handle_mcp_tools_call
 from omnigent.spec.types import PolicyAction
 
@@ -89,4 +92,47 @@ async def test_tunnel_disconnect_marks_retained_execution_as_detached(
     assert payload["error"] == {
         "code": RUNNER_MCP_EXECUTION_DETACHED_CODE,
         "message": RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_tunnel_marks_the_call_as_never_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a call that never reached a runner carries the not-started flag."""
+    engine = _AllowPolicyEngine()
+    monkeypatch.setattr(
+        sessions_mod,
+        "_load_agent_spec_for_session",
+        lambda conv, agent_store: object(),
+    )
+    monkeypatch.setattr(
+        sessions_mod,
+        "_build_policy_engine_from_spec",
+        lambda spec, session_id, conversation_store, conversation=None: engine,
+    )
+
+    async def _no_tunnel(*_args: object, **_kwargs: object) -> McpRunnerLookup:
+        return McpRunnerLookup(None, reconnectable=True)
+
+    monkeypatch.setattr(orchestration, "_runner_client_for_mcp", _no_tunnel)
+
+    response = await _handle_mcp_tools_call(
+        rpc_id=8,
+        session_id=_SESSION_ID,
+        params={
+            "name": "deployment__deploy",
+            "arguments": {},
+            MCP_OPERATION_ID_PARAM: "mcpop_no_tunnel",
+        },
+        conversation_store=_ConversationStore(),  # type: ignore[arg-type]
+        agent_store=object(),  # type: ignore[arg-type]
+        runner_router=object(),  # type: ignore[arg-type]
+    )
+
+    payload = json.loads(bytes(response.body))
+    assert payload["error"] == {
+        "code": RUNNER_MCP_EXECUTION_DETACHED_CODE,
+        "message": RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+        "data": RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
     }

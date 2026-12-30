@@ -25,7 +25,7 @@ from omnigent.omni_agents.skills import (
     read_skills,
     write_skill,
 )
-from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, RUNNER_TUNNEL_TOKEN_HEADER
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -33,6 +33,7 @@ from tests.server.routes.test_factory_identity_sessions import (
     client_for,  # noqa: F401
 )
 from tests.server.routes.test_factory_routes import BOB
+from tests.server.test_factory_beta_mandates import propose_in_process
 from tests.server.test_factory_tools import _call
 from tests.server.test_omni_agent_layer_order import RULES, _agent_with_rules
 from tests.server.test_omni_agent_scope import _session, _task
@@ -49,6 +50,19 @@ CHECKLIST = "1. Every new column has a default.\n"
 
 def _as(user: str) -> dict[str, str]:
     return {"X-Forwarded-Email": user}
+
+
+async def _propose(client: Any, worker: dict[str, str], text: str) -> tuple[bool, str]:
+    """Propose *text* from the worker's session, as its own mandate edit does: whether it
+    failed, and the tool's output. The agent's board refuses the tool over MCP."""
+    result = await propose_in_process(
+        client._transport.app,
+        worker[ORCHESTRATION_SOURCE_HEADER],
+        {"text": text},
+        token=worker[RUNNER_TUNNEL_TOKEN_HEADER],
+        caller=worker["X-Forwarded-Email"],
+    )
+    return bool(result.get("isError")), str(result["result"]["output"])
 
 
 def _mandate(db_uri: str, project_id: str) -> str | None:
@@ -129,9 +143,7 @@ async def test_a_worker_on_an_editors_task_proposes_the_mandate_instead(
         bob_task = await _task(client, _session(db_uri, project_id, BOB), "Tidy the CI config")
         worker = worker_for(db_uri, project_id, bob_task)
 
-        failed, text = await _call(
-            client, worker, "mandate_propose", parse_json=False, text=RULES + "\n" + MERGE_RULE
-        )
+        failed, text = await _propose(client, worker, RULES + "\n" + MERGE_RULE)
         assert not failed and "Proposal" in text, text
         assert _mandate(db_uri, project_id) == RULES
     finally:
@@ -221,9 +233,7 @@ async def test_a_worker_whose_requester_has_no_access_cannot_touch_the_mandate(
             text=MERGE_RULE,
         )
         assert failed and text == f"Refused: {TASK_NO_ACCESS_MANDATE}", text
-        failed, text = await _call(
-            client, worker, "mandate_propose", parse_json=False, text=RULES + "\n" + MERGE_RULE
-        )
+        failed, text = await _propose(client, worker, RULES + "\n" + MERGE_RULE)
         assert failed and text == f"Refused: {TASK_NO_ACCESS_MANDATE}", text
         assert _mandate(db_uri, project_id) == RULES
     finally:

@@ -8,10 +8,10 @@ import re
 import pytest
 from playwright.async_api import async_playwright, expect
 
+from tests._helpers.picker_routes import OWN_AGENTS
 from tests.e2e_ui.start_session.test_model_flows_prelaunch import _CLAUDE_HOST_ROWS
 from tests.e2e_ui.start_session.test_start_session import (
     _HOST_ID,
-    _agents_body,
     _register_common_routes,
     _run_in_fresh_loop,
 )
@@ -20,20 +20,24 @@ from tests.e2e_ui.start_session.test_start_session import (
 _CUSTOM_AGENT_ID = "ag_reviewer_e2e"
 
 
-def _agents_with_custom_body() -> str:
-    body = json.loads(_agents_body())
-    body["data"].append(
+def _user_agents_body() -> str:
+    """``GET /v1/agents?scope=user``: the caller's own agents, where the picker finds them."""
+    return json.dumps(
         {
-            "id": _CUSTOM_AGENT_ID,
-            "name": "reviewer-e2e",
-            "display_name": "Reviewer",
-            "description": "Reviews changes",
-            "harness": "claude-native",
-            "builtin": False,
-            "skills": [],
+            "data": [
+                {
+                    "id": _CUSTOM_AGENT_ID,
+                    "name": "reviewer-e2e",
+                    "display_name": "Reviewer",
+                    "description": "Reviews changes",
+                    "harness": "claude-native",
+                    "builtin": False,
+                    "skills": [],
+                }
+            ],
+            "has_more": False,
         }
     )
-    return json.dumps(body)
 
 
 @pytest.mark.parametrize("width", [1181, 1600])
@@ -55,7 +59,12 @@ async def _drive_adjacent_selector(base_url: str, session_id: str, width: int, t
                 page,
                 created_session_id=session_id,
                 create_bodies=[],
-                agents_body=_agents_with_custom_body(),
+            )
+            await page.route(
+                OWN_AGENTS,
+                lambda route: route.fulfill(
+                    body=_user_agents_body(), content_type="application/json"
+                ),
             )
             await page.route(
                 re.compile(r"/v1/sessions\?"),

@@ -18,6 +18,7 @@ from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server import provider_reads
 from omnigent.server.mcp_registry import McpRegistry, McpRegistryConfig, McpService
+from tests._helpers.omni_guidance import assert_lives_in, flat, skill_text
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -219,19 +220,22 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     """Guards "anything on my plate?" reaching the sources and never stopping on a prompt."""
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
-    assert f"`{SOURCES_TOOL_NAME}`" in OMNI_GUIDANCE
-    assert "stays a draft" in OMNI_GUIDANCE
+    assert_lives_in("skill:omni-board", f"`{SOURCES_TOOL_NAME}`")
+    assert "stays a draft" in flat(OMNI_GUIDANCE)
 
 
-def test_a_catch_up_starts_with_the_sources_and_tidies_the_board_without_asking() -> None:
+def test_a_catch_up_starts_with_the_sources_and_only_offers_tidy_ups() -> None:
     """Guards "Catch me up" reading the owner's sources first, not just the board and inbox."""
-    plate = OMNI_GUIDANCE.split("### What's on their plate", 1)[1].split("\n### ", 1)[0]
-    assert f"`{SOURCES_TOOL_NAME}`, before any board or inbox read" in plate
-    assert "your own tools on this host" in plate
-    assert "signed in as your owner and run without a permission prompt" in plate
-    assert "tidy it without asking" in plate
-    assert "Leave anything another person asked for" in plate
-    board = OMNI_GUIDANCE.split("### Working from the board", 1)[1].split("\n### ", 1)[0]
+    assert_lives_in(
+        "skill:omni-board",
+        f"`{SOURCES_TOOL_NAME}`, before any board or inbox read",
+        "your own tools on this host",
+        "signed in as your owner and run without a permission prompt",
+        "A catch-up never closes or cancels anything",
+        "Close them only after a yes",
+    )
+    # The catch-up is the board's first bullet, so the sources are read before anything else.
+    board = skill_text("omni-board").split("Working from the board", 1)[1]
     assert board.lstrip().startswith("- Catching your owner up")
 
 
@@ -307,7 +311,7 @@ async def test_a_turn_whose_end_was_lost_doesnt_cost_the_next_turn_its_sources(
         failed, board = await _call(client, owner, "ticket_list")
         assert not failed
         sources = board[omni_board_sources.SOURCES_RESULT_KEY]
-        assert "tidy the board without asking" in sources.get("next", ""), sources
+        assert "Never close or cancel anything on a catch-up" in sources.get("next", ""), sources
 
         failed, again = await _call(client, owner, "ticket_list")
         assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in again

@@ -55,13 +55,13 @@ import {
 import { cn } from "@/lib/utils";
 import { describeSchedule, formatNextRunAt } from "@/lib/scheduleText";
 import { describeOmnigentEventTrigger } from "@/lib/omnigentEventTriggers";
-import { isTriggerPrompt } from "./triggerTemplates";
+import { isTriggerPrompt, triggerWatchSummary } from "./triggerTemplates";
 import { AutomationAgentSuffix } from "./automationAgents";
 import { automationOwnerName, isSharedWithViewer, OWNER_ONLY_REASONS } from "./ownerOnlyActions";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { automationTaskFacts, FactoryWatcherProvider } from "@/hooks/useFactoryWatcher";
 import { isCommandListed } from "@/store/paletteCommands";
-import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import { lastRunSkippedForOfflineHost, type ScheduledTask } from "@/lib/scheduledTasksApi";
 
 import {
   automationDetailActions,
@@ -124,6 +124,7 @@ function ScheduledTaskRowContent({
   const [menuOpen, setMenuOpen] = useState(false);
   const failureLabelId = useId();
   const failed = task.lastRunStatus === "failed";
+  const hostOffline = lastRunSkippedForOfflineHost(task);
   const paused = task.state === "paused";
   const readOnly = isSharedWithViewer(task);
   // Subtitle: the schedule summary, plus the SERVER's next-run time when armed
@@ -165,6 +166,15 @@ function ScheduledTaskRowContent({
             <TriangleAlertIcon className="size-4" aria-hidden="true" />
           </span>
         )}
+        {hostOffline && (
+          <span
+            data-testid="task-host-offline-label"
+            title="The last run was skipped because the host was offline"
+            className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+          >
+            Host offline
+          </span>
+        )}
         {paused && (
           <span
             data-testid="task-paused-pill"
@@ -186,7 +196,9 @@ function ScheduledTaskRowContent({
               {" · "}
             </>
           )}
-          {triggerMode && !task.triggerConfig ? "Runs when new items match" : scheduleSummary}
+          {triggerMode && !task.triggerConfig
+            ? (triggerWatchSummary(task.prompt) ?? "Runs when new items match")
+            : scheduleSummary}
           {!triggerMode && !task.triggerConfig && nextRun && (
             <>
               {" · "}

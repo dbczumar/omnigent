@@ -9,6 +9,7 @@ replying from the card writes the answering comment to the ticket.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -66,16 +67,10 @@ def _agent_thread_with_ask(
     Returns the session id, the board id and the asked ticket's id.
     """
     suffix = uuid.uuid4().hex[:6]
-    board = str(
-        _post(
-            base_url,
-            "/v1/projects",
-            {"name": f"agent-{suffix}", "config": {"host_type": "managed"}},
-        )["id"]
-    )
-    httpx.put(
-        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    # The agent-thread label is kept only on an agent's own board, so the board is an agent's.
+    board = str(_post(base_url, "/v1/omni-agents", {"name": f"agent-{suffix}"})["project_id"])
+    # Reading the thread first sets the agent's board up, as opening its chat does.
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
     _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Timer wake-ups are never lost"})
     asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Ship the export fix"})
     me = str(asked["requested_by"])
@@ -90,13 +85,17 @@ def _agent_thread_with_ask(
     )
 
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, "labels": {_AGENT_THREAD_LABEL: board}},
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{board}/thread",
+        json={"conversation_id": session_id},
         timeout=20.0,
     ).raise_for_status()
     return session_id, board, str(asked["id"])
@@ -181,7 +180,7 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
 
 #: Near the longest choice an ask may offer, as a whole sentence.
 _LONG_CHOICE = (
-    "Leave the milestones open; I'll describe them in the thread once the release notes "
+    "Leave the sub-tasks open; I'll describe them in the thread once the release notes "
     "are drafted and checked"
 )
 
@@ -194,13 +193,13 @@ _LONG_CHOICE = (
     ],
 )
 @pytest.mark.timeout(300)
-def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
+def test_a_long_answer_choice_keeps_its_row_inside_the_tasks_panel(
     page: Page, board_server: tuple[str, str], viewport: dict[str, int]
 ) -> None:
     base_url, db_uri = board_server
     page.set_viewport_size(viewport)
     session_id, _board, _asked_id = _agent_thread_with_ask(
-        base_url, db_uri, "Which milestones should stay open?", options=("Red", _LONG_CHOICE)
+        base_url, db_uri, "Which sub-tasks should stay open?", options=("Red", _LONG_CHOICE)
     )
 
     page.goto(f"{base_url}/c/{session_id}")
@@ -218,6 +217,10 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     else:
         scope = page
     waiting = scope.get_by_test_id("global-tasks-needs-you")
+    # The choices sit in the row's reply panel, which Reply opens in place.
+    reply = waiting.get_by_role("button", name="Reply", exact=True)
+    expect(reply).to_be_visible(timeout=60_000)
+    reply.click()
     choice = waiting.get_by_role("button", name=_LONG_CHOICE, exact=True)
     expect(choice).to_be_visible(timeout=60_000)
 
@@ -231,10 +234,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
         assert box["x"] + box["width"] <= list_box["x"] + list_box["width"] + 0.5, (
             f"{label!r} runs past the list's right edge"
         )
-    # It wraps onto more lines rather than being cut.
-    choice_box = choice.bounding_box()
-    assert choice_box is not None and choice_box["height"] > 30
-    assert choice.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert button.evaluate("el => el.scrollWidth <= el.clientWidth"), f"{label!r} is cut"
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))
@@ -295,25 +295,33 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     else:
         scope = page
     # ``has=`` matches inside the row, so it must not carry the drawer scope.
-    title_in_row = page.locator("[data-testid^='task-row-title-']", has_text=_LONG_TITLE)
+    title_in_row = page.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])",
+        has_text=_LONG_TITLE,
+    )
     row = scope.locator("[data-testid^='global-task-']", has=title_in_row)
-    title = row.locator("[data-testid^='task-row-title-']")
+    title = row.locator(
+        "[data-testid^='task-row-title-']:not([data-testid^='task-row-title-text-'])"
+    )
     expect(title).to_be_visible(timeout=60_000)
-    # The hand-off leads the row's one gray line.
-    chip = row.locator("[data-testid^='task-row-subtitle-'] > span").first
-    expect(chip).to_contain_text(f"Handed to {_LONG_AGENT}")
+    # The hand-off status is no longer a line of its own: it leads the row's hover.
+    expect(row).to_have_attribute("title", re.compile(rf"^Handed to {re.escape(_LONG_AGENT)}"))
 
-    row_box, title_box, chip_box = (locator.bounding_box() for locator in (row, title, chip))
-    assert row_box is not None and title_box is not None and chip_box is not None
-    # The title has the row's text column, not the sliver left beside the chip.
+    row_box, title_box = (locator.bounding_box() for locator in (row, title))
+    assert row_box is not None and title_box is not None
+    # The title has the row's text column, since nothing sits beside it.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
-    # At most two lines.
-    assert title_box["height"] <= 2 * 20 + 1, title_box
-    # The line sits under the title and stays inside the row, shortened, with the whole
-    # line in its tooltip.
-    assert chip_box["y"] >= title_box["y"] + title_box["height"] - 0.5, (chip_box, title_box)
-    assert chip_box["x"] + chip_box["width"] <= row_box["x"] + row_box["width"] + 0.5
-    assert (chip.get_attribute("title") or "").startswith(f"Handed to {_LONG_AGENT}")
+    # The whole title shows, however many lines it wraps to: none of it is clipped.
+    overflow = row.locator("[data-testid^='task-row-title-text-']").evaluate(
+        """el => ({
+            height: el.scrollHeight - el.clientHeight,
+            width: el.scrollWidth - el.clientWidth,
+            outer: el.getBoundingClientRect().bottom
+              - el.parentElement.getBoundingClientRect().bottom,
+        })"""
+    )
+    assert overflow["height"] <= 1 and overflow["width"] <= 1, overflow
+    assert overflow["outer"] <= 1, overflow
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))

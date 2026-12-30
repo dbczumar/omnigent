@@ -18,6 +18,7 @@ never exercised.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import uuid
@@ -267,11 +268,9 @@ def test_automations_introduction_first_visit(
     page.reload()
     expect(page.get_by_test_id("new-task-button")).to_be_visible()
     expect(intro).not_to_be_visible()
-    page.get_by_role("button", name="About automations").click()
-    expect(intro.get_by_text("1 of 4 · Run on a schedule")).to_be_visible()
-    intro.get_by_role("button", name="Maybe later", exact=True).click()
-    expect(intro).not_to_be_visible()
-    expect(page.get_by_role("button", name="About automations")).to_be_focused()
+    expect(page.get_by_test_id("new-task-button")).to_have_text("New automation")
+    expect(page.get_by_test_id("tasks-intro-button")).to_have_count(0)
+    expect(page.get_by_role("button", name="About automations")).to_have_count(0)
     page.get_by_test_id("new-task-button").click()
     expect(page.get_by_test_id("create-scheduled-task-dialog")).to_be_visible()
     expect(intro).not_to_be_visible()
@@ -335,6 +334,33 @@ def test_scheduled_task_rows_show_schedule_summary_and_relative_next_run(
 
     # The label is relative to the server's timestamp and the controlled clock.
     expect(daily.get_by_test_id("task-next-run")).to_contain_text("Next run in", timeout=30_000)
+
+
+@pytest.mark.parametrize(
+    "viewport",
+    [{"width": 390, "height": 844}, {"width": 1440, "height": 1000}],
+    ids=["phone", "desktop"],
+)
+def test_automations_sort_label_is_not_clipped(
+    page: Page, live_server: str, viewport: dict[str, int]
+) -> None:
+    """The whole "Sort: Next run" label shows beside All / Active / Paused, even at 390px."""
+    agent_id = _builtin_agent_id(live_server, "hello_world")
+    _create_task(live_server, agent_id, "Daily digest", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")
+    page.set_viewport_size(viewport)
+    _open_automations_page(page, live_server)
+
+    sort = page.get_by_test_id("tasks-sort")
+    expect(sort).to_contain_text(re.compile(r"Sort:\s*Next run"), timeout=30_000)
+    expect(page.get_by_role("group", name="Filter automations")).to_be_visible()
+    if shots := os.environ.get("AUTOMATIONS_SORT_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / f"automations-sort-{viewport['width']}.png"))
+    # Neither the trigger nor its value text overflows its box.
+    assert sort.evaluate("el => el.scrollWidth <= el.clientWidth")
+    value = sort.locator('[data-slot="select-value"]')
+    assert value.evaluate("el => el.scrollWidth <= el.clientWidth")
+    box = sort.bounding_box()
+    assert box is not None and box["x"] + box["width"] <= viewport["width"]
 
 
 def _parse_iso(ts: str) -> datetime:
@@ -1208,7 +1234,9 @@ def test_scheduled_task_trigger_template_creates_polling_manager_task(
     automation_projects = [p for p in projects if p["name"] == "Omnigent Automation"]
     assert len(automation_projects) == 1
     assert created["project_id"] == automation_projects[0]["id"]
-    expect(_row_by_name(page, name)).to_contain_text("Runs when new items match")
+    # The row names what the watch reads, not just that it's a watch.
+    watched = "projects “ES”, “OPS”" if entry == "templates" else "project “ES”"
+    expect(_row_by_name(page, name)).to_contain_text(f"Jira · Ticket created · {watched}")
     expect(_row_by_name(page, name).get_by_test_id("task-next-run")).to_have_count(0)
     # The prompt's details are covered by the dialog and renderer tests.
     assert f'({project_query} AND labels = "omnigent")' in created["prompt"], created

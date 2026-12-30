@@ -62,26 +62,56 @@ def agent_server(built_spa: None, tmp_path_factory: pytest.TempPathFactory) -> I
         yield base_url
 
 
-def _session(base_url: str) -> str:
+def _session(base_url: str, metadata: dict[str, object] | None = None) -> str:
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata=metadata,
+        timeout=30.0,
     )
     created.raise_for_status()
     return str(created.json()["session_id"])
 
 
 def _omni_thread(base_url: str) -> str:
-    """A session made Omni's thread, as opening Omni's chat does."""
+    """Omni's thread, as opening Omni's chat makes it.
+
+    The server keeps one thread per person and agent: a later claim returns the existing
+    thread and archives the chat it was given. The module shares one server, so the
+    thread is whichever chat the claim reports, not the one this call created.
+    """
     agents = httpx.get(f"{base_url}/v1/omni-agents", timeout=20.0).json()["data"]
     omni = next(agent for agent in agents if agent.get("builtin") == "omni")
-    thread_id = _session(base_url)
+    thread_id = _session(
+        base_url,
+        {"project_id": omni["project_id"], "labels": {"omni_agent_thread": omni["id"]}},
+    )
+    claim = httpx.put(
+        f"{base_url}/v1/omni-agents/{omni['id']}/thread",
+        json={"conversation_id": thread_id},
+        timeout=20.0,
+    )
+    claim.raise_for_status()
+    return str(claim.json()["conversation_id"])
+
+
+def _created_agent_thread(base_url: str, name: str) -> str:
+    """A person's chat with an agent they made, titled the way the server titles a chat."""
+    agent = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    agent.raise_for_status()
+    created = agent.json()
+    thread_id = _session(
+        base_url,
+        {"project_id": created["project_id"], "labels": {"omni_agent_thread": created["id"]}},
+    )
     httpx.patch(
         f"{base_url}/v1/sessions/{thread_id}",
-        json={"project_id": omni["project_id"], "labels": {"omni_agent_thread": omni["id"]}},
+        json={"title": f"Greeting for {name}"},
         timeout=20.0,
     ).raise_for_status()
     httpx.put(
-        f"{base_url}/v1/omni-agents/{omni['id']}/thread",
+        f"{base_url}/v1/omni-agents/{created['id']}/thread",
         json={"conversation_id": thread_id},
         timeout=20.0,
     ).raise_for_status()
@@ -183,3 +213,16 @@ def test_phone_plain_session_menu_keeps_its_entries(page: Page, agent_server: st
         assert name in items, items
     assert any(item.startswith("Agents") for item in items), items
     _shot(page, "plain-session-menu-phone.png")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_menu_in_a_made_agents_chat_names_the_agent(page: Page, agent_server: str) -> None:
+    page.goto(f"{agent_server}/c/{_created_agent_thread(agent_server, 'Alert watcher')}")
+    _show_chat_on_phone(page)
+
+    items = _menu_items(page)
+    header = page.get_by_role("menu").locator("[data-slot=dropdown-menu-label]").first
+    expect(header).to_have_text("Alert watcher")
+    assert "Rename" not in items, items
+    _shot(page, "made-agent-chat-menu-phone.png")

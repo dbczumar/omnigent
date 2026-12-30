@@ -2944,6 +2944,181 @@ async def test_handle_launch_native_cursor_message_points_at_cursor_installer(
     assert host._runners == {}
 
 
+async def test_handle_launch_refusal_names_a_missing_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal for an absent CLI says so, so the user knows the fix."""
+    import omnigent._platform as platform
+
+    host = _make_host_process()
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None)
+    # An installed CLI in a global install dir must not satisfy the lookup.
+    monkeypatch.setattr(platform, "_cli_fallback_dirs", lambda: ())
+
+    result = await host._handle_launch(
+        HostLaunchRunnerFrame(
+            request_id="req_missing_cli",
+            binding_token="token_abc",
+            workspace=str(workspace),
+            harness="claude-native",
+        )
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == HARNESS_NOT_CONFIGURED_ERROR_CODE
+    assert (result.error or "").startswith(
+        "harness 'claude-native' is not configured on host 'test-laptop' (claude was not found) — "
+    ), result.error
+    assert host._runners == {}
+
+
+@pytest.mark.posix_only  # Windows refuses native harnesses before probing their CLI.
+@pytest.mark.parametrize("launch_probe", ["hangs", "in-range"])
+async def test_handle_launch_refusal_reads_only_its_own_cli_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    launch_probe: str,
+) -> None:
+    """A CLI without its credential is refused with the usual message, from one probe.
+
+    The launch's ``--version`` hangs, leaving the version unknown, or prints a
+    supported version. Either way the CLI isn't named as the cause, even though
+    a background readiness probe of the same CLI fails while the launch checks
+    the credential.
+    """
+    import contextvars
+
+    import omnigent.onboarding.gemini_auth as gemini_auth
+
+    host = _make_host_process()
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    agy = tmp_path / "agy"
+    agy.write_text("")
+    spec = harness_install.required_cli_for_harness("antigravity-native")
+    assert spec is not None and spec.min_version is not None
+    probe_timeouts: list[object] = []
+    background_verdicts: list[object] = []
+    in_background = False
+
+    def _run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        nonlocal in_background
+        if argv[-1] == "models":  # agy's login status: not signed in
+            # Meanwhile the host's background readiness check, outside the
+            # launch, probes the same CLI and the probe fails.
+            harness_install.invalidate_harness_probe_caches()
+            in_background = True
+            try:
+                background_verdicts.append(
+                    contextvars.Context().run(
+                        harness_install.missing_harness_cli, "antigravity-native"
+                    )
+                )
+            finally:
+                in_background = False
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        if argv[1:] != ["--version"]:
+            raise AssertionError(f"unexpected subprocess: {argv!r}")
+        if in_background:
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        probe_timeouts.append(kwargs.get("timeout"))
+        if launch_probe == "hangs":
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return subprocess.CompletedProcess(argv, 0, f"{spec.min_version}\n", "")
+
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *args, **kwargs: str(agy) if name == "agy" else None
+    )
+    monkeypatch.setattr(harness_install, "run_isolated", _run)
+    monkeypatch.setattr(harness_install, "_VERSION_PROBE_CACHE", {})
+    # No Gemini credential from the environment, config or a login.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OMNIGENT_GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("OMNIGENT_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(gemini_auth, "GEMINI_OAUTH_CRED_PATHS", (tmp_path / "oauth_creds.json",))
+
+    result = await host._handle_launch(
+        HostLaunchRunnerFrame(
+            request_id="req_cli_without_credential",
+            binding_token="token_abc",
+            workspace=str(workspace),
+            harness="antigravity-native",
+        )
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == HARNESS_NOT_CONFIGURED_ERROR_CODE
+    assert (result.error or "").startswith(
+        "harness 'antigravity-native' is not configured on host 'test-laptop' — "
+    ), result.error
+    assert probe_timeouts == [READINESS_CLI_PROBE_TIMEOUT_S]
+    assert background_verdicts == [spec]
+    assert host._runners == {}
+
+
+@pytest.mark.posix_only  # Windows refuses native harnesses before probing their CLI.
+async def test_handle_launch_refusal_names_its_own_outdated_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal names the outdated CLI that the launch's readiness check probed.
+
+    The probe and the reason each run in a worker thread, so the launch's probe
+    scope must reach both.
+    """
+    from omnigent.host import connect as connect_module
+
+    host = _make_host_process()
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    claude = tmp_path / "claude"
+    claude.write_text("")
+    spec = harness_install.required_cli_for_harness("claude-native")
+    assert spec is not None and spec.min_version is not None
+    threads: list[int] = []
+    unusable_reason = connect_module.harness_cli_unusable_reason
+
+    def _outdated_version(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:] != ["--version"]:
+            raise AssertionError(f"unexpected subprocess: {argv!r}")
+        threads.append(threading.get_ident())
+        return subprocess.CompletedProcess(argv, 0, "0.0.1 (Claude Code)\n", "")
+
+    def _reason(harness: str) -> str | None:
+        threads.append(threading.get_ident())
+        return unusable_reason(harness)
+
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *args, **kwargs: str(claude) if name == "claude" else None
+    )
+    monkeypatch.setattr(harness_install, "run_isolated", _outdated_version)
+    monkeypatch.setattr(harness_install, "_VERSION_PROBE_CACHE", {})
+    monkeypatch.setattr(connect_module, "harness_cli_unusable_reason", _reason)
+
+    result = await host._handle_launch(
+        HostLaunchRunnerFrame(
+            request_id="req_outdated_cli",
+            binding_token="token_abc",
+            workspace=str(workspace),
+            harness="claude-native",
+        )
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == HARNESS_NOT_CONFIGURED_ERROR_CODE
+    assert (result.error or "").startswith(
+        "harness 'claude-native' is not configured on host 'test-laptop' "
+        f"(claude 0.0.1 is outside the supported range >={spec.min_version}) — "
+    ), result.error
+    # One probe and one reason, both off the event loop's thread.
+    assert len(threads) == 2 and threading.get_ident() not in threads
+    assert host._runners == {}
+
+
 @pytest.mark.parametrize("discovery_pending", [False, True])
 @pytest.mark.parametrize(
     ("harness", "pi_version"),
@@ -10048,7 +10223,9 @@ async def test_host_diagnostics_correlate_real_socket_closes_and_reset_on_reconn
         assert isinstance(hello, HostHelloFrame)
         hellos.append(hello)
         await ws.send(encode_frame(PingFrame(ts=123)))
-        assert decode_frame(await ws.recv()) == PongFrame(ts=123)
+        # The pong also carries the host's load sample, so only the echoed ts is compared.
+        pong_frame = decode_frame(await ws.recv())
+        assert isinstance(pong_frame, PongFrame) and pong_frame.ts == 123
         if abrupt:
             ws.transport.abort()
         else:
@@ -12382,7 +12559,9 @@ async def test_filesystem_frame_keeps_host_control_responsive(
         pong = await asyncio.wait_for(ws.outgoing.get(), timeout=5)
         status = await asyncio.wait_for(ws.outgoing.get(), timeout=5)
         assert not finished.is_set(), "control replies must arrive while filesystem I/O waits"
-        assert decode_frame(pong) == PongFrame(ts=123)
+        # The pong also carries the host's load sample, so only the echoed ts is compared.
+        decoded_pong = decode_frame(pong)
+        assert isinstance(decoded_pong, PongFrame) and decoded_pong.ts == 123
         assert decode_host_frame(status) == HostRunnerStatusResultFrame("status", "unknown")
         if disconnect:
             await _cancel(serving)

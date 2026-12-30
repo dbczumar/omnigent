@@ -60,6 +60,12 @@ export interface PaletteSwatch {
   text: string;
 }
 
+/**
+ * Opacity of the accent wash behind a resting answer chip's link-coloured text. Each palette's
+ * `link` stays at 4.5:1 on that wash over the page and over cards.
+ */
+export const ANSWER_CHIP_WASH_ALPHA = 0.06;
+
 export interface PaletteTokens {
   background: string;
   foreground: string;
@@ -342,7 +348,7 @@ export const PALETTES: readonly PaletteMeta[] = [
         cardSolid: "#343746",
         popover: "rgba(33, 34, 44, 0.92)",
         primary: "#bd93f9",
-        link: "#be95f9",
+        link: "#c19af9",
         primaryForeground: "#282a36",
         secondary: "#343746",
         muted: "#3b3d4d",
@@ -438,7 +444,7 @@ export const PALETTES: readonly PaletteMeta[] = [
         card: "#ffffff",
         cardSolid: "#ffffff",
         primary: "#8839ef",
-        link: "#8739ec",
+        link: "#8334e6",
         primaryForeground: "#ffffff",
         secondary: "#e6e9ef",
         muted: "#e6e9ef",

@@ -345,7 +345,11 @@ it("opens a task reference in an agent's chat in its Tasks panel, not on the boa
   );
   expect(useSessionTasksActions.getState().tasksTabToOpen).toBe("chat-a");
   expect(screen.getByTestId("location")).toHaveTextContent("/c/chat-a");
-  expect(requests).toEqual([`${PROJECT}/tickets/numbers/T-5`, `${PROJECT}/tickets/ticket-a`]);
+  expect(requests).toEqual([
+    `${PROJECT}/tickets/numbers/T-5`,
+    `${PROJECT}/tickets/ticket-a`,
+    "/v1/omni-agents/project-a/thread",
+  ]);
 });
 
 it("opens a link to a task on the agent's own board in the agent's Tasks panel", async () => {

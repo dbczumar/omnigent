@@ -76,7 +76,6 @@ export type FeatureKey =
   // Automations can run on Omnigent session and ticket events (`trigger_config`).
   | "session_triggers"
   | "automation_run_history_chart"
-  | "automation_random_minute"
   | "splittable_terminal_view_ui"
   | "sidebar_windowed_rows"
   | "sidebar_owner_filter_all_default"
@@ -153,6 +152,13 @@ export interface ServerInfo {
   single_user: boolean;
   login_url: string | null;
   /**
+   * Whether the server mounts its built-in user directory (``GET /auth/users``),
+   * which Members reads. False in header mode and for an embedder's own auth
+   * provider, which get no ``/auth`` routes. Unset when the server predates the
+   * field; only an explicit false hides Members (see {@link userDirectoryAvailable}).
+   */
+  user_directory_available?: boolean;
+  /**
    * True when accounts mode is on but no admin has been claimed yet —
    * the SPA shows the first-run "Create admin" form instead of login.
    * Flips to false the moment /auth/setup (or any login) creates the
@@ -174,6 +180,8 @@ export interface ServerInfo {
   managed_sandboxes_enabled: boolean;
   /** The create request durably accepts managed sessions' first input. */
   durable_initial_input?: boolean;
+  /** The create request durably accepts a host session's first input, like a managed one. */
+  durable_host_initial_input?: boolean;
   /** The events API can page backwards with newest_first, including shared projects. */
   factory_ticket_events_newest_first?: boolean;
   /**
@@ -967,10 +975,15 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
         accounts_enabled: data.accounts_enabled === true,
         single_user: data.single_user === true,
         login_url: typeof data.login_url === "string" ? data.login_url : null,
+        user_directory_available:
+          typeof data.user_directory_available === "boolean"
+            ? data.user_directory_available
+            : undefined,
         needs_setup: data.needs_setup === true,
         databricks_features: data.databricks_features === true,
         managed_sandboxes_enabled: data.managed_sandboxes_enabled === true,
         durable_initial_input: data.durable_initial_input === true,
+        durable_host_initial_input: data.durable_host_initial_input === true,
         factory_ticket_events_newest_first: data.factory_ticket_events_newest_first === true,
         ticket_activity_push: data.ticket_activity_push === true,
         factory_project_updates: data.factory_project_updates === true,
@@ -1152,6 +1165,16 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
  */
 export function getCachedServerInfo(): ServerInfo | null {
   return cachedServerInfo;
+}
+
+/**
+ * Whether Members can load here. Only a server that reports false, because it
+ * mounts no user directory, rules it out. While the probe loads, and on a
+ * server that predates the field, Members follows the usual admin and
+ * single-user rules.
+ */
+export function userDirectoryAvailable(info: ServerInfo | "loading"): boolean {
+  return info === "loading" || info.user_directory_available !== false;
 }
 
 /**

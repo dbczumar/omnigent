@@ -20,7 +20,11 @@ import { writeProjectFolderCollapse } from "@/lib/projectFolderPaginationPrefere
 import { sidebarConfig } from "@/lib/sidebarConfig";
 import { DEFAULT_SIDEBAR_VIEW, writeSidebarViewPreferences } from "@/lib/sidebarViewPreferences";
 import { projectByIdKey } from "@/lib/projectsApi";
-import { readSidebarOwnerFilter, writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import {
+  readSidebarOwnerFilter,
+  writeSidebarOwnerFilter,
+  writeSidebarAgentSessions,
+} from "@/lib/sessionFilterPreferences";
 import { ProjectHomeTitle, ProjectNewSessionButton } from "@/projectHome/ProjectHomeHeader";
 import { ProjectHomePage } from "@/pages/ProjectHomePage";
 import { resetLandingDraft } from "./NewChatDialog";
@@ -122,9 +126,11 @@ function renderSharedProjects(
   stream = false,
   teamScope?: "owned" | "shared",
   showHarness = false,
+  showAgentSessions = false,
 ) {
   localStorage.clear();
   showWholeSidebarForTests();
+  writeSidebarAgentSessions(showAgentSessions);
   writeSidebarViewPreferences({ ...DEFAULT_SIDEBAR_VIEW, show: showHarness ? ["harness"] : [] });
   if (ownerFilter) writeSidebarOwnerFilter(ownerFilter);
   const sharing = {
@@ -854,6 +860,8 @@ it.each(
       false,
       undefined,
       showHarness,
+      // Role sessions only list with the menu's switch on.
+      true,
     );
     const projectId = folder ? namesake.id : "f".repeat(32);
     sharing.ownedRoleProjectId = projectId;
@@ -1149,6 +1157,9 @@ it("drops a session on its owned folder when a shared folder has the same name",
   const ownedFolder = screen
     .getByRole("button", { name: namesake.name })
     .closest("section")!.parentElement!;
+  const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
+  fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
+  await within(sharedFolder).findByText(/No sessions/);
   const measure = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
@@ -1166,9 +1177,6 @@ it("drops a session on its owned folder when a shared folder has the same name",
     fireEvent.mouseMove(document, { clientX: 100, clientY: 75 });
     fireEvent.mouseUp(document);
     await waitFor(() => expect(sharing.moves).toEqual([{ id: mine.id, project_id: namesake.id }]));
-    const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
-    fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
-    await within(sharedFolder).findByText(/No sessions/);
     expect(await within(ownedFolder).findByText(mine.title)).toBeVisible();
     expect(within(sharedFolder).queryByText(mine.title)).toBeNull();
   } finally {

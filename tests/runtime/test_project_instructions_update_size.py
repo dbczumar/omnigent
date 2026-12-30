@@ -2,17 +2,39 @@
 
 from __future__ import annotations
 
+import re
+import shutil
+import uuid
+
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    HOOK_CONTEXT_CAP_CHARS,
+    HOOK_CONTEXT_CHUNKS,
     INLINE_UPDATE_BUDGET_CHARS,
     PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE,
+    PROJECT_INSTRUCTIONS_REST_NOTICE,
+    PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE,
+    PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
+    SAVED_FULL_TEXT_NOTICE,
+    compose_project_instructions_parts,
     compose_project_instructions_update,
+    compose_session_start_update,
+    deliver_claude_instructions_update,
+    hook_chunk,
+    hook_chunks,
 )
 
 _GUIDANCE = "## Omni Agent\nYou are Omni.\n\n### How you talk\n" + "Be brief. " * 1200
 _NOTICE = "## Factory project notice\nThis session is in a Factory project."
 _SKILLS = "## This agent's skills\nNone yet."
+
+
+def _reassembled(chunks: list[str]) -> str:
+    """The text *chunks* carry, without the line that opens each."""
+    return "".join(
+        re.sub(r"Omnigent: this context arrives in \d+ blocks; [^\n]*\n\n", "", c) for c in chunks
+    )
 
 
 def _guidance(rules: str, *, skills: str = _SKILLS) -> str:
@@ -62,20 +84,58 @@ def test_a_revert_after_an_unconfirmed_write_resends_what_that_write_changed() -
 def test_an_unknown_process_text_gets_the_whole_text_with_the_mandate_first() -> None:
     new = _guidance("Sign as Grace.")
 
-    update = compose_project_instructions_update(new, earlier=None)
+    binding, rest = compose_project_instructions_parts(new, earlier=None)
 
-    body = update.removeprefix(PROJECT_INSTRUCTIONS_UPDATED_NOTICE)
-    assert body.startswith(AGENT_MANDATE_HEADING) and "Be brief." in body
-    assert len(body) == len(new)
+    # The mandate leads its own payload, which fits the cap; the rest follows in another.
+    body = binding.removeprefix(PROJECT_INSTRUCTIONS_UPDATED_NOTICE)
+    assert body.startswith(AGENT_MANDATE_HEADING) and "Sign as Grace." in body
+    assert "Be brief." not in binding and len(binding) <= INLINE_UPDATE_BUDGET_CHARS
+    # The guidance is itself over the cap, so the rest arrives in pieces that each fit it,
+    # with no saved-output line: a coordinator can't read the saved file.
+    assert rest.startswith(PROJECT_INSTRUCTIONS_REST_NOTICE) and "that payload wins" in rest
+    chunks = hook_chunks(rest)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks)
+    assert not any(SAVED_FULL_TEXT_NOTICE in chunk for chunk in chunks)
+    assert _reassembled(chunks) == rest
+
+
+def test_a_mandate_over_the_cap_arrives_whole_in_pieces() -> None:
+    rules = "Keep a log of every change. " * 400
+    new = _guidance(rules)
+
+    binding, _ = compose_project_instructions_parts(new, earlier=None)
+
+    assert len(binding) > HOOK_CONTEXT_CAP_CHARS
+    chunks = hook_chunks(binding)
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks)
+    assert chunks[0].startswith("Omnigent: this context arrives in ")
+    assert chunks[-1].endswith("</project_mandate>")
+    assert _reassembled(chunks) == binding
+
+
+def test_only_a_part_too_long_for_every_hook_is_saved_to_a_file() -> None:
+    rules = "Keep a log of every change.\n" * 3000
+
+    chunks = hook_chunks(rules)
+
+    assert len(chunks) == HOOK_CONTEXT_CHUNKS
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks[:-1])
+    # Claude Code shows only a preview of an over-cap payload, so the line comes first.
+    assert chunks[-1].startswith(SAVED_FULL_TEXT_NOTICE)
+    last = chunks[-1].removeprefix(SAVED_FULL_TEXT_NOTICE)
+    assert _reassembled([*chunks[:-1], last]) == rules
+    assert hook_chunk(rules, HOOK_CONTEXT_CHUNKS) == ""
 
 
 def test_text_before_any_heading_gets_the_whole_text() -> None:
     old = "Preamble.\n\n" + _guidance("Sign as Ada.")
     new = "Preamble.\n\n" + _guidance("Sign as Grace.")
 
-    update = compose_project_instructions_update(new, earlier=(old,))
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
 
-    assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
+    assert binding.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Sign as Grace." in binding
+    assert "Be brief." in rest
 
 
 def test_headings_inside_the_mandate_stay_in_its_section() -> None:
@@ -94,6 +154,77 @@ def test_a_reordering_alone_gets_the_whole_text() -> None:
     guidance, notice, mandate, skills = old.split("\n\n## ")
     swapped = "\n\n## ".join((guidance, mandate, notice, skills))
 
-    update = compose_project_instructions_update(swapped, earlier=(old,))
+    binding, rest = compose_project_instructions_parts(swapped, earlier=(old,))
 
-    assert update.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Be brief." in update
+    assert binding.startswith(PROJECT_INSTRUCTIONS_UPDATED_NOTICE) and "Sign as Ada." in binding
+    assert "Be brief." in rest
+
+
+def test_a_binding_under_the_cap_gets_no_saved_line() -> None:
+    new = _guidance("Keep a log. " * 620)
+
+    binding, _ = compose_project_instructions_parts(new, earlier=None)
+
+    # Claude Code shows a payload under its cap whole, so no line is needed.
+    assert not binding.startswith(SAVED_FULL_TEXT_NOTICE)
+    assert AGENT_MANDATE_HEADING in binding and len(binding) < 10_000
+
+
+def test_a_session_start_after_a_large_edit_carries_only_what_changed_since_launch() -> None:
+    launched = _guidance("Sign as Ada.")
+    # A later delivered edit isn't in the launch prompt, so /clear must still carry it.
+    current = _guidance("Sign as Grace.", skills="## Preferences\nShort replies.")
+
+    update = compose_session_start_update(current, launched=(launched,))
+
+    assert update.startswith(PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE)
+    assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
+    assert "Sign as Grace." in update and "Short replies." in update
+    assert "Be brief." not in update
+
+
+def test_a_session_start_adds_nothing_when_the_text_is_the_launch_text() -> None:
+    launched = _guidance("Sign as Ada.")
+    assert compose_session_start_update(launched, launched=(launched,)) == ""
+
+
+def test_a_session_start_without_the_launch_text_carries_the_whole_text() -> None:
+    small = compose_session_start_update("Sign as Grace.", launched=None)
+    assert small == PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "Sign as Grace."
+    large = compose_session_start_update(_guidance("Sign as Grace."), launched=None)
+    assert large.startswith(PROJECT_INSTRUCTIONS_SESSION_START_NOTICE) and "Be brief." in large
+
+
+def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
+    from omnigent.harnesses.claude_native.bridge import bridge_dir_for_bridge_id
+
+    bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
+    bridge.mkdir(parents=True, mode=0o700)
+    old = _guidance("Sign as Ada.")
+    # A change to the long Omni guidance itself can't be cut below the cap, but its pieces
+    # fit; only text too long for every piece is left to a saved file.
+    over_cap = _guidance("Sign as Ada.").replace("Be brief. ", "Be kind. ")
+    too_long = _guidance("Sign as Ada.").replace("Be brief. ", "Be kind. " * 6)
+
+    try:
+        assert deliver_claude_instructions_update(
+            bridge, _guidance("Sign as Grace."), earlier=(old,), launched=(old,)
+        )
+        assert deliver_claude_instructions_update(
+            bridge, over_cap, earlier=(old,), launched=(old,)
+        )
+        assert not deliver_claude_instructions_update(
+            bridge, too_long, earlier=(old,), launched=(old,)
+        )
+    finally:
+        shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
+    # Claude Code counts UTF-16 units, so each emoji is two against the cap.
+    rules = "🚀 Ship it.\n" * 3000
+
+    chunks = hook_chunks(rules)
+
+    assert all(len(c.encode("utf-16-le")) // 2 <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
+    assert _reassembled(chunks) == rules

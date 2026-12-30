@@ -44,6 +44,7 @@ vi.mock("@/hooks/useSkills", () => ({
 import type * as UseConversationsModule from "@/hooks/useConversations";
 import type * as HostWorktreesModule from "@/hooks/useHostWorktrees";
 import type * as AgentLabelsModule from "@/lib/agentLabels";
+import type * as OmniAgentsApiModule from "@/lib/omniAgentsApi";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -143,6 +144,13 @@ vi.mock("@/hooks/useConversations", async (importOriginal) => ({
   // import affordance); stub it so it doesn't fire an authenticatedFetch that
   // lands at mock.calls[0] and skews these create-POST call assertions.
   useConversations: () => ({ data: undefined }),
+}));
+vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof OmniAgentsApiModule>()),
+  // The agents list names an agent's own folder; stub it so it doesn't fire an
+  // authenticatedFetch that skews the create-POST call assertions.
+  listOmniAgents: () =>
+    Promise.resolve([{ id: "agent_triage", project_id: "1a2b3c4d9f", name: "Triage" }]),
 }));
 vi.mock("@/lib/agentLabels", async (importOriginal) => ({
   ...(await importOriginal<typeof AgentLabelsModule>()),
@@ -996,6 +1004,50 @@ describe("NewChatLandingScreen project prefill", () => {
     expect(body.model_override).toBe("sonnet");
   });
 
+  it("checks only the model an agent's first chat launches, over the CLI's own default", async () => {
+    // A gateway catalog: aliases pinned to the gateway's ids, the CLI's default
+    // marked, and the server's launch default naming a different row.
+    setClaudeAgentAndModels();
+    vi.mocked(useHostModelOptions).mockReturnValue({
+      data: [
+        { id: "opus", model: "gw-claude-opus-5", displayName: "Opus 5", isDefault: true },
+        { id: "sonnet", model: "gw-claude-sonnet-5", displayName: "Sonnet 5" },
+      ],
+    } as ReturnType<typeof useHostModelOptions>);
+    setProjects([
+      { id: "proj_alpha", name: "Alpha", omni_agent_id: "agent_alpha" } as {
+        id: string;
+        name: string;
+      },
+    ]);
+    setProjectConfig({ host_id: "host_1", agent_id: CLAUDE_AGENT_ID });
+    vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+      String(url).includes("/agent-defaults?project_id=proj_alpha")
+        ? ({ ok: true, json: async () => ({ model: "sonnet", effort: "medium" }) } as Response)
+        : ({ ok: true, json: async () => ({}) } as Response),
+    );
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
+        /Sonnet 5.*Medium/,
+      ),
+    );
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
+    const models = await screen.findByTestId("new-chat-landing-agent-models");
+    const checked = Array.from(
+      models.querySelectorAll(
+        '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
+      ),
+    ).map((row) => row.getAttribute("data-testid"));
+    expect(checked).toEqual(["new-chat-landing-agent-model-sonnet"]);
+    expect(screen.getByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
   it("does not clobber a user's committed model pick when the project config arrives late", async () => {
     // The config's model can resolve (or refresh) after the composer is
     // interactive; a pick the user already committed via the config modal
@@ -1660,11 +1712,11 @@ describe("NewChatLandingScreen global always-use-worktree default", () => {
     setProjectConfig({ host_id: "host_1", workspace: "~/omni-agents/triage-1a2b3c4d" });
     renderLanding();
 
-    await waitFor(() =>
-      expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain(
-        "triage-1a2b3c4d",
-      ),
-    );
+    // The folder keeps the name the agent had when it was made; the chip shows its name now.
+    const chip = screen.getByTestId("new-chat-landing-workspace-chip");
+    await waitFor(() => expect(chip.textContent).toContain("Triage"));
+    expect(chip.textContent).not.toContain("triage-1a2b3c4d");
+    expect(chip).toHaveAccessibleName("Working directory: ~/omni-agents/triage-1a2b3c4d");
     const body = await submitAndReadBody();
     // The server makes the folder on the host from the config it already holds.
     expect(body.project_id).toBe("proj_alpha");
@@ -1679,10 +1731,10 @@ describe("NewChatLandingScreen global always-use-worktree default", () => {
     renderLanding();
 
     const chip = () => screen.getByTestId("new-chat-landing-workspace-chip");
-    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    await waitFor(() => expect(chip().textContent).toContain("Triage"));
     fireEvent.pointerDown(screen.getByTestId("new-chat-landing-host-chip"), { button: 0 });
     fireEvent.click(await screen.findByTestId("new-chat-landing-host-host_2"));
-    await waitFor(() => expect(chip().textContent).toContain("triage-1a2b3c4d"));
+    await waitFor(() => expect(chip().textContent).toContain("Triage"));
     expect(chip()).toHaveAccessibleName("Working directory: ~/omni-agents/triage-1a2b3c4d");
     // A home-relative path would resolve against the host's own working folder.
     expect(

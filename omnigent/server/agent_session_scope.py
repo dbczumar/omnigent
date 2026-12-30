@@ -82,6 +82,14 @@ _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
 _logger = logging.getLogger(__name__)
 
 
+# What a person's chat with an Omni Agent changes when it names someone else's agent or
+# project for an automation that should run as its own agent.
+_AGENT_CHAT_FIXES = {
+    "project differs": "leave out project_id, so it goes on the agent's own project.",
+    "agent differs": "leave out agent_id, or name the chat's own agent.",
+}
+
+
 @dataclass(frozen=True)
 class AgentSource:
     """Verified origins and their effective projects; empty means unverified."""
@@ -450,6 +458,21 @@ class AgentSessionScope:
                 failed = "not an agent's project"
         return failed
 
+    def _is_agent_chat(self, origin: Any) -> bool:
+        """Whether the caller is a person's own chat with an Omni Agent."""
+        source = origin.source if origin is not None else None
+        return source is not None and (
+            self._agent_chat_refusal(
+                None,
+                source.project_id,
+                session_mode="new",
+                agent_id=source.agent_id,
+                source_session_id=None,
+                origin=origin,
+            )
+            is None
+        )
+
     def _made_by_chat_agent(self, project_id: str | None, chat_project_id: str | None) -> bool:
         """Whether *project_id* is an agent the chat's agent made, with the same owner."""
         from omnigent.omni_agents import agent_block
@@ -687,10 +710,10 @@ class AgentSessionScope:
     ) -> bool:
         """Scoped agents may schedule only a session whose scope can be checked.
 
-        *editing* marks an update's checks, made on the task both before and after the
-        change: a person's own chat with an Omni Agent may change one that runs as that
-        Omni Agent, as it may create one, since the chat is where people manage them.
-        Deleting one still needs the owner.
+        *editing* marks the checks of an update or delete, made on the task as stored (and,
+        for an update, as changed): a person's own chat with an Omni Agent may change or
+        delete one that runs as that Omni Agent, as it may create one, since the chat is
+        where people manage them.
         """
         if cache is None:
             cache = connection.scope.get(_EVENT_ANCESTRY_KEY)
@@ -825,8 +848,21 @@ class AgentSessionScope:
                     code=ErrorCode.FORBIDDEN,
                 )
             # Deferred creation has no persisted origin to enforce when the task fires.
+            fix = _AGENT_CHAT_FIXES.get(chat_refusal)
+            if fix and (
+                session_mode is None
+                or not self._is_agent_chat(
+                    getattr(connection.state, "verified_agent_origin", None)
+                )
+            ):
+                fix = None
             raise OmnigentError(
-                "This agent can only manage automations that continue a session",
+                "This agent can only manage automations that continue a session"
+                + (
+                    f". To make one that runs as an Omni Agent from its own chat, {fix}"
+                    if fix
+                    else ""
+                ),
                 code=ErrorCode.FORBIDDEN,
             )
 

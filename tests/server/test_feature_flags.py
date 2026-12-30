@@ -28,7 +28,7 @@ def test_unset_or_empty_uses_feature_defaults(environ: dict[str, str]) -> None:
 
     assert flags.enabled_features == frozenset(
         {
-            Feature.AUTOMATION_RANDOM_MINUTE,
+            Feature.AUTOMATION_RESTART_GRACE,
             Feature.AUTOMATIONS,
             Feature.AUTOMATIONS_V2,
             Feature.CLAUDE_OSC_STATUS,
@@ -64,7 +64,6 @@ def test_unset_or_empty_uses_feature_defaults(environ: dict[str, str]) -> None:
         "grid_sessions_display_ui": True,
         "automations_v2": True,
         "automation_run_history_chart": False,
-        "automation_random_minute": True,
         "splittable_terminal_view_ui": False,
         "sidebar_windowed_rows": True,
         "sidebar_owner_filter_all_default": False,
@@ -108,7 +107,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
     assert flags.enabled(Feature.USAGE_PAGE)
     assert flags.enabled(Feature.HARNESS_INSTALL)
     assert flags.enabled_names() == (
-        "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -147,7 +146,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
 @pytest.mark.parametrize(
     "feature",
     [
-        "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -174,7 +173,7 @@ def test_explicit_disable_wins_and_preserves_other_features(override: str, featu
     flags = resolve_feature_flags({FEATURES_ENV_VAR: f"usage_page,{features}"})
 
     assert set(flags.enabled_names()) == {
-        "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -206,7 +205,7 @@ def test_default_off_features_can_also_be_explicitly_disabled(feature: str) -> N
     flags = resolve_feature_flags({FEATURES_ENV_VAR: f"{feature},-{feature}"})
 
     assert flags.enabled_names() == (
-        "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -235,6 +234,8 @@ def test_default_off_features_can_also_be_explicitly_disabled(feature: str) -> N
 @pytest.mark.parametrize(
     "override",
     [
+        "automation_random_minute",
+        "-automation_random_minute",
         "custom_agents_settings_ui",
         "-custom_agents_settings_ui",
         "daytona_snapshot_reactivation",
@@ -280,7 +281,7 @@ def test_canvas_is_a_frontend_visible_feature() -> None:
     assert flags.enabled(Feature.CANVAS)
     assert flags.frontend_dict()["canvas"] is True
     assert flags.enabled_names() == (
-        "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "canvas",
@@ -743,6 +744,9 @@ def test_opt_in_gates_are_off_outside_a_server_and_follow_the_serving_provider()
         Feature.BOUNDED_STORE_READS: feature_flags.bounded_store_reads_enabled,
         Feature.SPACE_OPERATION_HISTORY: feature_flags.space_operation_history_enabled,
         Feature.MANAGED_RESUME_SINGLE_FLIGHT: feature_flags.managed_resume_single_flight_enabled,
+        Feature.ROTATION_MOVES_SCHEDULED_TASKS: (
+            feature_flags.rotation_moves_scheduled_tasks_enabled
+        ),
     }
     definitions = {definition.feature: definition for definition in FEATURE_DEFINITIONS}
     for feature in gates:

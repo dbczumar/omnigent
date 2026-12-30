@@ -90,8 +90,22 @@ async def test_create_can_attach_an_external_link_without_changing_ordinary_tick
     events = (await call("GET", f"/{created['id']}/events"))["data"]
     assert [event["kind"] for event in events] == ["created", "output"]
     assert events[1]["payload"] == {"type": "link", "url": url, "ticket_owner_id": ALICE}
+    assert (await call("GET", f"/{created['id']}/pull-requests"))["data"] == []
     repeated = await call("POST", title="Linked work", external_ref=url)
     assert repeated["id"] != created["id"]
+    # A pull request keeps its link and also lists as one, on a known or an enterprise host.
+    for pull_request, canonical in (
+        ("https://github.com/Example/Repo/pull/7/files", "https://github.com/example/repo/pull/7"),
+        ("https://ghe.example.com/org/repo/pull/123", "https://ghe.example.com/org/repo/pull/123"),
+    ):
+        linked = await call("POST", title="Linked fix", external_ref=pull_request, user=agent)
+        outputs = (await call("GET", f"/{linked['id']}/events"))["data"][1:]
+        assert [(output["payload"]["type"], output["payload"]["url"]) for output in outputs] == [
+            ("link", pull_request),
+            ("pull_request", canonical),
+        ]
+        listed = await call("GET", f"/{linked['id']}/pull-requests")
+        assert listed["data"] == [{"url": canonical}]
 
     ordinary = await call("POST", title="Ordinary work")
     plain = (await call("GET", f"/{ordinary['id']}/events"))["data"]
@@ -528,6 +542,14 @@ async def test_ticket_moves_labels_assignees_and_final_updates(board: Any) -> No
         "canceled": 0,
     }
     await call("POST", ticket + "/comments", text="Too short", final=True, status=400)
+    relay_failure = await call(
+        "POST",
+        ticket + "/comments",
+        text=FINAL + " The send-back to session 2eb6e86c4f0a failed ('Not found').",
+        final=True,
+        status=400,
+    )
+    assert "comment for agents" in str(relay_failure)
     await call("POST", ticket + "/comments", text=FINAL, final=True)
     events = (await call("GET", ticket + "/events"))["data"]
     assert events[-1]["payload"]["final"] is True
@@ -1756,7 +1778,7 @@ async def test_list_card_stall_clock_follows_the_scanner(
     if scenario == "waiting":
         labels.append({"key": "waiting", "value": "2030-01-01T10:00Z Later"})
     if scenario == "untimed-wait":
-        labels.append({"key": "waiting", "value": "tomorrow Check the schema"})
+        labels.append({"key": "waiting", "value": "budget"})
     ticket = board.factory.tickets.create_ticket(
         board.project,
         title="Stuck work",
@@ -1820,8 +1842,8 @@ async def test_list_card_stall_clock_follows_the_scanner(
     elif scenario in ("waiting", "subagents", "failed-background"):
         assert stall is None
     elif scenario == "untimed-wait":
-        # An untimed wait's clock runs from the last activity, and shows the day it waits.
-        assert stall == {"idle_since": long_ago, "after_s": 24 * 3600}
+        # An untimed wait's clock runs from the last activity, like an idle card's.
+        assert stall == {"idle_since": long_ago, "after_s": 1800}
     elif scenario == "quiet" or scenario == "reminded":
         assert stall == {"idle_since": long_ago, "after_s": 1800}
     else:
@@ -3641,3 +3663,101 @@ async def test_old_ask_events_have_no_options(board: Any) -> None:
     detail = await board.request("GET", "/" + ticket.id)
     assert detail["ask"]["options"] == []
     assert (await board.request("GET"))["data"][0]["ask"]["options"] == []
+
+
+async def test_priority_round_trip_and_atomic_validation(board: Any) -> None:
+    """Guard priority defaults, partial edits, audit and validation across HTTP and storage."""
+    call = board.request
+    ordinary = await call("POST", title="Ordinary")
+    assert ordinary["priority"] == 0
+    events = (await call("GET", f"/{ordinary['id']}/events"))["data"]
+    assert "priority" not in events[0]["payload"]
+    for level in range(5):
+        created = await call("POST", title="Prioritized", priority=level)
+        path = f"/{created['id']}"
+        assert created["priority"] == (await call("GET", path))["priority"] == level
+        events = (await call("GET", path + "/events"))["data"]
+        assert events[0]["payload"].get("priority", 0) == level
+        assert ("priority" in events[0]["payload"]) == (level != 0)
+        kept = await call("PATCH", path, title="Renamed")
+        assert kept["priority"] == level
+        changed = await call("PATCH", path, priority=2)
+        assert changed["priority"] == 2
+        same = await call("PATCH", path, priority=2)
+        assert same["last_position"] == changed["last_position"]
+        cleared = await call("PATCH", path, priority=0)
+        assert cleared["priority"] == (await call("GET", path))["priority"] == 0
+        events = (await call("GET", path + "/events"))["data"]
+        priorities = [
+            event["payload"]["changes"]["priority"]
+            for event in events
+            if "priority" in event["payload"].get("changes", {})
+        ]
+        assert priorities == ([{"before": level, "after": 2}] if level != 2 else []) + [
+            {"before": 2, "after": 0}
+        ]
+        for invalid in (-1, 5):
+            await call("POST", title="Invalid", priority=invalid, status=422)
+            await call("PATCH", path, priority=invalid, status=422)
+        assert (await call("GET", path))["last_position"] == cleared["last_position"]
+
+
+async def test_priority_listing_pages_and_filter_refusals(board: Any) -> None:
+    """Guard priority page boundaries, none-last order and incompatible cursor/filter errors."""
+    call = board.request
+    created = [
+        await call("POST", title="Queue", priority=level) for level in (0, 4, 2, 1, 3, 1, 0)
+    ]
+    stage = created[0]["stage_id"]
+    query = f"?stage_id={stage}&order=priority&limit=2"
+    first = await call("GET", query)
+    found = first["data"][:]
+    cursor = first["next_cursor"]
+    while cursor:
+        page = await call("GET", query + "&after=" + cursor)
+        found.extend(page["data"])
+        cursor = page["next_cursor"]
+    expected = sorted(created, key=lambda row: (row["created_at"], row["id"]), reverse=True)
+    expected.sort(key=lambda row: row["priority"] or 5)
+    assert [row["id"] for row in found] == [row["id"] for row in expected]
+    newest = await call("GET", f"?stage_id={stage}&limit=2")
+    await call("GET", query + "&after=" + newest["next_cursor"], status=400)
+    await call("GET", f"?stage_id={stage}&after=" + first["next_cursor"], status=400)
+    for filters in (
+        "",
+        f"&stage_id={stage}&owner=",
+        f"&stage_id={stage}&kind=",
+        f"&stage_id={stage}&needs=input",
+        f"&stage_id={stage}&completed_since=0",
+    ):
+        await call("GET", "?order=priority" + filters, status=400)
+
+
+async def test_a_related_ticket_on_another_board_is_listed_for_whoever_can_read_it(
+    board: Any, db_uri: str
+) -> None:
+    other_board = await _project(board.client, db_uri)
+    elsewhere = await board.client.post(
+        f"/v1/projects/{other_board}/tickets",
+        headers=AS_ALICE,
+        json={"title": "On my other board"},
+    )
+    assert elsewhere.status_code == 200, elsewhere.text
+    here = await board.request("POST", title="Here")
+    ticket = await board.request("POST", title="Linked from both")
+    gone = uuid.uuid4().hex
+    await board.request(
+        "PATCH", f"/{ticket['id']}", related_ids=[here["id"], elsewhere.json()["id"], gone]
+    )
+
+    listed = await board.request("GET", f"/{ticket['id']}/related")
+    by_id = {item["id"]: item for item in listed["data"]}
+    assert set(by_id) == {here["id"], elsewhere.json()["id"]}
+    assert by_id[elsewhere.json()["id"]]["project_id"] == other_board
+    assert by_id[elsewhere.json()["id"]]["title"] == "On my other board"
+    assert by_id[here["id"]]["project_id"] == board.project
+
+    # Someone who reads only this board sees its own related ticket, not the other board's.
+    _share(db_uri, board.project, LEVEL_READ)
+    shared = await board.request("GET", f"/{ticket['id']}/related", user=AS_BOB)
+    assert [item["id"] for item in shared["data"]] == [here["id"]]

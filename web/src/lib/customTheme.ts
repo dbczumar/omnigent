@@ -1,4 +1,5 @@
 import {
+  ANSWER_CHIP_WASH_ALPHA,
   isThemePalette,
   PALETTE_TOKEN_CSS_NAMES,
   PALETTES,
@@ -385,10 +386,25 @@ function rebaseVariant(
     reference.codeBackground,
     current.codeBackground,
   );
-  const linkSurfaces = [background, cardSolid, muted, codeBackground].flatMap((surface) => {
+  const opaqueSurfaces = [background, cardSolid, muted, codeBackground].flatMap((surface) => {
     const color = parseCssColor(surface);
     return color?.alpha === 1 ? [rgbToHex(color)] : [];
   });
+  // Resting answer chips put link text on a faint accent wash over the page or a card.
+  const linkPrimary = parseCssColor(primaryChanged ? primary : base.primary);
+  const chipSurfaces = [background, cardSolid].flatMap((surface) => {
+    const color = parseCssColor(surface);
+    if (color?.alpha !== 1 || !linkPrimary) return [];
+    const mix = (under: number, over: number) => under + (over - under) * ANSWER_CHIP_WASH_ALPHA;
+    return [
+      rgbToHex({
+        r: mix(color.r, linkPrimary.r),
+        g: mix(color.g, linkPrimary.g),
+        b: mix(color.b, linkPrimary.b),
+      }),
+    ];
+  });
+  const linkSurfaces = [...opaqueSurfaces, ...chipSurfaces];
   const mutedForeground = rebaseColor(
     base.mutedForeground,
     reference.mutedForeground,
@@ -431,7 +447,7 @@ function rebaseVariant(
     muted,
     mutedForeground:
       mutedContrastChanged && isHexColor(mutedForeground) && isHexColor(foreground)
-        ? ensureContrast(mutedForeground, linkSurfaces, foreground)
+        ? ensureContrast(mutedForeground, opaqueSurfaces, foreground)
         : mutedForeground,
     codeBackground,
     accent,

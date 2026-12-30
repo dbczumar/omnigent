@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { isFeatureEnabled } from "@/lib/capabilities";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { FactoryLeadGreeting, projectNeedsSetup } from "./FactorySetupProject";
 import { PixelOmni } from "@/components/pixelAvatars";
@@ -84,6 +86,7 @@ export function FactoryLeadPortrait({
   harness,
   avatar,
   round = false,
+  agent,
 }: {
   name: string;
   agentName?: string | null;
@@ -91,7 +94,37 @@ export function FactoryLeadPortrait({
   /** Drawn in place of Otto: 32px, or 48px when round. */
   avatar?: ReactNode;
   round?: boolean;
+  /** The agent whose thread this is: its orb opens the agent's card. */
+  agent?: OmniAgent;
 }) {
+  const orb = (
+    <span
+      role="img"
+      aria-label={`${name} agent`}
+      className={cn(
+        "relative grid place-items-center",
+        agent && "pointer-events-auto",
+        round
+          ? "size-[72px] rounded-full bg-[radial-gradient(circle_closest-side,var(--muted)_62%,transparent)]"
+          : "size-12 rounded-xl border border-border/70 bg-background",
+      )}
+    >
+      {avatar ?? (
+        <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
+      )}
+      <span
+        className={cn(
+          "absolute grid place-items-center rounded-full border border-border/70 bg-background shadow-xs",
+          round ? "right-0.5 bottom-0.5 size-6" : "-right-1 -bottom-1 size-5",
+        )}
+      >
+        <ComposerAgentIcon
+          agent={{ name: agentName ?? "", harness: harness ?? null }}
+          className={round ? "size-3.5" : "size-3"}
+        />
+      </span>
+    </span>
+  );
   return (
     <div
       data-factory-lead-avatar={round ? "round" : ""}
@@ -100,31 +133,19 @@ export function FactoryLeadPortrait({
         round ? "mt-3" : "-translate-y-1/2",
       )}
     >
-      <span
-        role="img"
-        aria-label={`${name} agent`}
-        className={cn(
-          "relative grid place-items-center",
-          round
-            ? "size-[72px] rounded-full bg-[radial-gradient(circle_closest-side,var(--muted)_62%,transparent)]"
-            : "size-12 rounded-xl border border-border/70 bg-background",
-        )}
-      >
-        {avatar ?? (
-          <PixelOmni avatar={otto} size={32} scene="default" background={false} decorative />
-        )}
-        <span
-          className={cn(
-            "absolute grid place-items-center rounded-full border border-border/70 bg-background shadow-xs",
-            round ? "right-0.5 bottom-0.5 size-6" : "-right-1 -bottom-1 size-5",
-          )}
+      {agent ? (
+        <AgentHoverCard
+          agent={agent}
+          testId="agent-orb-card"
+          side="bottom"
+          align="center"
+          tapToOpen
         >
-          <ComposerAgentIcon
-            agent={{ name: agentName ?? "", harness: harness ?? null }}
-            className={round ? "size-3.5" : "size-3"}
-          />
-        </span>
-      </span>
+          {orb}
+        </AgentHoverCard>
+      ) : (
+        orb
+      )}
     </div>
   );
 }

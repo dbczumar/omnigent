@@ -9,11 +9,12 @@ import contextlib
 import itertools
 import json
 import secrets
+import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, Literal, Never, cast, get_args
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Literal, Never, cast, get_args
 
 import httpx
 from fastapi import (
@@ -141,7 +142,12 @@ from omnigent.server.failed_status_diagnostics import (
 from omnigent.server.feature_flags import Feature
 from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
 from omnigent.server.message_sender import session_sender_context
+from omnigent.server.omni_agent_naming import schedule_naming_at_send
 from omnigent.server.project_session_cleanup import guarded_launch_read
+from omnigent.server.routes._auth_helpers import (
+    SessionAccess,
+    require_access_and_level_sync,
+)
 from omnigent.server.routes._auth_helpers import (
     attribution_user as _attribution_user,
 )
@@ -229,6 +235,7 @@ from omnigent.server.routes._sessions.common import (
     _session_active_response_cache,
     _session_last_applied_intake,
     _session_mcp_startup_cache,
+    _session_recovery_turn_ends,
     _session_sandbox_status_cache,
     _session_status_cache,
     get_server_runner_router,
@@ -309,7 +316,6 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
-    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
     fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
@@ -431,6 +437,9 @@ from omnigent.util.session_lifecycle import (
     title_without_closed_marker,
 )
 
+if TYPE_CHECKING:
+    from omnigent.server.host_session_recovery import HostSessionRecoverer
+
 # custom-lint: disable-next=workspace-scoped-cache -- lock; collision only serializes
 _retry_recovery_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
     weakref.WeakValueDictionary()
@@ -474,9 +483,39 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
-# Continuations a budget fallback started, kept referenced until they finish.
-# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
-_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
+# Orders a turn's recovery start against turn ends that land while its mirror is written.
+_RECOVERY_TURN_ORDER_LOCK = threading.Lock()
+
+
+def _record_recovery_turn_end(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str | None,
+    response_id: str | None,
+    *,
+    finished: bool,
+) -> None:
+    """Record a turn's status for host recovery, counting finished ones against mirrors."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if finished:
+            _session_recovery_turn_ends[session_id] = (
+                _session_recovery_turn_ends.get(session_id, 0) + 1
+            )
+        recoverer.record_turn(session_id, runner_id, response_id, finished=finished)
+
+
+def _record_recovery_turn_start(
+    recoverer: HostSessionRecoverer,
+    session_id: str,
+    runner_id: str,
+    response_id: str,
+    turn_ends_seen: int,
+) -> None:
+    """Open a turn for host recovery unless a turn ended after its mirror arrived."""
+    with _RECOVERY_TURN_ORDER_LOCK:
+        if _session_recovery_turn_ends.get(session_id, 0) != turn_ends_seen:
+            return
+        recoverer.record_turn(session_id, runner_id, response_id, finished=False)
 
 
 def _plain_budget_bubble(body: SessionEventInput, conv: Conversation | None) -> None:
@@ -1451,6 +1490,7 @@ def register_events_routes(
     register_role_session_stop: Callable[[Callable[[Request, str, str], Awaitable[None]]], None]
     | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
+    register_session_delete: Callable[..., None] | None = None,
 ) -> None:
     """Register the events, stream, and delete routes on router.
 
@@ -1459,6 +1499,9 @@ def register_events_routes(
         claude-sdk ``/clear`` unsupported.
     :param register_role_session_stop: Receives the ordinary owner Stop lifecycle
         for in-process Factory role replacement.
+    :param register_session_delete: Receives the session teardown, without its access
+        check, called as ``remove(request, conversation, user_id=...)``, for deleting an
+        agent's sessions with it once the agent's owner is checked.
     """
 
     event_router = APIRouter(route_class=_SessionEventBodyLimitRoute)
@@ -3054,6 +3097,17 @@ def register_events_routes(
 
             require_child_question_wake(session_id, body.question_wake)
 
+        # A turn reopens an archived chat, as Undo does, like a new message in an
+        # archived mail thread: the session's tool routes refuse archived chats, so a
+        # turn run while still archived would have no board tools. Done after every
+        # refusal above, so a refused post leaves the chat archived.
+        if starts_turn and conv.archived:
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            unarchive = getattr(app_state, "session_unarchive", None)
+            if unarchive is not None:
+                await unarchive(request, session_id)
+                conv = replace(conv, archived=False)
+
         async def _wake_bound_runner_for_control(
             wake_conv: Any,
         ) -> tuple[Any, httpx.AsyncClient | None]:
@@ -3971,13 +4025,22 @@ def register_events_routes(
             _plain_budget_bubble(body, conv)
             recoverer = getattr(request.app.state, "host_session_recoverer", None)
 
+            # A turn end that lands while this mirror is written means its turn is over.
+            turn_ends_seen = _session_recovery_turn_ends.get(session_id, 0)
+
             async def _turn_input(response_id: str) -> None:
                 # Claude's running state comes from its status file, which names no turn,
                 # so its prompt's mirror is the turn start host recovery can resume.
-                if conv is None or not conv.runner_id:
+                if recoverer is None or conv is None or not conv.runner_id:
                     return
-                # A mirror that lands after its turn ended must not reopen it.
-                if _session_status_cache.get(session_id, conv.live_status) != "running":
+                # The mirror and the running edge come from separate forwarder loops, so
+                # the forwarder says whether the prompt's turn is still open. Without its
+                # word, a mirror that lands after its turn ended must not reopen it.
+                turn_open = body.data.get("turn_open")
+                if turn_open is False or (
+                    turn_open is not True
+                    and _session_status_cache.get(session_id, conv.live_status) != "running"
+                ):
                     return
                 harness = await asyncio.to_thread(
                     _native_pane_harness, conv, agent_store=agent_store, agent_cache=agent_cache
@@ -3985,7 +4048,12 @@ def register_events_routes(
                 if harness != "claude-native":
                     return
                 await asyncio.to_thread(
-                    recoverer.record_turn, session_id, conv.runner_id, response_id, finished=False
+                    _record_recovery_turn_start,
+                    recoverer,
+                    session_id,
+                    conv.runner_id,
+                    response_id,
+                    turn_ends_seen,
                 )
 
             item_id = await _persist_external_conversation_item(
@@ -4198,6 +4266,9 @@ def register_events_routes(
             data = await _enrich_terminal_status_with_subagent_output(
                 body.data, status, session_id, conversation_store
             )
+            # Only the session's own runner may steer the host's launches.
+            if _has_bound_runner_authority(request, conv):
+                _skip_unserved_model(status, data, conv)
             # Surface the failure reason a native forwarder carries so a
             # top-level session sees it on its own status edge and persisted
             # last_task_error, not only the sub-agent parent-inbox path.
@@ -4255,12 +4326,16 @@ def register_events_routes(
                         classified_code = CODEX_COMPACTION_MODEL_FAILED
                 message = turn_error_display_message(classified_code, output.strip())
                 if classified_code == "budget_exhausted" and harness == "claude-native":
-                    failed_model = conv.model_override
+                    from omnigent.omni_agents.launch_defaults import attribute_budget_refusal
+
+                    # The refusal names a budget, maybe not the one this model bills to.
+                    failed_model, _ = attribute_budget_refusal(output, conv.model_override)
                     fallback_model = await fall_back_agent_from_exhausted_budget(
                         conv,
                         conversation_store,
                         getattr(request.app.state, "host_registry", None),
                         harness,
+                        output,
                     )
                     message = budget_exhausted_message(failed_model, fallback_model)
                 status_error = ErrorDetail(
@@ -4307,7 +4382,8 @@ def register_events_routes(
                 # under, so it ends whichever turn is open.
                 claude_turn_end = recovery_terminal and harness == "claude-native"
                 await asyncio.to_thread(
-                    recoverer.record_turn,
+                    _record_recovery_turn_end,
+                    recoverer,
                     session_id,
                     conv.runner_id,
                     None if claude_turn_end else response_id,
@@ -4347,13 +4423,6 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
-            if fallback_model is not None:
-                # After the failed status, so the continuation starts a fresh turn.
-                continuation = asyncio.create_task(
-                    continue_after_budget_fallback(request.app, conv, conversation_store)
-                )
-                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
-                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")
@@ -5706,6 +5775,16 @@ def register_events_routes(
             from omnigent.server.child_questions import require_child_question_wake
 
             require_child_question_wake(session_id, body.question_wake)
+        if user_authored:
+            # Before the dispatch, which can wait on a starting runner: the naming waits
+            # for one itself, and the header shouldn't wait on the message's delivery.
+            schedule_naming_at_send(
+                factory=factory,
+                runner_router=runner_router,
+                conversation=conv,
+                event=body,
+                sender_user_id=user_id,
+            )
         dispatch = await _dispatch_session_event_to_runner(
             session_id,
             conv,
@@ -5828,6 +5907,95 @@ def register_events_routes(
 
     # ── GET /sessions/{session_id}/stream ────────────────────────
 
+    def _open_stream_access(
+        user_id: str | None, session_id: str
+    ) -> tuple[SessionAccess, Callable[[], Awaitable[bool]] | None]:
+        """The stream's open check, and the recheck that ends a lost viewer's stream.
+
+        Access follows the session's root. A recheck exists only while Factory may be on, for
+        a filed root the viewer may not own and a viewer who isn't an admin. It reads only
+        while the flag is on for the owner of the project the root was last read in, or the
+        viewer's own if no project was read, and ends the stream only while the root's current
+        project is a live Factory project.
+        """
+        from omnigent.server.permissions import check_session_access
+        from omnigent.server.session_sharing import (
+            factory_session_policy_enabled,
+            factory_session_policy_enabled_for,
+            project_policy_read_scope,
+        )
+
+        # Read once: with Factory off, opening checks access without collecting ancestry.
+        gated = factory_session_policy_enabled()
+        ancestry: dict[str, Conversation | None] | None = {} if gated else None
+        # This one check's project reads name the owner whose flag gates the recheck.
+        with project_policy_read_scope():
+            access = require_access_and_level_sync(
+                user_id,
+                session_id,
+                LEVEL_READ,
+                permission_store,
+                conversation_store,
+                ancestry=ancestry,
+            )
+            root = access.conversation
+            # An admin's open returns no row, and a top-level owner can't lose access.
+            if (
+                ancestry is None
+                or permission_store is None
+                or root is None
+                or (root.parent_conversation_id is None and access.level == LEVEL_OWNER)
+            ):
+                return access, None
+            while root is not None and root.parent_conversation_id is not None:
+                root = ancestry.get(root.parent_conversation_id)
+            if root is None or root.project_id is None:
+                return access, None
+            project = permission_store.session_policy_project(root.project_id)
+        flag_user_id = user_id if project is None else project.user_id
+        root_id = root.id
+
+        def readable() -> bool:
+            nonlocal flag_user_id
+            # Fresh reads each pass, so another request's opt-out or refiling shows on the next.
+            rows: dict[str, Conversation | None] = {}
+            with project_policy_read_scope(fresh=True):
+                allowed = check_session_access(
+                    user_id,
+                    root_id,
+                    LEVEL_READ,
+                    permission_store,
+                    conversation_store,
+                    label_keys=(),
+                    ancestry=rows,
+                )
+                current = rows.get(root_id)
+                # An admin passes before any row is read; a deleted root ends the stream.
+                if current is None:
+                    return allowed
+                # The project the root is filed in now decides, and its owner gates the next pass.
+                live = (
+                    {}
+                    if allowed or current.project_id is None
+                    else permission_store.factory_projects([current.project_id])
+                )
+                project = (
+                    None
+                    if current.project_id is None
+                    else permission_store.session_policy_project(current.project_id)
+                )
+            flag_user_id = user_id if project is None else project.user_id
+            # Outside a live Factory project, a lost viewer keeps streaming.
+            return allowed or not live
+
+        async def recheck() -> bool:
+            # Read the flag live each pass, so turning it off stops the reads.
+            return not factory_session_policy_enabled_for(flag_user_id) or await asyncio.to_thread(
+                readable
+            )
+
+        return access, recheck
+
     # Live-tail only. Clients reconnect via GET /v1/sessions/{id}
     # for snapshot, then open a new stream; events that fire
     # between are deduped client-side by item id (see API.md).
@@ -5887,9 +6055,7 @@ def register_events_routes(
         :raises OmnigentError: 404 if no session exists.
         """
         user_id = _get_user_id(request, auth_provider)
-        access = await _require_access_and_level(
-            user_id, session_id, LEVEL_READ, permission_store, conversation_store
-        )
+        access, still_readable = await asyncio.to_thread(_open_stream_access, user_id, session_id)
         conv = access.conversation
         if conv is None:
             conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
@@ -6027,6 +6193,7 @@ def register_events_routes(
                     auth_provider=auth_provider,
                     permission_store=permission_store,
                 ),
+                still_readable=still_readable,
                 item_store=conversation_store if native_items else None,
             ),
             media_type="text/event-stream",
@@ -6115,6 +6282,28 @@ def register_events_routes(
             await asyncio.to_thread(
                 request.app.state.agent_session_scope.require_subtree, request, session_id
             )
+        return await remove_session(
+            request,
+            conv,
+            user_id=user_id,
+            delete_branch=delete_branch,
+            capture_logs=capture_logs,
+        )
+
+    async def remove_session(
+        request: Request,
+        conv: Conversation,
+        *,
+        user_id: str | None,
+        delete_branch: bool = False,
+        capture_logs: bool = False,
+    ) -> ConversationDeleted:
+        """Tear down a session the caller already may delete, as ``delete_session`` does.
+
+        :param conv: The session, already read.
+        :param user_id: Who's deleting it, for telemetry.
+        """
+        session_id = conv.id
         # Capture relay IDs before subtree deletion removes parent links.
         descendant_ids = await _best_effort_stop(session_id, conversation_store, runner_router)
         # Runner-side resource cleanup is best-effort: if the bound
@@ -6259,3 +6448,28 @@ def register_events_routes(
         except Exception:
             pass
         return ConversationDeleted(id=session_id)
+
+    if register_session_delete is not None:
+        register_session_delete(remove_session)
+
+
+#: The failure source a claude-native forwarder reports for a turn whose model
+#: the workspace no longer serves.
+CLAUDE_UNSERVED_MODEL_FAILURE_SOURCE = "claude_unserved_model"
+
+
+def _skip_unserved_model(status: str, data: dict[str, Any], conv: Conversation) -> None:
+    """Pass over a model the workspace stopped serving when the host's next sessions launch."""
+    if status != "failed":
+        return
+    context = data.get("failure_context")
+    if not isinstance(context, dict):
+        return
+    if context.get("failure_source") != CLAUDE_UNSERVED_MODEL_FAILURE_SOURCE:
+        return
+    from omnigent.omni_agents.launch_defaults import note_model_unresponsive
+
+    native_model = context.get("native_model")
+    # Rows match on their model too, so the served id covers an alias of it.
+    model = native_model if isinstance(native_model, str) and native_model else None
+    note_model_unresponsive(conv.host_id, "claude-native", model or conv.model_override)

@@ -610,6 +610,52 @@ it.each([
   expect(within(detail).getByRole("button", { name: "Reply" })).toBeInTheDocument();
 });
 
+it.each([
+  ["question", "Question for you"],
+  ["risk-ok", "Your approval is needed"],
+])("reads the viewer's own mention in a %s ask as Needs you does", async (reason, title) => {
+  const stored = `@${VIEWER} The review is in. CI failed after @${VIEWER} reverted the flag.`;
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, reason, question: stored }}
+          askText={`${stored}\nThe log is attached, @${VIEWER}.`}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const detail = screen.getByRole("region", { name: title });
+  expect(detail).toHaveTextContent("The review is in. CI failed after you reverted the flag.");
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+  // The whole comment behind Show more reads the same way.
+  fireEvent.click(within(detail).getByRole("button", { name: "Show more" }));
+  expect(detail).toHaveTextContent("The log is attached, you.");
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+});
+
+it("folds a cut question after the viewer's mention is dropped", () => {
+  const body = "Pick a layout. ".repeat(40).trim();
+  const stored = `@${VIEWER} ${body}`.slice(0, 500);
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Attention
+          ask={{ ...question, options: [], question: stored }}
+          post={vi.fn(async () => ({}))}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const detail = screen.getByRole("region", { name: "Question for you" });
+  const shown = stored.slice(`@${VIEWER} `.length);
+  expect(detail).toHaveTextContent(`${shown[0]!.toUpperCase()}${shown.slice(1).trimEnd()}…`);
+  expect(detail.textContent).not.toContain(`@${VIEWER}`);
+  fireEvent.click(within(detail).getByRole("button", { name: "Show more" }));
+  expect(detail).toHaveTextContent("The rest of this question hasn’t loaded here.");
+});
+
 it("renders structured choices even when the question lists different choices", async () => {
   const post = vi.fn(async () => ({}));
   render(

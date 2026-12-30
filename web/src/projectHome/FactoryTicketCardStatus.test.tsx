@@ -1,6 +1,7 @@
-// Guards that a stalled card shows its stall note and one Wake comment to the router, waits for the router's name, and shows neither on a moving card.
+// Guards live card status, stall recovery and visible priority without extra ticket reads.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { computeAccessibleDescription } from "dom-accessibility-api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -73,7 +74,7 @@ function stubNetwork({
   identitiesThenFail = false,
   others = [],
 }: NetworkOptions = {}) {
-  const comments: { url: string; text: string }[] = [];
+  const comments: { url: string; text: string; audience?: unknown }[] = [];
   let identityReads = identityFailures;
   let commentPosts = commentFailures;
   vi.stubGlobal(
@@ -89,8 +90,8 @@ function stubNetwork({
         });
       }
       if (url.includes("/comments") && init?.method === "POST") {
-        const text = JSON.parse(String(init.body)).text;
-        comments.push({ url, text });
+        const { text, audience } = JSON.parse(String(init.body));
+        comments.push({ url, text, audience });
         if (commentPosts-- > 0)
           return Response.json({ error: { message: "try again" } }, { status: 500 });
         return Response.json({ ticket: {}, comment: {} });
@@ -260,6 +261,43 @@ describe("label fitting", () => {
 });
 
 describe("ticket card metadata", () => {
+  it.each([
+    { priority: undefined, name: "Legacy", bars: 0, shown: false },
+    { priority: 0, name: "None", bars: 0, shown: false },
+    { priority: 1, name: "Urgent", bars: 0, shown: true },
+    { priority: 2, name: "High", bars: 3, shown: true },
+    { priority: 3, name: "Medium", bars: 2, shown: true },
+    { priority: 4, name: "Low", bars: 1, shown: true },
+    { priority: 5, name: "Unknown", bars: 0, shown: false },
+  ] as const)(
+    "renders list priority $name once in the link description",
+    ({ priority, name, bars, shown }) => {
+      renderCard({ ...cardWith(null), priority }, { enabled: false });
+      const link = screen.getByRole("link", { name: "Inbox filter by project" });
+      if (!shown) {
+        expect(screen.queryByText(/^Priority:/)).toBeNull();
+        expect(link).not.toHaveAccessibleDescription(/Priority/);
+      } else {
+        const metadata = screen.getByText(`Priority: ${name}`).parentElement!;
+        const icon = metadata.querySelector("svg")!;
+        expect(icon).toBeVisible();
+        expect(link).toHaveAccessibleDescription(new RegExp(`Priority: ${name}`));
+        expect(
+          computeAccessibleDescription(link).match(new RegExp(`\\b${name}\\b`, "g")),
+        ).toHaveLength(1);
+        expect(icon).toHaveAttribute("aria-hidden", "true");
+        expect(screen.queryByRole("img", { name })).toBeNull();
+        if (priority === 1) {
+          expect(icon).toHaveClass("text-warning!");
+          expect(icon.querySelector('rect[fill="currentColor"]')).not.toBeNull();
+        } else {
+          expect(icon.querySelectorAll("rect")).toHaveLength(3);
+          expect(icon.querySelectorAll('rect[fill="currentColor"]')).toHaveLength(bars);
+        }
+      }
+    },
+  );
+
   it.each(["Meta", "Control", "middle"])(
     "keeps the native stretched link and href for %s-click",
     (modifier) => {
@@ -662,7 +700,7 @@ describe("ticket card metadata", () => {
       /Response needed/,
       /2 comments/,
       /Unread/,
-      /Cancelled/,
+      /Canceled/,
     ])
       expect(link).toHaveAccessibleDescription(text);
     expect(link).toHaveAccessibleDescription(new RegExp(`Kind: ${kind}`));
@@ -877,6 +915,8 @@ describe("ticket card stall note", () => {
     expect(comments[0]).toEqual({
       url: expect.stringContaining("/tickets/ticket-stuck/comments"),
       text: `@Lead\n${WAKE_TEXT}`,
+      // The router is woken, but the comment is for agents, so people's views leave it out.
+      audience: "agents",
     });
   });
 

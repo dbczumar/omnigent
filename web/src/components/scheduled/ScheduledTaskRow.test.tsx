@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import { emptyTriggerFields, encodeTriggerPrompt } from "./triggerTemplates";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
@@ -344,6 +345,46 @@ describe("last-run failure warning", () => {
   });
 });
 
+describe("host offline label", () => {
+  it.each(["host_offline", "no_online_host"])(
+    "labels a run skipped with %s, without a failure warning",
+    (lastRunErrorCode) => {
+      renderRow(task({ lastRunStatus: "skipped", lastRunErrorCode }));
+      expect(screen.getByTestId("task-host-offline-label")).toHaveTextContent("Host offline");
+      expect(screen.queryByRole("img", { name: "Last run failed" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["failed", "host_offline"],
+    ["skipped", "task_paused"],
+    ["skipped", null],
+    ["succeeded", null],
+  ] as const)("is not shown for a %s run with code %s", (lastRunStatus, lastRunErrorCode) => {
+    renderRow(task({ lastRunStatus, lastRunErrorCode }));
+    expect(screen.queryByTestId("task-host-offline-label")).toBeNull();
+  });
+});
+
+it("names the watched service on a continued watch row", () => {
+  const prompt = encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields("pagerduty"),
+      source: "pagerduty",
+      event: "triggered",
+      scope: "Omnigent",
+      scopeOperator: "contains",
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+  renderRow(task({ prompt, sessionMode: "continue" }));
+  expect(screen.getByTestId("task-schedule-text")).toHaveTextContent(
+    "PagerDuty · Incident triggered · services containing “Omnigent”",
+  );
+});
+
 it.each(["continue", "new"] as const)(
   "uses trigger controls only for continued templates: %s",
   async (sessionMode) => {
@@ -362,7 +403,7 @@ it.each(["continue", "new"] as const)(
       expect(scheduleLine).toHaveTextContent("Runs when new items match");
       expect(scheduleLine).not.toHaveTextContent("Every 10 minutes");
       expect(screen.queryByTestId("task-next-run")).not.toBeInTheDocument();
-      expect(screen.queryByTestId("task-run-now")).not.toBeInTheDocument();
+      expect(screen.getByTestId("task-run-now")).toBeInTheDocument();
     } else {
       expect(scheduleLine).toHaveTextContent("Every 10 minutes");
       expect(screen.getByTestId("task-next-run")).toBeInTheDocument();

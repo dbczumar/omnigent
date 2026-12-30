@@ -204,6 +204,22 @@ describe("AppShellOverlays import review", () => {
   });
 });
 
+describe("AppShellOverlays extension slot", () => {
+  afterEach(() => {
+    vi.doUnmock("@/shell/extensionSlots");
+  });
+
+  it("mounts a downstream build's app-wide overlays right after the import review gate", async () => {
+    vi.doMock("@/shell/extensionSlots", () => ({
+      AppShellExtensionOverlays: () => <div data-testid="extension-overlays" />,
+    }));
+    const { getByTestId } = await renderOverlays({});
+    expect(getByTestId("import-review-gate").nextElementSibling).toBe(
+      getByTestId("extension-overlays"),
+    );
+  });
+});
+
 describe("AppShellOverlays desktop app offer", () => {
   it("opens below the chat header, apart from other toasts, and closes on Not now", async () => {
     localStorage.clear();

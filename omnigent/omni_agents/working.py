@@ -9,7 +9,7 @@ runs a turn keeps, so any replica answers the same.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.ticket_card_status import _agent_state
@@ -87,12 +87,12 @@ def _watches_all(agent: OmniAgent) -> bool:
 
 def _running_tasks(
     factory: FactoryRuntime | None,
-    workers: dict[str, Sequence[str]],
+    workers: Mapping[str, Sequence[str]],
     by_project: dict[str, OmniAgent],
     user_id: str | None,
 ) -> tuple[list[dict[str, str]], set[str]]:
     """The tickets each project's running *workers* are linked to, and the tasks those are
-    milestones of, that the caller watches; and the projects whose workers run one."""
+    sub-tasks of, that the caller watches; and the projects whose workers run one."""
     found: set[tuple[str, str]] = set()
     busy: set[str] = set()
     if factory is None:
@@ -119,7 +119,7 @@ def _watched(
     project_id: str,
     ticket_id: str,
 ) -> list[tuple[str, str]]:
-    """The ticket a worker runs, and the task it's a milestone of, where the caller watches
+    """The ticket a worker runs, and the task it's a sub-task of, where the caller watches
     them: on an agent they own or manage, or a task they asked for."""
 
     def watches(project: str, ticket: str) -> bool:

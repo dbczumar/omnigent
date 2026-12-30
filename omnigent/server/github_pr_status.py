@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
+from urllib.parse import quote
 from weakref import WeakValueDictionary
 
 import httpx
@@ -201,7 +202,8 @@ def _json(answer: Answer | None, path: str) -> Any:
             reason = "rate_limited"
         elif answer is not None and answer.outcome in _INACCESSIBLE:
             reason = "inaccessible"
-        raise ProviderReadError(path, reason=reason)
+        not_found = answer is not None and answer.outcome == "not_found"
+        raise ProviderReadError(path, reason=reason, not_found=not_found)
     return answer.body
 
 
@@ -300,6 +302,7 @@ async def _read_status(url: str, fetch: Fetch, *, checks: bool = True) -> dict[s
         base = pr.get("base")
         repo = base.get("repo") if isinstance(base, dict) else None
         status["public"] = isinstance(repo, dict) and repo.get("private") is False
+        status["head_sha"] = sha if isinstance(sha, str) and _SHA.match(sha) else None
     return status
 
 
@@ -490,6 +493,120 @@ async def pull_request_files(
         ttl = PUBLIC_CACHE_TTL_S if scope == PUBLIC_SCOPE else CACHE_TTL_S
         _files_cache[(scope, url)] = (now() + ttl, files)
     return files
+
+
+#: A branch read's outcome: its head commit, "deleted", or ``None`` when it couldn't be read.
+BranchHead = str | None
+BRANCH_DELETED = "deleted"
+
+
+async def _read_branch_head(owner: str, repo: str, branch: str, fetch: Fetch) -> BranchHead:
+    try:
+        found = await fetch(f"repos/{owner}/{repo}/branches/{quote(branch, safe='')}")
+    except ProviderReadError as exc:
+        if not exc.not_found:
+            return None
+        # A missing branch on a repository that reads fine was deleted; else it's unknown.
+        try:
+            await fetch(f"repos/{owner}/{repo}")
+        except ProviderReadError:
+            return None
+        return BRANCH_DELETED
+    commit = found.get("commit") if isinstance(found, dict) else None
+    sha = commit.get("sha") if isinstance(commit, dict) else None
+    return sha.lower() if isinstance(sha, str) and _SHA.match(sha.lower()) else None
+
+
+async def branch_heads(
+    branches: Sequence[tuple[str, str, str]],
+    *,
+    scope: str,
+    token: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    now: Callable[[], float] = time.monotonic,
+    deadline_s: float = READ_DEADLINE_S,
+) -> dict[tuple[str, str, str], BranchHead]:
+    """The head commit of each ``(owner, repo, branch)``, read once each, uncached.
+
+    Reads go as *token*'s account, then without credentials when it can't see the repository.
+    A branch that can't be read this time, by a failure, a rate limit or the deadline, maps to
+    ``None``; one whose repository reads fine without it maps to :data:`BRANCH_DELETED`.
+    """
+    heads: dict[tuple[str, str, str], BranchHead] = dict.fromkeys(branches)
+    if not heads:
+        return heads
+    async with provider_reads.client(API_BASE, transport=transport) as client:
+        fetch = _client_fetch(client, token, scope=scope, now=now)
+
+        async def read(key: tuple[str, str, str]) -> None:
+            heads[key] = await _read_branch_head(*key, fetch)
+
+        deadline = asyncio.timeout(deadline_s)
+        try:
+            async with deadline, asyncio.TaskGroup() as reads:
+                for key in heads:
+                    reads.create_task(read(key))
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+    return heads
+
+
+#: GitHub's answers for how a head relates to an earlier commit.
+COMPARE_STATUSES = frozenset({"ahead", "behind", "identical", "diverged"})
+#: GitHub has no such comparison: it doesn't know the base commit, or the two share no history.
+COMPARE_UNKNOWN = "unknown"
+
+
+async def _read_comparison(
+    owner: str, repo: str, base: str, head: str, fetch: Fetch
+) -> str | None:
+    try:
+        # Only a compare's first page lists the changed files, which a long range can push past
+        # the response size cap; every page carries the status.
+        found = await fetch(
+            f"repos/{owner}/{repo}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+            "?per_page=1&page=2"
+        )
+    except ProviderReadError as exc:
+        return COMPARE_UNKNOWN if exc.not_found else None
+    status = found.get("status") if isinstance(found, dict) else None
+    return status if status in COMPARE_STATUSES else None
+
+
+async def commit_comparisons(
+    pairs: Sequence[tuple[str, str, str, str]],
+    *,
+    scope: str,
+    token: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    now: Callable[[], float] = time.monotonic,
+    deadline_s: float = READ_DEADLINE_S,
+) -> dict[tuple[str, str, str, str], str | None]:
+    """How each ``(owner, repo, base, head)``'s *head* relates to *base*, read once each.
+
+    The value is GitHub's compare status: ``"ahead"`` when *head* descends from *base*, or
+    ``COMPARE_UNKNOWN`` when GitHub has no such comparison. A pair that can't be read this
+    time maps to ``None``.
+    """
+    statuses: dict[tuple[str, str, str, str], str | None] = dict.fromkeys(pairs)
+    if not statuses:
+        return statuses
+    async with provider_reads.client(API_BASE, transport=transport) as client:
+        fetch = _client_fetch(client, token, scope=scope, now=now)
+
+        async def read(key: tuple[str, str, str, str]) -> None:
+            statuses[key] = await _read_comparison(*key, fetch)
+
+        deadline = asyncio.timeout(deadline_s)
+        try:
+            async with deadline, asyncio.TaskGroup() as reads:
+                for key in statuses:
+                    reads.create_task(read(key))
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+    return statuses
 
 
 def clear_cache() -> None:

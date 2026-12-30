@@ -794,7 +794,11 @@ apply only to that side chat. See the [side-chat settings recipe](sessions.md).
   time-of-day greeting. With Factory on for you and `factory_home_ideas` on
   (off by default), choose an idea card under **Build your Agent Factory**: it
   replaces the draft and focuses the composer without sending
-  (`web/src/shell/NewChatDialog.linkedPrompt.test.tsx`). The composer is then in
+  (`web/src/shell/NewChatDialog.linkedPrompt.test.tsx`). **Custom**, above the
+  cards, enters the same mode with an empty prompt asking what the factory
+  should do; it clears a card's untouched prompt but keeps typed text and tags.
+  Its name, **My project**, skips one a saved project has (**My project 2**, …),
+  even once the list loads late, until renamed or created. The composer is then in
   project mode: Send reads **Create project**, and a bar above the prompt names
   the project and its folder. Click the name to rename it (Enter keeps, Escape
   discards), or open the folder to choose a new folder, the current one, or
@@ -1559,10 +1563,13 @@ node --test e2e/desktop_dictation_availability.e2e.js`): no mic against a
   runs with a phone viewport. Run the same lost-ack journey at a desktop viewport
   for the desktop entry point. The restore/delivery ordering and preservation of
   user edits are covered in `web/src/pages/ChatPage.composer.test.tsx`.
-  `tests/e2e_ui/mobile/test_offline_send_failure_card.py::test_failure_card_clears_once_reconnect_recovers_the_delivered_send`
+  `tests/e2e_ui/mobile/test_offline_send_failure_card.py::test_held_send_clears_once_reconnect_recovers_the_delivered_send`
   cuts the browser's network while the server holds the send for a runner
-  relaunch, then checks the failure card clears when the reconnect shows the
-  delivered turn.
+  relaunch, then checks the send shows a reconnecting notice while held, lands
+  once after the reconnect, and leaves nothing stale.
+  `tests/e2e_ui/mobile/test_offline_send_failure_card.py::test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable`
+  keeps the network cut past the outage budget and checks the send gives up with
+  the cause named.
   A send cut off by a reload is covered in `web/src/store/chatStore.test.ts`.
 - **`managed-first-input`, new-session composer (own environments):**
   `tests/e2e_ui/start_session/test_managed_first_input_tab_close.py::test_managed_first_input_runs_after_browser_closes`

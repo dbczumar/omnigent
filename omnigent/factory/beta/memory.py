@@ -30,8 +30,12 @@ from omnigent.factory.beta.store import (
     Doc,
     SqlAlchemyBetaFactoryStore,
 )
+from omnigent.factory.decisions import DECISIONS_MAX, decisions_guidance
 from omnigent.factory.identity_store import api_identity_id
 from omnigent.factory.instructions import fenced_data, inert_json, read_once_per_pass
+from omnigent.factory.memory_layout import (
+    PROJECT_DECISIONS_PREFIX,
+)
 from omnigent.factory.memory_layout import (
     PROJECT_MEMORY_ENTRY_CONVENTIONS as PROJECT_MEMORY_ENTRY_CONVENTIONS,
 )
@@ -131,16 +135,17 @@ def role_memory_guidance(
     identity: ProjectIdentity,
     ticket_id: str | None = None,
 ) -> str | None:
-    """A role's checkpoint, then the project's shared memory index, read once per refresh pass.
+    """A role's checkpoint, then the project's shared memory index and its decisions.
 
-    The index page is read first, and the checkpoint comes from it when it's there. Later
-    sessions in a pass reuse only the index, so they read their checkpoint by its key.
-    A failed read is logged and leaves out only its own block.
+    The index and decisions are read once per refresh pass, from one page when it holds
+    all of memory. The checkpoint comes from that page when it's there; later sessions in
+    a pass reuse only the index, so they read their checkpoint by its key. A failed read
+    is logged and leaves out only its own block.
     """
     listed: dict[str, Doc] = {}
-    index = read_once_per_pass(
+    index, decisions = read_once_per_pass(
         ("project_memory_index", project.id),
-        partial(_memory_index_or_none, runtime, project, listed),
+        partial(_shared_memory_or_none, runtime, project, listed),
     )
     try:
         state = working_state_guidance(runtime, project, identity, ticket_id, listed=listed)
@@ -152,24 +157,59 @@ def role_memory_guidance(
             type(error).__name__,
         )
         state = None
-    return "\n\n".join(block for block in (state, index) if block) or None
+    return "\n\n".join(block for block in (state, index, decisions) if block) or None
 
 
-def _memory_index_or_none(
+def _decisions_or_none(runtime: FactoryRuntime, project: Project) -> str | None:
+    """The project's decisions a person settled, or ``None`` when reading them fails."""
+    memory = ProjectMemory(runtime.beta, project.id)
+    try:
+        listed = memory.list_entries(
+            MemoryList(path_prefix=PROJECT_DECISIONS_PREFIX, page_size=DECISIONS_MAX)
+        )
+        entries = [memory.read(entry["path"]) for entry in listed["entries"]]
+        return decisions_guidance([entry for entry in entries if entry is not None])
+    except Exception as error:  # noqa: BLE001 - Failed decisions must not drop the other blocks.
+        _logger.warning(
+            "Couldn't read the project decisions of project %s (%s)",
+            project.id,
+            type(error).__name__,
+        )
+        return None
+
+
+def _shared_memory_or_none(
     runtime: FactoryRuntime, project: Project, listed: dict[str, Doc]
-) -> str | None:
-    """The index from one page, whose documents are kept in *listed* for this launch."""
+) -> tuple[str | None, str | None]:
+    """The index and decisions blocks, from one page kept in *listed* for this launch.
+
+    When the page is all of memory it holds every decision too; otherwise they're read
+    on their own.
+    """
     try:
         page = runtime.beta.list_docs(project.id, "memory", limit=SCAN_PAGE)
-        listed.update((doc.key, doc) for doc in page.items)
-        return memory_index(page.items)
     except Exception as error:  # noqa: BLE001 - A failed index must not drop the checkpoint.
         _logger.warning(
             "Couldn't read the shared memory index for project %s (%s)",
             project.id,
             type(error).__name__,
         )
-        return None
+        return None, _decisions_or_none(runtime, project)
+    listed.update((doc.key, doc) for doc in page.items)
+    try:
+        index = memory_index(page.items)
+    except Exception as error:  # noqa: BLE001 - A failed index must not drop the checkpoint.
+        _logger.warning(
+            "Couldn't build the shared memory index for project %s (%s)",
+            project.id,
+            type(error).__name__,
+        )
+        index = None
+    if index is None or page.next_cursor is not None or page.unreadable:
+        return index, _decisions_or_none(runtime, project)
+    entries = [entry for entry in map(_entry, page.items) if entry is not None]
+    decided = [entry for entry in entries if in_prefix(entry["path"], PROJECT_DECISIONS_PREFIX)]
+    return index, decisions_guidance(decided[:DECISIONS_MAX])
 
 
 def memory_index(docs: Iterable[Doc]) -> str:
@@ -329,6 +369,11 @@ def _entry(doc: Doc) -> dict[str, Any] | None:
     except (BetaStoreError, UnicodeError):
         return None
     entry: dict[str, Any] = {"path": path, "text": text}
+    decision = payload.get("decision")
+    if isinstance(decision, dict) and all(
+        isinstance(key, str) and isinstance(value, str) for key, value in decision.items()
+    ):
+        entry["decision"] = decision
     source = payload.get("source")
     if isinstance(source, dict) and all(
         isinstance(key, str) and (value is None or isinstance(value, str))
@@ -372,14 +417,23 @@ class ProjectMemory:
         self.project_id = project_id
 
     def write(
-        self, path: str, text: str, source: Mapping[str, str | None] | None = None
+        self,
+        path: str,
+        text: str,
+        source: Mapping[str, str | None] | None = None,
+        *,
+        decision: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         """Save *text* at *path*, replacing any entry there.
 
         :param source: What the entry cites and who it came from; stored with the
             text and returned by reads and listings.
+        :param decision: Set only by the server when a person settles a rule conflict.
+            Decision paths take nothing else, so no agent or person can write one as text.
         """
         validate_path(path)
+        if decision is None and in_prefix(path, PROJECT_DECISIONS_PREFIX):
+            raise BetaStoreError("Project decisions come only from a person's answer on a ticket")
         try:
             size = len(text.encode("utf-8"))
         except UnicodeError as exc:
@@ -390,6 +444,8 @@ class ProjectMemory:
             payload: dict[str, Any] = {"v": 1, "path": path, "text": text}
             if source is not None:
                 payload["source"] = dict(source)
+            if decision is not None:
+                payload["decision"] = dict(decision)
             saved = self.store.put_doc(self.project_id, "memory", memory_key(path), payload)
         except BetaValueTooLargeError as exc:
             # The stored envelope also has a limit, including encryption overhead.

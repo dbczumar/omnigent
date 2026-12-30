@@ -207,11 +207,14 @@ function snapshotPayload(snapshot: string): { payload: unknown; cutFields?: stri
 }
 
 // The router digest from `ticket_batch_turn`: one notice and fence, then each ticket's senders and
-// one line per event. Its lines read back as the events the cards show.
+// one line per event. Its lines read back as the events the cards show. Trusted text may follow
+// the fence; it isn't part of the events.
 const DIGEST_SOURCE = "Ticket activity from the people and sessions below";
 const DIGEST_FENCE = new RegExp(
-  `^${escapeRegExp(HEADING)}\\[${escapeRegExp(DIGEST_SOURCE)}\\. ${escapeRegExp(UNTRUSTED)}\\]\\n<<<TICKET_EVENT\\n(?<body>[\\s\\S]*)\\nTICKET_EVENT>>>$`,
+  `^${escapeRegExp(HEADING)}\\[${escapeRegExp(DIGEST_SOURCE)}\\. ${escapeRegExp(UNTRUSTED)}\\]\\n<<<TICKET_EVENT\\n(?<body>[\\s\\S]*)\\nTICKET_EVENT>>>(?:\\n\\n[\\s\\S]*)?$`,
 );
+// A ticket placed under another project's ticket; `responder.py` writes it as a change to `parent`.
+const DIGEST_PLACED_LINE = /^placed under ticket `[0-9a-f]{32}` on another project's board$/;
 const DIGEST_TICKET_LINE = /^Ticket `([0-9a-f]{32})`$/;
 const DIGEST_TEXT_LINE = /^- (?<kind>comment|ask|execution) \((?<audience>[^)\n]*)\): (?<text>.*)$/;
 // A sign-off asks no question, so its line names the reason it waits on.
@@ -284,8 +287,12 @@ function digestEvent(line: string): Omit<TicketUpdateEvent, "ticketId"> | null {
     const stage = /^stage: (.*)$/.exec(part)?.[1];
     const labels = /^labels: (.*)$/.exec(part)?.[1];
     const title = /^title: (.*)$/.exec(part)?.[1];
+    const priority =
+      /^priority: (none|Urgent|High|Medium|Low) → (none|Urgent|High|Medium|Low)$/.exec(part);
     const changed = /^(.*) changed$/.exec(part);
-    if (stage !== undefined) {
+    if (DIGEST_PLACED_LINE.test(part)) {
+      changes.parent = true;
+    } else if (stage !== undefined) {
       const names = splitEscaped(stage, " → ");
       if (names.length === 2) {
         payload.previous_stage = { name: unescapeField(names[0]!) };
@@ -300,6 +307,12 @@ function digestEvent(line: string): Omit<TicketUpdateEvent, "ticketId"> | null {
       // A file's title sits on the event itself, as its saved payload keeps it.
       if (kind === "output") payload.title = unescapeField(title);
       else changes.title = unescapeField(title);
+    } else if (priority) {
+      const levels = ["none", "Urgent", "High", "Medium", "Low"];
+      changes.priority = {
+        before: levels.indexOf(priority[1]!),
+        after: levels.indexOf(priority[2]!),
+      };
     } else if (changed) {
       for (const key of changed[1]!.split(", ")) changes[key.replaceAll(" ", "_")] = true;
     }

@@ -1,7 +1,7 @@
 """E2E: an agent that files a task on another agent leaves the cost with the agent doing it.
 
 Starts a real ``omnigent server`` subprocess with Factory on and makes two agents over
-HTTP. The requester files a task on the doing agent and makes it a milestone of its own
+HTTP. The requester files a task on the doing agent and makes it a sub-task of its own
 task, as one agent hands work to another. Sessions on the doing agent's project report
 their cost through the usage events a native harness sends. The doing agent's month
 rises, the requester's doesn't, and the requester's task lists the cost with the doing

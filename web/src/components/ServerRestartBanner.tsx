@@ -8,12 +8,14 @@ import {
   SERVER_RESTART_EVENT,
   SERVER_RESTART_MESSAGE,
 } from "@/lib/serverRestart";
+import { isServerOutageNotice, useChatStore } from "@/store/chatStore";
 
 /** Show sustained restart failures, then refresh the app when the server returns. */
 export function ServerRestartBanner() {
   const queryClient = useQueryClient();
   const [restarting, setRestarting] = useState(false);
   const failureGeneration = useRef(0);
+  const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
 
   useEffect(() => {
     let failuresInARow = 0;
@@ -88,7 +90,8 @@ export function ServerRestartBanner() {
     };
   }, [restarting, queryClient]);
 
-  if (!restarting) return null;
+  // The held send's waiting line already says the server is unreachable.
+  if (!restarting || outageWaiting) return null;
   return (
     <div
       role="status"

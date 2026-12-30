@@ -23,7 +23,6 @@ import {
   type ReactNode,
   type Ref,
   type RefObject,
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -101,6 +100,7 @@ import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useQuery } from "@tanstack/react-query";
 import { fetchSideChats, sideChatsQueryKey } from "@/lib/sideChatAnchors";
 import { MobilePanelDrawer } from "./MobilePanelDrawer";
+import { terminalViewChunk } from "./terminalViewChunk";
 import { InlineRenameInput } from "./InlineRenameInput";
 import { WorkspaceRailEdgeHandle } from "./WorkspaceRailResizeHandle";
 import { SUBAGENT_TAB_FALLBACK_LABEL, SubagentTabPane, useSubagentTabLabels } from "./SubagentTab";
@@ -158,10 +158,6 @@ import {
   useSpaceRailTabState,
 } from "@/spaces/ui/SpaceRailTabs";
 import { SpaceOpenSessionButton } from "@/spaces/ui/SpaceOpenSessionButton";
-
-const TerminalView = lazy(() =>
-  import("@/components/blocks/TerminalView").then((m) => ({ default: m.TerminalView })),
-);
 
 function WorkspaceMenuShortcut({
   keys,
@@ -537,7 +533,7 @@ function SideChatDrawerTab({
   return (
     <div
       className={cn(
-        "flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-medium",
+        "mobile-touch-target flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-medium",
         active ? "bg-muted text-foreground" : "text-muted-foreground",
       )}
     >
@@ -555,7 +551,7 @@ function SideChatDrawerTab({
             type="button"
             role="tab"
             aria-selected={active}
-            className="flex items-center gap-1"
+            className="mobile-touch-target flex items-center gap-1"
             onClick={onSelect}
             onDoubleClick={onRename ? rename.start : undefined}
           >
@@ -566,7 +562,7 @@ function SideChatDrawerTab({
             <button
               type="button"
               aria-label={`Rename ${label}`}
-              className="flex size-6 items-center justify-center rounded"
+              className="mobile-touch-target flex size-6 items-center justify-center rounded"
               onClick={rename.start}
             >
               <PencilIcon className="size-3.5" />
@@ -577,7 +573,7 @@ function SideChatDrawerTab({
       <button
         type="button"
         aria-label={`Close ${label}`}
-        className="flex size-6 items-center justify-center rounded"
+        className="mobile-touch-target flex size-6 items-center justify-center rounded"
         onClick={onClose}
       >
         <XIcon className="size-3.5" />
@@ -1179,6 +1175,7 @@ export function RailTerminalView({
    *  chat composer. */
   autoFocus: boolean;
 }) {
+  const TerminalView = terminalViewChunk.useComponent();
   const { terminals } = useTerminals(conversationId);
   const { setTerminalConnectionState, markTerminalActive } = useTerminalStatuses(terminals);
   const terminal = terminals.find((t) => terminalTabKey(t) === terminalKey) ?? null;
@@ -3167,7 +3164,12 @@ function WorkspacePanelImpl({
               </RenderErrorBoundary>
             ) : scopeView === "tasks" && agentBoardId !== null ? (
               <RenderErrorBoundary name="agent tasks" resetKey={agentBoardId}>
-                <AgentTasksPanel projectId={agentBoardId} conversationId={conversationId || null} />
+                <AgentTasksPanel
+                  projectId={agentBoardId}
+                  conversationId={conversationId || null}
+                  // CSS hides the rail below md, where the Tasks drawer shows the panel instead.
+                  shown={open && !inert && !mobileViewport}
+                />
               </RenderErrorBoundary>
             ) : (scopeView === "tasks" || scopeView === "plan") && conversationId ? (
               <RenderErrorBoundary name="tasks" resetKey={conversationId}>
@@ -3232,6 +3234,7 @@ function WorkspacePanelImpl({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className="mobile-touch-target"
                 aria-label="New side chat"
                 onClick={onNewSideChat}
               >

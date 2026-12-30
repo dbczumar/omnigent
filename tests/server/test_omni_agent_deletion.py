@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any
@@ -9,11 +10,14 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_enabled
 from omnigent.factory.share_provider import SqlProjectShareProvider
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
-from omnigent.server.omni_agents import RESTORE_WINDOW_S
+from omnigent.omni_agents.deletion import AgentDeletion
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.omni_agents import OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.test_omni_agent_automations_routes import (  # noqa: F401
@@ -87,7 +91,7 @@ async def test_delete_archives_the_agent_and_restore_brings_it_back(
 
     deleted = _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
     assert deleted["deleted_at"] is not None
-    assert deleted["restore_until"] == deleted["deleted_at"] + RESTORE_WINDOW_S
+    assert "restore_until" not in deleted
 
     listed = _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
     assert agent["id"] not in listed and child["id"] not in listed
@@ -276,7 +280,7 @@ async def test_a_delete_that_fails_partway_stays_restorable(
     assert task is not None and task.state == "active"
 
 
-async def test_restore_refuses_past_the_window_and_for_a_child(
+async def test_an_archived_agent_stays_restorable_and_a_child_is_refused(
     client: httpx.AsyncClient,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -292,12 +296,13 @@ async def test_restore_refuses_past_the_window_and_for_a_child(
     project = store.get(agent["id"], user_id=ALICE)
     assert project is not None
     block = dict(project.config["omni_agent"])
-    block["deleted"] = {**block["deleted"], "at": int(time.time()) - RESTORE_WINDOW_S - 1}
+    # Like an archived session, an archived agent waits as long as it takes.
+    block["deleted"] = {**block["deleted"], "at": int(time.time()) - 400 * 24 * 3600}
     store.update(agent["id"], user_id=ALICE, config={**project.config, "omni_agent": block})
-    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
-    late = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE)
-    assert late.status_code == 400
-    assert "too long ago" in late.text
+    assert _listed(_ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))) == {
+        agent["id"]
+    }
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
 
 
 async def test_unknown_agent_is_not_found(client: httpx.AsyncClient) -> None:  # noqa: F811
@@ -400,3 +405,231 @@ async def test_a_deleted_agents_paused_automation_shows_its_name(
     _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
     task = _ok(await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE))
     assert task["omni_agent"]["name"] == "Release desk"
+
+
+async def test_purge_deletes_the_agent_and_what_archiving_covers_for_good(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    session_id = _session(db_uri, agent["id"])
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, session_id, LEVEL_OWNER)
+    # Another person's thread with the agent, which the owner can't delete as a session,
+    # even with an edit grant on it.
+    bobs_session = _session(db_uri, agent["id"])
+    SqlAlchemyPermissionStore(db_uri).grant(BOB, bobs_session, LEVEL_OWNER)
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, bobs_session, LEVEL_EDIT)
+    child_session = _session(db_uri, child["id"])
+    task_id = await _automation(client, db_uri, agent["id"])
+    ticket = await client.post(
+        f"/v1/projects/{agent['id']}/tickets", json={"title": "Ship it"}, headers=AS_ALICE
+    )
+    assert ticket.status_code in (200, 201), ticket.text
+
+    # A live agent is archived on the way, so its runners stop first.
+    purged = _ok(await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_ALICE))
+    assert purged == {"id": agent["id"], "object": "omni_agent.deleted", "deleted": True}
+
+    projects = SqlAlchemyProjectStore(db_uri)
+    assert projects.get(agent["id"], user_id=ALICE) is None
+    assert projects.get(child["id"], user_id=ALICE) is None
+    conversations = SqlAlchemyConversationStore(db_uri)
+    for gone in (session_id, bobs_session, child_session):
+        assert conversations.get_conversation(gone) is None
+    assert SqlAlchemyScheduledTaskStore(db_uri).get(task_id) is None
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+    restore = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE)
+    assert restore.status_code == 404
+    # Its name is free again, for an agent of the same name.
+    again = await _agent(client, "Release desk")
+    assert again["name"] == "Release desk"
+
+
+async def test_purge_takes_an_archived_agent_and_refuses_a_child_or_a_manager(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+
+    with_parent = await client.post(f"/v1/omni-agents/{child['id']}/purge", headers=AS_ALICE)
+    assert with_parent.status_code == 400
+    assert "Delete that one" in with_parent.text
+    stranger = await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_BOB)
+    assert stranger.status_code == 404
+
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_ALICE))
+    assert SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE) is None
+    omni = _ok(await client.get("/v1/omni-agents/omni", headers=AS_ALICE))
+    refused = await client.post(f"/v1/omni-agents/{omni['id']}/purge", headers=AS_ALICE)
+    assert refused.status_code == 400
+
+
+def _say(db_uri: str, session_id: str, role: str = "user") -> None:
+    content = [{"type": "input_text" if role == "user" else "output_text", "text": "hi"}]
+    data = MessageData(role=role, content=content, **({} if role == "user" else {"agent": "a"}))
+    SqlAlchemyConversationStore(db_uri).append(
+        session_id, [NewConversationItem(response_id="turn-1", type="message", data=data)]
+    )
+
+
+async def _warm_agent(http: httpx.AsyncClient, db_uri: str) -> tuple[str, str]:
+    agent = _ok(await http.post("/v1/omni-agents", json={"warm": True}, headers=AS_ALICE))
+    assert agent["unnamed"] is True and agent["warm"] is True
+    return agent["id"], _session(db_uri, agent["id"])
+
+
+async def test_discard_warm_purges_an_agent_nobody_has_messaged(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    # The agent's own replies don't count as use.
+    _say(db_uri, session_id, role="assistant")
+
+    discarded = _ok(
+        await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE)
+    )
+
+    assert discarded == {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": True}
+    assert SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE) is None
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is None
+    # Nothing is left in the person's deleted agents.
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+
+
+@pytest.mark.parametrize("used_by", ["message", "name", "claim", "not_warm"])
+async def test_discard_warm_keeps_an_agent_once_it_is_used(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    used_by: str,
+) -> None:
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    if used_by == "not_warm":
+        # A new agent sent the ordinary way, before its first turn names it.
+        agent = _ok(await client.post("/v1/omni-agents", json={}, headers=AS_ALICE))
+        agent_id, session_id = agent["id"], _session(db_uri, agent["id"])
+    elif used_by == "claim":
+        claimed = _ok(
+            await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+        )
+        assert claimed["warm"] is False and claimed["unnamed"] is True
+    elif used_by == "message":
+        _say(db_uri, session_id)
+    else:
+        OmniAgentService(SqlAlchemyProjectStore(db_uri)).introduce(
+            ALICE, agent_id, name="Release desk", icon="quill", description="Drafts notes"
+        )
+
+    kept = _ok(await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE))
+
+    assert kept["discarded"] is False
+    listed = _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+    assert agent_id in _listed(listed)
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
+
+
+async def test_discard_warm_restores_an_agent_messaged_while_it_was_archived(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A send that lands between the first check and the archive keeps the agent."""
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    archive = AgentDeletion.delete
+
+    def archive_while_a_message_lands(self: AgentDeletion, *args: Any, **kwargs: Any) -> Any:
+        _say(db_uri, session_id)
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentDeletion, "delete", archive_while_a_message_lands)
+
+    kept = _ok(await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE))
+
+    assert kept["discarded"] is False
+    assert agent_id in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
+
+
+async def test_a_claim_racing_a_discard_is_refused_so_the_send_starts_over(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a discard has begun, the page's claim fails, so no message goes into the agent."""
+    agent_id, _ = await _warm_agent(client, db_uri)
+    archive = AgentDeletion.delete
+
+    def slow_archive(self: AgentDeletion, *args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.3)  # long enough for the claim below to arrive mid-discard
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentDeletion, "delete", slow_archive)
+
+    async def claim_shortly() -> httpx.Response:
+        await asyncio.sleep(0.1)
+        return await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+
+    discard, claim = await asyncio.gather(
+        client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE),
+        claim_shortly(),
+    )
+
+    assert _ok(discard)["discarded"] is True
+    assert claim.status_code in (404, 409), claim.text
+    assert agent_id not in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+
+
+async def test_discard_warm_is_only_for_the_owner(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id, _ = await _warm_agent(client, db_uri)
+    stranger = await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_BOB)
+    assert stranger.status_code in (403, 404), stranger.text
+    assert agent_id in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+
+
+def _age_warm_start(db_uri: str, agent_id: str, seconds: int) -> None:
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(agent_id, user_id=ALICE)
+    assert project is not None
+    block = dict(project.config["omni_agent"])
+    block["warm_at"] = int(time.time()) - seconds
+    projects.update(agent_id, user_id=ALICE, config={**project.config, "omni_agent": block})
+
+
+async def test_listing_agents_cleans_up_warm_starts_a_page_left_behind(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    abandoned, _ = await _warm_agent(client, db_uri)
+    sent, sent_session = await _warm_agent(client, db_uri)
+    fresh, _ = await _warm_agent(client, db_uri)
+    _say(db_uri, sent_session)
+    for agent_id in (abandoned, sent):
+        _age_warm_start(db_uri, agent_id, 7 * 60)
+
+    _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+
+    listed = {
+        agent["id"]: agent
+        for agent in _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
+    }
+    assert abandoned not in listed
+    assert SqlAlchemyProjectStore(db_uri).get(abandoned, user_id=ALICE) is None
+    # One that got its message is kept and listed as an ordinary agent.
+    assert listed[sent]["warm"] is False
+    # A page still open keeps its warm start.
+    assert listed[fresh]["warm"] is True
+
+
+async def test_only_a_new_unnamed_agent_starts_warm(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    named = await client.post(
+        "/v1/omni-agents", json={"name": "Release desk", "warm": True}, headers=AS_ALICE
+    )
+    assert named.status_code in (400, 422), named.text

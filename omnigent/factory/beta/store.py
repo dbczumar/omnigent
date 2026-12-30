@@ -486,6 +486,12 @@ def claim_kinds() -> list[str]:
     return sorted(name for name, kind in DOC_KINDS.items() if kind.held_by is not None)
 
 
+def held_claim(kind: str) -> str | None:
+    """The claim kind *kind*'s documents hold, or None when they hold none."""
+    claims = (claim for claim in claim_kinds() if _held_by(DOC_KINDS[claim]).kind == kind)
+    return next(claims, None)
+
+
 def paired_kinds() -> frozenset[str]:
     """Every claim kind and the kind that holds it.
 
@@ -2056,10 +2062,14 @@ class SqlAlchemyBetaFactoryStore:
         key: str,
         metadata: dict[str, Any],
         *,
-        claim_kind: str,
+        claim_kind: str | None,
         expected_metadata: dict[str, Any] | None = None,
     ) -> bool:
-        """Update an existing holder without changing its channel or recreating it."""
+        """Update an existing document's metadata without recreating it.
+
+        With *claim_kind*, the document holds that claim and keeps its key; None is a plain
+        compare-and-write of a document that holds no claim.
+        """
         return self._update_claim_metadata(
             project_id,
             kind,
@@ -2077,7 +2087,7 @@ class SqlAlchemyBetaFactoryStore:
         key: str,
         metadata: dict[str, Any],
         *,
-        claim_kind: str,
+        claim_kind: str | None,
         expected_metadata: dict[str, Any],
     ) -> bool:
         """Guard deletion, release or roll back metadata without consuming a write token.
@@ -2102,13 +2112,14 @@ class SqlAlchemyBetaFactoryStore:
         key: str,
         metadata: dict[str, Any],
         *,
-        claim_kind: str,
+        claim_kind: str | None,
         expected_metadata: dict[str, Any] | None,
         cleanup: bool,
     ) -> bool:
         if cleanup and not expected_metadata:
             raise BetaStoreError("Claim cleanup requires expected metadata")
-        if _pair(kind, _project(project_id), claim_kind).key_field in metadata or "v" in metadata:
+        key_field = _pair(kind, _project(project_id), claim_kind).key_field if claim_kind else None
+        if (key_field is not None and key_field in metadata) or "v" in metadata:
             raise BetaStoreError("Claim metadata cannot change its key or version")
 
         # A mismatch returns False, not a conflict, so the transaction still commits.
@@ -2826,6 +2837,7 @@ class SqlAlchemyBetaFactoryStore:
         seconds: int,
         *,
         state: dict[str, Any] | None = None,
+        refused: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Take or renew the worker lease *name* for *seconds*.
 
@@ -2833,6 +2845,8 @@ class SqlAlchemyBetaFactoryStore:
         the workspace in scope, and it keeps the worker's saved state between runs.
 
         :param state: Replaces the saved state when given.
+        :param refused: Filled with the current ``holder`` (``None`` when unreadable) and
+            ``lease_until`` when another holder keeps the lease, for logging the refusal.
         :returns: The saved state when *holder* now holds the lease, else ``None``.
         """
         if state is not None and not isinstance(state, dict):
@@ -2860,6 +2874,11 @@ class SqlAlchemyBetaFactoryStore:
                 reason = "state is not an object"
             held = found is not None and found.lease_until is not None and found.lease_until > now
             if held and (reason is not None or lease is None or lease["holder"] != holder):
+                # ``held`` implies a row; a ``None`` reason implies a readable lease.
+                if refused is not None and found is not None:
+                    unreadable = reason is not None or lease is None
+                    refused["holder"] = None if unreadable else lease["holder"]
+                    refused["lease_until"] = found.lease_until
                 return None
             if found is not None and reason is not None:
                 # Repair the row on acquisition, so later renewals do not log it again.

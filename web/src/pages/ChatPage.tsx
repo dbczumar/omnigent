@@ -109,7 +109,7 @@ import { useSessionShared } from "@/hooks/useSessionShared";
 import type { NativeModelOption, Session, SessionStatus, SkillSummary } from "@/lib/types";
 import { usePromptHistory } from "@/hooks/usePromptHistory";
 import { useReplyDraft } from "@/hooks/useReplyDraft";
-import { useModelPickerHotkey } from "@/hooks/useModelPickerHotkey";
+import { useModelPickerHotkey, useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { useFocusComposerHotkey } from "@/hooks/useFocusComposerHotkey";
 import { useTypeToComposer } from "@/hooks/useTypeToComposer";
 import { useAutoGrowTextarea } from "@/hooks/useAutoGrowTextarea";
@@ -132,6 +132,7 @@ import {
   hasServerQueuedInputs,
   holdsInitialDraft,
   isRateLimitHeld,
+  isServerOutageNotice,
   isStaleTempConvId,
   onPendingInitialPrompt,
   returnPendingInitialPrompt,
@@ -342,12 +343,15 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
+import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
+import { agentBoardOfSession } from "@/shell/agentTasks/agentActivity";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
 import { useSandboxLaunchSelectionCheck } from "@/hooks/useSandboxLaunchSelectionCheck";
 import { useRememberSandboxSessionCatalog } from "@/hooks/useSandboxSessionCatalog";
 import { ComposerWorkspaceStatus } from "@/components/composer/ComposerWorkspaceStatus";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import { ComposerPrLink } from "@/components/composer/ComposerPrLink";
 import { ComposerSessionLinksMenu } from "@/components/composer/ComposerSessionLinks";
 import { ComposerContextRing } from "@/components/composer/ComposerContextRing";
@@ -846,16 +850,21 @@ export function ChatPage() {
   // copy. A normal terminal runner launch keeps the standard Working shimmer
   // so startup does not introduce a second, special chat state.
   const spinUpInFlight = sandboxLaunching;
-  const showsWorking = computeShowsWorking(sessionStatus, {
-    hasPendingElicitation,
-    runnerOnline,
-    backgroundTaskCount,
-    // Optimistic: light up the moment this client dispatches, without waiting
-    // for the server's ``running``. The sidebar row already reads this same
-    // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
-    // server confirmed; now they agree immediately.
-    localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
-  });
+  // A send held for a server outage shows only its waiting line: no Working row, even while
+  // its resend is in flight, until the server accepts it.
+  const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
+  const showsWorking =
+    !outageWaiting &&
+    computeShowsWorking(sessionStatus, {
+      hasPendingElicitation,
+      runnerOnline,
+      backgroundTaskCount,
+      // Optimistic: light up the moment this client dispatches, without waiting
+      // for the server's ``running``. The sidebar row already reads this same
+      // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
+      // server confirmed; now they agree immediately.
+      localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
+    });
 
   // A fork of a coding session carries the source id in this label (set by
   // fork_conversation). It is provenance — it persists after the clone is
@@ -2967,6 +2976,9 @@ function ComposerImpl(
   // A send held while the host was offline goes out once the host is back.
   useReleaseHostHeldSends(composerSessionId);
   const { session: composerSession } = useSession(composerSessionId);
+  // An agent's own thread shows the agent's activity above its composer. The board is the one
+  // AppShell's Tasks panel reads, so the tray and the panel agree.
+  const agentBoardId = agentBoardOfSession(composerSession);
   // The question the Lead's newest reply ends on, as plain values so streaming text doesn't
   // re-render the composer. A queued answer counts as sent. None under the sub-agent tray.
   const leadSession = useIsFactoryLeadSession(composerSession);
@@ -3089,6 +3101,7 @@ function ComposerImpl(
   const modelPickerHotkeyEnabled =
     showModels && codexModelOptions.length > 0 && !isReadOnly && !unreachable && !configBusy;
   useModelPickerHotkey(() => openPicker("harness"), modelPickerHotkeyEnabled);
+  useModelPickerRequests(composerSessionId, () => openPicker("harness"), modelPickerHotkeyEnabled);
   const hydratedComposerContext = useMemo(
     () => composerContextFromLabels(composerSession?.labels),
     [composerSession?.labels],
@@ -3099,6 +3112,8 @@ function ComposerImpl(
     : hydratedComposerContext.workingDirectory.kind === "selected"
       ? hydratedComposerContext.workingDirectory.path
       : undefined;
+  // An agent's own folder keeps the name the agent had when it was made, so show its name now.
+  const composerWorkspaceName = useAgentFolderName(composerWorkspace ?? null);
   // Live workspace/branch/PR status for the workspace bar (lane-3 shared hook):
   // the branch comes from the host's `git worktree list`, never a PR head.
   const composerGitArgs = {
@@ -4757,10 +4772,14 @@ function ComposerImpl(
     if (
       (!trimmed && files.length === 0 && !hasMentions && localReviewComments.length === 0) ||
       isReadOnly ||
-      sendDisabledReason !== null ||
-      hasPendingElicitation
+      sendDisabledReason !== null
     )
       return;
+    // A message sent now would sit unread behind the card, so the draft stays and Enter says why.
+    if (hasPendingElicitation) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
     if (sendBlockedReason !== null) {
       toast.error(sendBlockedReason);
@@ -5512,6 +5531,10 @@ function ComposerImpl(
             suggested={suggested}
           />
         )}
+        {/* The agent's activity tray sits on the page above the workspace bar, outside the composer card. */}
+        {agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
+        )}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
         <ComposerGitStatusSource {...composerGitArgs}>
           {(composerGit) =>
@@ -5525,6 +5548,7 @@ function ComposerImpl(
               >
                 <ComposerWorkspaceStatus
                   workspacePath={composerWorkspace ?? null}
+                  workspaceName={composerWorkspaceName}
                   worktreePath={composerGit.worktreePath}
                   isWorktree={composerGit.isWorktree}
                   branch={composerGit.branch}
@@ -5943,9 +5967,10 @@ function ComposerImpl(
                 popoverSlot={composerSessionId === null ? undefined : "harness"}
                 inPlace={!controlsElsewhere}
               >
-                <div className="flex min-w-0 items-center rounded-lg">
+                <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                   <SessionHarnessPicker
                     appearance={isMobile ? "header" : "composer"}
+                    offerHeaderEntry={isMobile}
                     busy={configBusy}
                     busyRef={configBusyRef}
                     setBusy={setConfigBusy}
@@ -6126,6 +6151,10 @@ export function useWorkingSignals({
       status === "streaming" || awaitingNativePickup || hasPendingInitialMessage || launchNoteShown,
   };
 }
+
+/** Why Enter keeps a draft while the chat waits on an answer to a card above. */
+export const PENDING_REQUEST_SEND_REASON =
+  "Answer the request above first. Your message stays here and you can send it after.";
 
 /**
  * Whether the main chat's display-only "Working…" indicator should light up.

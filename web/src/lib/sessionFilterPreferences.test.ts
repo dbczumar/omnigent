@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FALLBACK_SERVER_INFO } from "./capabilities";
 import {
+  readSidebarAgentSessions,
   readSidebarArchived,
   readSidebarOwnerFilter,
   resolveSidebarOwnerFilter,
+  writeSidebarAgentSessions,
   writeSidebarArchived,
   writeSidebarOwnerFilter,
 } from "./sessionFilterPreferences";
@@ -14,6 +16,16 @@ afterEach(() => {
 });
 
 describe("sessionFilterPreferences", () => {
+  it("hides sessions agents started until the person shows them", () => {
+    expect(readSidebarAgentSessions()).toBe(false);
+    writeSidebarAgentSessions(true);
+    expect(readSidebarAgentSessions()).toBe(true);
+    // Independent of the Archived switch.
+    expect(readSidebarArchived()).toBe(false);
+    writeSidebarAgentSessions(false);
+    expect(readSidebarAgentSessions()).toBe(false);
+  });
+
   function ownerWithDefault(all: boolean) {
     return resolveSidebarOwnerFilter(readSidebarOwnerFilter(true), {
       ...FALLBACK_SERVER_INFO,

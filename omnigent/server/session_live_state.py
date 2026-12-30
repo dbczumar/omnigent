@@ -51,9 +51,12 @@ from cachetools import LRUCache
 
 from omnigent.db.enum_codecs import SESSION_LIVE_STATUS
 from omnigent.db.workspace_cache import WorkspaceScopedCache
+from omnigent.entities.scheduled_task import agent_reported_failure
 from omnigent.runtime import pending_elicitations
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+    SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+    SCHEDULED_TASK_OUTCOME_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 
@@ -81,7 +84,7 @@ _scheduled_task_store: ScheduledTaskStore | None = None
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
 _run_succeeded_hooks: list[Callable[[ScheduledTaskRun], None]] = []
 # custom-lint: disable-next=workspace-scoped-cache -- process-wide callbacks, not tenant data
-_turn_ended_hooks: list[Callable[[str], None]] = []
+_turn_ended_hooks: list[Callable[[str, str, str | None], None]] = []
 # Single worker => writes apply in submission order (see module docstring).
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="session-live-state")
 # Last status seen per session, for dedupe — the value whose write was
@@ -152,6 +155,8 @@ def configure(
     _last_blocked_on.clear()
     _handoffs.clear()
     _last_liveness_stamp.clear()
+    with _output_noted_lock:
+        _output_noted_at.clear()
     with _child_activity_lock:
         _active_child_parents.clear()
         _active_child_counts.clear()
@@ -333,6 +338,37 @@ def persist_live_status(session_id: str, status: str) -> None:
     submit("live_status", _store.set_session_live_status, session_id, status, on_failure=_evict)
 
 
+def clear_turn_source(session_id: str, ended_at: float) -> None:
+    """
+    Clear a turn-source mark written before a turn ended at *ended_at*.
+
+    A mark written after the end belongs to the next turn and stays. See
+    :mod:`omnigent.turn_source`.
+
+    :param session_id: Session/conversation identifier.
+    :param ended_at: ``time.time()`` when the turn-end edge was published.
+    """
+    from omnigent.turn_source import (
+        TURN_PERSON_STARTED_LABEL_KEY,
+        TURN_SOURCE_OTHER,
+        marked_at,
+    )
+
+    store = _store
+    if store is None:
+        return
+
+    def _clear() -> None:
+        current = store.get_labels(session_id, (TURN_PERSON_STARTED_LABEL_KEY,)).get(
+            TURN_PERSON_STARTED_LABEL_KEY
+        )
+        stamp = marked_at(current)
+        if stamp is not None and stamp <= ended_at:
+            store.set_labels(session_id, {TURN_PERSON_STARTED_LABEL_KEY: TURN_SOURCE_OTHER})
+
+    submit("turn_source", _clear)
+
+
 def note_live_status_stored_elsewhere(session_id: str, status: str) -> None:
     """
     Record a status another instance stored, so this one's next different edge is written.
@@ -447,14 +483,10 @@ def persist_scheduled_run_completion(
         run = store.get_running_run_by_conversation(conversation_id)
         if run is None:
             # Not a scheduled fire, or its run is already terminal — nothing to
-            # do. This is the common case (interactive sessions).
-            if run_status == "succeeded":
-                # A run that continues a session finished at delivery, before its turn ended.
-                for turn_hook in tuple(_turn_ended_hooks):
-                    try:
-                        turn_hook(conversation_id)
-                    except Exception:
-                        _logger.exception("session %s: a turn-ended hook failed", conversation_id)
+            # do. This is the common case (interactive sessions). A run that
+            # continues a session finished at delivery, before its turn ended, so
+            # its turn's end still reaches the hooks.
+            _fire_turn_ended_hooks(conversation_id, run_status, error_code)
             return
         if (
             run_status == "succeeded"
@@ -463,12 +495,18 @@ def persist_scheduled_run_completion(
         ):
             # The agent hasn't started on the run's prompt, so this idle isn't its end.
             return
+        status, code, detail = run_status, error_code, error
+        if status == "succeeded":
+            # A turn that ended normally still failed when its agent reported so.
+            reported = _agent_reported_failure(conversation_id, run.id)
+            if reported is not None:
+                status, (code, detail) = "failed", reported
         updated = store.update_run(
             run.id,
-            status=run_status,
+            status=status,
             finished_at=int(time.time()),
-            error=error,
-            error_code=error_code,
+            error=detail,
+            error_code=code,
         )
         if updated is not None and updated.status == "succeeded":
             for hook in tuple(_run_succeeded_hooks):
@@ -476,8 +514,18 @@ def persist_scheduled_run_completion(
                     hook(updated)
                 except Exception:
                     _logger.exception("scheduled run %s: a completion hook failed", run.id)
+        elif updated is not None and updated.status == "failed":
+            _fire_turn_ended_hooks(conversation_id, "failed", error_code)
 
     submit("scheduled_run_completion", _transition)
+
+
+def _fire_turn_ended_hooks(conversation_id: str, run_status: str, error_code: str | None) -> None:
+    for turn_hook in tuple(_turn_ended_hooks):
+        try:
+            turn_hook(conversation_id, run_status, error_code)
+        except Exception:
+            _logger.exception("session %s: a turn-ended hook failed", conversation_id)
 
 
 def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
@@ -489,12 +537,23 @@ def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
     _run_succeeded_hooks.append(hook)
 
 
-def add_turn_ended_hook(hook: Callable[[str], None]) -> None:
-    """Call *hook* with a session's id when its turn ends with no running scheduled run.
+def add_turn_ended_hook(hook: Callable[[str, str, str | None], None]) -> None:
+    """Call *hook* with a session's id, run status and error code when its turn ends.
 
+    Fired for a turn that ends with no running scheduled run, the run having finished
+    at delivery, and for a run whose status the completion path just set to failed.
     Hooks run on the live-state worker like :func:`add_run_succeeded_hook`'s.
     """
     _turn_ended_hooks.append(hook)
+
+
+def _agent_reported_failure(conversation_id: str, run_id: str) -> tuple[str, str] | None:
+    """The ``(error_code, reason)`` the run's agent reported with ``sys_scheduled_run_report``."""
+    conversations = _store
+    if conversations is None:
+        return None
+    labels = conversations.get_labels(conversation_id, (SCHEDULED_TASK_OUTCOME_LABEL_KEY,))
+    return agent_reported_failure(labels.get(SCHEDULED_TASK_OUTCOME_LABEL_KEY), run_id)
 
 
 def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:
@@ -510,6 +569,60 @@ def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:
         SCHEDULED_TASK_RUN_LABEL_KEY not in conversation.labels
         or conversation.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id
     )
+
+
+# Streamed output is never persisted, so a long first thinking block would look
+# silent to another replica. Noting it at most this often per session keeps the
+# delta hot path to a dict lookup.
+_OUTPUT_NOTE_INTERVAL_S = 30.0
+_OUTPUT_NOTE_CACHE_SIZE = 4096
+# custom-lint: disable-next=workspace-scoped-cache -- keyed by session id, a dedupe hint only
+_output_noted_at: LRUCache[str, float] = LRUCache(maxsize=_OUTPUT_NOTE_CACHE_SIZE)
+_output_noted_lock = threading.Lock()
+
+
+def note_scheduled_run_output(session_id: str) -> None:
+    """Record that a session streamed output, so its scheduled run is seen as started.
+
+    Called on every delta. Only the first call in a window reaches the writer, and
+    the writer latches the activity label only when the session belongs to a run
+    that hasn't latched yet.
+
+    :param session_id: The session that streamed a delta.
+    """
+    if _store is None:
+        return
+    now = time.monotonic()
+    with _output_noted_lock:
+        last = _output_noted_at.get(session_id)
+        if last is not None and now - last < _OUTPUT_NOTE_INTERVAL_S:
+            return
+        _output_noted_at[session_id] = now
+    submit("scheduled_run_output", _latch_scheduled_run_activity, session_id)
+
+
+def _latch_scheduled_run_activity(session_id: str) -> None:
+    """Latch the session's current scheduled run as active, if it isn't already."""
+    store = _store
+    if store is None:
+        return
+    conversation = store.get_conversation(
+        session_id,
+        label_keys=(
+            SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+            SCHEDULED_TASK_RUN_LABEL_KEY,
+            SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        ),
+    )
+    if conversation is None:
+        return
+    # Matches the store's latch: the session-creating run, independent of continuations.
+    run_id = conversation.labels.get(
+        SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY
+    ) or conversation.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY)
+    if not run_id or conversation.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id:
+        return
+    store.set_labels(session_id, {SCHEDULED_TASK_ACTIVITY_LABEL_KEY: run_id})
 
 
 def persist_pending_count(conversation_id: str, count: int) -> None:

@@ -11,7 +11,6 @@ import { ApiError, apiErrorFromResponse } from "./sessionsApi";
 import type { Comment } from "@/hooks/useComments";
 import { observeFactoryRoleResource } from "./factoryRoleAccess";
 import { partitionProposals } from "./mandateProposals";
-import type { TicketPriority } from "@/lib/ticketPriority";
 
 /**
  * Whether the caller's `permission_level` may file, edit, comment on and move tickets:
@@ -304,6 +303,8 @@ export interface TicketAsk {
   /** The person who raised it; null when an agent did. */
   raised_by_user_id?: string | null;
   raised_by_session_id?: string | null;
+  /** The recovery ask this task's stall is part of, when it is one. */
+  recovery_id?: string | null;
 }
 
 /** Viewer-specific, recorded facts returned with a Factory ticket list row. */
@@ -339,6 +340,8 @@ export interface TicketCardStatus {
 }
 
 export interface Ticket {
+  /** Older servers omit it: 0 none, 1 Urgent, 2 High, 3 Medium, 4 Low. */
+  priority?: number;
   id: string;
   /** Optional display number; older servers omit it. */
   number?: number | null;
@@ -367,8 +370,6 @@ export interface Ticket {
   parent?: TicketLink | null;
   /** Single-ticket reads: its child tickets, on any project, in its chosen order. */
   children?: TicketLink[];
-  /** Omitted by older servers, which read as no priority. */
-  priority?: TicketPriority;
   /** On an Omni Agent's board only: who the ticket escalates to. */
   escalation?: TicketEscalation | null;
   /** On an Omni Agent's board only: who a step only the requester can do goes back to. */
@@ -582,7 +583,7 @@ export interface TicketEdit {
   add_labels?: TicketLabel[];
   remove_labels?: string[];
   /** Only a Manager may change it, except to raise it to Urgent. */
-  priority?: TicketPriority;
+  priority?: 0 | 1 | 2 | 3 | 4;
   /** A comment posted with the edit. */
   comment?: string;
 }
@@ -1534,7 +1535,7 @@ export function createTicket(
     title: string;
     description: string;
     labels?: TicketLabel[];
-    priority?: TicketPriority;
+    priority?: 0 | 1 | 2 | 3 | 4;
   },
 ): Promise<Ticket> {
   // A new ticket only adds, so one the rate limiter refused waits out the limit and is sent again.
@@ -1566,11 +1567,16 @@ export function commentOnTicket(
   projectId: string,
   ticketId: string,
   text: string,
+  options: { audience?: "human" | "agents" } = {},
 ): Promise<{ ticket: Ticket; comment: TicketEvent }> {
   // A comment only adds, so one the rate limiter refused waits out the limit and is sent again.
-  return send(ticketPath(projectId, ticketId, "/comments"), "POST", { text }, false, {
-    retryRateLimited: true,
-  });
+  return send(
+    ticketPath(projectId, ticketId, "/comments"),
+    "POST",
+    { text, ...(options.audience === undefined ? {} : { audience: options.audience }) },
+    false,
+    { retryRateLimited: true },
+  );
 }
 
 /** Record that the caller has read *ticketId* up to *position*. */
@@ -1585,8 +1591,29 @@ export function markTicketSeen(
 /** One page of projects shared with the caller while Factory is enabled. */
 export function listSharedFactoryProjects(
   after: string | null,
-): Promise<Page<{ id: string; name: string; owner_id?: string | null }>> {
-  return request(`/v1/factory/shared-projects${query({ after, limit: 200 })}`);
+  signal?: AbortSignal,
+): Promise<
+  Page<{ id: string; name: string; owner_id?: string | null; omni_agent_id?: string | null }>
+> {
+  return request(`/v1/factory/shared-projects${query({ after, limit: 200 })}`, { signal });
+}
+
+/** A bounded shared-project window, including pages with no visible projects. */
+export async function listBoardReaderSharedProjects(signal?: AbortSignal) {
+  const projects: Awaited<ReturnType<typeof listSharedFactoryProjects>>["data"] = [];
+  const cursors = new Set<string>();
+  let after: string | null = null;
+  for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+    // Each request needs the preceding page's cursor.
+    // eslint-disable-next-line no-await-in-loop
+    const page = await listSharedFactoryProjects(after, signal);
+    projects.push(...page.data);
+    if (page.next_cursor === null) return { projects, truncated: false };
+    if (cursors.has(page.next_cursor)) throw new Error("Shared project paging did not advance");
+    cursors.add(page.next_cursor);
+    after = page.next_cursor;
+  }
+  return { projects, truncated: true };
 }
 
 /** The levels a Factory project is shared at, lowest first, as its share routes name them. */
@@ -2107,12 +2134,15 @@ export function setFactoryReviewers(
 /** Most labels a ticket holds; the server refuses more. */
 export const TICKET_LABELS_MAX = 20;
 
+/** A related ticket; one on another board the caller can read names that board and its stage. */
+export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+
 /** One page of the existing tickets *ticketId* lists as related, by id. */
 export function listRelatedTickets(
   projectId: string,
   ticketId: string,
   after: string | null = null,
-): Promise<Page<Ticket>> {
+): Promise<Page<RelatedTicket>> {
   return request(ticketPath(projectId, ticketId, `/related${query({ after, limit: PAGE })}`));
 }
 

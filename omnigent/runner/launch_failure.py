@@ -29,6 +29,7 @@ from omnigent.llms.errors import (
 )
 
 __all__ = [
+    "GATEWAY_CLI_VERSION_CHECK_FAILED",
     "HOST_PROCESS_LIMIT",
     "TERMINAL_CLOSED_OUTSIDE_OMNIGENT",
     "FailureDiagnosis",
@@ -52,6 +53,8 @@ CODEX_PROVIDER_AUTH_FAILED = "codex_provider_auth_failed"
 RUNNER_PROCESS_CRASH = "runner_process_crash"
 # An agent CLI stopped because the host reached its process and thread limit.
 HOST_PROCESS_LIMIT_CODE = "host_process_limit"
+# The gateway launcher could not read the Databricks CLI version, so it never started the agent.
+GATEWAY_CLI_VERSION_CHECK_FAILED_CODE = "gateway_cli_version_check_failed"
 # The model provider rejected the agent's credentials, or its token helper failed.
 PROVIDER_AUTH_FAILED = "provider_auth_failed"
 # The model provider rejected a malformed request, e.g. an unknown or oversized field.
@@ -218,6 +221,27 @@ HOST_PROCESS_LIMIT = FailureDiagnosis(
     error_code=HOST_PROCESS_LIMIT_CODE,
 )
 
+# --- gateway launcher could not read the Databricks CLI version -------------
+# The gateway launcher runs ``databricks --version`` with a short timeout before
+# it starts Claude Code, and exits when that times out on a busy host or its output
+# can't be parsed. Matched on compacted text because the pane wraps the long line.
+_GATEWAY_CLI_VERSION_MARKER = "couldnotparsedatabrickscliversion"
+
+GATEWAY_CLI_VERSION_CHECK_FAILED = FailureDiagnosis(
+    title="The gateway launcher couldn't read the Databricks CLI version",
+    cause=(
+        "The Databricks gateway launcher stopped before starting Claude Code because "
+        "`databricks --version` didn't answer in time or printed output it couldn't read. "
+        "This usually happens when the host is busy."
+    ),
+    remediation=(
+        "Check that `databricks --version` answers quickly on the host, close sessions or "
+        "stop heavy jobs you no longer need, then send your message again."
+    ),
+    category=ErrorCategory.HOST,
+    error_code=GATEWAY_CLI_VERSION_CHECK_FAILED_CODE,
+)
+
 # Ordered most-specific first: the root case also reads like a permission /
 # auth problem, and a broken install like a missing binary, so they must win
 # over the broader rules below them.
@@ -265,6 +289,12 @@ _TERMINAL_EXIT_MATCHERS: tuple[_TerminalMatcher, ...] = (
                 "output), stop it with `claude stop <session-id>`, then retry."
             ),
         ),
+    ),
+    # The launcher's own error names the cause; its pane can also carry broad markers.
+    _TerminalMatcher(
+        "gateway_cli_version_check_failed",
+        lambda s: _GATEWAY_CLI_VERSION_MARKER in _PANE_WRAP.sub("", s.output),
+        GATEWAY_CLI_VERSION_CHECK_FAILED,
     ),
     _TerminalMatcher(
         "missing_binary",
@@ -647,10 +677,17 @@ def turn_error_display_message(code: str, message: str) -> str:
     return message
 
 
-def _short_model_name(model: str) -> str:
+#: A gateway route's "catalog.schema." prefix; the model's own name may hold dots ("gpt-5.4").
+_GATEWAY_ROUTE_PREFIX = re.compile(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*\.(?=\S)")
+
+
+def short_model_name(model: str) -> str:
+    """*model* as a person reads it, without the gateway route it was named by."""
     # A gateway route such as "catalog.schema.claude-opus-5-6" reads as its last part.
     tail = model.rsplit(".", 1)[-1]
-    return tail if tail.startswith("claude-") else model
+    if tail.startswith("claude-"):
+        return tail
+    return _GATEWAY_ROUTE_PREFIX.sub("", model, count=1)
 
 
 def plain_budget_api_error(text: str, model: str | None = None) -> str | None:
@@ -671,22 +708,45 @@ def plain_budget_api_error(text: str, model: str | None = None) -> str | None:
 
 
 def _budget_subject(model: str | None) -> str:
-    return f"{_short_model_name(model)}'s budget" if model else "This model's budget"
+    return f"{short_model_name(model)}'s budget" if model else "This model's budget"
 
 
 def budget_exhausted_message(model: str | None, fallback_model: str | None) -> str:
     """The one line a chat shows when the gateway refused a turn for budget.
 
     :param model: The model that ran out, e.g. ``"claude-opus-5-6"``, if known.
-    :param fallback_model: The model the chat moved to and continues on, if any.
+    :param fallback_model: The model the chat moved to, if any; the person's Retry
+        continues the turn on it.
     """
     subject = _budget_subject(model)
     if fallback_model:
         return (
             f"{subject} is used up, so this chat switched to "
-            f"{_short_model_name(fallback_model)} and is continuing."
+            f"{short_model_name(fallback_model)}. Retry to keep going on it."
         )
     return f"{subject} is used up. Pick another model to keep going."
+
+
+def is_budget_exhausted_reply(text: str | None) -> bool:
+    """Whether a turn's final reply is the plain line a budget refusal leaves in the transcript.
+
+    :param text: The reply's text, or ``None`` when the turn left none.
+    """
+    return text is not None and _PLAIN_BUDGET_LINE.match(text) is not None
+
+
+def model_unavailable_message(model: str, suggestion: str | None) -> str:
+    """The one line a chat shows when its model stopped being served mid-session.
+
+    :param model: The model's name, e.g. ``"Opus 5.6"``.
+    :param suggestion: A served model to offer, e.g. ``"Opus 5.5"``, if any.
+    """
+    if suggestion:
+        return (
+            f"{model} isn't available right now. Pick another model, such as "
+            f"{suggestion}, to keep going."
+        )
+    return f"{model} isn't available right now. Pick another model to keep going."
 
 
 def diagnose_client_update_required(message: str) -> FailureDiagnosis | None:
@@ -990,6 +1050,10 @@ _FAILURE_CODE_DESCRIPTIONS: dict[str, str] = {
     "codex_thread_not_started": "Codex stopped before it could start, so this turn never ran.",
     HOST_PROCESS_LIMIT_CODE: (
         "The agent stopped because the host ran out of processes, so this turn never ran."
+    ),
+    GATEWAY_CLI_VERSION_CHECK_FAILED_CODE: (
+        "The gateway launcher couldn't read the Databricks CLI version, so the agent never "
+        "started."
     ),
     PROVIDER_AUTH_FAILED: (
         "The model provider didn't accept the agent's credentials. Sign in again on the "
