@@ -127,7 +127,7 @@ function AnswerApproval({
       size="xs"
       variant={answerable ? "outline" : "default"}
       className={cn(
-        "mobile-touch-target",
+        "mobile-hit-area",
         !answerable && "bg-primary text-primary-foreground hover:bg-primary/90",
       )}
       componentId="global-tasks.review-approval"
@@ -160,7 +160,7 @@ function AnswerApproval({
         <>
           <Button
             size="xs"
-            className="mobile-touch-target bg-primary text-primary-foreground hover:bg-primary/90"
+            className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
             componentId="global-tasks.approve-approval"
             onClick={() => answer("accept")}
           >
@@ -168,7 +168,7 @@ function AnswerApproval({
           </Button>
           <Button
             size="xs"
-            className="mobile-touch-target"
+            className="mobile-hit-area"
             variant="outline"
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
@@ -230,7 +230,7 @@ function AnswerThroughAgent({
           {pinned !== "decline" && (
             <Button
               size="xs"
-              className="mobile-touch-target bg-primary text-primary-foreground hover:bg-primary/90"
+              className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
               componentId="global-tasks.approve-approval"
               onClick={() => answer.mutate("accept")}
             >
@@ -240,7 +240,7 @@ function AnswerThroughAgent({
           {pinned !== "accept" && (
             <Button
               size="xs"
-              className="mobile-touch-target"
+              className="mobile-hit-area"
               variant="outline"
               componentId="global-tasks.deny-approval"
               onClick={() => answer.mutate("decline")}
@@ -266,7 +266,7 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
 /** One of a question's offered answers: a light pill, sent with one click. */
 export const CHOICE_CLASS =
   "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-primary hover:bg-primary/10";
-const PRIMARY_CLASS = "mobile-touch-target bg-primary text-primary-foreground hover:bg-primary/90";
+const PRIMARY_CLASS = "mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90";
 
 function AnswerOnTicket({ task }: { task: GlobalTask }) {
   const queryClient = useQueryClient();
@@ -303,7 +303,7 @@ function AnswerOnTicket({ task }: { task: GlobalTask }) {
             !writingChanges && (
               <Button
                 size="xs"
-                className="mobile-touch-target"
+                className="mobile-hit-area"
                 variant="outline"
                 componentId="global-tasks.request-changes"
                 disabled={answer.isPending}
@@ -315,7 +315,7 @@ function AnswerOnTicket({ task }: { task: GlobalTask }) {
           ) : (
             <Button
               size="xs"
-              className="mobile-touch-target"
+              className="mobile-hit-area"
               variant="outline"
               componentId="global-tasks.hold"
               disabled={answer.isPending}

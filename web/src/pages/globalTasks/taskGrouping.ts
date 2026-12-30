@@ -194,6 +194,9 @@ export function compareTasks(
   return a.created_at - b.created_at;
 }
 
+/** The server's cause for an agent whose router is down with tasks it hasn't started. */
+const NOT_STARTED_CAUSE = "not_started";
+
 export interface ActiveTaskGroup {
   key: string;
   title: string;
@@ -224,8 +227,30 @@ export function recoveryKey(task: Pick<GlobalTask, "project_id" | "id">): string
 /**
  * The recovery ask each open task's stall is answered through. A stall needs the requester,
  * so its task is a Needs you row like any other; answering acts on every task the ask covers.
+ * A not-started ask is one cause for a whole agent, so it's asked once, on the oldest task it
+ * covers; the others stay where they'd be.
  */
 export function recoveryAsksByTask(
+  tasks: GlobalTask[],
+  asks: readonly RecoveryAsk[],
+): Map<string, RecoveryAsk> {
+  const asked = new Set<RecoveryAsk>();
+  const byTask = new Map<string, RecoveryAsk>();
+  const oldestTaskFirst = [...tasks].sort(
+    (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
+  );
+  for (const [key, ask] of tasksCoveredByAsks(oldestTaskFirst, asks)) {
+    if (ask.cause.kind === NOT_STARTED_CAUSE) {
+      if (asked.has(ask)) continue;
+      asked.add(ask);
+    }
+    byTask.set(key, ask);
+  }
+  return byTask;
+}
+
+/** The recovery ask covering each listed open task, in *tasks*' order. */
+function tasksCoveredByAsks(
   tasks: GlobalTask[],
   asks: readonly RecoveryAsk[],
 ): Map<string, RecoveryAsk> {
@@ -291,7 +316,7 @@ export function groupTasks(
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
-  const coveredByAsk = tasksPerAsk(recoveries);
+  const coveredByAsk = tasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
   const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries, coveredByAsk);
   const needsYou = tasks
     .filter(waitsOnYou)

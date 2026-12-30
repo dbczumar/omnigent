@@ -2,9 +2,17 @@ import { CalendarClockIcon } from "lucide-react";
 import { Link } from "@/lib/routing";
 import { describeSchedule } from "@/lib/scheduleText";
 import { isTriggerPrompt } from "@/components/scheduled/triggerTemplates";
-import { useDeleteScheduledTask } from "@/hooks/useScheduledTasks";
+import {
+  isScheduledTaskMissing,
+  useDeleteScheduledTask,
+  useLiveScheduledTask,
+} from "@/hooks/useScheduledTasks";
+import { getCurrentUserId } from "@/lib/identity";
 import { ScheduledTaskApiError } from "@/lib/scheduledTasksApi";
 import { cn } from "@/lib/utils";
+
+/** How often an open chat re-reads its automation, so an agent's edit shows without a reload. */
+const CHIP_REFRESH_MS = 15_000;
 
 /** The tool an agent calls to make an automation, under each harness's naming. */
 export const SCHEDULED_TASK_CREATE_NAMES = new Set([
@@ -16,6 +24,23 @@ export interface CreatedAutomation {
   id: string;
   name: string;
   schedule: string;
+  /** The owner the create call reported; absent when the server didn't say. */
+  ownerUserId?: string;
+}
+
+/** The schedule in words, as the Tasks list words it. */
+function scheduleWords(task: {
+  rrule: string | null;
+  timezone?: string;
+  prompt?: string;
+  sessionMode?: string;
+}): string {
+  // A watched service's checks run on a schedule the person never set, as the row shows.
+  const watchesService =
+    task.sessionMode === "continue" &&
+    typeof task.prompt === "string" &&
+    isTriggerPrompt(task.prompt);
+  return watchesService ? "Runs when new items match" : describeSchedule(task.rrule, task.timezone);
 }
 
 function parseJson(text: string): unknown {
@@ -44,37 +69,50 @@ export function createdAutomation(output: string | null): CreatedAutomation | nu
   if (typeof value !== "object" || value === null) return null;
   const task = value as Record<string, unknown>;
   if (typeof task.id !== "string" || typeof task.name !== "string" || "error" in task) return null;
-  // A watched service's checks run on a schedule the person never set, as the row shows.
-  const watchesService =
-    task.session_mode === "continue" &&
-    typeof task.prompt === "string" &&
-    isTriggerPrompt(task.prompt);
   return {
     id: task.id,
     name: task.name,
-    schedule: watchesService
-      ? "Runs when new items match"
-      : describeSchedule(
-          typeof task.rrule === "string" ? task.rrule : null,
-          typeof task.timezone === "string" ? task.timezone : undefined,
-        ),
+    schedule: scheduleWords({
+      rrule: typeof task.rrule === "string" ? task.rrule : null,
+      timezone: typeof task.timezone === "string" ? task.timezone : undefined,
+      prompt: typeof task.prompt === "string" ? task.prompt : undefined,
+      sessionMode: typeof task.session_mode === "string" ? task.session_mode : undefined,
+    }),
+    ownerUserId: typeof task.owner_user_id === "string" ? task.owner_user_id : undefined,
   };
 }
 
 /** One line in an agent's reply for the automation it just made, with an undo. */
 export function AutomationChip({ automation }: { automation: CreatedAutomation }) {
   const remove = useDeleteScheduledTask();
+  // The chip shows the automation as it is now, not as the create call left it.
+  const live = useLiveScheduledTask(automation.id, CHIP_REFRESH_MS);
   const removed = remove.isSuccess;
   // The server 404s a task the viewer doesn't own as well as one already deleted,
   // so a 404 never reads as a confirmed removal.
   const missing = remove.error instanceof ScheduledTaskApiError && remove.error.status === 404;
+  // A read that 404s is a deleted automation, unless the create call named someone
+  // else as its owner: then the viewer simply can't see it.
+  const gone = isScheduledTaskMissing(live.error);
+  const viewerId = getCurrentUserId();
+  const notYours =
+    gone &&
+    automation.ownerUserId !== undefined &&
+    viewerId !== null &&
+    automation.ownerUserId !== viewerId;
+  const name = live.data?.name ?? automation.name;
+  const schedule = gone ? "" : live.data ? scheduleWords(live.data) : automation.schedule;
   const outcome = removed
     ? "Removed"
-    : missing
-      ? "Not found, or not yours to remove"
-      : remove.isError
-        ? "Couldn't undo"
-        : "";
+    : gone
+      ? notYours
+        ? "Not found, or not yours"
+        : "Deleted"
+      : missing
+        ? "Not found, or not yours to remove"
+        : remove.isError
+          ? "Couldn't undo"
+          : "";
   return (
     <div
       className="my-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-2xl border bg-muted/40 px-3 py-1 text-sm sm:inline-flex sm:flex-nowrap sm:rounded-full"
@@ -82,13 +120,18 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
     >
       <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="text-muted-foreground">Automation</span>
-      <span className={cn("min-w-0 font-medium sm:truncate", removed && "line-through")}>
-        {automation.name}
+      <span
+        className={cn(
+          "min-w-0 font-medium sm:truncate",
+          (removed || (gone && !notYours)) && "line-through",
+        )}
+      >
+        {name}
       </span>
-      {automation.schedule ? (
-        <span className="min-w-0 text-muted-foreground sm:truncate">· {automation.schedule}</span>
+      {schedule ? (
+        <span className="min-w-0 text-muted-foreground sm:truncate">· {schedule}</span>
       ) : null}
-      {removed || missing ? null : (
+      {removed || missing || gone ? null : (
         // On a phone each is a full-size tap target, apart, since Undo deletes at once.
         <span className="flex shrink-0 items-center gap-2">
           <Link
@@ -101,7 +144,7 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
             type="button"
             className="mobile-touch-target inline-flex items-center justify-center text-primary hover:underline disabled:opacity-50"
             disabled={remove.isPending}
-            aria-label={`Undo automation ${automation.name}`}
+            aria-label={`Undo automation ${name}`}
             onClick={() => remove.mutate(automation.id)}
           >
             {remove.isPending ? "Undoing…" : "Undo"}
@@ -113,7 +156,7 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
         role="status"
         className={cn(
           "shrink-0 empty:hidden",
-          remove.isError && !missing ? "text-destructive" : "text-muted-foreground",
+          remove.isError && !missing && !gone ? "text-destructive" : "text-muted-foreground",
         )}
       >
         {outcome}

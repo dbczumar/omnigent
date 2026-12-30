@@ -714,7 +714,7 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-touch-target -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
               // Pressed for as long as the reply is open.
               replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
             )}

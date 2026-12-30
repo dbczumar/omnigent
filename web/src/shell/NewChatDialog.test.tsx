@@ -1933,6 +1933,8 @@ describe("model picker hotkey", () => {
     expect(screen.queryByTestId("new-chat-landing-agent-effort-value")).toBeNull();
     fireEvent.keyDown(input, { code: "KeyE", ctrlKey: true, altKey: true });
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("Medium");
+    // The landing chip reads like the chat composer's, "GPT-5.6 · Medium".
+    expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveTextContent("GPT-5.6·Medium");
     expect(await screen.findByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
       "aria-checked",
       "true",
@@ -5273,7 +5275,7 @@ describe("NewChatLandingScreen", () => {
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
     expect(screen.getByTestId("new-chat-landing-agent-config-value")).toHaveTextContent(
-      "Opus 4.8High",
+      "Opus 4.8·High",
     );
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveClass(
@@ -14009,7 +14011,7 @@ describe("NewChatLandingScreen bundle-agent Smart Routing", () => {
     saveConfig();
 
     const chip = screen.getByTestId("new-chat-landing-agent-select");
-    expect(chip).toHaveTextContent("PollyCodex");
+    expect(chip).toHaveTextContent("Polly·Codex");
     fireEvent.pointerEnter(chip);
     fireEvent.focus(chip);
     const tooltip = await screen.findByTestId("new-chat-landing-agent-tooltip");
