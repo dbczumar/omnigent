@@ -21,6 +21,7 @@ from omnigent.factory.instructions import (
     identity_block,
     mandate_block,
 )
+from omnigent.factory.repo_attribution import REPO_ATTRIBUTION_SETTING, RepoPolicy
 from omnigent.factory.role_guidance import (
     _MESSAGE_HANDOFF,
     _MESSAGE_HANDOFF_BULLET,
@@ -31,6 +32,7 @@ from omnigent.factory.role_guidance import (
     HANDED_OFF_SECTION,
     LEAD_SKILL,
     PROMPT_ANSWER_POLICY,
+    REPO_ATTRIBUTION_UNREADABLE_SECTION,
     ROUTER_GUIDANCE,
     ROUTING_SECTION,
     TICKET_WORK_INSTRUCTIONS,
@@ -38,6 +40,7 @@ from omnigent.factory.role_guidance import (
     for_session,
     helper_limit_section,
     home_space_section,
+    repo_attribution_section,
 )
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.spec.skill_sources import FRAMEWORK_SKILLS_DIR
@@ -153,6 +156,33 @@ def test_setup_skill_continues_the_brief_and_gates_home_on_guidance_and_agreemen
         "Don't try another identity or settings write",
     ):
         assert required in home
+
+
+def test_setup_asks_about_moving_work_and_plans_an_import_and_new_item_intake() -> None:
+    """Guard the move-from-another-queue question, its plan options and the Lead's part."""
+    skill = (FRAMEWORK_SKILLS_DIR / "setup-project" / "SKILL.md").read_text()
+    ask = _flat(skill.split("## 2. Ask the owner\n", 1)[1].split("## 3.", 1)[0])
+    assert ask.index("**Scope:**") < ask.index("**Moving work:**") < ask.index("**Review:**")
+    assert "which items come over and which side is the source of truth" in ask
+    plan = _flat(skill.split("## 4. Suggest the team\n", 1)[1].split("## 5.", 1)[0])
+    for required in (
+        "**Open items, from any source:** a one-time import",
+        "a watcher the owner adds in the board's **Connections** menu",
+        "When Connections doesn't support the source or isn't available, offer an automation",
+        "files only new items, after searching the board for each item's source link",
+        "so it doesn't replace the import",
+        "moves or closes tickets as their source items change",
+        "ask the owner how often each automation runs",
+        "the old dispatcher stops",
+        "the sync runs one way",
+    ):
+        assert required in plan
+    setup = _flat(skill.split("## 5. Set up the stages and team\n", 1)[1].split("## 6.", 1)[0])
+    assert "with its source link in the ticket description" in setup
+    assert "at the interval the owner chose" in setup
+    lead = _flat(LEAD_SKILL)
+    assert "run its import yourself and file each open item only once" in lead
+    assert "hand out that work yourself" in lead
 
 
 @ROLE_TEXTS
@@ -837,3 +867,77 @@ def test_an_agent_boards_coordinator_is_kept_light(db_uri: str, runtime: Factory
     text, window = provider.current_launch(ticket_session)
     assert text is not None and COORDINATOR_SECTION not in text
     assert window == AUTO_COMPACT_WINDOW_DEFAULT
+
+
+@ROLE_TEXTS
+def test_roles_follow_human_ticket_priorities(text: str) -> None:
+    """Guard queue precedence and human authority in Lead, router and worker instructions."""
+    flat = _flat(text)
+    for required in (
+        "Urgent, High, Medium, Low, then none",
+        "keeping today's order within a level",
+        "unless the project mandate, the role's instructions or a person says otherwise",
+        '`ticket_list` with `order: "priority"` for a stage',
+        "Don't change a ticket's priority on your own; only when a person asks",
+        "Filing at a requester's stated priority counts as that request",
+    ):
+        assert required in flat
+
+
+ATTRIBUTION_HEADING = "## Commit and PR attribution"
+ATTRIBUTION_POLICY = {
+    "repos": [
+        {
+            "repo": "example-org/example-repo",
+            "public": True,
+            "signoff": "Jane Example <jane@example.com>",
+            "forbidden_text": ["Example Assistant"],
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_the_attribution_section_reaches_each_role_only_when_a_repo_is_configured(
+    identity: SimpleNamespace,
+) -> None:
+    configured = for_session(
+        identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING in configured
+    assert (
+        repo_attribution_section(
+            [
+                RepoPolicy.model_validate(ATTRIBUTION_POLICY["repos"][0]),
+            ]
+        )
+        in configured
+    )
+    for settings in ({}, {REPO_ATTRIBUTION_SETTING: {"repos": []}}):
+        assert ATTRIBUTION_HEADING not in for_session(identity, router_id=None, settings=settings)
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_an_unreadable_attribution_policy_holds_public_pushes(identity: SimpleNamespace) -> None:
+    text = for_session(identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: 3})
+    assert REPO_ATTRIBUTION_UNREADABLE_SECTION in text
+    assert text.count(ATTRIBUTION_HEADING) == 1
+
+
+def test_the_attribution_section_keeps_non_ascii_text_readable() -> None:
+    policy = RepoPolicy(
+        repo="example-org/example-repo",
+        public=True,
+        signoff="Zoë Müller <zoe@example.com>",
+        forbidden_text=["Assistant™"],
+    )
+    section = repo_attribution_section([policy])
+    assert "Zoë Müller" in section and "Assistant™" in section
+    assert "\\u" not in section
+
+
+def test_a_session_with_no_role_gets_no_attribution_section() -> None:
+    text = for_session(
+        None, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING not in text

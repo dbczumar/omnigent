@@ -144,6 +144,7 @@ function ticket(): Ticket {
     owner_id: VIEWER,
     comment_count: 1,
     last_position: 1,
+    priority: 0,
     updated_at: 1_767_000_000,
     created_at: FILED_AT,
     ask: { reason: "question", question: "Approve #42?", responders: [VIEWER] },
@@ -339,7 +340,7 @@ beforeEach(() => {
     }
     if (path === TICKET && method === "PATCH" && body.priority) {
       // The server's rule: only a Manager changes priority, except raising it to Urgent.
-      if (server.permissionLevel < LEVEL_MANAGE && body.priority !== "urgent")
+      if (server.permissionLevel < LEVEL_MANAGE && body.priority !== 1)
         return json({ detail: "Only a Manager can change a task's priority." }, 403);
       server.ticket = { ...server.ticket, priority: body.priority };
       return json(server.ticket);
@@ -1335,11 +1336,11 @@ it("sets the priority from the detail, and an Editor may only raise it to Urgent
   expect(picker).toHaveTextContent("No priority");
   await userEvent.click(picker);
   await userEvent.click(await screen.findByRole("option", { name: "High" }));
-  await waitFor(() => expect(server.ticket.priority).toBe("high"));
+  await waitFor(() => expect(server.ticket.priority).toBe(2));
   await waitFor(() => expect(screen.getByLabelText("Priority")).toHaveTextContent("High"));
 
   server.permissionLevel = LEVEL_EDIT;
-  server.ticket = { ...server.ticket, priority: "none" };
+  server.ticket = { ...server.ticket, priority: 0 };
   cleanupAndRemount();
   await userEvent.click(await screen.findByLabelText("Priority"));
   // Only raising it to Urgent is an Editor's to do, so the other levels can't be picked.
@@ -1348,17 +1349,17 @@ it("sets the priority from the detail, and an Editor may only raise it to Urgent
     "true",
   );
   await userEvent.click(screen.getByRole("option", { name: "Urgent" }));
-  await waitFor(() => expect(server.ticket.priority).toBe("urgent"));
+  await waitFor(() => expect(server.ticket.priority).toBe(1));
 });
 
 it("shows a reader the priority without a picker", async () => {
   server.permissionLevel = LEVEL_READ;
-  server.ticket = { ...server.ticket, priority: "urgent" };
+  server.ticket = { ...server.ticket, priority: 1 };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
   const field = await screen.findByTestId("ticket-priority");
   await waitFor(() => expect(field).toHaveTextContent("Urgent"));
   expect(screen.queryByLabelText("Priority")).toBeNull();
-  expect(within(field).getByTestId("urgent-mark")).toBeInTheDocument();
+  expect(within(field).getByLabelText("Urgent")).toBeInTheDocument();
 });
 
 function cleanupAndRemount() {
@@ -1566,6 +1567,23 @@ it("still shows what a handed-off task waits on once that's more than the hand-o
   expect(screen.getByTestId("factory-ticket-panel")).toHaveTextContent(
     "on Dana's approval of the schema",
   );
+});
+
+it("shows a deploy wait once, by its pull request, with no waiting chip", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "waiting", value: "on a deployed check of dbczumar/omnigent@3569deef5d23 (#817)" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const wait = await screen.findByTestId("factory-ticket-recorded-wait");
+  expect(wait).toHaveTextContent("Waiting for the deploy that includes #817");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  expect(panel).not.toHaveTextContent("waiting:");
+  expect(panel).not.toHaveTextContent("3569deef5d23");
 });
 
 it("says Waiting on you when its row does, for a question asked on a sub-task", async () => {

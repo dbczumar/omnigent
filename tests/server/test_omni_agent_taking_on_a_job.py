@@ -235,7 +235,10 @@ async def test_a_receiver_handed_a_jobs_first_piece_files_only_that_piece(
         assert len(delivery.sent) == 1, delivery.sent
         sent = " ".join(delivery.sent[0][1].text.split())
         assert HAND_OFF_JOB_CLAUSE in sent
-        assert "later passes watch and report, and file or change nothing without the person's OK" in sent
+        assert (
+            "later passes watch and report, and file or change nothing without the person's OK"
+            in sent
+        )
         number = next(t["number"] for t in await _tickets(client, omni_id))
         assert f'file nothing and reply "T-{number}: taken on as a job, no task"' in sent
 

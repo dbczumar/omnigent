@@ -22,8 +22,10 @@ import {
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
+import { isFinishedBackgroundWakeBubble } from "@/components/chat/finishedBackgroundWake";
 import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
+import { withFiledTaskBubbles, type WatchFiledTask } from "@/shell/agentTasks/agentActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
@@ -66,6 +68,7 @@ import { useUserMessageNav } from "@/hooks/useUserMessageNav";
 import { useQuickPickPaletteEnabled } from "@/shell/screenCommands/useQuickPickPaletteCommands";
 import { ChatTasksPreview, hasTaskPreview } from "@/shell/ChatTasksPreview";
 import { setChatPaneTasksShown, useChatPaneTasksHost } from "@/shell/chatPaneToolbarHost";
+import { useTranscriptBanners } from "@/shell/extensionSlots";
 import {
   RunnerStartingIndicator,
   McpStartupIndicator,
@@ -130,7 +133,11 @@ export interface TranscriptProps {
   spacerMeasureRef: React.RefObject<(() => void) | null>;
   /** Hides approval verdict actions on pending elicitations (read-only sessions). */
   readOnly?: boolean;
+  /** Tasks an agent's watches filed, each shown as a line in the transcript. */
+  filedTasks?: readonly WatchFiledTask[];
 }
+
+const NO_FILED_TASKS: readonly WatchFiledTask[] = [];
 
 function isHiddenSubagentWakeBubble(bubble: Bubble): boolean {
   if (bubble.kind !== "user") return false;
@@ -249,11 +256,7 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   // renders as a message, so it stays.
   if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
   if (userMessageOrigin(bubble.content) !== null) return false;
-  const text = extractUserText(bubble.content);
-  if (text === PEER_MESSAGE_WAKE_TEXT) return true;
-  // A finished background task wakes the agent, and its reply reports the result. A failed
-  // or stopped one stays, since the agent may not get to say so.
-  return parseSystemMessage(text)?.label === "Background task completed";
+  return extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
 }
 
 /**
@@ -264,11 +267,14 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
  *     reader chose to hide them.
  * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
  *     returns, in an agent's chat only.
+ * :param hideBackgroundWakes: Drop the row of a finished background task's wake, in every
+ *     chat. Pass ``false`` to keep the wake block, which the stopped-response lookup needs.
  */
 export function visibleTranscriptBubbles(
   bubbles: Bubble[],
   hideSessionMessages = false,
   hideAgentChatNoise = false,
+  hideBackgroundWakes = true,
 ): Bubble[] {
   let visible: Bubble[] | null = null;
   for (let index = 0; index < bubbles.length; index += 1) {
@@ -277,6 +283,7 @@ export function visibleTranscriptBubbles(
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      (hideBackgroundWakes && isFinishedBackgroundWakeBubble(bubble)) ||
       (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
@@ -285,6 +292,28 @@ export function visibleTranscriptBubbles(
     }
   }
   return visible ?? bubbles;
+}
+
+/**
+ * Response ids of the assistant bubbles an interrupt marker directly follows.
+ *
+ * :param bubbles: The transcript's bubbles, including the wake blocks that split responses, so a
+ *     stop that lands after a wake is read against that wake and not the answer before it.
+ * :returns: The response ids that were stopped.
+ */
+export function stoppedResponseIds(bubbles: readonly Bubble[]): string[] {
+  const ids: string[] = [];
+  bubbles.forEach((bubble, index) => {
+    const before = bubbles[index - 1];
+    if (
+      before?.kind === "assistant" &&
+      bubble.kind === "user" &&
+      isInterruptMarkerContent(bubble.content)
+    ) {
+      ids.push(before.responseId);
+    }
+  });
+  return ids;
 }
 
 export function isNativeFindShortcut(
@@ -324,6 +353,7 @@ function TranscriptImpl({
   sandboxLaunching,
   spacerMeasureRef,
   readOnly = false,
+  filedTasks = NO_FILED_TASKS,
 }: TranscriptProps) {
   const blocks = useChatStore((s) => s.blocks);
   const loadedItemIds = useChatStore((s) => s.loadedItemIds);
@@ -377,17 +407,21 @@ function TranscriptImpl({
   // were sent.
   const bubbleCacheRef = useRef<BubbleCache>(createBubbleCache());
   const bubbles = useMemo<Bubble[]>(() => {
-    const committed = stripGatedSubagentRoutingChips(
-      reorderCommittedRequestElicitations(
-        buildBubbles(
-          blocks,
-          activeResponse,
-          bubbleCacheRef.current,
-          interruptedResponseIds,
-          computeIsWorking(sessionStatus),
+    const committed = withFiledTaskBubbles(
+      stripGatedSubagentRoutingChips(
+        reorderCommittedRequestElicitations(
+          buildBubbles(
+            blocks,
+            activeResponse,
+            bubbleCacheRef.current,
+            interruptedResponseIds,
+            computeIsWorking(sessionStatus),
+          ),
         ),
+        subagentRoutingOverride,
       ),
-      subagentRoutingOverride,
+      filedTasks,
+      hasMoreHistory,
     );
     const author = getCurrentAuthorId();
     return [
@@ -411,6 +445,8 @@ function TranscriptImpl({
     loadedItemIds,
     activeResponse,
     interruptedResponseIds,
+    filedTasks,
+    hasMoreHistory,
     pendingUserMessages,
     noteBubble,
     failedUploads,
@@ -429,14 +465,20 @@ function TranscriptImpl({
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
   const agentChat = useIsOmniAgentThread(conversationId);
-  const streamBubbles = useMemo(
+  // Keeps the wake block: the stopped-response lookup reads it as the turn boundary it is.
+  const stopSourceBubbles = useMemo(
     () =>
       visibleTranscriptBubbles(
         pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
         hideSessionMessages,
         agentChat,
+        false,
       ),
     [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
+  );
+  const streamBubbles = useMemo(
+    () => stopSourceBubbles.filter((bubble) => !isFinishedBackgroundWakeBubble(bubble)),
+    [stopSourceBubbles],
   );
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
@@ -458,6 +500,7 @@ function TranscriptImpl({
       conversationId,
       bubbles,
       streamBubbles,
+      stopSourceBubbles,
       pendingElicitations,
       blockCount: blocks.length,
       committedUserIds,
@@ -473,6 +516,7 @@ function TranscriptImpl({
       conversationId,
       bubbles,
       streamBubbles,
+      stopSourceBubbles,
       pendingElicitations,
       blocks,
       committedUserIds,
@@ -578,20 +622,10 @@ function TranscriptImpl({
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
   // Joined, so streaming deltas don't hand every bubble a new set and re-render it.
-  const stoppedResponseKey = useMemo(() => {
-    const ids: string[] = [];
-    display.streamBubbles.forEach((bubble, index) => {
-      const before = display.streamBubbles[index - 1];
-      if (
-        before?.kind === "assistant" &&
-        bubble.kind === "user" &&
-        isInterruptMarkerContent(bubble.content)
-      ) {
-        ids.push(before.responseId);
-      }
-    });
-    return ids.join("\n");
-  }, [display.streamBubbles]);
+  const stoppedResponseKey = useMemo(
+    () => stoppedResponseIds(display.stopSourceBubbles).join("\n"),
+    [display.stopSourceBubbles],
+  );
   const stoppedResponses = useMemo(
     () => new Set(stoppedResponseKey ? stoppedResponseKey.split("\n") : []),
     [stoppedResponseKey],
@@ -623,6 +657,8 @@ function TranscriptImpl({
     showWorkingIndicator,
   ]);
   const hasPinnedBanner = display.hasTasks;
+  // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
+  const extensionBanners = useTranscriptBanners({ conversationId });
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
@@ -804,6 +840,7 @@ function TranscriptImpl({
         <FloatingBannerStack>
           <StreamBudgetBanner />
           <SandboxActionBanner />
+          {extensionBanners.floating}
         </FloatingBannerStack>
         {/* Left-edge minimap: one tick per turn. Desktop-only. */}
         {!isMobileViewport && (
@@ -1027,7 +1064,7 @@ function rememberTranscriptView(convId: string, snap: TranscriptViewSnapshot): v
 /** Physical "is this scroll element at (or within a hair of) its bottom". */
 const BOTTOM_EPSILON_PX = 8;
 /** Space between virtualized rows, shared by the virtualizer's offsets and the list's layout. */
-const ROW_GAP_PX = 16;
+const ROW_GAP_PX = 24;
 const RESTORE_CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 function bubbleIndexForItem(bubbles: readonly Bubble[], itemId: string): number {
   const index = bubbles.findIndex(
@@ -1329,8 +1366,9 @@ export function VirtualBubbleList({
   // fade on every page) and react-virtual keeps the measured height.
   // Undelivered copies can stay at the top across history prepends, so they
   // cannot identify the first historical row.
+  // A filed-task line is not history, so a line landing above the first row is not a prepend.
   const firstHistoricalIndex = bubbles.findIndex(
-    (bubble) => bubble.kind !== "user" || !bubble.undelivered,
+    (bubble) => bubble.kind !== "filed_task" && (bubble.kind !== "user" || !bubble.undelivered),
   );
   const firstBubbleKey =
     firstHistoricalIndex < 0 ? undefined : bubbleKey(bubbles[firstHistoricalIndex]!);
@@ -1608,6 +1646,9 @@ export function VirtualBubbleList({
         void c.scrollToBottom("instant");
       };
       pinBottom();
+      // A measurement render before the scroll event can otherwise unmount the latest reply.
+      if (virtualizerRef.current.scrollElement === scrollEl && !prependCommitRef.current)
+        virtualizerRef.current.scrollOffset = scrollEl.scrollTop;
       // Runs after sibling layout effects (notably LatestTurnSpacer) but before
       // the browser's next paint.
       queueMicrotask(() => {

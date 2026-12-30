@@ -661,3 +661,90 @@ async def test_a_held_kickoff_leaves_a_finished_task_alone(
         assert not any(label["key"] == STUCK_LABEL for label in ticket.labels)
     finally:
         await _stop(stops)
+
+
+async def test_a_task_from_the_tasks_page_starts_its_sessions_on_the_agents_chat_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no chat recording the task, its Lead, back office and workers start on the host
+    the person's chat with the agent uses, not on a quieter host they never picked."""
+    from omnigent.host.frames import HostHelloFrame, HostListWorktreesFrame, decode_host_frame
+    from tests.server.routes.test_factory_identity_sessions import _online_host
+
+    client = client_for("factory")
+    app = client._transport.app
+    project_id, workers, _turns, stops = await _activated(client, db_uri)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    try:
+        own = _online_host(app, monkeypatch)
+        answer = app.state.host_registry.send_text
+
+        def answer_listings(connection: Any, payload: str) -> None:
+            """Its folders aren't git repositories, so workers start in them as is."""
+            frame = decode_host_frame(payload)
+            if not isinstance(frame, HostListWorktreesFrame):
+                return answer(connection, payload)
+            pending = connection.pending_list_worktrees.pop(frame.request_id)
+            pending.set_result({"status": "failed", "error": "not a git repository"})
+            return None
+
+        monkeypatch.setattr(app.state.host_registry, "send_text", answer_listings)
+        # Connected later, under its own name, and running nothing: on load alone it wins.
+        quiet = uuid.uuid4().hex
+        app.state.host_store.upsert_on_connect(quiet, f"{ALICE}-spare", ALICE)
+        app.state.host_registry.register(
+            quiet,
+            type("FakeWS", (), {"send_text": lambda *_: None, "receive_text": lambda *_: ""})(),
+            HostHelloFrame(version="0.1.0", frame_protocol_version=1, name=quiet),
+            owner=ALICE,
+        )
+        _agent_in(db_uri, project_id, host_id=own)
+
+        async def filed(title: str, **fields: Any) -> str:
+            response = await client.post(
+                f"/v1/projects/{project_id}/tickets",
+                json={"title": title, **fields},
+                headers=HEADERS,
+            )
+            assert response.status_code in (200, 201), response.text
+            return response.json()["id"]
+
+        await filed("Plan the offsite")
+        await _settled(workers)
+        lead = next(
+            role
+            for role in SqlAlchemyProjectIdentityStore(db_uri)
+            .list_identities(project_id, limit=50)
+            .items
+            if role.name == "Lead"
+        )
+        assert lead.active_session_id is not None
+        coordinator = conversations.get_conversation(lead.active_session_id)
+        assert coordinator is not None and coordinator.host_id == own
+
+        office_task = await filed(
+            "Sort the backlog", labels=[{"key": "assignee", "value": BACK_OFFICE_NAME}]
+        )
+        await _settled(workers)
+        back_office = open_ticket_worker(
+            factory, factory.project(project_id), office_task, BACK_OFFICE_IDENTITY_UUID
+        )
+        assert back_office is not None and back_office.host_id == own
+
+        role = await client.post(
+            f"/v1/projects/{project_id}/identities",
+            json={"name": "Engineer", "instructions": "Change code."},
+            headers=HEADERS,
+        )
+        assert role.status_code in (200, 201), role.text
+        work = await filed("Add a flag", labels=[{"key": "assignee", "value": "Engineer"}])
+        await _settled(workers)
+        engineer = (_assignee(db_uri, project_id, work) or "").removeprefix("identity:")
+        worker = open_ticket_worker(factory, factory.project(project_id), work, engineer)
+        assert worker is not None and worker.host_id == own
+        assert quiet not in {coordinator.host_id, back_office.host_id, worker.host_id}
+    finally:
+        await _stop(stops)

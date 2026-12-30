@@ -10,7 +10,11 @@ import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
 import { messagedSinceLastTaskMarker } from "@/lib/taskActivity";
-import { turnEndedWithReply } from "@/lib/turnStopReason";
+import {
+  newTurnStillStarting,
+  turnEndedWithReply,
+  turnReplyStillSettling,
+} from "@/lib/turnStopReason";
 import {
   isPlanComplete,
   pausedLabel,
@@ -39,10 +43,17 @@ export interface SessionTasksView extends SessionTaskList {
   sessionWorking: boolean;
   /**
    * What the list says while the session is idle with tasks the agent could
-   * run and none waiting for the user: "Waiting on you" after the agent's
-   * reply, "Run ended" after an automation run, else "Stopped". Null otherwise.
+   * run and none waiting for the user: "Waiting on you" while a question is
+   * open, "Run ended" after an automation run, null after the agent's reply
+   * (the next step is the person's), else "Stopped". Null otherwise.
    */
   paused: PausedLabel | null;
+  /**
+   * Whether the person can ask the agent to continue the plan: it's idle with
+   * tasks it could run, whatever the reason it stopped or is waiting. Unlike
+   * `paused`, a reply leaves it true, since the next step is still runnable.
+   */
+  continuable: boolean;
   /**
    * Whether the list had finished before the person's latest message: it was an
    * earlier job's, so the chat's preview leaves it out. The Plan tab still shows it.
@@ -83,6 +94,20 @@ export function useSessionTasks(
   const endedWithReply = useConversationEntryValue(conversationId ?? null, (state) =>
     turnEndedWithReply(state.blocks),
   );
+  // A question the agent asked and the person hasn't answered, including a workflow
+  // question whose journal status arrives after the turn ends. Until then the turn
+  // reads as stopped, so the question must count as the reason it's waiting. A
+  // question the person skipped is resolved, so it doesn't hold the pill.
+  const questionPending = useConversationEntryValue(conversationId ?? null, (state) =>
+    hasPendingOwnElicitation(state.blocks, conversationId ?? null),
+  );
+  // A reply still streaming as a live preview at the idle edge, or a newer message
+  // whose turn hasn't started: either way the turn isn't stopped yet.
+  const replySettling = useConversationEntryValue(
+    conversationId ?? null,
+    (state) =>
+      turnReplyStillSettling(state.blocks, state) || newTurnStillStarting(state.blocks, state),
+  );
   const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
     messagedSinceLastTaskMarker(state.blocks),
   );
@@ -99,7 +124,16 @@ export function useSessionTasks(
     journalSupported,
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
-    paused: pausedLabel(tasks.progress, entries, sessionWorking, undefined, endedWithReply),
+    continuable: !replySettling && pausedLabel(tasks.progress, entries, sessionWorking) !== null,
+    paused: replySettling
+      ? null
+      : pausedLabel(
+          tasks.progress,
+          entries,
+          sessionWorking,
+          undefined,
+          questionPending ? "question" : endedWithReply ? "reply" : null,
+        ),
     finishedEarlier:
       messagedSinceMarker &&
       (isPlanComplete(tasks.progress, planGraphRevision(entries)) ||

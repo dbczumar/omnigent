@@ -15,6 +15,7 @@ import pytest
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
+    BUDGET_PAUSED_RULE,
     DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
     OMNI_GUIDANCE,
@@ -92,6 +93,25 @@ def test_hand_off_line_at_the_limit_says_paused_not_started() -> None:
     )
     assert handed == "Handed to Auto J. It's paused for budget, so no work starts yet."
     assert all("started" not in line for line in (own, handed))
+    # This agent's own limit holds a hand-off before it's sent, so the line says so.
+    held = hand_off_line("Open a PR", via="Auto J", paused=True, held=True)
+    assert held == (
+        "It's paused: I've reached my monthly spend limit, so it goes to Auto J once the "
+        "limit is raised or next month starts."
+    )
+    assert "\n" not in held and "Handed" not in held
+
+
+def test_at_the_limit_the_chat_does_no_task_sized_job_here() -> None:
+    # "Just do it here" would otherwise spend past the limit in the chat itself.
+    rules = flat(GUIDANCE.partition("### Hard rules")[2])
+    assert BUDGET_PAUSED_RULE in rules
+    assert "task-sized work waits, paused or new" in BUDGET_PAUSED_RULE
+    assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
+    assert "Quick answers are fine." in BUDGET_PAUSED_RULE
+    # The receipt and note that tell the chat about a pause carry the rule and the offer.
+    assert BUDGET_PAUSED_NOTE.startswith(BUDGET_PAUSED_RULE)
+    assert "offer to raise the limit, if they may, or to wait" in BUDGET_PAUSED_NOTE
 
 
 @pytest.mark.asyncio
@@ -181,6 +201,11 @@ async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
         )
         # The agent's own copy of the rule: the task stays paused in the chat too.
         assert receipt["paused"] == BUDGET_PAUSED_NOTE
+        # The chat at the limit launches with the rule that keeps big jobs out of it too.
+        launch = current_session_instructions(
+            SqlAlchemyConversationStore(db_uri).get_conversation(chat_id)
+        )
+        assert launch is not None and BUDGET_PAUSED_RULE in flat(launch)
         conversations = SqlAlchemyConversationStore(db_uri)
         paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
         assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")

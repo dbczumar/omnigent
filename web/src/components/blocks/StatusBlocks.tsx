@@ -97,6 +97,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   runner_error: "Something went wrong setting up the turn on the host.",
   runner_disconnected:
     "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
+  server_restarted: "The app restarted for an update, so this turn stopped. Resume to pick it up.",
   session_recovery_failed: "Automatic resume failed. Please send a new message to continue.",
   runner_unavailable: "The session's runner isn't connected to the server.",
   connection_error:
@@ -116,6 +117,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   codex_thread_not_started: "Codex stopped before it could start, so this turn never ran.",
   host_process_limit:
     "The agent stopped because the host ran out of processes, so this turn never ran.",
+  gateway_cli_version_check_failed:
+    "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
   native_turn_error: "The agent ran into an error during this turn.",
   claude_prompt_pending:
     "Message not sent: Claude Code is waiting for you to answer a prompt in its terminal.",
@@ -168,8 +171,11 @@ const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
   // A terminal the host's process limit killed: Retry relaunches it, as the remediation says.
   "host_process_limit",
+  // The launcher's version check timed out on a busy host: Retry relaunches it.
+  "gateway_cli_version_check_failed",
   "terminal_launch_failed",
   "runner_disconnected",
+  "server_restarted",
   "runner_failed_to_start",
   "runner_process_crash",
   "runner_unavailable",
@@ -590,8 +596,9 @@ export function ErrorBanner({
     }
   };
 
+  // On a phone the pill spans the column: its side inset would squeeze the sentence to four lines.
   return (
-    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px]">
+    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px] max-md:px-0">
       <span
         aria-hidden="true"
         className="pointer-events-none absolute top-[20px] right-0 left-0 h-px"
@@ -1162,6 +1169,16 @@ export function HarnessSwitchMarker({
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const NOTICE_QUERY_CLIENT = new QueryClient();
 
+const DONE_LINE_PREVIEW_SEPARATOR = " is done: ";
+
+/** A done line without its preview, which the expanded result repeats in full. */
+function withoutDonePreview(text: string): string {
+  const at = text.indexOf(DONE_LINE_PREVIEW_SEPARATOR);
+  // Only the subject's own outcome: a stuck line's reason may say "is done:" too.
+  if (at < 0 || text.slice(0, at).includes(":")) return text;
+  return text.slice(0, at + " is done".length);
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
@@ -1211,8 +1228,8 @@ export function TaskNotice({
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
         <span className={resolved ? "opacity-60" : undefined}>
-          {splitTaskReferences(text).map((part) =>
-            typeof part === "string" ? part : link(part.reference, part.at),
+          {splitTaskReferences(detail && showDetail ? withoutDonePreview(text) : text).map(
+            (part) => (typeof part === "string" ? part : link(part.reference, part.at)),
           )}
         </span>
         {resolved && (

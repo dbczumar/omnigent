@@ -16,7 +16,9 @@ from omnigent.server.host_placement import (
     HOST_LOAD_STALE_S,
     PlacementCandidate,
     candidate_for_connection,
+    candidate_for_stored_host,
     pick_placement_host,
+    rank_owned_hosts,
     rank_placement_hosts,
 )
 from omnigent.server.host_registry import HostRegistry
@@ -110,6 +112,49 @@ def test_sessions_outrank_load() -> None:
         ]
     )
     assert ranked == ["idle_heavy", "busy_light"]
+
+
+def test_an_overloaded_host_ranks_behind_a_busier_one_that_is_not() -> None:
+    # A host swamped by long-running work doesn't win just by having fewer sessions.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("swamped", sessions=3, load1=68.9, cpus=8),
+            _candidate("busy_ok", sessions=9, load1=11.8, cpus=8),
+        ]
+    )
+    assert ranked == ["busy_ok", "swamped"]
+
+
+def test_overloaded_hosts_still_rank_among_themselves_and_stay_eligible() -> None:
+    # With every host overloaded, the usual order applies, so work still lands somewhere.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("worse", sessions=2, load1=40.0, cpus=8),
+            _candidate("bad", sessions=1, load1=50.0, cpus=8),
+        ]
+    )
+    assert ranked == ["bad", "worse"]
+
+
+def test_short_memory_pushes_a_busy_host_over_the_overload_line() -> None:
+    # Load 1.2 per CPU plus the memory penalty crosses the overload line.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("short", sessions=0, load1=4.8, cpus=4, mem_total=100, mem_available=5),
+            _candidate("roomy", sessions=4, load1=4.8, cpus=4, mem_total=100, mem_available=50),
+        ]
+    )
+    assert ranked == ["roomy", "short"]
+
+
+def test_an_unmeasured_host_beats_an_overloaded_one() -> None:
+    ranked = rank_placement_hosts(
+        [
+            _candidate("swamped", sessions=0, load1=30.0, cpus=8),
+            _candidate("unknown", sessions=2, load1=None),
+        ]
+    )
+    assert ranked == ["unknown", "swamped"]
 
 
 def test_lower_load_per_cpu_wins_at_equal_sessions() -> None:
@@ -320,6 +365,107 @@ def test_an_unattended_session_skips_a_host_that_needs_sign_in() -> None:
         harness="claude-native",
         unattended=True,
     )
-    # A person can sign in on the idle host; a worker can't, so it takes the busier one.
-    assert attended == "host_auth"
+    # A signed-out Claude CLI fails every turn, so even an attended session skips it.
+    assert attended == "host_ready"
     assert unattended == "host_ready"
+
+
+def test_an_attended_session_still_takes_a_host_that_needs_sign_in_for_other_harnesses() -> None:
+    registry = HostRegistry()
+    _register(registry, "host_auth", configured={"codex-native": "needs-auth"})
+    _register(registry, "host_ready", configured={"codex-native": True})
+    # Other harnesses' sign-in state is only advisory: the person can sign in on that host.
+    attended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="codex-native",
+    )
+    assert attended == "host_auth"
+
+
+def _stored(host_id: str, *, load1: float | None, updated_at: float, load_at: float | None) -> Any:
+    """A host record as the store returns it, carrying the sample from its last heartbeat."""
+    load = None if load1 is None else HostLoad(load1=load1, cpu_count=8)
+    return SimpleNamespace(
+        host_id=host_id,
+        updated_at=int(updated_at),
+        configured_harnesses=None,
+        load_sample=load,
+        load_sample_at=None if load_at is None else int(load_at),
+    )
+
+
+def test_a_stored_sample_older_than_the_staleness_window_is_unknown() -> None:
+    now = 10_000.0
+    fresh = candidate_for_stored_host(
+        _stored("fresh", load1=2.0, updated_at=now, load_at=now - HOST_LOAD_STALE_S + 5),
+        0,
+        now=now,
+    )
+    stale = candidate_for_stored_host(
+        _stored("stale", load1=2.0, updated_at=now, load_at=now - HOST_LOAD_STALE_S - 5),
+        0,
+        now=now,
+    )
+    untimed = candidate_for_stored_host(
+        _stored("untimed", load1=2.0, updated_at=now, load_at=None), 0, now=now
+    )
+    assert fresh.load is not None and fresh.load.load1 == 2.0
+    assert stale.load is None
+    assert untimed.load is None
+
+
+def test_owned_hosts_rank_by_stored_sample_when_no_replica_holds_them() -> None:
+    now = 10_000.0
+    owned = [
+        _stored("hot", load1=60.0, updated_at=now, load_at=now),
+        _stored("cool", load1=0.5, updated_at=now - 10, load_at=now),
+    ]
+    ranked = rank_owned_hosts(owned, registry=HostRegistry(), conversations=_Counts(), now=now)
+    assert ranked == ["cool", "hot"]
+
+
+def test_owned_hosts_rank_a_live_connection_here_by_its_own_sample() -> None:
+    registry = HostRegistry()
+    _register(registry, "held", load=HostLoad(load1=60.0, cpu_count=8), load_at=_now())
+    owned = [_stored("held", load1=0.1, updated_at=_now(), load_at=_now())]
+    # The live sample wins over what the store last saw.
+    other = _stored("other", load1=3.0, updated_at=_now() - 5, load_at=_now())
+    ranked = rank_owned_hosts([*owned, other], registry=registry, conversations=_Counts())
+    assert ranked == ["other", "held"]
+
+
+def test_a_quiet_live_connection_falls_back_to_the_fresher_stored_sample() -> None:
+    registry = HostRegistry()
+    stale_at = _now() - HOST_LOAD_STALE_S - 30
+    _register(registry, "moved", load=HostLoad(load1=0.1, cpu_count=8), load_at=stale_at)
+    owned = [
+        _stored("moved", load1=60.0, updated_at=_now(), load_at=_now()),
+        _stored("other", load1=3.0, updated_at=_now() - 5, load_at=_now()),
+    ]
+    ranked = rank_owned_hosts(owned, registry=registry, conversations=_Counts())
+    assert ranked == ["other", "moved"]
+
+
+def test_owned_hosts_skip_a_live_connection_that_cannot_run_the_harness() -> None:
+    registry = HostRegistry()
+    _register(registry, "auth", configured={"claude-native": "needs-auth"})
+    owned = [_stored("auth", load1=None, updated_at=_now(), load_at=None)]
+    ranked = rank_owned_hosts(
+        owned,
+        registry=registry,
+        conversations=_Counts(),
+        harness="claude-native",
+        unattended=True,
+    )
+    assert ranked == []
+
+
+def test_owned_hosts_without_a_registry_still_rank_from_the_store() -> None:
+    now = _now()
+    owned = [
+        _stored("warm", load1=4.0, updated_at=now, load_at=now),
+        _stored("idle", load1=0.2, updated_at=now - 10, load_at=now),
+    ]
+    assert rank_owned_hosts(owned, registry=None, conversations=_Counts()) == ["idle", "warm"]

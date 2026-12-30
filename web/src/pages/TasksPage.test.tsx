@@ -439,7 +439,9 @@ describe("TasksPage list", () => {
     expect(screen.queryByTestId("tasks-suggestions")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("tasks-filter-paused"));
-    expect(screen.getByText("No automations found")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("tasks-empty-state")).getByText("No automations found"),
+    ).toBeInTheDocument();
     expect(screen.queryByText("No tasks match your filters")).toBeNull();
     expect(screen.queryByText("Try a different search or filter.")).toBeNull();
     expect(screen.getByTestId("tasks-filter-all")).toBeInTheDocument();
@@ -453,7 +455,9 @@ describe("TasksPage list", () => {
     expect(screen.getByTestId("tasks-list")).toBeInTheDocument();
     expect(screen.queryByTestId("tasks-suggestions")).not.toBeInTheDocument();
     fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "missing" } });
-    expect(screen.getByText("No automations found")).toBeVisible();
+    expect(
+      within(screen.getByTestId("tasks-empty-state")).getByText("No automations found"),
+    ).toBeVisible();
     expect(screen.queryByTestId("tasks-suggestions")).not.toBeInTheDocument();
     fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "" } });
     expect(screen.getByTestId("tasks-suggestions")).toBeVisible();
@@ -612,6 +616,45 @@ describe("filtering + search", () => {
     const rows = screen.getAllByTestId("scheduled-task-row");
     expect(rows).toHaveLength(1);
     expect(within(rows[0]).getByText("PR sweep")).toBeInTheDocument();
+  });
+
+  it("announces when the search matches nothing, from a status region mounted beforehand", () => {
+    setTasks([task({ id: "a", name: "Nightly triage" })]);
+    renderPage();
+    const status = screen.getByTestId("tasks-results-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent("");
+
+    fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "missing" } });
+    // The same element, so assistive tech sees a change inside an existing live region.
+    expect(screen.getByTestId("tasks-results-status")).toBe(status);
+    expect(status).toHaveTextContent("No automations found");
+    // The visible copy is hidden from assistive tech so the message isn't read twice.
+    const visible = within(screen.getByTestId("tasks-empty-state")).getByText(
+      "No automations found",
+    );
+    expect(visible).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getAllByRole("status").filter((el) => el.textContent?.trim())).toEqual([status]);
+
+    fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "night" } });
+    expect(status).toHaveTextContent("");
+  });
+
+  it("announces when the filter matches nothing", () => {
+    setTasks([task({ id: "a", name: "Active task", state: "active" })]);
+    renderPage();
+    fireEvent.click(screen.getByTestId("tasks-filter-paused"));
+    expect(screen.getByTestId("tasks-results-status")).toHaveTextContent("No automations found");
+  });
+
+  it("announces nothing when there are no automations at all", () => {
+    setTasks([]);
+    renderPage();
+    const dismissGuide = screen.queryByRole("button", { name: "Maybe later" });
+    if (dismissGuide) fireEvent.click(dismissGuide);
+    fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "missing" } });
+    expect(screen.getByTestId("tasks-results-status")).toHaveTextContent("");
+    expect(screen.getByText("No automations yet")).toBeInTheDocument();
   });
 });
 
@@ -1106,6 +1149,20 @@ describe("automations shared with the viewer", () => {
 
     expect(fetchNextSharedPage).not.toHaveBeenCalled();
     expect(screen.getByTestId("shared-tasks-load-error")).toBeInTheDocument();
+  });
+
+  it("announces when the search matches none of the shared automations", () => {
+    setSharedPages([{ tasks: [shared()], nextCursor: null }]);
+    openSharedTab();
+    const status = screen.getByTestId("tasks-results-status");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveTextContent("");
+
+    fireEvent.change(screen.getByTestId("tasks-search"), { target: { value: "missing" } });
+    expect(status).toHaveTextContent("No automations found");
+    expect(
+      within(screen.getByTestId("shared-tasks-empty-state")).getByText("No automations found"),
+    ).toHaveAttribute("aria-hidden", "true");
   });
 
   it("says when nothing is shared with the viewer", () => {

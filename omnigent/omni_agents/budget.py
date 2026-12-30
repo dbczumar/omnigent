@@ -18,6 +18,8 @@ this server hasn't flushed yet:
   - a team session that ends a turn is stopped (:class:`BudgetWatch`), so running work
     finishes its current turn and then waits;
   - the agent's open tasks say they're paused in their hover (:func:`paused_reason`).
+  - a task its chat hands to another agent isn't sent to that agent, whose work would
+    spend past this limit; it's sent when budget frees up.
 
   A person's chat with the agent (its front lead) isn't part of the team and keeps
   answering. Urgent work pauses like any other.
@@ -55,8 +57,10 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.stall import held_for_go
 from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.omni_agents import agent_block, agent_name
+from omnigent.omni_agents.hand_offs import hand_off_held
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -611,6 +615,7 @@ class BudgetWatch:
         self._removers: list[Callable[[], None]] = []
         self._tasks: set[concurrent.futures.Future[None]] = set()
         self._resumed: set[tuple[int, str, str]] = set()
+        self._hand_off_tools: Any = None
 
     def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -798,6 +803,13 @@ class BudgetWatch:
         workers = getattr(self._app.state, "ticket_workers", None)
         held: list[Ticket] = []
         for ticket in order:
+            if held_for_go(ticket.labels):
+                # The person said not to start it yet; the limit lifting doesn't change that.
+                continue
+            if hand_off_held(ticket):
+                # Another agent does it, so it starts when its request is sent.
+                await self.release_hand_off(project, ticket.id)
+                continue
             session_id = (
                 None if workers is None else await workers.reconcile(project.id, ticket.id)
             )
@@ -822,6 +834,23 @@ class BudgetWatch:
                 )
         _logger.info("Resumed %d tickets for agent %s (%s)", len(order), project.id, reason)
         return [ticket.id for ticket in order]
+
+    async def release_hand_off(self, project: Project, ticket_id: str) -> bool:
+        """Send a hand-off *project*'s limit held, if the limit allows it now."""
+        from omnigent.omni_agents.tools import OmniTaskTools
+
+        if self._hand_off_tools is None:
+            self._hand_off_tools = OmniTaskTools(self._factory)
+        try:
+            released: bool = await self._hand_off_tools.release_held_hand_off(
+                self._app, project, ticket_id
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _logger.warning("Couldn't send a held hand-off %s", ticket_id, exc_info=True)
+            return False
+        return released
 
     async def _deliver(self, project: Project, session_id: str, text: str, stable: str) -> None:
         from omnigent.planes.api import TurnDeliveryRequest

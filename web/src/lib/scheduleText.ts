@@ -308,6 +308,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Host",
     reason: "The host restarted during the run, so the agent stopped partway.",
   },
+  server_restarted: {
+    stage: "App",
+    reason: "The app restarted for an update, so the agent stopped partway.",
+  },
   retry_superseded: {
     stage: "Retry",
     reason: "The automation's next run came due before this retry started.",
@@ -326,6 +330,8 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Schedule",
     reason: "The session was waiting for an approval or an answer, so this run was skipped.",
   },
+  agent_reported_blocked: { stage: "Blocked", reason: "The agent reported the run as blocked." },
+  agent_reported_failed: { stage: "Agent", reason: "The agent reported the run as failed." },
 };
 
 /**
@@ -350,6 +356,7 @@ export function describeRunFailure(
 const HOST_DROP_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
   "runner_disconnected",
   "runner_interrupted",
+  "server_restarted",
 ]);
 
 /** The `errorCode` of an agent run the model's budget stopped; its error text says so. */

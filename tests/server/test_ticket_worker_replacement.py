@@ -13,19 +13,36 @@ from omnigent.factory import ticket_workers
 from omnigent.factory.ticket_workers import TicketWorkers
 from omnigent.host.host_load import HostLoad
 from omnigent.server.host_registry import HostRegistry
+from omnigent.stores.host_store import Host
 from tests.server.test_host_placement import _Counts, _register
 
 
 class _HostStore:
+    """The project owner's host rows, the way placement reads them from any replica."""
+
     def __init__(self, hosts: dict[str, str]) -> None:
         # Host id to status, e.g. {"host_old": "offline"}.
         self.hosts = hosts
 
-    def get_host(self, host_id: str) -> Any:
+    def _row(self, host_id: str, status: str) -> Host:
+        now = int(time.time())
+        return Host(
+            host_id=host_id,
+            name=host_id,
+            user_id="alice",
+            status=status,
+            created_at=now,
+            updated_at=now,
+        )
+
+    def get_host(self, host_id: str) -> Host | None:
         status = self.hosts.get(host_id)
-        if status is None:
-            return None
-        return SimpleNamespace(status=status, updated_at=int(time.time()))
+        return None if status is None else self._row(host_id, status)
+
+    def list_hosts(self, user_id: str) -> list[Host]:
+        if user_id != "alice":
+            return []
+        return [self._row(host_id, status) for host_id, status in self.hosts.items()]
 
 
 class _Log:
@@ -56,6 +73,8 @@ def _watcher(
     identity = SimpleNamespace(session_overrides=session_overrides or {})
     identities = SimpleNamespace(get_identity=lambda *_: identity)
     workers = TicketWorkers(app, SimpleNamespace(_sessions=_Counts(), identities=identities))
+    # The server keeps the instance here too; ranking reads its fresh placements from it.
+    app.state.ticket_workers = workers
     log = _Log()
 
     async def archive(project, ticket, worker, involvement, *, ended):
@@ -223,6 +242,7 @@ async def test_a_held_ticket_lock_delays_the_move_until_it_is_released(
     task = asyncio.create_task(
         workers.replace_worker(_project(), _ticket(), "role", _worker("host_a"), True)
     )
+    # custom-lint: disable-next=sleep-then-assert -- window in which the held lock must block
     await asyncio.sleep(0.05)
     assert not task.done() and log.archived == []
     lock.release()

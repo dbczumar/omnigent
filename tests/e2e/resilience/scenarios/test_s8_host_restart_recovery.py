@@ -43,7 +43,7 @@ def _owner_keeps_reading(lab: Lab, session_id: str) -> Iterator[None]:
     def _read() -> None:
         while not stop.wait(1.0):
             try:
-                client.get("/v1/sessions", timeout=10)
+                client.get("/v1/sessions", params={"visibility": "all"}, timeout=10)
                 client.get(f"/v1/sessions/{session_id}", timeout=10)
             except httpx.HTTPError:
                 continue

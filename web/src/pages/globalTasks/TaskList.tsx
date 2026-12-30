@@ -380,7 +380,7 @@ function stopFromControl(event: {
   currentTarget: Element;
   stopPropagation: () => void;
 }) {
-  // Only a control inside the question: the row around it is a button too.
+  // Only a control inside the question: a click anywhere else on the row opens the task.
   const control =
     event.target instanceof Element ? event.target.closest("a, button, [role='button']") : null;
   if (control && event.currentTarget.contains(control)) event.stopPropagation();
@@ -644,9 +644,9 @@ export function TaskRow({
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
+    // A click anywhere on the row opens the task; for the keyboard and screen readers the title
+    // is the opener, so the row's own controls aren't nested inside a button.
     <div
-      role="button"
-      tabIndex={0}
       data-testid={`global-task-${task.id}`}
       data-lit={lit || undefined}
       data-open={replyOpen || undefined}
@@ -655,13 +655,12 @@ export function TaskRow({
         // The slow fade is for a lit row's highlight; opening shades the row at once.
         replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
+        // The opener's focus ring is drawn around the whole row, as it was on the row itself.
+        "has-[[data-task-opener]:focus-visible]:outline-2 has-[[data-task-opener]:focus-visible]:outline-offset-2 has-[[data-task-opener]:focus-visible]:outline-ring",
       )}
       style={{ paddingLeft: ROW_INDENT_PX + depth * SUBTASK_INDENT_PX }}
       title={hover || undefined}
       onClick={() => onOpen(task)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && event.target === event.currentTarget) onOpen(task);
-      }}
     >
       <div className={cn("relative", TASK_ROW_GRID)} data-testid={`task-row-line-${task.id}`}>
         {leading != null && (
@@ -680,21 +679,28 @@ export function TaskRow({
           className="flex min-w-0 items-center gap-1.5 @max-[640px]:items-baseline"
           data-testid={`task-row-title-${task.id}`}
         >
-          <span
-            className={cn(
-              "min-w-0 text-ui font-medium",
-              // Unfolded, or in a narrow list, the whole title shows.
-              replyOpen
-                ? "wrap-anywhere"
-                : "truncate @max-[640px]:whitespace-normal @max-[640px]:wrap-anywhere",
-              state === "done" || state === "canceled"
-                ? "font-normal text-muted-foreground"
-                : "text-foreground",
-            )}
-            data-testid={`task-row-title-text-${task.id}`}
+          {/* Its click bubbles to the row, which opens the task; Enter and Space are native. */}
+          <button
+            type="button"
+            data-task-opener=""
+            className="flex min-w-0 cursor-pointer text-left focus-visible:outline-none"
           >
-            {task.title}
-          </span>
+            <span
+              className={cn(
+                "min-w-0 text-ui font-medium",
+                // Unfolded, or in a narrow list, the whole title shows.
+                replyOpen
+                  ? "wrap-anywhere"
+                  : "truncate @max-[640px]:whitespace-normal @max-[640px]:wrap-anywhere",
+                state === "done" || state === "canceled"
+                  ? "font-normal text-muted-foreground"
+                  : "text-foreground",
+              )}
+              data-testid={`task-row-title-text-${task.id}`}
+            >
+              {task.title}
+            </span>
+          </button>
           {titleAfter != null && <span className="flex shrink-0 items-center">{titleAfter}</span>}
           {task.task_project && <ProjectLink task={task} project={task.task_project} />}
           <UrgentMark priority={task.priority} />

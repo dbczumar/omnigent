@@ -15,6 +15,14 @@
   syntax: "*";
   inherits: false;
 }
+@property --app-sidebar-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --omnigent-sidebar-width {
+  syntax: "*";
+  inherits: false;
+}
 
 /* Streamdown ships utility classes pre-compiled in its dist; this @source
  * pragma tells Tailwind v4 to scan those files so the classes survive the
@@ -577,6 +585,26 @@
 
 .composer-agent-config-menu :is([role="menuitem"], [role="menuitemcheckbox"]) {
   min-height: 28px;
+}
+
+/* Allocate the remaining menu height to the model catalog on desktop and mobile. */
+.composer-agent-menu:has([data-model-list]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-agent-menu:has([data-model-list])
+  :is([role="separator"], [data-harness-menu-section-label]),
+.composer-agent-menu:has([data-model-list]) > [role^="menuitem"] {
+  flex-shrink: 0;
+}
+
+/* Keep at least one model reachable when a harness adds extra configuration sections. */
+.composer-agent-menu [data-model-section]:has(> [data-model-list]:not(:empty)) {
+  min-height: 3.75rem;
+}
+.composer-agent-menu [data-model-section]:has(> [data-model-list]):has(input) {
+  min-height: 6.5rem;
 }
 
 /* Density rules above are unlayered, so opted-in app targets need the same cascade priority. */
@@ -1739,6 +1767,7 @@ html[data-electron-mac] .electron-sidebar-header-actions {
 /* Keep Collapse beside the traffic lights while the sidebar is open, and dock
  * the Back/Forward pair at its right edge. */
 html[data-electron-mac] .app-shell[data-sidebar-open] .electron-sidebar-header-actions {
+  --app-sidebar-width: inherit;
   right: calc(100% - var(--app-sidebar-width) + 0.75rem);
 }
 html[data-electron-mac]
@@ -2395,6 +2424,38 @@ body {
   font-size: 1em;
 }
 
+/* The header and code share one frame. The body's top border divides them. */
+.chat-code-block > [data-streamdown="code-block"] {
+  @apply gap-1 overflow-clip px-0 pt-1 pb-0;
+}
+
+.chat-code-block > [data-streamdown="code-block"] > [data-streamdown="code-block-header"] {
+  @apply mx-2;
+}
+
+.chat-code-block > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] {
+  @apply rounded-none border-x-0 border-b-0 px-0;
+}
+
+/* Streamdown puts each line number in ::before. Table layout sizes one shared
+ * column to the widest number and wraps the syntax tokens in the next cell. */
+.chat-code-block [data-streamdown="code-block-body"] pre > code {
+  display: table;
+  width: 100%;
+}
+
+.chat-code-block [data-streamdown="code-block-body"] pre > code > span {
+  display: table-row;
+}
+
+.chat-code-block [data-streamdown="code-block-body"] pre > code > span::before {
+  display: table-cell;
+  width: 0;
+  padding-inline: 0.5rem 1rem;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
 /* On the phone layout a table drops its outer card, so its own border is the
  * only frame. Set here rather than on ChatTable, since Streamdown draws the
  * tables in reasoning itself. */
@@ -2424,14 +2485,6 @@ body {
 .chat-code-wrap > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-/* Hang-indent wrapped continuation lines past the line-number gutter so they
- * align with the code, not under the numbers. Gutter = before:w-6 (1.5rem) +
- * before:mr-4 (1rem) = 2.5rem; the negative text-indent pulls the first line
- * (and its ::before number) back to the left edge. */
-.chat-code-wrap > [data-streamdown="code-block"] > [data-streamdown="code-block-body"] code > span {
-  padding-left: 2.5rem;
-  text-indent: -2.5rem;
 }
 
 /* On the phone layout a short block keeps only its outer card: no inner frame
@@ -2591,6 +2644,13 @@ body {
       --chat-prose-width: 120ch;
     }
   }
+}
+
+/* Open export menus toward the table so a chat fold cannot clip them below the footer. */
+.chat-table-actions button + .absolute {
+  top: auto;
+  bottom: 100%;
+  margin-block: 0 0.25rem;
 }
 
 /* Wide tables break out of the reading column, Pageless-style: a table grows

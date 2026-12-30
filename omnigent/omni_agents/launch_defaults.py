@@ -273,6 +273,12 @@ _REFUSED_MODEL = re.compile(r"\b(?:[a-z0-9_]+\.)*claude-[a-z0-9-]*[a-z0-9]", re.
 _MODEL_FAMILIES = frozenset(_FAMILY_RANK)
 
 
+def refused_budget(text: str | None) -> str | None:
+    """The budget a gateway refusal names, e.g. ``"shared"``, or ``None`` when it names none."""
+    found = _REFUSED_BUDGET.search(text or "")
+    return (found.group("quoted") or found.group("bare")) if found else None
+
+
 def _budget_token(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
@@ -529,6 +535,26 @@ def _lists(rows: list[Any], model: str) -> bool:
     return any(
         isinstance(row, Mapping)
         and model in (str(row.get("id") or ""), str(row.get("model") or ""))
+        for row in rows
+    )
+
+
+def cli_states_configured_default(rows: Iterable[Any]) -> bool:
+    """Whether the host's CLI runs a default the user configured, per its catalog rows.
+
+    :param rows: The host's model-options rows for one harness.
+    """
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
+
+    return any(
+        isinstance(row, Mapping)
+        and (
+            row.get(CONFIGURED_DEFAULT_KEY) is True
+            or isinstance(row.get(CONFIGURED_HIDDEN_DEFAULT_KEY), str)
+        )
         for row in rows
     )
 

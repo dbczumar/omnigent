@@ -76,7 +76,7 @@ import {
 } from "@/lib/sessionJournal";
 import { messageDeepLinkParams } from "@/lib/messageDeepLink";
 import { Link, useLocation, useNavigate } from "@/lib/routing";
-import { readTaskActivity, taskMarkerId, taskMarkerTarget } from "@/lib/taskActivity";
+import { readTaskActivity, stepCount, taskMarkerId, taskMarkerTarget } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import type { TaskAction } from "@/lib/workflow";
 import { PlanRunButton } from "@/shell/PlanRunButton";
@@ -974,6 +974,7 @@ function TasksHeader({
   workflowId,
   progress,
   paused,
+  continuable,
   stuck,
   onSelect,
   onSaveWorkflow,
@@ -988,6 +989,8 @@ function TasksHeader({
   workflowId: string | null;
   progress: readonly StepProgress[];
   paused: PausedLabel | null;
+  /** Whether the plan can be continued: idle with tasks to run, even after a reply. */
+  continuable: boolean;
   stuck: boolean;
   onSelect: (stepId: string) => void;
   /** Opens the composer's Save as workflow dialog; absent when the agent can't save. */
@@ -1059,7 +1062,7 @@ function TasksHeader({
                 />
               ) : (
                 onContinuePlan &&
-                paused && (
+                continuable && (
                   <PlanRunButton
                     control="play"
                     size="icon-xs"
@@ -1127,9 +1130,9 @@ function TasksHeader({
         <p className="flex flex-wrap items-baseline gap-x-1.5 text-ui leading-6">
           <span className="font-medium" data-testid="tasks-summary">
             {allDone
-              ? `All ${progress.length} tasks done`
+              ? `All ${stepCount(progress.length)} done`
               : finished === progress.length
-                ? `All ${progress.length} tasks finished`
+                ? `All ${stepCount(progress.length)} finished`
                 : `${finished} of ${progress.length} finished`}
           </span>
           {extras.map((extra) => (
@@ -1393,6 +1396,7 @@ export function TasksPanel({
               workflowId={workflowId}
               progress={progress}
               paused={tasks.paused}
+              continuable={tasks.continuable}
               stuck={stuck}
               onSelect={jumpToStep}
               onSaveWorkflow={

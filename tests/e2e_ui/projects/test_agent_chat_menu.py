@@ -62,30 +62,38 @@ def agent_server(built_spa: None, tmp_path_factory: pytest.TempPathFactory) -> I
         yield base_url
 
 
-def _session(base_url: str) -> str:
+def _session(base_url: str, metadata: dict[str, object] | None = None) -> str:
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata=metadata,
+        timeout=30.0,
     )
     created.raise_for_status()
     return str(created.json()["session_id"])
 
 
 def _omni_thread(base_url: str) -> str:
-    """A session made Omni's thread, as opening Omni's chat does."""
+    """Omni's thread, as opening Omni's chat makes it.
+
+    The server keeps one thread per person and agent: a later claim returns the existing
+    thread and archives the chat it was given. The module shares one server, so the
+    thread is whichever chat the claim reports, not the one this call created.
+    """
     agents = httpx.get(f"{base_url}/v1/omni-agents", timeout=20.0).json()["data"]
     omni = next(agent for agent in agents if agent.get("builtin") == "omni")
-    thread_id = _session(base_url)
-    httpx.patch(
-        f"{base_url}/v1/sessions/{thread_id}",
-        json={"project_id": omni["project_id"], "labels": {"omni_agent_thread": omni["id"]}},
-        timeout=20.0,
-    ).raise_for_status()
-    httpx.put(
+    thread_id = _session(
+        base_url,
+        {"project_id": omni["project_id"], "labels": {"omni_agent_thread": omni["id"]}},
+    )
+    claim = httpx.put(
         f"{base_url}/v1/omni-agents/{omni['id']}/thread",
         json={"conversation_id": thread_id},
         timeout=20.0,
-    ).raise_for_status()
-    return thread_id
+    )
+    claim.raise_for_status()
+    return str(claim.json()["conversation_id"])
 
 
 def _created_agent_thread(base_url: str, name: str) -> str:
@@ -93,14 +101,13 @@ def _created_agent_thread(base_url: str, name: str) -> str:
     agent = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
     agent.raise_for_status()
     created = agent.json()
-    thread_id = _session(base_url)
+    thread_id = _session(
+        base_url,
+        {"project_id": created["project_id"], "labels": {"omni_agent_thread": created["id"]}},
+    )
     httpx.patch(
         f"{base_url}/v1/sessions/{thread_id}",
-        json={
-            "project_id": created["project_id"],
-            "title": f"Greeting for {name}",
-            "labels": {"omni_agent_thread": created["id"]},
-        },
+        json={"title": f"Greeting for {name}"},
         timeout=20.0,
     ).raise_for_status()
     httpx.put(

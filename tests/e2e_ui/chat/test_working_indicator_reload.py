@@ -899,7 +899,7 @@ _RUNS_SUMMARY = (
 
 
 def _assert_answer_outside_fold(page: Page) -> None:
-    """Assert the pre-wake answer and the wake marker render, with one fold.
+    """Assert the pre-wake answer renders with one fold and no wake row.
 
     :param page: Playwright page fixture.
     :returns: None.
@@ -910,9 +910,8 @@ def _assert_answer_outside_fold(page: Page) -> None:
     # The answer Claude finished BEFORE the wake must stay readable without
     # expanding anything; folding it behind the follow-up work is the bug.
     expect(page.get_by_text("It is end-to-end launch latency", exact=False)).to_be_visible()
-    marker = page.get_by_test_id("system-message")
-    expect(marker).to_be_visible()
-    expect(marker).to_contain_text("Background task completed")
+    # The wake splits the answer from the follow-up, but its row is not shown.
+    expect(page.get_by_text("Background task completed", exact=False)).to_have_count(0)
     expect(page.get_by_text("Both additional runs succeeded.", exact=False)).to_be_visible()
     expect(page.locator(_ASSISTANT_BUBBLE)).to_have_count(2)
 
@@ -932,11 +931,11 @@ def test_background_task_wake_keeps_prior_answer_visible(
     answer behind the follow-up work's "Worked for" row, so the chat showed
     only the wrap-up text while the terminal showed the answer.
 
-    The wake must render as a muted system marker that starts a new bubble:
-    the answer keeps its own bubble and only the follow-up work folds. The
-    wire order below is the one observed live (answer, idle edge, hidden
-    notification, running edge, tool work, wrap-up, idle edge). Asserted
-    live and again after a reload, because both views must agree.
+    The wake starts a new bubble but renders no row: the answer keeps its own
+    bubble and only the follow-up work folds. The wire order below is the
+    one observed live (answer, idle edge, hidden notification, running edge,
+    tool work, wrap-up, idle edge). Asserted live and again after a reload,
+    because both views must agree.
 
     :param page: Playwright page fixture.
     :param seeded_session: ``(base_url, session_id)`` from the local server.

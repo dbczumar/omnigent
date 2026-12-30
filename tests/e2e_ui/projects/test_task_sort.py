@@ -41,11 +41,12 @@ def _file_tasks(base_url: str) -> tuple[str, dict[str, str]]:
     board = _board(base_url, f"sorted-{suffix}")
     filed: dict[str, str] = {}
     # Times are in seconds, so each step waits one out.
+    # The API takes priority levels: 1 Urgent, 2 High.
     for title, priority in [
         ("Tidy the docs", None),
-        ("Fix the login bug", "high"),
-        ("Rotate the keys", "urgent"),
-        ("Update the changelog", "high"),
+        ("Fix the login bug", 2),
+        ("Rotate the keys", 1),
+        ("Update the changelog", 2),
     ]:
         body: dict[str, object] = {"title": f"{title} {suffix}"}
         if priority:

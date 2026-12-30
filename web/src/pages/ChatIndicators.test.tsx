@@ -41,6 +41,12 @@ it("shows a scoped launch failure without a query provider", () => {
   expect(screen.queryByRole("button", { name: "Choose a sandbox" })).toBeNull();
 });
 
+it("keeps the launch failure off the screen edges on a phone", () => {
+  render(<SandboxFailedIndicator status={{ stage: "failed", error: "provider quota exceeded" }} />);
+  // The banner spans its container on a phone, and the terminal view adds no gutter.
+  expect(screen.getByTestId("sandbox-failed-indicator")).toHaveClass("max-md:px-4");
+});
+
 it.each([4, 2, null, undefined])(
   "offers placement only to a loaded owner (%s)",
   (permissionLevel) => {

@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
 
@@ -66,6 +66,62 @@ OMNI_BUILTIN = "omni"
 #: An in-progress task with no update for this long is flagged stuck.
 STUCK_AFTER_SECONDS = 2 * 24 * 3600
 DAY_SECONDS = 24 * 3600
+
+
+class _RepeatedReads:
+    """A store that answers each repeated read of *reads* from its first answer.
+
+    One list's rows mostly share a few boards, chats and agent threads, and each row reads
+    them again; over a remote database those repeats are most of the list's time.
+    """
+
+    def __init__(self, store: Any, reads: frozenset[str]) -> None:
+        self._store = store
+        self._reads = reads
+        self._answers: dict[tuple[Any, ...], Any] = {}
+
+    def seed(self, name: str, args: tuple[Any, ...], answer: Any) -> None:
+        """Answer the read ``name(*args)`` with what the list has already read."""
+        self._answers[(name, args, ())] = answer
+
+    def __getattr__(self, name: str) -> Any:
+        read = getattr(self._store, name)
+        if name not in self._reads:
+            return read
+
+        def memoized(*args: Any, **kwargs: Any) -> Any:
+            key = (name, args, tuple(sorted(kwargs.items())))
+            if key not in self._answers:
+                # A read that raises isn't kept, so the caller's fallback runs each time.
+                self._answers[key] = read(*args, **kwargs)
+            return self._answers[key]
+
+        return memoized
+
+
+_CONVERSATION_READS = frozenset(
+    {"list_items", "get_item", "get_conversation", "factory_delivery_echo"}
+)
+_TICKET_READS = frozenset({"get_ticket", "get_family"})
+
+
+class _ListReads:
+    """*factory* for one list's reads, each repeated read answered once."""
+
+    def __init__(self, factory: FactoryRuntime) -> None:
+        self._factory = factory
+        self._projects = _RepeatedReads(factory, frozenset({"project"}))
+        self.tickets = _RepeatedReads(factory.tickets, _TICKET_READS)
+        store = factory.conversation_store
+        self.conversation_store = (
+            _RepeatedReads(store, _CONVERSATION_READS) if store is not None else None
+        )
+
+    def project(self, project_id: str, *, refresh_gate: bool = True) -> Project | None:
+        return self._projects.project(project_id, refresh_gate=refresh_gate)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._factory, name)
 
 
 def prompts_go_to(project: Project, level: int, ticket: Ticket, user_id: str | None) -> bool:
@@ -616,6 +672,8 @@ def list_tasks(
     """
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
+    reads = _ListReads(factory)
+    factory = cast(FactoryRuntime, reads)
     visible = factory.task_projects(user_id)
     if project_id is not None and all(project.id != project_id for project, _level in visible):
         # A board shared past the first shared page is still the one the caller asked for.
@@ -669,6 +727,9 @@ def list_tasks(
         recent = sorted([*recent, linked], key=lambda entry: -entry[0].updated_at)
     tickets = [ticket for ticket, _family in recent]
     families = {(ticket.project_id, ticket.id): family for ticket, family in recent}
+    for ticket, family in recent:
+        reads.tickets.seed("get_ticket", (ticket.project_id, ticket.id), ticket)
+        reads.tickets.seed("get_family", (ticket.project_id, ticket.id), family)
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
     stages = {key: project_stages(value) for key, value in settings.items()}
@@ -711,7 +772,11 @@ def list_tasks(
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
     from omnigent.omni_agents.hand_off_link import asking_of, hand_off_waiting, linked_receiver
-    from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
+    from omnigent.omni_agents.hand_offs import (
+        hand_off_sent_at,
+        hand_off_stall_reason,
+        hand_off_view,
+    )
 
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
@@ -756,8 +821,10 @@ def list_tasks(
         row["via"] = via.get(ticket.project_id)
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         asking = asking_of(factory, receiver) if receiver is not None else None
+        # A finished task's hand-off is history: no progress or stall to read, only who did it,
+        # so its row keeps naming that agent.
         hand_off = (
-            None
+            hand_off_view(ticket, None, now)
             if row["state"] == "done"
             else hand_off_view(ticket, sessions, now, receiver=receiver, asking=asking)
         )
@@ -767,6 +834,9 @@ def list_tasks(
             receivers[(ticket.project_id, ticket.id)] = receiver
         if hand_off is not None:
             hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver, agents_by_name))
+            if row["state"] == "done" and hand_off["agent_id"] is None:
+                # It carries only who did the work; unconfirmed, the task's own agent shows.
+                hand_off = None
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -774,7 +844,9 @@ def list_tasks(
         if hand_off is not None and hand_off["stalled"] and row["stuck_reason"] is None:
             # The failure watch labels it within a pass; the list says so already.
             row["stuck"] = True
-            row["stuck_reason"] = hand_off_stall_reason(hand_off["agent"], now - ticket.created_at)
+            row["stuck_reason"] = hand_off_stall_reason(
+                hand_off["agent"], now - hand_off_sent_at(ticket)
+            )
         row["task_project"] = _task_project(ticket, visible_by_id)
         _with_progress(
             row,

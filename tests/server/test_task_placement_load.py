@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import threading
 import time
 from dataclasses import dataclass, field
@@ -71,9 +72,26 @@ class _Placements:
         self.placed.append(host_id)
 
 
-def _row(host_id: str, harnesses: dict | None = None, *, sandbox: str | None = None) -> Any:
+# Each row is more recently active than the one before it, like the store's list order.
+_ROW_CLOCK = itertools.count()
+
+
+def _row(
+    host_id: str,
+    harnesses: dict | None = None,
+    *,
+    sandbox: str | None = None,
+    load: HostLoad | None = None,
+    load_at: int | None = None,
+) -> Any:
     return SimpleNamespace(
-        host_id=host_id, name=host_id, sandbox_provider=sandbox, configured_harnesses=harnesses
+        host_id=host_id,
+        name=host_id,
+        sandbox_provider=sandbox,
+        configured_harnesses=harnesses,
+        updated_at=1_000_000 - next(_ROW_CLOCK),
+        load_sample=load,
+        load_sample_at=load_at,
     )
 
 
@@ -242,3 +260,52 @@ def test_no_owned_host_that_can_run_the_harness_leaves_the_task_unplaced() -> No
     rows = [_row("missing", {CODEX: False}), _row("auth", {CODEX: "needs-auth"})]
 
     assert ticket_workers._task_placement(_app(rows), _factory(), _project(), None, CODEX) is None
+
+
+def test_a_hot_recent_host_loses_to_a_cool_host_held_by_another_replica() -> None:
+    """The cool host's tunnel is on another replica, so only its stored sample shows its load."""
+    registry = HostRegistry()
+    _connect(registry, "hot", load1=60.0)
+    rows = [
+        _row("hot", load=None),
+        _row("cool", load=HostLoad(load1=0.5, cpu_count=8), load_at=int(time.time())),
+    ]
+
+    placement = ticket_workers._task_placement(_app(rows, registry), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "cool"
+
+
+def test_an_overloaded_host_here_loses_to_a_cool_stored_host_however_it_is_listed() -> None:
+    registry = HostRegistry()
+    _connect(registry, "hot", load1=60.0)
+    rows = [
+        _row("cool", load=HostLoad(load1=0.5, cpu_count=8), load_at=int(time.time())),
+        _row("hot", load=None),
+    ]
+
+    placement = ticket_workers._task_placement(_app(rows, registry), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "cool"
+
+
+def test_a_host_with_no_load_sample_does_not_beat_a_known_cool_host() -> None:
+    rows = [
+        _row("unmeasured"),
+        _row("cool", load=HostLoad(load1=0.5, cpu_count=8), load_at=int(time.time())),
+    ]
+
+    placement = ticket_workers._task_placement(_app(rows), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "cool"
+
+
+def test_a_stale_stored_sample_is_unknown_so_the_fresh_host_wins() -> None:
+    rows = [
+        _row("stale_cool", load=HostLoad(load1=0.1, cpu_count=8), load_at=int(time.time()) - 600),
+        _row("fresh_warm", load=HostLoad(load1=4.0, cpu_count=8), load_at=int(time.time())),
+    ]
+
+    placement = ticket_workers._task_placement(_app(rows), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "fresh_warm"

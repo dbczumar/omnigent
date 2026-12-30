@@ -24,6 +24,7 @@ import { FactoryAccessRow } from "./FactoryAccessRow";
 import { FactoryApprovalRules } from "./FactoryApprovalRules";
 import { FactoryWorkRulesEditor } from "./FactoryWorkRulesEditor";
 import { FactoryHelperLimitField } from "./FactoryHelperLimitField";
+import { FactoryRepoAttributionField } from "./FactoryRepoAttributionField";
 import { FactorySessionDefaults } from "./FactorySessionDefaults";
 import { AttentionCount } from "./FactoryAttentionBadges";
 import { pendingProposalsLabel, usePendingMandateProposals } from "./usePendingMandateProposals";
@@ -459,6 +460,17 @@ export function FactoryRulesOverview({
                   at once. Managers can change this.
                 </p>
               )}
+            </div>
+          )}
+          {owner && settings.repo_attribution && (
+            <div className="space-y-3 border-t border-border/60 pt-3">
+              <h4 className="font-medium">Commit and PR attribution</h4>
+              <FactoryRepoAttributionField
+                key={projectId}
+                projectId={projectId}
+                repos={settings.repo_attribution.repos}
+                storedError={settings.repo_attribution_error}
+              />
             </div>
           )}
         </Section>

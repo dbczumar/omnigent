@@ -1166,6 +1166,7 @@ def _current_rss_bytes() -> int:
     return int(psutil.Process().memory_info().rss)
 
 
+# custom-lint: disable-next=workspace-scoped-cache -- process-wide OTel instruments by name
 _PLACEMENT_COUNTERS: dict[str, Any] = {}
 
 

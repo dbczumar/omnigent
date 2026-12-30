@@ -7750,8 +7750,7 @@ describe("Composer placeholder", () => {
 });
 
 // A pending elicitation parks the agent's turn server-side on the verdict
-// Future — a message posted then just sits queued and unread until the card
-// is answered. These tests pin the composer lock that surfaces that state.
+// Future, so a message sent then queues and goes once the card is answered.
 /**
  * A real ElicitationBlock (no mocks) matching the shape the BlockStream reducer
  * emits for `response.elicitation_request` — the same blocks the composer's
@@ -7788,34 +7787,38 @@ describe("Composer pending elicitation", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps the textarea typable but blocks sending while an elicitation is pending", () => {
+  it("queues a message sent while an elicitation is pending", () => {
     useChatStore.setState({ blocks: [elicitationBlock()] });
     const onSend = vi.fn();
     render(<Composer {...composerProps({ onSend })} />);
     const ta = textarea();
 
     // The textarea must stay ENABLED: disabling it ejects browser focus
-    // mid-word when the prompt lands while the user is typing, and their
-    // continued keystrokes silently vanish. Only sending is locked.
+    // mid-word when the prompt lands while the user is typing.
     expect(ta.disabled).toBe(false);
-    expect(ta.placeholder).toBe("Respond to the pending request above to continue");
+    // The Send button and the queue strip show the state, so the hint stays the usual one.
+    expect(ta.placeholder).toBe("Send a message…");
 
-    // Typing keeps landing in the draft while the prompt is pending.
     fireEvent.change(ta, { target: { value: "typed while pending" } });
-    expect(ta.value).toBe("typed while pending");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    // The send goes to ChatPage's onSend, which holds it in the queue behind the card.
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("typed while pending", undefined);
+    expect(ta.value).toBe("");
+  });
 
-    // But Enter must not send — the submit() guard parks the draft until
-    // the prompt is answered (a message sent now would sit queued unread).
+  it("keeps a slash command in the draft while an elicitation is pending", () => {
+    useChatStore.setState({ conversationId: "conv_pending_cmd", blocks: [elicitationBlock()] });
+    const onSend = vi.fn();
+    render(<Composer {...composerProps({ onSend })} />);
+    const ta = textarea();
+
     const info = vi.spyOn(toast, "info");
+    fireEvent.change(ta, { target: { value: "/compact" } });
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(onSend).not.toHaveBeenCalled();
-    expect(ta.value).toBe("typed while pending");
-    // Enter says why, rather than silently doing nothing.
+    expect(ta.value).toBe("/compact");
     expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
-
-    // Send button stays off despite the draft — without the elicitation
-    // gate, a non-empty draft would enable it.
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
   it("keeps the interrupt button live while an elicitation is pending", () => {
@@ -7828,18 +7831,91 @@ describe("Composer pending elicitation", () => {
     expect(screen.getByRole("button", { name: "Interrupt" })).toBeEnabled();
   });
 
-  it("keeps Interrupt available and preserves a draft typed during a pending elicitation", () => {
+  it("keeps a quoted slash command in the draft while an elicitation is pending", () => {
+    setComposerState({
+      conversationId: "conv_pending_quote",
+      sessionHarness: "claude-native",
+      skills: [{ name: "deslop", description: "Remove AI slop" }],
+      blocks: [elicitationBlock()],
+    });
+    const onSend = vi.fn();
+    const onSendSlashCommand = vi.fn();
+    const ref = createRef<ComponentRef<typeof Composer>>();
+    render(
+      <Composer
+        {...composerProps({ onSend, onSendSlashCommand, isNativeWrapper: true })}
+        ref={ref}
+      />,
+    );
+
+    act(() => ref.current?.appendReplyQuote("Earlier answer"));
+    const info = vi.spyOn(toast, "info");
+    fireEvent.change(textarea(), { target: { value: "/deslop tighten it" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onSendSlashCommand).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
+  });
+
+  it("queues a message that only starts like a path while an elicitation is pending", () => {
+    useChatStore.setState({ conversationId: "conv_pending_path", blocks: [elicitationBlock()] });
+    const onSend = vi.fn();
+    render(<Composer {...composerProps({ onSend })} />);
+    fireEvent.change(textarea(), { target: { value: "/usr/lib is missing" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("/usr/lib is missing", undefined);
+  });
+
+  it("offers Send for a draft typed during a pending elicitation, as mid-turn", () => {
     useChatStore.setState({ conversationId: "conv_interrupt_draft", blocks: [elicitationBlock()] });
     const onStop = vi.fn();
     const onSend = vi.fn();
     render(<Composer {...composerProps({ isWorking: true, onStop, onSend })} />);
 
-    fireEvent.change(textarea(), { target: { value: "keep this draft" } });
-    fireEvent.click(screen.getByRole("button", { name: "Interrupt" }));
+    fireEvent.change(textarea(), { target: { value: "queue this" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith("queue this", undefined);
+  });
+
+  it("offers Send on a phone and queues a draft tapped while an elicitation is pending", () => {
+    const restoreViewport = forceMobileViewport();
+    onTestFinished(restoreViewport);
+    useChatStore.setState({ conversationId: "conv_phone_pending", blocks: [elicitationBlock()] });
+    const onStop = vi.fn();
+    const onSend = vi.fn();
+    render(
+      <Composer {...composerProps({ isWorking: computeIsWorking("waiting"), onStop, onSend })} />,
+    );
+
+    expect(screen.getByRole("button", { name: "Interrupt" })).toBeEnabled();
+    fireEvent.change(textarea(), { target: { value: "queue this from the phone" } });
+    // A software keyboard's Enter is a newline on a phone; Send is the explicit tap.
+    fireEvent.keyDown(textarea(), { key: "Enter" });
     expect(onSend).not.toHaveBeenCalled();
-    expect(textarea()).toHaveValue("keep this draft");
+    expect(screen.queryByRole("button", { name: "Interrupt" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(onStop).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith("queue this from the phone", undefined);
+    expect(textarea().value).toBe("");
+  });
+
+  it("says why a command tapped on a phone stays in the draft while an elicitation is pending", () => {
+    const restoreViewport = forceMobileViewport();
+    onTestFinished(restoreViewport);
+    useChatStore.setState({ conversationId: "conv_phone_cmd", blocks: [elicitationBlock()] });
+    const onSend = vi.fn();
+    render(<Composer {...composerProps({ isWorking: computeIsWorking("waiting"), onSend })} />);
+
+    const info = vi.spyOn(toast, "info");
+    fireEvent.change(textarea(), { target: { value: "/compact" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("/compact");
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
   });
 
   it("keeps ChatPage's waiting elicitation interruptible", () => {
@@ -7882,7 +7958,7 @@ describe("Composer pending elicitation", () => {
     const ta = textarea();
 
     expect(ta.disabled).toBe(false);
-    expect(ta.placeholder).not.toBe("Respond to the pending request above to continue");
+    expect(ta.placeholder).toBe("Send a message…");
     fireEvent.change(ta, { target: { value: "status update please" } });
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(onSend).toHaveBeenCalledWith("status update please", undefined);

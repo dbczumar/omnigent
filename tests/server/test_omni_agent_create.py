@@ -19,7 +19,7 @@ from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING
 from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -201,6 +201,10 @@ async def test_an_agents_manager_passes_owner_only_checks_and_an_editor_doesnt(
     client = client_for("factory")
     omni_id = await _omni_with_team(client, db_uri)
     other_id = _plain_board(db_uri)
+    # A board reader must be a project the changer can read, so Bob gets read access first.
+    other_project = SqlAlchemyProjectStore(db_uri).get(other_id, user_id=ALICE)
+    assert other_project is not None
+    SqlProjectShareProvider(db_uri).grant(other_project, BOB, LEVEL_READ, actor=ALICE)
 
     # board_readers is an owner-only setting; an agent's Manager may change it.
     settings = f"/v1/projects/{omni_id}/factory/settings"

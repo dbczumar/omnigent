@@ -833,6 +833,57 @@ async def test_hosts_api_marks_fallback_only_hosts_from_the_deployment(
     assert other.json()["fallback_only"] is False
 
 
+async def test_build_commit_reads_the_same_from_every_replica(
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify a host's build commit is served by replicas that don't hold its tunnel.
+
+    The host connects through replica A. Replica B has an empty registry, so it
+    can only answer from the commit A persisted at connect. A later connect that
+    reports no commit must clear that value, so B doesn't keep serving the old
+    build.
+    """
+    server_commit = "a" * 40
+    monkeypatch.setattr("omnigent.server.routes.hosts.running_build_commit", lambda: server_commit)
+    app_a, registry_a, _hs_a, _cs_a = _build_host_api_app(db_uri)
+    app_b, _registry_b, _hs_b, _cs_b = _build_host_api_app(db_uri)
+
+    comm = await _connect_host(app_a, registry_a, build_commit=server_commit)
+    try:
+        # Reads land on whichever replica serves them, so check both, repeatedly.
+        for app in (app_a, app_b, app_a, app_b):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                listing = await client.get("/v1/hosts")
+                single = await client.get(f"/v1/hosts/{_HOST_ID}")
+            assert listing.json()["hosts"][0]["build_commit"] == server_commit
+            assert listing.json()["hosts"][0]["on_server_build"] is True
+            assert single.json()["build_commit"] == server_commit
+            assert single.json()["on_server_build"] is True
+
+        # The host reconnects as an older build that reports no commit.
+        with contextlib.suppress(Exception):
+            await comm.send_input({"type": "websocket.disconnect", "code": 1000})
+        app_c, registry_c, _hs_c, _cs_c = _build_host_api_app(db_uri)
+        comm_older = await _connect_host(app_c, registry_c, build_commit=None)
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app_b), base_url="http://test"
+            ) as client:
+                single = await client.get(f"/v1/hosts/{_HOST_ID}")
+            assert single.json()["build_commit"] is None
+            assert single.json()["on_server_build"] is None
+        finally:
+            with contextlib.suppress(Exception):
+                await comm_older.send_input({"type": "websocket.disconnect", "code": 1000})
+    finally:
+        with contextlib.suppress(Exception):
+            await comm.send_input({"type": "websocket.disconnect", "code": 1000})
+
+
 async def test_gateway_inference_reconverges_after_a_server_restart(
     db_uri: str,
 ) -> None:

@@ -12,7 +12,9 @@ import math
 import numbers
 import re
 import secrets
+import sys
 import time
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from itertools import batched
@@ -36,9 +38,11 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketState
 
+from omnigent._wrapper_labels import WRAPPER_LABEL_KEY
 from omnigent.codex_approval_modes import (
     CODEX_NATIVE_PERMISSION_VALUES,
 )
+from omnigent.db.db_models import LABEL_KEY_MAX_LEN
 from omnigent.db.utils import (
     generate_agent_id,
     generate_conversation_id,
@@ -55,11 +59,13 @@ from omnigent.debug_logging import (
 
 if TYPE_CHECKING:
     from omnigent.server.scheduled.task_policies import LaunchTree
+    from omnigent.server.startup_inputs import ManagedStartupInputs
 
 from omnigent.entities import (
     Agent,
     CommentsFingerprint,
     Conversation,
+    ResolvedAccess,
     ScheduledTask,
     StoredFile,
     synthesize_conversation_title,
@@ -135,6 +141,7 @@ from omnigent.server.auth import (
     LEVEL_READ,
     RESERVED_USER_PUBLIC,
     AuthProvider,
+    level_rank,
     level_satisfies,
 )
 from omnigent.server.background_session_titles import (
@@ -156,6 +163,7 @@ from omnigent.server.openapi_request_bodies import SESSION_CREATE_OPENAPI_EXTRA
 from omnigent.server.permissions import (
     check_session_access,
     project_session_levels,
+    session_access_roots,
     session_owner_id,
 )
 from omnigent.server.proactive_agent import (
@@ -371,7 +379,11 @@ from omnigent.server.session_orchestration import (
 from omnigent.server.session_provenance import with_execution_source
 from omnigent.server.session_sharing import (
     CONTINUATION_MAX_GRANTS,
+    ProjectPolicyReads,
     drop_disallowed_continuation_grants,
+    factory_session_policy_enabled,
+    factory_session_policy_enabled_for,
+    project_policy_read_scope,
 )
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.artifact_store import ArtifactStore
@@ -406,6 +418,7 @@ from omnigent.stores.file_store import FileStore
 from omnigent.stores.host_store import host_is_live
 from omnigent.stores.permission_store import PermissionStore, read_all_grants
 from omnigent.stores.project_store import ProjectStore, factory_config_enabled
+from omnigent.stores.project_store.access import MAX_LEVELS_BATCH
 from omnigent.stores.session_pull_request_store import SessionSummary
 from omnigent.telemetry.surface import CLIENT_SURFACE_LABEL_KEY, resolve_session_surface
 from omnigent.util.claude_launch_args import (
@@ -467,6 +480,58 @@ _SESSION_GRANT_BATCH_SIZE = 500
 _CURSOR_FILTER_CHUNK_CHARS = 4 * 1024
 # How many exact label keys one labels read may ask for.
 _MAX_LABEL_KEYS = 16
+
+
+def _fold_label_key(key: str) -> str:
+    """Fold a label key the way the MySQL key column compares: case, accents, trailing spaces."""
+    if key.isascii():
+        return key.lower().rstrip(" ")
+    unaccented = "".join(
+        char for char in unicodedata.normalize("NFKD", key) if not unicodedata.combining(char)
+    )
+    return unaccented.casefold().rstrip(" ")
+
+
+# Labels one session update may set, well above real use, so per-key checks stay bounded.
+_MAX_UPDATE_LABEL_KEYS = 1000
+
+
+# Labels only the session's owner may write, as lowercase keys: each sets how the
+# session's host runs it.
+_OWNER_ONLY_PERMISSION_LABEL_KEYS: frozenset[str] = frozenset(
+    key.lower()
+    for key in (
+        _CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY,
+        _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY,
+        _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY,
+    )
+)
+
+
+def _is_printable_ascii(key: str) -> bool:
+    """Whether every character of a label key is printable ASCII, checked in C."""
+    return key.isascii() and key.isprintable()
+
+
+def _label_key_needs_owner(key: str) -> bool:
+    """Whether a request's label key needs owner access, checked before any Unicode work.
+    A non-ASCII key may fold onto an owner-only key in the database, so it always needs owner."""
+    if not _is_printable_ascii(key):
+        return True
+    return key.lower().rstrip(" ") in _OWNER_ONLY_PERMISSION_LABEL_KEYS
+
+
+def _owner_only_label_values(labels: Mapping[str, str], canonical_key: str) -> list[str]:
+    """Values of every body key that may be one owner-only key once the database folds it.
+    Any non-ASCII key counts too, since some fold onto the canonical key under the collation."""
+    canonical = _fold_label_key(canonical_key)
+    return [
+        value
+        for key, value in labels.items()
+        if not _is_printable_ascii(key) or _fold_label_key(key) == canonical
+    ]
+
+
 # Wider re-reads one session-list page may spend making room for dropped side
 # chats. Past this a long run of side chats returns a short page with
 # ``has_more``, and the client continues from ``last_id``.
@@ -501,18 +566,182 @@ def _project_levels(
     return project_session_levels(user_id, below)
 
 
+@dataclasses.dataclass
+class _ProjectAclReads:
+    """A list request's or watch's roots, projects, misses and root access, for all its checks."""
+
+    loaded: dict[str, Conversation | None] = dataclasses.field(default_factory=dict)
+    projects: ProjectPolicyReads = dataclasses.field(default_factory=ProjectPolicyReads)
+    grants: dict[str, list[SessionPermission]] = dataclasses.field(default_factory=dict)
+    snapshots: dict[str, list[SessionPermission]] = dataclasses.field(default_factory=dict)
+    levels: dict[str, int | None] = dataclasses.field(default_factory=dict)
+
+
+def _shared_rows_in_factory_projects(
+    user_id: str,
+    conversations: Sequence[Conversation],
+    perms_by_conv: Mapping[str, list[SessionPermission]],
+    permission_store: PermissionStore,
+    conversation_store: ConversationStore,
+    reads: _ProjectAclReads,
+) -> bool:
+    """Whether a live Factory project could change a row *user_id*'s grant gives them."""
+
+    def reached(conv: Conversation) -> bool:
+        own = _permission_level_from_grants(user_id, perms_by_conv.get(conv.id, []), False)
+        if own is None:
+            # A child's root governs its access, so it can reach one without a grant of its own.
+            return conv.parent_conversation_id is not None
+        # The root governs a child's access, so a child's own grant never owns it.
+        root = (
+            conv
+            if conv.parent_conversation_id is None
+            else reads.loaded.get(conv.root_conversation_id or conv.parent_conversation_id)
+        )
+        # Unread roots are read; owning both root and row leaves a live project nothing to change.
+        return root is None or not (
+            level_satisfies(
+                _permission_level_from_grants(user_id, perms_by_conv.get(root.id, []), False),
+                LEVEL_OWNER,
+            )
+            and level_satisfies(own, LEVEL_OWNER)
+        )
+
+    shared = [conv for conv in conversations if reached(conv)]
+    if not shared:
+        return False
+    roots = session_access_roots(conversation_store, shared, reads.loaded)
+    return bool(
+        permission_store.factory_projects(
+            [root.project_id for root in roots.values() if root is not None and root.project_id]
+        )
+    )
+
+
+# One bounded read: the batch's project rows are read once for both decisions.
+@project_policy_read_scope()
+def _project_acl_levels(
+    user_id: str | None,
+    conversations: Sequence[Conversation],
+    perms_by_conv: dict[str, list[SessionPermission]],
+    user_is_admin: bool,
+    permission_store: PermissionStore,
+    conversation_store: ConversationStore,
+    *,
+    follow_project_acl: bool,
+    reads: _ProjectAclReads | None = None,
+) -> tuple[set[str], dict[str, int]]:
+    """A batch's live Factory rows and project levels; shared rows follow their owner's flag."""
+    reads = _ProjectAclReads() if reads is None else reads
+    reads.loaded.update((conv.id, conv) for conv in conversations)
+    follow_project_acl = follow_project_acl or (
+        user_id is not None
+        and not user_is_admin
+        and factory_session_policy_enabled()
+        and _shared_rows_in_factory_projects(
+            user_id, conversations, perms_by_conv, permission_store, conversation_store, reads
+        )
+    )
+    if user_is_admin or user_id is None or not follow_project_acl:
+        return set(), _project_levels(user_id, conversations, perms_by_conv, user_is_admin)
+    roots = session_access_roots(conversation_store, conversations, reads.loaded)
+
+    def may_be_governed(conv: Conversation) -> bool:
+        if conv.parent_conversation_id is not None:
+            return True
+        grants = perms_by_conv.get(conv.id, [])
+        level = _permission_level_from_grants(user_id, grants, False)
+        return level is not None and (
+            not level_satisfies(level, LEVEL_OWNER)
+            or any(grant.user_id not in (user_id, RESERVED_USER_PUBLIC) for grant in grants)
+        )
+
+    candidates = [
+        root
+        for conv in conversations
+        if (root := roots.get(conv.id)) is not None and root.project_id and may_be_governed(conv)
+    ]
+    enabled_projects = permission_store.factory_projects(
+        [root.project_id for root in candidates if root.project_id]
+    )
+    governed = {
+        conv.id: root
+        for conv in conversations
+        if (root := roots.get(conv.id)) is not None and root.project_id in enabled_projects
+    }
+    governing_roots = {root.id: root for root in governed.values()}
+    cached = {key: value for key, value in reads.snapshots.items() if key in governing_roots}
+    perms_by_conv.update({**cached, **reads.grants, **perms_by_conv})
+    missing_grants = [root_id for root_id in governing_roots if root_id not in perms_by_conv]
+    grantee_roots = {user_id: missing_grants, RESERVED_USER_PUBLIC: missing_grants}
+    for root_id in missing_grants:
+        root = governing_roots[root_id]
+        assert root.project_id is not None
+        owner_id = enabled_projects[root.project_id].user_id
+        if owner_id is not None and owner_id not in (user_id, RESERVED_USER_PUBLIC):
+            grantee_roots.setdefault(owner_id, []).append(root_id)
+    for grantee, root_ids in grantee_roots.items():
+        for chunk in batched(root_ids, MAX_LEVELS_BATCH):
+            grants_by_root = permission_store.list_for_sessions(list(chunk), user_id=grantee)
+            for root_id, grants in grants_by_root.items():
+                perms_by_conv.setdefault(root_id, []).extend(grants)
+    for root in governing_roots.values():
+        grants = perms_by_conv.get(root.id, [])
+        # One grant per user and session, so each grantee's level is its only grant's.
+        by_user = {grant.user_id: grant.level for grant in grants}
+        access = permission_store.filter_session_access(
+            user_id,
+            root.id,
+            ResolvedAccess(False, by_user.get(user_id), by_user.get(RESERVED_USER_PUBLIC)),
+            project_id=root.project_id,
+            factory_project=True,
+        )
+        kept = [grant for grant in grants if grant.level == LEVEL_OWNER]
+        if access.user_grant_level is not None:
+            kept.append(SessionPermission(user_id, root.id, access.user_grant_level))
+        if access.public_grant_level is not None:
+            kept.append(
+                SessionPermission(RESERVED_USER_PUBLIC, root.id, access.public_grant_level)
+            )
+        perms_by_conv[root.id] = reads.grants[root.id] = kept
+    unique_roots = {root.id: root for root in roots.values() if root is not None}
+    asked = [root for root in unique_roots.values() if root.id not in reads.levels]
+    reads.levels.update(dict.fromkeys(root.id for root in asked))
+    reads.levels.update(_project_levels(user_id, asked, perms_by_conv, user_is_admin))
+    levels = {}
+    for conv in conversations:
+        root = governed.get(conv.id)
+        own = None
+        if root is not None and root.id != conv.id:
+            own = _permission_level_from_grants(user_id, perms_by_conv.get(conv.id, []), False)
+            perms_by_conv[conv.id] = list(perms_by_conv.get(root.id, []))
+        level = reads.levels.get(root.id if root is not None else conv.id)
+        # A child its root shows also keeps its own grant's level, as GET does.
+        if own is not None and (
+            level is not None
+            or _permission_level_from_grants(user_id, perms_by_conv[conv.id], False) is not None
+        ):
+            level = own if level is None else max(level, own, key=level_rank)
+        if level is not None:
+            levels[conv.id] = level
+    return set(governed), levels
+
+
 def _update_skips_approval(body: UpdateSessionRequest, *, harness: str | None = None) -> bool:
     """Whether a session edit asks for a mode or launch args that skip approval, or turns
     on Codex's sandbox bypass."""
     from omnigent.server.scheduled.fire import launch_args_skip_approval
 
+    labels = body.labels or {}
     return (
         body.permission_mode in APPROVAL_SKIPPING_PERMISSION_MODES
         or body.approval_mode in APPROVAL_SKIPPING_PERMISSION_MODES
         or launch_args_skip_approval(body.terminal_launch_args or [], harness=harness)
-        or (body.labels or {}).get(_CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1"
-        or (body.labels or {}).get(_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY)
-        in APPROVAL_SKIPPING_PERMISSION_MODES
+        or "1" in _owner_only_label_values(labels, _CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY)
+        or any(
+            value in APPROVAL_SKIPPING_PERMISSION_MODES
+            for value in _owner_only_label_values(labels, _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY)
+        )
     )
 
 
@@ -544,9 +773,10 @@ def _validate_factory_role_edit(
             )
         if body.permission_mode is not None or body.approval_mode is not None:
             role_permission_args(harness, body.permission_mode or body.approval_mode)
-        labels = body.labels or {}
-        if _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in labels:
-            role_permission_args("claude-native", labels[_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY])
+        for value in _owner_only_label_values(
+            body.labels or {}, _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY
+        ):
+            role_permission_args("claude-native", value)
         if body.terminal_launch_args is not None:
             body.terminal_launch_args = role_permission_args(harness, None)
 
@@ -1175,6 +1405,11 @@ def register_core_routes(
     :returns: The claude-sdk ``/clear`` rotation the events route calls.
     """
 
+    def _initial_input_queue(request: Request) -> ManagedStartupInputs | None:
+        """Where a create saves its first input: a managed launch's queue, else the hosts'."""
+        state = request.app.state
+        return getattr(state, "startup_inputs", None) or getattr(state, "session_inputs", None)
+
     async def _check_initial_input(request: Request, event: SessionEventInput | None) -> None:
         """Refuse a malformed first input before the session exists."""
         from starlette.datastructures import UploadFile as FormUploadFile
@@ -1191,7 +1426,7 @@ def register_core_routes(
                     "initial_files requires initial_input", code=ErrorCode.INVALID_INPUT
                 )
             return
-        if getattr(request.app.state, "startup_inputs", None) is None:
+        if _initial_input_queue(request) is None:
             raise OmnigentError(
                 "durable initial input is not configured", code=ErrorCode.INVALID_INPUT
             )
@@ -1234,7 +1469,8 @@ def register_core_routes(
                     "messages",
                     code=ErrorCode.FORBIDDEN,
                 )
-        startup = request.app.state.startup_inputs
+        startup = _initial_input_queue(request)
+        assert startup is not None  # _check_initial_input refused a create without one
         form = (
             await request.form()
             if request.headers.get("content-type", "").startswith("multipart/form-data")
@@ -1276,6 +1512,29 @@ def register_core_routes(
         )
         if not first:
             await startup.deliver_pending(request.app, session_id)
+
+    async def _deliver_host_initial_input(
+        request: Request, session_id: str, *, launch_failed: bool
+    ) -> None:
+        """Send a host create's saved first input once its runner launched.
+
+        A failed launch marks the input failed, so the chat shows the error and a
+        retry rather than a message that waits forever.
+        """
+        startup = _initial_input_queue(request)
+        assert startup is not None  # _check_initial_input refused a create without one
+        if launch_failed:
+            await startup.record_launch_failure(
+                session_id, "The agent's machine couldn't start this chat."
+            )
+            return
+        try:
+            await startup.deliver_pending(request.app, session_id)
+        except Exception:
+            # Still saved: the host's reconnect scan or a retry delivers it.
+            _logger.warning(
+                "Couldn't start delivering session %s's first input", session_id, exc_info=True
+            )
 
     async def _list_session_grants(session_id: str) -> dict[str, int]:
         """Every grant on *session_id*, as grantee to level."""
@@ -2975,6 +3234,9 @@ def register_core_routes(
                 request=request,
             )
 
+        # Once delivery starts the runner may already have the first input, so a later
+        # failure must not mark it failed.
+        host_input_delivering = False
         try:
             # Host launch: if a host is targeted (caller-supplied or
             # managed) and no runner is bound yet, authorize (caller must
@@ -3004,6 +3266,11 @@ def register_core_routes(
                         _publish_terminal_pending(resp.id, False)
                     resp.runner_id = runner_id
                     resp.host_id = launch_host_id
+                    if body.initial_input is not None and body.host_type != "managed":
+                        host_input_delivering = not launch_failed
+                        await _deliver_host_initial_input(
+                            request, resp.id, launch_failed=launch_failed
+                        )
                     if role_session is not None and conv is not None:
                         unreturned.runner_routing = dataclasses.replace(
                             conv, runner_id=runner_id, host_id=launch_host_id
@@ -3049,6 +3316,22 @@ def register_core_routes(
                 resp.labels.pop(PROJECT_IDENTITY_PENDING_LABEL_KEY, None)
             return resp
         except (Exception, asyncio.CancelledError):
+            if (
+                role_session is None
+                and body.initial_input is not None
+                and body.host_type != "managed"
+                and not host_input_delivering
+                # A caller who went away keeps the saved input for the host to deliver.
+                and not isinstance(sys.exc_info()[1], asyncio.CancelledError)
+            ):
+                # The caller sees a failed create and sends again, so the session this
+                # leaves must not also deliver the saved first input.
+                startup = _initial_input_queue(request)
+                if startup is not None:
+                    with contextlib.suppress(Exception):
+                        await startup.record_launch_failure(
+                            resp.id, "This chat couldn't start, so its first message wasn't sent."
+                        )
             if role_session is not None:
                 # Undo failed internal creates before a retry can make another session.
                 await _finish_undo(unreturned)
@@ -3845,6 +4128,33 @@ def register_core_routes(
                 return access, conv, agent, _side_chat_allowed_sync(user_id, conv)
 
         access, conv, agent, side_chat_ok = await asyncio.to_thread(_read_inputs)
+        from omnigent.server.omni_agents import THREAD_LABEL_KEY, ensure_thread_presentation
+
+        if THREAD_LABEL_KEY in conv.labels and WRAPPER_LABEL_KEY not in conv.labels:
+            # An Omni Agent thread made before its harness labels were stamped. Fill them
+            # in before the snapshot is built, so this first load already shows the
+            # permission-mode chip.
+            def _fill_presentation() -> Conversation | None:
+                wrote = ensure_thread_presentation(
+                    conversation_store,
+                    session_id,
+                    agent_store,
+                    conversation=conv,
+                    agent=agent,
+                    agent_cache=agent_cache,
+                )
+                if not wrote:
+                    return None
+                try:
+                    return conversation_store.get_conversation(session_id)
+                except Exception:
+                    # The labels are saved; the next load shows them.
+                    _logger.exception("Could not re-read session %s", session_id)
+                    return None
+
+            refreshed = await asyncio.to_thread(_fill_presentation)
+            if refreshed is not None:
+                conv = refreshed
         snapshot = await _get_session_snapshot(
             conversation_store,
             session_id,
@@ -4146,9 +4456,23 @@ def register_core_routes(
             archived_only_param = False
 
         factory = getattr(request.app.state, "factory", None)
+        # The caller's own flag turns on every live project-ACL check, cursors included.
+        follow_project_acl = (
+            permission_store is not None
+            and user_id is not None
+            and factory_session_policy_enabled_for(user_id)
+        )
+        # Otherwise a live project's ACL can still hide rows that shared grants reach.
+        policy_may_hide = (
+            permission_store is not None
+            and user_id is not None
+            and factory_session_policy_enabled()
+        )
         scope_can_filter = (
-            agent_scope_enabled(request)
-            and factory_enabled(request.app.state.feature_flags)
+            (
+                (agent_scope_enabled(request) and factory_enabled(request.app.state.feature_flags))
+                or follow_project_acl
+            )
             and factory is not None
             and cursor_store is not None
         )
@@ -4209,10 +4533,28 @@ def register_core_routes(
                 not owner.complete or owner.user_id is None or factory.enabled_for(owner.user_id)
             )
 
+        acl_reads = _ProjectAclReads()
+
+        def _project_acl_hides(row: SessionListCursor) -> bool:
+            # A live project's ACL hides rows whatever their own owner's flag says.
+            if not policy_may_hide or permission_store is None:
+                return False
+            if (root_id := row.root_conversation_id) not in acl_reads.loaded:
+                acl_reads.loaded[root_id] = conversation_store.get_conversation(
+                    root_id, label_keys=()
+                )
+            root = acl_reads.loaded[root_id]
+            with project_policy_read_scope(reads=acl_reads.projects):
+                return bool(
+                    root is not None
+                    and root.project_id
+                    and permission_store.factory_projects([root.project_id])
+                )
+
         def _private_cursor_query(position: str) -> str | None:
             nonlocal policy_can_filter
             row = conversation_store.get_session_list_cursor(position)
-            if row is None or not _owner_policy_enabled(row):
+            if row is None or not (_owner_policy_enabled(row) or _project_acl_hides(row)):
                 return None
             cursor_positions[position] = row
             policy_can_filter = True
@@ -4257,7 +4599,7 @@ def register_core_routes(
             if backwards:
                 page.data.reverse()
                 page.first_id, page.last_id = page.last_id, page.first_id
-            if scope_can_filter:
+            if scope_can_filter or policy_may_hide:
                 raw_pages.append(page.data)
             return page
 
@@ -4266,7 +4608,7 @@ def register_core_routes(
             # One read-only burst over a single pool checkout per engine: the
             # page query, family projection and every per-row enrichment read
             # they feed. Nothing here waits on a runner or host.
-            with shared_read_scope():
+            with shared_read_scope(), project_policy_read_scope(reads=acl_reads.projects):
                 raw_pages.clear()
                 page = _list_page_without_side_chats(
                     _list_store_page, limit, allow_reread=before is None
@@ -4288,11 +4630,18 @@ def register_core_routes(
                     policy_can_filter = bool(live_boundary_ids)
                     if policy_can_filter:
                         raw_rows.update(boundary_rows)
+                elif policy_may_hide:
+                    raw_rows.update(
+                        (row.id, row)
+                        for raw_page in raw_pages
+                        for row in raw_page
+                        if row.id in (page.first_id, page.last_id)
+                    )
                 # Presentation-hidden side chats need a cursor only if policy denies them.
                 side_boundaries = [
                     raw_rows[row_id]
                     for row_id in {page.first_id, page.last_id}
-                    if row_id in live_boundary_ids
+                    if (row_id in live_boundary_ids or policy_may_hide)
                     and row_id in raw_rows
                     and SIDE_CHAT_LABEL_KEY in (raw_rows[row_id].labels or {})
                 ]
@@ -4325,7 +4674,30 @@ def register_core_routes(
                     else False
                 )
                 denied_side_boundaries: set[str] = set()
-                if side_boundaries and permission_store is not None and policy_can_filter:
+                policy_hidden: set[str] = set()
+
+                def _acl_levels(
+                    rows: Sequence[Conversation], grants: dict[str, list[SessionPermission]]
+                ) -> tuple[set[str], dict[str, int]]:
+                    if permission_store is None:
+                        return set(), {}
+                    acl_reads.snapshots.update(_cached_root_grants(list(owners)))
+                    return _project_acl_levels(
+                        user_id,
+                        rows,
+                        grants,
+                        user_is_admin,
+                        permission_store,
+                        conversation_store,
+                        follow_project_acl=follow_project_acl,
+                        reads=acl_reads,
+                    )
+
+                if (
+                    side_boundaries
+                    and permission_store is not None
+                    and (policy_can_filter or policy_may_hide)
+                ):
                     boundary_grants = _cached_root_grants(
                         [row.id for row in side_boundaries if row.id == row.root_conversation_id]
                     )
@@ -4335,8 +4707,8 @@ def register_core_routes(
                     boundary_ids = [row.id for row in uncached_boundaries]
                     grantees = {user_id, RESERVED_USER_PUBLIC}
                     for row in uncached_boundaries:
-                        owner = owners[row.root_conversation_id]
-                        if owner.complete and owner.user_id is not None:
+                        owner = owners.get(row.root_conversation_id)
+                        if owner is not None and owner.complete and owner.user_id is not None:
                             grantees.add(owner.user_id)
                     boundary_grants.update({row_id: [] for row_id in boundary_ids})
                     if boundary_ids:
@@ -4345,9 +4717,7 @@ def register_core_routes(
                                 boundary_ids, user_id=grantee
                             ).items():
                                 boundary_grants[row_id].extend(grants)
-                    levels = _project_levels(
-                        user_id, side_boundaries, boundary_grants, user_is_admin
-                    )
+                    _, levels = _acl_levels(side_boundaries, boundary_grants)
                     denied_side_boundaries = {
                         row.id
                         for row in side_boundaries
@@ -4357,6 +4727,7 @@ def register_core_routes(
                         )
                         is None
                     }
+                    policy_hidden.update(denied_side_boundaries)
                 batches: list[_SessionBatchReads] = []
                 # Expanded families can contain many more rows than the source page.
                 for list_batch in batched(page.data, _SESSION_LIST_BATCH_SIZE):
@@ -4397,16 +4768,26 @@ def register_core_routes(
                                 perms_by_conv[row_id].extend(owner.grants or ())
                         else:
                             perms_by_conv = permission_store.list_for_sessions(conv_ids)
+                    restricted, project_levels = _acl_levels(list_batch, perms_by_conv)
+                    visible_batch = [
+                        conv
+                        for conv in list_batch
+                        if conv.id not in restricted
+                        or conv.id in project_levels
+                        or _permission_level_from_grants(
+                            user_id, perms_by_conv.get(conv.id, []), user_is_admin
+                        )
+                        is not None
+                    ]
+                    policy_hidden.update(
+                        conv.id for conv in list_batch if conv not in visible_batch
+                    )
                     batches.append(
                         _SessionBatchReads(
-                            conversations=list(list_batch),
+                            conversations=visible_batch,
                             conv_ids=conv_ids,
                             perms_by_conv=perms_by_conv,
-                            project_levels=(
-                                _project_levels(user_id, list_batch, perms_by_conv, user_is_admin)
-                                if permission_store is not None
-                                else {}
-                            ),
+                            project_levels=project_levels,
                             agents_by_id=_session_agents(list_batch),
                             child_ids_by_parent=(
                                 conversation_store.list_child_conversation_ids_by_parent(conv_ids)
@@ -4415,6 +4796,11 @@ def register_core_routes(
                             pull_request_summaries=_pull_request_summaries_sync(conv_ids),
                         )
                     )
+                # A boundary row policy hid or denied gets a private cursor bound to this query.
+                boundary_id = page_boundary["id"] if page_boundary else None
+                if hidden_boundaries := policy_hidden & {page.first_id, page.last_id, boundary_id}:
+                    live_boundary_ids.update(hidden_boundaries)
+                    policy_can_filter = True
             # Harness resolution may load agent bundles, so it runs after the
             # scope closes, still in this worker hop.
             for index, batch in enumerate(batches):
@@ -4442,17 +4828,19 @@ def register_core_routes(
                     private_error.details = {"private_cursor": True}
                     raise private_error from None
                 direction = "after" if error.cursor_id == after else "before"
+                looks_private = is_private_session_list_cursor(error.cursor_id)
                 if (
-                    not scope_can_filter
+                    not (scope_can_filter or (policy_may_hide and looks_private))
                     or cursor_store is None
                     or error.cursor_id not in (after, before)
                 ):
                     raise
-                private_cursor_matched = is_private_session_list_cursor(error.cursor_id)
+                # With only the project ACL filtering, stale cursors keep main's plain error.
+                private_cursor_matched = looks_private and scope_can_filter
 
                 def _mark_private_cursor() -> None:
                     nonlocal private_cursor_matched
-                    private_cursor_matched = True
+                    private_cursor_matched = scope_can_filter
 
                 position = await asyncio.to_thread(
                     cursor_store.resolve_session_list_cursor,
@@ -4562,9 +4950,12 @@ def register_core_routes(
         hidden_first = page.first_id if boundary_is_hidden(page.first_id) else None
         hidden_last = page.last_id if boundary_is_hidden(page.last_id) else None
         first_id, last_id = page.first_id, page.last_id
-        if cursor_store is not None and (hidden_first is not None or hidden_last is not None):
+        if hidden_first is not None or hidden_last is not None:
 
             def _save_private_cursors() -> tuple[str | None, str | None]:
+                # Without a cursor store, a hidden boundary ends paging rather than leak.
+                if cursor_store is None:
+                    return None, None
                 return cursor_store.save_session_list_cursors(
                     user_id=user_id,
                     query=_cursor_fingerprint(),
@@ -4726,10 +5117,19 @@ def register_core_routes(
                     for cid in watched
                     if (conv := by_id.get(cid)) is not None and conv.agent_id is not None
                 ]
-                project_levels = (
-                    _project_levels(user_id, convs, perms_by_conv, user_is_admin)
+                _, project_levels = (
+                    _project_acl_levels(
+                        user_id,
+                        convs,
+                        perms_by_conv,
+                        user_is_admin,
+                        permission_store,
+                        conversation_store,
+                        follow_project_acl=user_id is not None
+                        and factory_session_policy_enabled_for(user_id),
+                    )
                     if permission_store is not None
-                    else {}
+                    else (set(), {})
                 )
                 if permission_store is not None:
                     convs = [
@@ -5656,12 +6056,22 @@ def register_core_routes(
             raise OmnigentError(
                 "Move a session separately from other updates", code=ErrorCode.INVALID_INPUT
             )
+        # Bound the label input before any per-key check runs: a key count, then the key column.
+        if body.labels and len(body.labels) > _MAX_UPDATE_LABEL_KEYS:
+            raise OmnigentError(
+                f"one update sets at most {_MAX_UPDATE_LABEL_KEYS} labels",
+                code=ErrorCode.INVALID_INPUT,
+            )
+        if body.labels and any(len(key) > LABEL_KEY_MAX_LEN for key in body.labels):
+            raise OmnigentError(
+                f"label keys are at most {LABEL_KEY_MAX_LEN} characters",
+                code=ErrorCode.INVALID_INPUT,
+            )
         set_launch_args = (
             body.terminal_launch_args is not None
             or body.permission_mode is not None
             or body.approval_mode is not None
-            or _CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY in (body.labels or {})
-            or _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY in (body.labels or {})
+            or any(_label_key_needs_owner(key) for key in (body.labels or {}))
         )
         set_share_workspace = "share_workspace_files" in body.model_fields_set
         # Mute is a per-viewer preference like a pin, so it needs only READ too.
@@ -5760,6 +6170,19 @@ def register_core_routes(
                 conversation_store.get_labels, session_id, tuple(body.labels)
             )
             _reject_server_reserved_label_seed(stored_labels)
+            # Backstop for stored spellings the fold misses; stored keys are column spellings.
+            if (
+                permission_store is not None
+                and required_level < LEVEL_OWNER
+                and any(
+                    _fold_label_key(key) in _OWNER_ONLY_PERMISSION_LABEL_KEYS
+                    for key in stored_labels
+                )
+            ):
+                raise OmnigentError(
+                    f"{user_id!r} needs owner permission on session {session_id!r}",
+                    code=ErrorCode.FORBIDDEN,
+                )
             # Advisor-owned cost_control.* labels are written only by the
             # session's bound runner; gate them on runner proof BEFORE any
             # store mutation so a rejected request leaves the session untouched.
@@ -6790,13 +7213,21 @@ def register_core_routes(
             )
         if requested_permission_mode is not None and live_forward:
             if await _session_change_runner_resolvable(session_id, runner_router):
+                mode_event: dict[str, object] = {
+                    "type": "permission_mode_change",
+                    "permission_mode": requested_permission_mode,
+                }
+                mode_forward_options: dict[str, float] = {}
+                if (
+                    updated.labels.get(_CLAUDE_NATIVE_WRAPPER_LABEL_KEY)
+                    == _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE
+                ):
+                    # Claude's paste hint can hide the mode for longer than the
+                    # default forward timeout. Tell the runner it has time to wait.
+                    mode_event["extended_tui_timeout"] = True
+                    mode_forward_options["timeout_s"] = _TUI_INJECT_FORWARD_TIMEOUT_S
                 _mode_result = await _forward_session_change_to_runner(
-                    session_id,
-                    runner_router,
-                    {
-                        "type": "permission_mode_change",
-                        "permission_mode": requested_permission_mode,
-                    },
+                    session_id, runner_router, mode_event, **mode_forward_options
                 )
                 # Raises unless the runner confirms the switch, so the label can
                 # never claim a mode Claude isn't in. Stores the mode it reached.

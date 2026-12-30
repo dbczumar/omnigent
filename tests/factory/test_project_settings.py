@@ -42,6 +42,7 @@ from omnigent.factory.project_settings import (
     factory_settings,
     factory_turned_on,
 )
+from omnigent.factory.repo_attribution import REPO_ATTRIBUTION_SETTING, repo_policy
 from omnigent.factory.stages import default_stages, project_stages
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
 from omnigent.stores.project_store.access import (
@@ -1306,3 +1307,43 @@ def test_a_same_workspace_read_of_opened_settings_makes_no_key_call(
     finally:
         set_envelope_cipher(None, domain=FACTORY_ENVELOPE_DOMAIN)
         clear_opened_settings_cache()
+
+
+def test_the_repo_attribution_is_owner_only_and_checked_on_write(
+    projects: SqlAlchemyProjectStore, settings: SqlAlchemyFactorySettingsStore
+) -> None:
+    project_id = uuid.uuid4().hex
+    projects.create(project_id, "Board", OWNER)
+    settings.update(project_id, actor_user_id=OWNER, changes={"enabled": True})
+    assert REPO_ATTRIBUTION_SETTING in SETTINGS_KEYS
+    assert REPO_ATTRIBUTION_SETTING not in NON_OWNER_SETTINGS
+    policy = {
+        "repos": [
+            {
+                "repo": "example-org/example-repo",
+                "public": True,
+                "signoff": "Jane Example <jane@example.com>",
+                "forbidden_text": ["Example Assistant"],
+            }
+        ]
+    }
+    stored = settings.update(
+        project_id, actor_user_id=OWNER, changes={REPO_ATTRIBUTION_SETTING: policy}
+    )
+    assert stored is not None
+    found = repo_policy(factory_settings(stored.config), "example-org/example-repo")
+    assert found is not None and found.forbidden_text == ["Example Assistant"]
+    for changes in ({"repos": "x"}, {"repos": [{"repo": "bad", "public": True}]}):
+        with pytest.raises(OmnigentError) as refused:
+            settings.update(
+                project_id, actor_user_id=OWNER, changes={REPO_ATTRIBUTION_SETTING: changes}
+            )
+        assert refused.value.code == ErrorCode.INVALID_INPUT, changes
+    with pytest.raises(OmnigentError) as refused:
+        settings.update(
+            project_id,
+            actor_user_id=MANAGER,
+            actor_level=LEVEL_MANAGE,
+            changes={REPO_ATTRIBUTION_SETTING: {"repos": []}},
+        )
+    assert refused.value.code == ErrorCode.FORBIDDEN

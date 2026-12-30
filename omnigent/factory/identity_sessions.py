@@ -1406,16 +1406,19 @@ async def _start_identity_session(
     def replaced_by_start(session: Conversation, identity: ProjectIdentity) -> bool:
         """Whether a start replaces *session* rather than resuming it.
 
-        Only a session that never got placed or ran is replaced, and only once the role
-        has a saved host to start the new one on. One still being placed, one a move
-        settled, and a ticket's worker are left alone; so is one whose item count is
-        unknown, as a conversation from before the counter may hold history.
+        Only a session with no host or runner is replaced, and only once the role has a
+        saved host to start the new one on: one that never ran, or one whose last run
+        failed, since a resume can't place a session that has lost its host. One still
+        being placed, one a move settled, and a ticket's worker are left alone; so is one
+        whose item count is unknown, as a conversation from before the counter may hold
+        history.
         """
         if (
             ticket is not None
             or session.host_id is not None
             or session.runner_id is not None
-            or session.next_position != 0
+            or session.next_position is None
+            or (session.next_position != 0 and session.live_status != "failed")
             or saved_host(identity) is None
         ):
             return False
