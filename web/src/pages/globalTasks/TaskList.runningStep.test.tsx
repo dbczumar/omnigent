@@ -118,6 +118,6 @@ it("keeps the plain In progress icon on a task with no running worker, and no sp
   ]);
 
   expect(screen.queryByTestId("task-row-working-idle")).toBeNull();
-  expect(screen.getByTestId("global-task-idle")).toBeTruthy();
+  expect(within(screen.getByTestId("global-task-idle")).getByLabelText("In progress")).toBeTruthy();
   expect(screen.queryByTestId("task-row-working-asking")).toBeNull();
 });

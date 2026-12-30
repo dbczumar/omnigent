@@ -517,6 +517,8 @@ function RunningTaskIcon({ id, step }: { id: string; step: string | null }) {
           <span
             role="img"
             aria-label={step ? `Working now: ${step}` : "Working now"}
+            // An empty title keeps the row's own title from showing beside this step's hover.
+            title=""
             className="flex size-[15px] shrink-0 items-center justify-center"
             data-testid={`task-row-working-${id}`}
           >
@@ -563,7 +565,8 @@ export function TaskRow({
   // A worker's running turn, from the row's own field or the live working set the list reads.
   const working =
     task.state !== "done" && !needsYou && (task.running === true || (workingOf?.(task) ?? false));
-  const step = task.step?.trim() || null;
+  // The step is the running session's; a row the live set alone marks has none to show.
+  const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
