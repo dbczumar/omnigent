@@ -30,9 +30,17 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import {
+  QueryClient,
+  QueryClientContext,
+  skipToken,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ComponentProps, ReactNode } from "react";
+import type { Element, ElementContent, Root } from "hast";
+import { getTicketByNumber, type TicketAttachment } from "@/lib/factoryApi";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
 import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
 import { DatabricksIcon } from "@/components/icons/DatabricksIcon";
@@ -60,9 +68,11 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
-import { FilePathAwareMessageResponse } from "./ChatMarkdown";
+import { FilePathAwareMessageResponse, MarkdownLink } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
+import { factoryTicketAttachmentsOptions } from "@/projectHome/FactoryTicketAttachments";
+import { FactoryTicketFileLink } from "@/projectHome/FactoryTicketFileLink";
 
 interface ErrorBannerProps {
   itemId?: string | null;
@@ -1179,6 +1189,163 @@ function withoutDonePreview(text: string): string {
   return text.slice(0, at + " is done".length);
 }
 
+// The project-file content URL a ticket's attached file is linked at, as ticket Markdown links it.
+const ATTACHED_FILE_HREF = /^\/v1\/projects\/([0-9a-f]{32})\/files\/([0-9a-f]{32})\/content$/;
+const ATTACHED_FILE_NAME_PATTERN_ESCAPE = /[.*+?^${}()|[\]\\]/g;
+const UNLINKED_HAST_TAGS = new Set(["a", "code", "pre"]);
+
+/** The hrefs of a task's attached files; a result links only these. */
+const AttachedFileHrefs = createContext<ReadonlySet<string>>(new Set());
+
+/** Each attached file's href by its exact file name; a name two files share links neither. */
+function attachedFileHrefsByName(
+  entries: readonly TicketAttachment[],
+  projectId: string,
+): Map<string, string> {
+  const fileIdByName = new Map<string, string | null>();
+  for (const { file } of entries) {
+    if (!file || file.type === "link" || !file.filename) continue;
+    const previous = fileIdByName.get(file.filename);
+    fileIdByName.set(file.filename, previous === undefined ? file.id : null);
+  }
+  const hrefs = new Map<string, string>();
+  for (const [name, fileId] of fileIdByName) {
+    if (fileId && /^[0-9a-f]{32}$/.test(fileId))
+      hrefs.set(name, `/v1/projects/${projectId}/files/${fileId}/content`);
+  }
+  return hrefs;
+}
+
+/**
+ * Splits the result's text runs at each attached file name, which becomes a link. Code and
+ * existing links keep their text, and a name counts only as a whole word, not inside another.
+ */
+function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
+  const alternatives = [...hrefByName.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(ATTACHED_FILE_NAME_PATTERN_ESCAPE, "\\$&"));
+  const pattern = new RegExp(`(?<![\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`);
+  const visit = (parent: Root | Element) => {
+    const children = parent.children as ElementContent[];
+    parent.children = children.flatMap((child): ElementContent[] => {
+      if (child.type === "element") {
+        if (!UNLINKED_HAST_TAGS.has(child.tagName)) visit(child);
+        return [child];
+      }
+      if (child.type !== "text") return [child];
+      return child.value.split(pattern).flatMap((part, index): ElementContent[] => {
+        if (index % 2 === 0) return part ? [{ type: "text", value: part }] : [];
+        return [
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: hrefByName.get(part) ?? "" },
+            children: [{ type: "text", value: part }],
+          },
+        ];
+      });
+    });
+  };
+  return () => (tree: Root) => visit(tree);
+}
+
+/** A link to an attached file opens it in the file viewer, the way a ticket's file link does. */
+function TaskNoticeLink(props: ComponentProps<"a"> & { node?: unknown }) {
+  const attached = useContext(AttachedFileHrefs);
+  const match = props.href && attached.has(props.href) ? ATTACHED_FILE_HREF.exec(props.href) : null;
+  if (!match) return <MarkdownLink {...props} />;
+  const [, projectId = "", fileId = ""] = match;
+  return (
+    <FactoryTicketFileLink
+      projectId={projectId}
+      fileId={fileId}
+      renderTrigger={(open) => (
+        <MarkdownLink
+          {...props}
+          onClick={(event) => {
+            if (
+              event.button !== 0 ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            open();
+          }}
+        />
+      )}
+    >
+      {props.children}
+    </FactoryTicketFileLink>
+  );
+}
+
+const TASK_NOTICE_LINK_COMPONENTS = { a: TaskNoticeLink };
+
+/**
+ * A task's result as Markdown. Its file names link to the files the task attached: the
+ * chat's workspace does not hold them, the ticket does.
+ */
+function TaskNoticeResult({
+  text,
+  detail,
+  projectId,
+  queryClient,
+}: {
+  text: string;
+  detail: string;
+  projectId: string | null;
+  queryClient: QueryClient;
+}) {
+  const reference =
+    splitTaskReferences(text).find(
+      (part): part is { reference: string; at: number } => typeof part !== "string",
+    )?.reference ?? null;
+  const ticket = useQuery(
+    {
+      queryKey: ["task-notice-ticket", projectId, reference],
+      queryFn: projectId && reference ? () => getTicketByNumber(projectId, reference) : skipToken,
+      retry: false,
+    },
+    queryClient,
+  );
+  const attachments = useInfiniteQuery(
+    {
+      ...factoryTicketAttachmentsOptions(projectId ?? "", ticket.data?.id ?? ""),
+      enabled: Boolean(projectId && ticket.data),
+    },
+    queryClient,
+  );
+  const hrefByName = useMemo(
+    () =>
+      attachedFileHrefsByName(
+        attachments.data?.pages.flatMap((page) => page.data) ?? [],
+        projectId ?? "",
+      ),
+    [attachments.data, projectId],
+  );
+  const allowedHrefs = useMemo(() => new Set(hrefByName.values()), [hrefByName]);
+  const plugins = useMemo(
+    () => (hrefByName.size > 0 ? [rehypeAttachedFileNames(hrefByName)] : []),
+    [hrefByName],
+  );
+  return (
+    <AttachedFileHrefs.Provider value={allowedHrefs}>
+      <FilePathAwareMessageResponse
+        // Streamdown memoizes its plugins, so a change to the task's files must remount it.
+        key={[...hrefByName].join("|")}
+        mode="static"
+        components={TASK_NOTICE_LINK_COMPONENTS}
+        rehypePluginsAfterSanitizing={plugins}
+      >
+        {detail}
+      </FilePathAwareMessageResponse>
+    </AttachedFileHrefs.Provider>
+  );
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
@@ -1257,7 +1424,12 @@ export function TaskNotice({
                 className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
                 data-testid="task-notice-detail"
               >
-                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+                <TaskNoticeResult
+                  text={text}
+                  detail={detail}
+                  projectId={projectId}
+                  queryClient={queryClient}
+                />
               </div>
             )}
           </>

@@ -11,6 +11,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as FactoryApiModule from "@/lib/factoryApi";
+import { getTicketByNumber, listTicketAttachments } from "@/lib/factoryApi";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
@@ -33,6 +35,17 @@ import {
 } from "./StatusBlocks";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApiModule>()),
+  getTicketByNumber: vi.fn(),
+  listTicketAttachments: vi.fn(),
+}));
+// The viewer is stubbed: these tests check which file opens, not how the viewer loads it.
+vi.mock("@/projectHome/ProjectFileViewer", () => ({
+  ProjectFileViewer: ({ projectId, fileId }: { projectId: string; fileId: string }) => (
+    <span data-testid="project-file-viewer" data-project-id={projectId} data-file-id={fileId} />
+  ),
+}));
 vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionsApiModule>()),
   getSessionSignInLink: vi.fn(),
@@ -1995,5 +2008,80 @@ describe("TaskNotice", () => {
 
     expect(screen.getByRole("button", { name: "T-3" })).toBeVisible();
     expect(screen.getByRole("note").textContent).toBe("T-3 is done: shipped the export fix.");
+  });
+});
+
+describe("TaskNotice result files", () => {
+  const PROJECT_ID = "b".repeat(32);
+  const FILE_ID = "a".repeat(32);
+
+  function attachment(filename: string, fileId: string) {
+    return {
+      event_id: `event-${fileId}`,
+      position: 0,
+      user_id: null,
+      session_id: null,
+      created_at: 0,
+      output: { file_id: fileId, filename },
+      file: { id: fileId, filename, type: "file", kind: "artifact" },
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(getTicketByNumber).mockResolvedValue({
+      id: "ticket-1",
+      project_id: PROJECT_ID,
+      number: 1,
+    });
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+  });
+
+  function renderDoneLine(detail: string) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["session", "chat-1"], {
+      id: "chat-1",
+      projectId: PROJECT_ID,
+      labels: { omni_agent_thread: "agent-1" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-1 is done: shipped the report." detail={detail} />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+  }
+
+  it("links a file the task attached, and opening it shows that file", async () => {
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).toHaveBeenCalledWith(PROJECT_ID, "T-1");
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
+
+    fireEvent.click(link);
+
+    const viewer = await screen.findByTestId("project-file-viewer");
+    expect(viewer).toHaveAttribute("data-project-id", PROJECT_ID);
+    expect(viewer).toHaveAttribute("data-file-id", FILE_ID);
+  });
+
+  it("keeps a name that matches no attached file as plain text", async () => {
+    renderDoneLine(
+      "The final report is attached as final-report.md; other-report.md is not attached.",
+    );
+
+    // Wait for the attachments so the plain name is judged against the task's real files.
+    await screen.findByRole("link", { name: "final-report.md" });
+    const detail = screen.getByTestId("task-notice-detail");
+    expect(detail).toHaveTextContent("other-report.md is not attached.");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
   });
 });
