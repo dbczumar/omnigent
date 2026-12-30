@@ -23,10 +23,12 @@ from tests.e2e.resilience.lab.lab import Lab
 from tests.e2e.resilience.scenarios import _contract as contract
 
 # Recovery waits for the cut runner's liveness stamp to lapse, then for the host's
-# next recovery request, before it relaunches the session. A resume on a host over
-# the overload line is held for up to RECOVERY_LOAD_WAIT_MAX_S, which a loaded CI
-# runner can hit, so the wait covers that hold too.
-_RESUME_S = contract.GRACE_S + RECOVERY_LOAD_WAIT_MAX_S + 120.0
+# next recovery request, before it relaunches the session.
+_RESUME_S = contract.GRACE_S + 120.0
+# A resume on a host over the overload line is held for up to RECOVERY_LOAD_WAIT_MAX_S,
+# which a loaded CI runner can hit. Only waits that expect a resume use this; the
+# negative checks keep the shorter window so they don't sit out the whole hold.
+_LOADED_RESUME_S = _RESUME_S + RECOVERY_LOAD_WAIT_MAX_S
 # The continuation the server sends when it resumes a cut turn.
 _RESUMED = "[System: session resumed]"
 
@@ -69,7 +71,7 @@ def _owner_keeps_reading(lab: Lab, session_id: str) -> Iterator[None]:
 def _wait_resumed(lab: Lab, driver: SessionDriver, times: int = 1) -> int:
     resumed = contract.eventually(
         lambda: count if (count := driver.count_text(_RESUMED, role="user")) >= times else None,
-        timeout=_RESUME_S,
+        timeout=_LOADED_RESUME_S,
     )
     snapshot = lab.snapshot(driver.session_id)
     assert resumed, (
