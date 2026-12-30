@@ -63,6 +63,17 @@ def new_follow(
     }
 
 
+def _cancel_on_its_loop(task: asyncio.Task[None]) -> None:
+    """Cancel *task* from any loop; a closed loop's task can't run again anyway."""
+    loop = task.get_loop()
+    if task.done() or loop.is_closed():
+        return
+    if loop is asyncio.get_running_loop():
+        task.cancel()
+    else:
+        loop.call_soon_threadsafe(task.cancel)
+
+
 class AppThreadFollower:
     """Posts followed tasks' questions and results in their threads, as each agent's app."""
 
@@ -86,15 +97,28 @@ class AppThreadFollower:
     def start(self, *, owned_projects: OwnedProjects | None = None) -> None:
         """Follow in the background; with *owned_projects*, only this replica's agents."""
         self._owned_projects = owned_projects
-        if self._task is None:
+        task = self._task
+        # One follower outlives a server's event loop (an app served again, as tests
+        # do), so a task left on an earlier loop is dropped rather than kept.
+        if task is not None and (task.done() or task.get_loop() is not asyncio.get_running_loop()):
+            _cancel_on_its_loop(task)
+            task = None
+        if task is None:
+            # An asyncio lock binds to the first loop that waits on it.
+            self._pass = asyncio.Lock()
             self._task = asyncio.create_task(self._run(), name="omni-agent-slack-follows")
 
     async def stop(self) -> None:
         task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        if task is None:
+            return
+        if task.get_loop() is not asyncio.get_running_loop():
+            # Awaiting another loop's task raises; cancel it on the loop that owns it.
+            _cancel_on_its_loop(task)
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
     async def _run(self) -> None:
         while True:
