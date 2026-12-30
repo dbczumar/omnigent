@@ -40,7 +40,6 @@ import mimetypes
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -81,6 +80,12 @@ from tests._helpers.compat import (
 from tests._helpers.mock_llm import mock_llm_answers, mock_llm_url
 from tests._helpers.native_session import create_native_session
 from tests._helpers.operator_agents import operator_agent_store, post_operator_session
+from tests._helpers.process_tree import (
+    kill_processes_under,
+    new_process_marker,
+    spawn_in_new_session,
+    stop_process_tree,
+)
 from tests._helpers.session import bind_session_runner, bundle_files, post_session_bundle
 from tests._helpers.sidebar_baseline import FIRST_VISIT_DONE_INIT_SCRIPT, WHOLE_SIDEBAR_INIT_SCRIPT
 from tests._helpers.workspace_geometry import (
@@ -648,7 +653,7 @@ def mock_llm_server_url(
     mock_log = tmp_path_factory.mktemp("mock_llm_logs") / "mock_llm.log"
     log_handle = open(mock_log, "w")  # noqa: SIM115
 
-    proc = subprocess.Popen(
+    proc = spawn_in_new_session(
         [
             sys.executable,
             str(_REPO_ROOT / "tests" / "server" / "integration" / "mock_llm_server.py"),
@@ -666,7 +671,7 @@ def mock_llm_server_url(
             break
         time.sleep(0.1)
     else:
-        proc.kill()
+        stop_process_tree(proc, timeout=5)
         log_handle.close()
         log_contents = mock_log.read_text() if mock_log.exists() else ""
         raise RuntimeError(
@@ -676,12 +681,7 @@ def mock_llm_server_url(
     try:
         yield base_url
     finally:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
+        stop_process_tree(proc, timeout=5)
         log_handle.close()
 
 
@@ -995,10 +995,12 @@ def _spawn_runner_against_external_server(
         "RUNNER_SERVER_URL": base_url,
     }
     log_handle = open(log_path, "w")  # noqa: SIM115 — closed in finally
-    proc = subprocess.Popen(
+    process_marker = new_process_marker()
+    proc = spawn_in_new_session(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(env),
         cwd=compat_runner_cwd(),
+        marker=process_marker,
         stdout=log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -1024,13 +1026,7 @@ def _spawn_runner_against_external_server(
         time.sleep(_HEALTH_POLL_INTERVAL_S)
 
     if not ready:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+        stop_process_tree(proc, timeout=10)
         log_handle.close()
         log_text = log_path.read_text() if log_path.exists() else ""
         raise RuntimeError(
@@ -1048,18 +1044,17 @@ def _spawn_runner_against_external_server(
     # test_stale_stream) can respawn one via :func:`_ensure_runner_online`.
     _server_state["binding_token"] = binding_token
     _server_state["server_url"] = base_url
+    _server_state["process_marker"] = process_marker
 
     try:
         yield base_url
     finally:
         _server_state.clear()
-        proc.send_signal(signal.SIGTERM)
         try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-        log_handle.close()
+            stop_process_tree(proc, timeout=10)
+            kill_processes_under([runner_tmp], markers=[process_marker])
+        finally:
+            log_handle.close()
 
 
 @pytest.fixture(scope="session")
@@ -1199,6 +1194,7 @@ def live_server(
     ):
         env["OMNIGENT_FEATURES"] = ",".join(filter(None, (features, "-automations_v2")))
     log_handle = open(log_path, "w")  # noqa: SIM115 — handle lives for Popen lifetime; closed in finally
+    process_marker = new_process_marker()
     server_argv = [
         server_executable(),
         # Equivalent of the unit tests' ``monkeypatch.setattr(presence,
@@ -1228,9 +1224,10 @@ def live_server(
     server_cwd = compat_server_cwd()
 
     def _spawn_server() -> subprocess.Popen[bytes]:
-        return subprocess.Popen(
+        return spawn_in_new_session(
             server_argv,
             env=env,
+            marker=process_marker,
             # Compat mode: neutral CWD so the worktree doesn't shadow the pinned
             # old server install via sys.path[0]. None (inherit) in normal runs.
             cwd=server_cwd,
@@ -1261,10 +1258,11 @@ def live_server(
         "OPENAI_API_KEY": "mock-key",
         PROCESS_LOG_FILE_ENV_VAR: str(runner_process_log),
     }
-    runner_proc = subprocess.Popen(
+    runner_proc = spawn_in_new_session(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(runner_env),
         cwd=compat_runner_cwd(),
+        marker=process_marker,
         stdout=runner_log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -1304,21 +1302,9 @@ def live_server(
     ready, last_error = _wait_until_ready(proc)
 
     if not ready:
-        if runner_proc.poll() is None:
-            runner_proc.send_signal(signal.SIGTERM)
-            try:
-                runner_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                runner_proc.kill()
-                runner_proc.wait(timeout=5)
+        stop_process_tree(runner_proc, timeout=5)
         runner_log_handle.close()
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+        stop_process_tree(proc, timeout=10)
         log_handle.close()
         log_text = log_path.read_text() if log_path.exists() else ""
         raise RuntimeError(
@@ -1336,6 +1322,8 @@ def live_server(
     _server_state["binding_token"] = binding_token
     _server_state["server_url"] = base_url
     _server_state["mock_llm_url"] = mock_url
+    # Respawned runners carry this marker too, so the session sweep reaches them.
+    _server_state["process_marker"] = process_marker
     # Exposed so a test can seed a committed transcript straight into the
     # store (see :func:`seed_committed_turn`) instead of driving the LLM.
     _server_state["database_uri"] = f"sqlite:///{db_path}"
@@ -1347,13 +1335,7 @@ def live_server(
     def _restart_server() -> None:
         """Replace only the server process, preserving its runner and database."""
         nonlocal proc
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+        stop_process_tree(proc, timeout=10)
         proc = _spawn_server()
         ready, restart_error = _wait_until_ready(proc, timeout_s=120.0)
         if not ready:
@@ -1379,21 +1361,15 @@ def live_server(
             yield base_url
     finally:
         _server_state.clear()
-        if runner_proc.poll() is None:
-            runner_proc.send_signal(signal.SIGTERM)
-            try:
-                runner_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                runner_proc.kill()
-                runner_proc.wait(timeout=5)
-        runner_log_handle.close()
-        proc.send_signal(signal.SIGTERM)
         try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-        log_handle.close()
+            stop_process_tree(runner_proc, timeout=5)
+            stop_process_tree(proc, timeout=10)
+            # Codex children may have set-session'd out of the group. Session
+            # teardown, so the marker and HOME sweep cannot hit a live shared process.
+            kill_processes_under([server_tmp], markers=[process_marker])
+        finally:
+            runner_log_handle.close()
+            log_handle.close()
 
 
 @pytest.fixture(scope="session")
@@ -1412,12 +1388,7 @@ def _recover_shared_runner(
         yield recover
     finally:
         for runner in recovered:
-            runner.terminate()
-            try:
-                runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                runner.kill()
-                runner.wait(timeout=5)
+            stop_process_tree(runner, timeout=5)
 
 
 @pytest.fixture
@@ -1470,12 +1441,7 @@ def seeded_session(
         # Restore the "found" state: if we respawned the runner (a prior
         # test had killed it), tear our copy down so it doesn't outlive us.
         if respawned_runner is not None:
-            respawned_runner.terminate()
-            try:
-                respawned_runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned_runner.kill()
-                respawned_runner.wait(timeout=5)
+            stop_process_tree(respawned_runner, timeout=5)
 
 
 @pytest.fixture
@@ -1520,12 +1486,7 @@ def seeded_agent_thread(
         if agent_id is not None:
             httpx.delete(f"{live_server}/v1/omni-agents/{agent_id}", timeout=10.0)
         if respawned_runner is not None:
-            respawned_runner.terminate()
-            try:
-                respawned_runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned_runner.kill()
-                respawned_runner.wait(timeout=5)
+            stop_process_tree(respawned_runner, timeout=5)
 
 
 def _create_runner_bound_session(base_url: str, runner_id: str) -> str:
@@ -1614,10 +1575,11 @@ def _ensure_runner_online(
             {"OPENAI_BASE_URL": f"{mock_url}/v1", "OPENAI_API_KEY": "mock-key"} if mock_url else {}
         ),
     }
-    proc = subprocess.Popen(
+    proc = spawn_in_new_session(
         [runner_executable(), "-m", "omnigent.runner._entry"],
         env=apply_runner_env(env),
         cwd=compat_runner_cwd(),
+        marker=cast(str | None, _server_state.get("process_marker")),
         stdout=log_handle,
         stderr=subprocess.STDOUT,
     )
@@ -1635,7 +1597,7 @@ def _ensure_runner_online(
             return proc
         time.sleep(_HEALTH_POLL_INTERVAL_S)
 
-    proc.terminate()
+    stop_process_tree(proc, timeout=5)
     raise RuntimeError(f"respawned runner did not register within {timeout_s:.0f}s")
 
 
@@ -1672,12 +1634,7 @@ def seeded_session_pair(
         # Restore the "found" state: if we respawned the runner (a prior
         # test had killed it), tear our copy down so it doesn't outlive us.
         if respawned_runner is not None:
-            respawned_runner.terminate()
-            try:
-                respawned_runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned_runner.kill()
-                respawned_runner.wait(timeout=5)
+            stop_process_tree(respawned_runner, timeout=5)
 
 
 @pytest.fixture
@@ -1890,12 +1847,7 @@ def terminal_session(
                 # Restore the "found" state: if we respawned the runner (a prior
                 # test had killed it), tear our copy down so it doesn't outlive us.
                 if respawned_runner is not None:
-                    respawned_runner.terminate()
-                    try:
-                        respawned_runner.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        respawned_runner.kill()
-                        respawned_runner.wait(timeout=5)
+                    stop_process_tree(respawned_runner, timeout=5)
 
 
 _TWO_AGENT_PARENT_NAME = "hitchhikers_chat"
@@ -2107,12 +2059,7 @@ def two_agent_chat_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned_runner is not None:
-            respawned_runner.terminate()
-            try:
-                respawned_runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned_runner.kill()
-                respawned_runner.wait(timeout=5)
+            stop_process_tree(respawned_runner, timeout=5)
 
 
 # ---------------------------------------------------------------------------
@@ -2252,12 +2199,7 @@ def approval_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned_runner is not None:
-            respawned_runner.terminate()
-            try:
-                respawned_runner.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned_runner.kill()
-                respawned_runner.wait(timeout=5)
+            stop_process_tree(respawned_runner, timeout=5)
 
 
 # ---------------------------------------------------------------------------
@@ -2351,8 +2293,7 @@ def tool_fold_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture
@@ -2422,8 +2363,7 @@ def paused_mid_turn_session(
             httpx.post(f"{mock_llm_server_url}/gate/release", timeout=5.0)
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture(autouse=True)
@@ -3066,8 +3006,7 @@ def custom_agent_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 def _create_native_claude_session(
@@ -3136,15 +3075,7 @@ def native_claude_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            # Escalate to SIGKILL if the runner ignores SIGTERM, so a wedged
-            # process can't raise in teardown and leak / fail unrelated tests
-            # (matching terminal_session / seeded_session_pair).
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture
@@ -3199,12 +3130,7 @@ def native_claude_plan_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 def _create_native_codex_session(
@@ -3281,15 +3207,7 @@ def native_codex_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            # Escalate to SIGKILL if the runner ignores SIGTERM, so a wedged
-            # process can't raise in teardown and leak / fail unrelated tests
-            # (matching terminal_session / seeded_session_pair).
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @contextlib.contextmanager
@@ -3323,12 +3241,7 @@ def native_claude_mock_session_context(
         finally:
             httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
             if respawned is not None:
-                respawned.terminate()
-                try:
-                    respawned.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    respawned.kill()
-                    respawned.wait(timeout=5)
+                stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture
@@ -3371,12 +3284,7 @@ def native_codex_mock_session(
         finally:
             httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
             if respawned is not None:
-                respawned.terminate()
-                try:
-                    respawned.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    respawned.kill()
-                    respawned.wait(timeout=5)
+                stop_process_tree(respawned, timeout=5)
 
 
 @dataclass(frozen=True)
@@ -3544,15 +3452,17 @@ def mocked_native_codex_session(
 
     log_handle = open(log_path, "w")  # noqa: SIM115
     runner_log_handle = open(runner_log_path, "w")  # noqa: SIM115
+    process_marker = new_process_marker()
     proc: subprocess.Popen[bytes] | None = None
     runner_proc: subprocess.Popen[bytes] | None = None
     session_id: str | None = None
 
     def _spawn_server() -> subprocess.Popen[bytes]:
         """Start one server generation against the fixture's durable store."""
-        return subprocess.Popen(
+        return spawn_in_new_session(
             server_command,
             env=server_env,
+            marker=process_marker,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
         )
@@ -3600,10 +3510,11 @@ def mocked_native_codex_session(
 
     try:
         proc = _spawn_server()
-        runner_proc = subprocess.Popen(
+        runner_proc = spawn_in_new_session(
             [runner_executable(), "-m", "omnigent.runner._entry"],
             env=apply_runner_env(runner_env),
             cwd=compat_runner_cwd(),
+            marker=process_marker,
             stdout=runner_log_handle,
             stderr=subprocess.STDOUT,
         )
@@ -3616,12 +3527,7 @@ def mocked_native_codex_session(
             nonlocal proc
             assert proc is not None
             assert runner_proc is not None
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            stop_process_tree(proc, timeout=10)
             proc = _spawn_server()
             _wait_until_ready(proc, runner_proc)
 
@@ -3632,26 +3538,21 @@ def mocked_native_codex_session(
             restart_server=_restart_server,
         )
     finally:
-        if session_id is not None:
-            with contextlib.suppress(httpx.HTTPError):
-                httpx.delete(f"{base_url}/v1/sessions/{session_id}", timeout=10.0)
-        if runner_proc is not None and runner_proc.poll() is None:
-            runner_proc.send_signal(signal.SIGTERM)
-            try:
-                runner_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                runner_proc.kill()
-                runner_proc.wait(timeout=5)
-        if proc is not None and proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        runner_log_handle.close()
-        log_handle.close()
-        sidecar.close()
+        try:
+            if session_id is not None:
+                with contextlib.suppress(httpx.HTTPError):
+                    httpx.delete(f"{base_url}/v1/sessions/{session_id}", timeout=10.0)
+            if runner_proc is not None:
+                stop_process_tree(runner_proc, timeout=5)
+            if proc is not None:
+                stop_process_tree(proc, timeout=10)
+            # Codex runs under this fixture's HOME and CODEX_HOME; sweep them for any
+            # child that left the process group.
+            kill_processes_under([server_tmp], markers=[process_marker])
+        finally:
+            runner_log_handle.close()
+            log_handle.close()
+            sidecar.close()
 
 
 # ---------------------------------------------------------------------------
@@ -3771,12 +3672,7 @@ def native_goose_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 def _create_native_kiro_session(base_url: str, runner_id: str) -> str:
@@ -3829,12 +3725,7 @@ def native_kiro_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 def _create_native_hermes_session(base_url: str, runner_id: str) -> str:
@@ -3887,12 +3778,7 @@ def native_hermes_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture
@@ -3920,15 +3806,7 @@ def native_cursor_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            # Escalate to SIGKILL if the runner ignores SIGTERM, so a wedged
-            # process can't raise in teardown and leak / fail unrelated tests
-            # (matching terminal_session / seeded_session_pair).
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)
 
 
 @pytest.fixture
@@ -3957,9 +3835,4 @@ def native_cursor_approval_session(
     finally:
         httpx.delete(f"{live_server}/v1/sessions/{session_id}", timeout=10.0)
         if respawned is not None:
-            respawned.terminate()
-            try:
-                respawned.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                respawned.kill()
-                respawned.wait(timeout=5)
+            stop_process_tree(respawned, timeout=5)

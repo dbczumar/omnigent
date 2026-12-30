@@ -12402,7 +12402,9 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     expect(composer).toHaveClass("bg-transparent", "border-0");
     expect(composer.querySelector(".omni-glass-surface")).not.toBeNull();
     expect(composer).not.toHaveClass("composer-reference-surface");
-    const heading = screen.getByRole("heading", { name: "Start a new session in" });
+    const heading = screen.getByRole("heading", {
+      name: /^Good (morning|afternoon|evening)\. What should we build\?$/,
+    });
     expect(heading.parentElement).toContainElement(
       screen.getByTestId("new-chat-landing-workspace-chip"),
     );
@@ -12413,7 +12415,6 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
       "shrink-0",
     );
     expect(landing.querySelector(".new-session-home-heading")).toBeNull();
-    expect(screen.queryByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeNull();
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Build your Agent Factory" })).toBeNull();
     expect(landing.querySelector(".home-factory-loading")).toBeNull();
@@ -12433,18 +12434,21 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
 
     window.innerWidth = 390;
     fireEvent.resize(window);
-    expect(screen.getByRole("heading", { name: "Start a new session in" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
     expect(screen.getByTestId("new-chat-landing-input")).toHaveValue(draft);
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(surface).not.toHaveClass("new-session-home-surface");
   });
 
-  it("ends the phone heading at the session when no host gives it a folder", () => {
+  it("keeps the desktop greeting on a phone when no host gives it a folder", () => {
     mockHosts([]);
     renderLanding();
-    // With no host the folder chip is hidden, so nothing would follow "in".
-    expect(screen.getByRole("heading", { name: "Start a new session" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Start a new session in" })).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /Start a new session/ })).toBeNull();
     expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
   });
 

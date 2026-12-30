@@ -16,7 +16,11 @@ import {
 } from "@/lib/omniAgentsApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
-import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
+import {
+  newSessionHeadingText,
+  NewSessionFactory,
+  NewSessionGreeting,
+} from "./newSessionHome/NewSessionHome";
 import { AgentChatTitle, NewAgentChatTitle } from "./AgentChatTitle";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
@@ -2693,7 +2697,10 @@ export function NewChatLandingScreen({
   const newAgentLanding = isNewAgentLanding(params, siblingSourceId, projectName);
   const content = (
     <NewChatLandingContent
-      key={newAgentLanding ? NEW_AGENT_DRAFT_SLOT : (siblingSourceId ?? "standalone")}
+      key={
+        landingDraftSlot(newAgentLanding, siblingSourceId, projectName ?? params.get("project") ?? "") ??
+        "standalone"
+      }
       siblingSourceId={siblingSourceId}
       siblingSource={source.data}
       projectHomeName={projectName}
@@ -2735,6 +2742,24 @@ function withoutDraftLocation(draft: LandingDraft): LandingDraft {
 /** The draft slot of the Agents nav's "+" chat; no source session has this id. */
 const NEW_AGENT_DRAFT_SLOT = "omnigent:new-agent";
 
+/**
+ * Where a landing keeps its unsent words: an agent's (or project's) chat keeps its own,
+ * apart from the plain composer's, which sends to Omni.
+ */
+function landingDraftSlot(
+  newAgentLanding: boolean,
+  siblingSourceId: string | null,
+  project: string,
+): string | null {
+  if (newAgentLanding) return NEW_AGENT_DRAFT_SLOT;
+  if (siblingSourceId !== null) return siblingSourceId;
+  return project ? projectDraftSlot(project) : null;
+}
+
+function projectDraftSlot(project: string): string {
+  return `omnigent:project:${project}`;
+}
+
 function isNewAgentLanding(
   params: URLSearchParams,
   siblingSourceId: string | null,
@@ -2768,8 +2793,11 @@ function NewChatLandingContent({
   const [searchParams] = useSearchParams();
   // The Agents nav's "+": the chat creates the agent only with its first message.
   const newAgentLanding = isNewAgentLanding(searchParams, siblingSourceId, projectHomeName);
-  // Words for a new agent are kept apart from the plain composer's, which sends to Omni.
-  const draftSlot = newAgentLanding ? NEW_AGENT_DRAFT_SLOT : siblingSourceId;
+  const draftSlot = landingDraftSlot(
+    newAgentLanding,
+    siblingSourceId,
+    projectHomeName ?? searchParams.get("project") ?? "",
+  );
   const [draftState] = useState<LandingDraftState>(() => landingDraftState(draftSlot));
   const landingDraft = draftState.draft;
   const navigate = useNavigate();
@@ -7641,7 +7669,7 @@ function NewChatLandingContent({
       // The agent's project opens in the plain composer, so its draft and send move there.
       // Only the text and files carry over: the agent's own project picks its agent and
       // location, as on a first visit there.
-      const projectDraft = landingDraftState(null);
+      const projectDraft = landingDraftState(projectDraftSlot(agent.name));
       writeLandingDraft(projectDraft, {
         ...withoutDraftLocation(draftRef.current),
         agentFromConfig: false,
@@ -7734,10 +7762,13 @@ function NewChatLandingContent({
       const wasViewing = removeLocalConversation(localConv.tempConvId);
       // Gated on `wasViewing` (not `onScreenRef` — the landing already unmounted).
       if (wasViewing && stillOnTempRoute) {
-        // Back where the create started, keeping a space's New session (and full screen):
-        // a failed create is not the viewer leaving the space behind.
+        // Back where the create started, keeping a space's New session (and full screen)
+        // or an agent's chat: a failed create is not the viewer leaving it behind.
         navigate(
-          returnToCanvas || siblingSourceId || searchParams.has(SPACE_START_PARAM)
+          returnToCanvas ||
+            siblingSourceId ||
+            searchParams.has(SPACE_START_PARAM) ||
+            searchParams.has("project")
             ? { pathname: "/", search: `?${searchParams.toString()}` }
             : "/",
         );
@@ -7877,8 +7908,19 @@ function NewChatLandingContent({
       const skill = isNativeTerminalAgent
         ? null
         : matchSkillInvocation(initialPrompt, availableSkills);
+      // An agent's chat on a host saves its first message with the create too, so
+      // leaving before the runner is up can't lose it. Files and custom-agent
+      // bundles take the multipart create, which saves it for sandboxes only.
+      const hostOwnsInitialInput =
+        !sandboxSelected &&
+        info !== "loading" &&
+        info.durable_host_initial_input === true &&
+        createLabels[OMNI_AGENT_THREAD_LABEL] !== undefined &&
+        effectiveAgentId !== PENDING_AGENT_ID &&
+        files.length === 0;
       const serverOwnsInitialInput =
-        sandboxSelected && info !== "loading" && info.durable_initial_input === true;
+        (sandboxSelected && info !== "loading" && info.durable_initial_input === true) ||
+        hostOwnsInitialInput;
       if (!serverOwnsInitialInput) {
         undeliveredPrompt = { text: initialPrompt, skill, files: files };
       }
@@ -9336,16 +9378,21 @@ function NewChatLandingContent({
             ) : (
               <BrandLogo variant="eyes" className="h-14 w-auto shrink-0" />
             )}
-            {siblingSourceId || isMobileViewport || selectedProject || heading ? (
+            {siblingSourceId ||
+            (isMobileViewport && !(isPlainNewSession && !heading)) ||
+            selectedProject ||
+            heading ? (
               <h1 className="min-w-0 break-words text-center text-[28px] md:text-[2.15em] font-normal tracking-[-0.05em] text-foreground line-clamp-2 sm:text-left">
                 {siblingSourceId
                   ? "Add nested agent"
-                  : isMobileViewport
-                    ? // The folder chip finishes the sentence; without a host there is none.
-                      noExecutionTargetSelected
-                      ? "Start a new session"
-                      : "Start a new session in"
-                    : selectedProject || heading}
+                  : isMobileViewport && isPlainNewSession
+                    ? newSessionHeadingText(heading, branding.heading === null)
+                    : isMobileViewport
+                      ? // The folder chip finishes the sentence; without a host there is none.
+                        noExecutionTargetSelected
+                        ? "Start a new session"
+                        : "Start a new session in"
+                      : selectedProject || heading}
               </h1>
             ) : null}
             {siblingSourceId && (
@@ -9571,6 +9618,17 @@ function NewChatLandingContent({
                           }
                           projects={projectList ?? []}
                           onProjectSelect={(name) => {
+                            // Each project's chat keeps its own draft, so the words
+                            // being typed move with the pick.
+                            const target = landingDraftState(projectDraftSlot(name));
+                            if (target !== draftState) {
+                              writeLandingDraft(target, { ...draftRef.current, project: name });
+                              writeLandingDraft(draftState, null);
+                              storeLandingDraft(draftSlot, draftViewerRef.current, null);
+                              // Moved, so this composer's unmount must not park it here too.
+                              submittedRef.current = true;
+                              submittedDraftRevisionRef.current = draftState.revision;
+                            }
                             if (projectHomeName !== undefined) {
                               navigate(projectHomePath(name));
                             } else {

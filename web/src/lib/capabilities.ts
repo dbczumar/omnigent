@@ -180,6 +180,8 @@ export interface ServerInfo {
   managed_sandboxes_enabled: boolean;
   /** The create request durably accepts managed sessions' first input. */
   durable_initial_input?: boolean;
+  /** The create request durably accepts a host session's first input, like a managed one. */
+  durable_host_initial_input?: boolean;
   /** The events API can page backwards with newest_first, including shared projects. */
   factory_ticket_events_newest_first?: boolean;
   /**
@@ -981,6 +983,7 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
         databricks_features: data.databricks_features === true,
         managed_sandboxes_enabled: data.managed_sandboxes_enabled === true,
         durable_initial_input: data.durable_initial_input === true,
+        durable_host_initial_input: data.durable_host_initial_input === true,
         factory_ticket_events_newest_first: data.factory_ticket_events_newest_first === true,
         ticket_activity_push: data.ticket_activity_push === true,
         factory_project_updates: data.factory_project_updates === true,

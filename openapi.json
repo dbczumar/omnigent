@@ -9225,6 +9225,11 @@
             "title": "Dictation Available",
             "type": "boolean"
           },
+          "durable_host_initial_input": {
+            "default": false,
+            "title": "Durable Host Initial Input",
+            "type": "boolean"
+          },
           "durable_initial_input": {
             "default": false,
             "title": "Durable Initial Input",

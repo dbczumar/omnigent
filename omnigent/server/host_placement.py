@@ -1,7 +1,9 @@
 """Choose the least-busy connected host for a session that nothing pins to a host.
 
-Ranking is by active sessions first, so a host already running work yields to an idle one,
-then by load per CPU and memory pressure, then by the most recent frame. Hosts that
+An overloaded host ranks behind every host that isn't, so a host swamped by long-running
+work doesn't win just by having fewer sessions. Within each group, ranking is by active
+sessions first, so a host already running work yields to an idle one, then by load per CPU
+and memory pressure, then by the most recent frame. Hosts that
 haven't reported load rank behind every host that has, so a measured host is preferred.
 """
 
@@ -30,6 +32,9 @@ HOST_LOAD_STALE_S = 120.0
 MEMORY_PRESSURE_FRACTION = 0.10
 #: Added to a host's load per CPU when it is short of memory.
 MEMORY_PRESSURE_PENALTY = 1.0
+#: A load score at or above this marks a host overloaded: load alone reaches it at twice
+#: its CPUs, and short memory adds MEMORY_PRESSURE_PENALTY on top.
+OVERLOADED_LOAD_SCORE = 2.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,7 @@ def rank_placement_hosts(candidates: Iterable[PlacementCandidate]) -> list[str]:
     def key(candidate: PlacementCandidate) -> tuple[Any, ...]:
         score = load_score(candidate.load)
         return (
+            score is not None and score >= OVERLOADED_LOAD_SCORE,
             candidate.active_sessions,
             score is None,
             score if score is not None else 0.0,
