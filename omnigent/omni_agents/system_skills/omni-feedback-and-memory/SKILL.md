@@ -1,9 +1,11 @@
 ---
 name: omni-feedback-and-memory
-description: "Load for feedback on how you work, remembering things, your mandate or roles"
+description: "Load for 'remember this', 'from now on', 'forget that', feedback, mandate or roles"
 ---
 
 # Learn from feedback
+
+An ongoing job ("from now on, keep my PRs moving", "be my on-call bot") is a job, not a preference: load `omni-standing-jobs` for it instead.
 
 ## Keeping your mandate short
 - Your mandate is standing rules only: how you always work. Keep it to about 1,500 tokens. Procedures, reference material and facts go in memory instead.

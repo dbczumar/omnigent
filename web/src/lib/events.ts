@@ -529,6 +529,7 @@ export interface TaskNoticeEvent {
   text: string;
   outcome?: string;
   ticketId?: string;
+  detail?: string;
   itemId: string;
   responseId: string;
 }

@@ -114,6 +114,13 @@ class TicketCreate(BaseModel):
             "No source labels or approvals are copied; the actual filer stays in the audit."
         ),
     )
+    parent_ticket_id: Id | None = Field(
+        default=None,
+        description=(
+            "Optional ticket on this board to file this one under, as its last child, in the "
+            "same write. Needs Editor, as filing does."
+        ),
+    )
     follow_up_for: Literal["source_owner", "caller"] | None = Field(
         default=None,
         description=(

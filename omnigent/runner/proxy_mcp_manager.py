@@ -22,6 +22,7 @@ When to use each implementation:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -261,19 +262,68 @@ class ProxyMcpManager:
 
     async def schemas_for(self, spec: AgentSpec) -> McpSchemasResult:
         """Expose selected services using per-service discovery and runner namespaces."""
+        listings = self._list_routes(spec)
+        await asyncio.gather(*listings.values())
+        return self._merged(listings)
+
+    async def schemas_staged(
+        self, spec: AgentSpec
+    ) -> tuple[McpSchemasResult, asyncio.Future[McpSchemasResult] | None]:
+        """The registry services' schemas as soon as they answer, then the full set.
+
+        The session route can wait up to its runner grace at session start, while a new
+        agent's first turn needs its Factory tools at once. Returns the schemas known so
+        far and, while the session route is still listing, a future of the full result.
+        """
+        listings = self._list_routes(spec)
+        registry = [listing for route, listing in listings.items() if route is not None]
+        try:
+            if registry:
+                await asyncio.wait(registry)
+        except asyncio.CancelledError:
+            for listing in listings.values():
+                listing.cancel()
+            raise
+        session = listings.get(None)
+        if not registry or session is None or session.done():
+            await asyncio.gather(*listings.values())
+            return self._merged(listings), None
+
+        async def complete() -> McpSchemasResult:
+            await session
+            return self._merged(listings)
+
+        early = self._merged({route: listings[route] for route in listings if route is not None})
+        full = asyncio.ensure_future(complete())
+        # A caller that drops the full list stops the session route's request too.
+        full.add_done_callback(lambda done: session.cancel() if done.cancelled() else None)
+        return early, full
+
+    def _list_routes(self, spec: AgentSpec) -> dict[str | None, asyncio.Future[McpSchemasResult]]:
+        """Start listing every route at once, in exposure order (the session route first)."""
         self._registry_services = {c.name for c in spec.mcp_servers if c.transport == "registry"}
-        schemas: list[_JsonObject] = []
-        names: set[str] = set()
-        failures: dict[str, str] = {}
         routes: list[str | None] = []
-        routes.extend(sorted(self._registry_services))
         if any(c.transport != "registry" for c in spec.mcp_servers):
-            routes.insert(0, None)
+            routes.append(None)
+        routes.extend(sorted(self._registry_services))
         # The whole pass waits out a rate limit for one budget, so a sustained limit can't
         # hold up turn start once per service. Past it, a refused list fails open at once.
         deadline = monotonic() + _PROXY_RATE_LIMIT_BUDGET_S
-        for service in routes:
-            result = await self._schemas_at(service, budget_s=deadline - monotonic())
+        # Routes are listed at once: one slow service would otherwise hold back every
+        # later one, including the runner's own tools a new agent needs on its first turn.
+        return {
+            route: asyncio.ensure_future(self._schemas_at(route, budget_s=deadline - monotonic()))
+            for route in routes
+        }
+
+    def _merged(
+        self, listings: Mapping[str | None, asyncio.Future[McpSchemasResult]]
+    ) -> McpSchemasResult:
+        schemas: list[_JsonObject] = []
+        names: set[str] = set()
+        failures: dict[str, str] = {}
+        for service, listing in listings.items():
+            result = listing.result()
             for schema in result.schemas:
                 name = schema.get("name")
                 if not isinstance(name, str):

@@ -530,13 +530,17 @@ describe("AgentTasksPanel", () => {
     expect(title).toHaveClass("truncate", "@max-[640px]:whitespace-normal");
   });
 
-  it("shows Paused · budget on tasks its agent's monthly limit holds back", async () => {
+  it("says a task its agent's monthly limit holds back is paused only in its hover", async () => {
     renderPanel([
       task({ id: "t-paused", title: "Ship the spring release", paused: "budget" }),
       task({ id: "t-done", title: "Cut the branch", state: "done", paused: null }),
     ]);
     const paused = await screen.findByTestId("global-task-t-paused");
-    expect(within(paused).getByText("Paused · budget")).toBeInTheDocument();
+    expect(paused).not.toHaveTextContent("Paused");
+    expect(paused).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Paused: its agent reached its monthly spend limit/),
+    );
     expect(within(paused).queryByText("Build")).not.toBeInTheDocument();
   });
 
@@ -558,6 +562,21 @@ describe("AgentTasksPanel", () => {
     expect(
       within(screen.getByTestId("global-tasks-group-in-progress")).getAllByTestId(/^global-task-/),
     ).toHaveLength(2);
+  });
+
+  it("spins a running task's state icon with its step, and not a task with no worker", async () => {
+    renderPanel([
+      task({
+        id: "t-running",
+        title: "Triage the release",
+        running: true,
+        step: "Reading the release logs",
+      }),
+      task({ id: "t-idle", title: "Write the summary", running: false, step: "Stale step" }),
+    ]);
+    const running = await screen.findByTestId("task-row-working-t-running");
+    expect(running.getAttribute("aria-label")).toBe("Working now: Reading the release logs");
+    expect(screen.queryByTestId("task-row-working-t-idle")).toBeNull();
   });
 
   it("links a task realized through a project to that project's page, not the task", async () => {
@@ -1119,7 +1138,7 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });
 
-  it("leaves the agent's own name off its rows, naming any other agent", async () => {
+  it("names the agent on its own rows as well as any other agent's", async () => {
     renderPanel([
       task({
         id: "t-own",
@@ -1146,7 +1165,7 @@ describe("AgentTasksPanel", () => {
     const other = screen.getByTestId("global-task-t-other");
     expect(other.getAttribute("title")).toMatch(/^Waiting on the build\./);
     expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
-    expect(screen.getByTestId("task-row-agent-t-own")).not.toHaveAttribute("title");
+    expect(screen.getByTestId("task-row-agent-t-own")).toHaveAttribute("title", "Omni");
   });
 
   it("shows the agent its own task was handed to in the agent cell", async () => {

@@ -15,6 +15,7 @@ import pytest
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.omni_agents.automations import (
+    AGENT_RUN_BRIEF_MARKER,
     MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
     agent_run_brief,
@@ -33,7 +34,9 @@ from omnigent.omni_agents.automations import (
     task_agent_fields,
     turn_ended_hook,
 )
-from omnigent.server.omni_agents import OmniAgent
+from omnigent.omni_agents.notice import BUDGET_STOP_NOTICE_EVENT_TYPE
+from omnigent.server.auth import LEVEL_OWNER
+from omnigent.server.omni_agents import THREAD_LABEL_KEY, OmniAgent
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
 from omnigent.server.scheduled.schedule import event_trigger_key
 from omnigent.server.scheduled.session_triggers import (
@@ -44,6 +47,7 @@ from omnigent.server.scheduled.session_triggers import (
 )
 from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.test_factory_beta import ALICE, beta_app
@@ -456,6 +460,191 @@ def test_a_continued_session_records_its_run_when_the_turn_ends(
     ]
 
 
+BUDGET_LINE = "This model's budget is used up."
+
+
+class _BudgetTaskStore:
+    """Records each run a budget refusal flips."""
+
+    def __init__(self) -> None:
+        self.updates: list[tuple[str, str, str | None, str]] = []
+
+    def update_run(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        finished_at: int,
+        error: str | None = None,
+        error_code: str | None = None,
+        from_status: str = "running",
+    ) -> None:
+        self.updates.append((run_id, status, error_code, from_status))
+
+
+def _say(db_uri: str, conversation_id: str, role: str, text: str) -> None:
+    SqlAlchemyConversationStore(db_uri).append(
+        conversation_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id=uuid.uuid4().hex,
+                data=MessageData(
+                    role=role,
+                    agent="triage" if role == "assistant" else None,
+                    content=[{"type": "text", "text": text}],
+                ),
+            )
+        ],
+    )
+
+
+def _automation_session(db_uri: str, *, model: str | None = None) -> str:
+    """A session whose automation run's prompt was delivered, and nothing after it yet."""
+    store = SqlAlchemyConversationStore(db_uri)
+    conversation = store.create_conversation(title="automation run", model_override=model)
+    _say(db_uri, conversation.id, "user", f"Check the queue.\n\n{AGENT_RUN_BRIEF_MARKER}")
+    return conversation.id
+
+
+def _owner_thread(db_uri: str, agent_project: Any) -> str:
+    """The agent owner's chat with the agent, which holds the notices."""
+    store = SqlAlchemyConversationStore(db_uri)
+    thread = store.create_conversation(title="chat with the agent", project_id=agent_project.id)
+    store.set_labels(thread.id, {THREAD_LABEL_KEY: agent_project.id})
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, thread.id, LEVEL_OWNER)
+    return thread.id
+
+
+def _budget_notices(db_uri: str, thread_id: str) -> list[str]:
+    page = SqlAlchemyConversationStore(db_uri).list_items(thread_id, limit=100, order="asc")
+    return [
+        item.data.resource["text"]
+        for item in page.data
+        if getattr(item.data, "event_type", None) == BUDGET_STOP_NOTICE_EVENT_TYPE
+    ]
+
+
+def _join_outcomes(run_id: str) -> None:
+    for thread in threading.enumerate():
+        if thread.name == f"omni-agent-outcome-{run_id}":
+            thread.join(timeout=30)
+
+
+def _outcome(store: SqlAlchemyConversationStore, conversation_id: str, run_id: str) -> dict:
+    return store.get_labels(conversation_id, (outcome_label_keys(run_id)[0],))
+
+
+def test_a_continued_run_whose_turn_the_budget_refused_fails_and_its_owner_hears_once(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    thread_id = _owner_thread(db_uri, agent_project)
+    task = _task(user_id=ALICE, project_id=agent_project.id, name="Check PagerDuty")
+    runs: dict[str, ScheduledTaskRun] = {}
+    hook = turn_ended_hook(
+        get_task=lambda task_id: task if task_id == task.id else None,
+        get_run=runs.get,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+    for run_id in ("b" * 32, "c" * 32):
+        conversation_id = _automation_session(db_uri, model="catalog.schema.gpt-6-2-astra")
+        _say(db_uri, conversation_id, "assistant", BUDGET_LINE)
+        runs[run_id] = _run(conversation_id, run_id=run_id)
+        store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
+        # The run succeeded at delivery; its turn then ended on the budget line.
+        hook(conversation_id)
+        _join_outcomes(run_id)
+        assert _outcome(store, conversation_id, run_id) == {
+            outcome_label_keys(run_id)[0]: "Stopped: this model's budget is used up."
+        }
+    assert tasks.updates == [
+        ("b" * 32, "failed", "budget_exhausted", "succeeded"),
+        ("c" * 32, "failed", "budget_exhausted", "succeeded"),
+    ]
+    # One notice per automation and model, however many runs hit the budget.
+    assert _budget_notices(db_uri, thread_id) == [
+        "Check PagerDuty stopped: the model's budget (gpt-6-2-astra) is used up. "
+        "Pick another model for it to keep going."
+    ]
+
+
+def test_a_budget_refused_turn_that_fails_ends_the_continued_run_too(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "budget_exhausted")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == [(run.id, "failed", "budget_exhausted", "succeeded")]
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: "Stopped: this model's budget is used up."
+    }
+
+
+def test_a_person_turn_that_runs_out_of_budget_leaves_the_run_alone(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "Checked the queue; all quiet.")
+    _say(db_uri, conversation_id, "user", "Can you also look at billing?")
+    _say(db_uri, conversation_id, "assistant", BUDGET_LINE)
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "budget_exhausted")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == []
+    assert _outcome(store, conversation_id, run.id) == {}
+
+
+def test_a_failure_that_isnt_the_budget_leaves_a_continued_run_unrecorded(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "runner_disconnected")
+
+    assert tasks.updates == []
+    assert _outcome(store, conversation_id, run.id) == {}
+
+
 def test_a_trigger_check_may_list_its_items_and_each_item_run_handles_only_its_own() -> None:
     trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
     check_brief = agent_run_brief(trigger)
@@ -865,3 +1054,34 @@ def test_each_item_a_check_listed_keeps_its_own_task_whatever_its_title(
         )
         assert item["agent_ticket"]["added"] is False
     assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 2
+
+
+def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.automations import _start_match_runs, match_label_key
+
+    class _Labels:
+        def __init__(self) -> None:
+            self.labels: dict[str, str] = {}
+
+        def set_labels(self, conversation_id: str, labels: dict[str, str]) -> None:
+            self.labels.update(labels)
+
+    store = _Labels()
+    requested: list[str] = []
+    run = SimpleNamespace(id="run", conversation_id="check")
+    task = SimpleNamespace(id="task")
+    _start_match_runs(
+        task,  # type: ignore[arg-type]
+        run,  # type: ignore[arg-type]
+        store,  # type: ignore[arg-type]
+        [f"PR {number}" for number in range(400, 413)],
+        lambda _task, key: requested.append(key),
+        "outcome",
+    )
+    assert store.labels["outcome"] == "Found 13 items; the first 3 run on their own."
+    assert [key for key in store.labels if key.startswith(match_label_key("run", 0)[:-1])] == [
+        match_label_key("run", index) for index in range(3)
+    ]
+    assert len(requested) == 1

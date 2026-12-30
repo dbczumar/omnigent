@@ -6115,6 +6115,173 @@ async def test_list_and_get_carry_last_run_status_and_next_run_at(
         )
 
 
+_WATCHED_SOURCE_PROMPT = (
+    "<!-- omnigent-trigger v1 {} -->\n"
+    "This automation watches Slack and starts one Omnigent session for each new message."
+)
+
+
+async def test_trigger_automation_reports_its_last_check_and_whether_it_is_checking(
+    auth_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """A watched source's automation carries last_checked_at and checking; others don't.
+
+    The check time is the task's last fire, and a check is running while its latest run
+    is ``starting`` or ``running``. A scheduled automation reports null and false.
+    """
+    import uuid
+
+    _make_user(db_uri)
+    store = SqlAlchemyScheduledTaskStore(db_uri)
+    watched = store.create(
+        scheduled_task_id=uuid.uuid4().hex,
+        user_id="alice@example.com",
+        **_create_body(prompt=_WATCHED_SOURCE_PROMPT),
+    )
+    store.update(watched.id, session_mode="continue", last_run_at=1_700_000_000)
+    plain = (
+        await auth_client.post("/v1/scheduled-tasks", json=_create_body(), headers=_headers())
+    ).json()
+    # A scheduled automation that has fired still reports no watched-source check.
+    store.update(plain["id"], last_run_at=1_700_000_000)
+
+    listed = (await auth_client.get("/v1/scheduled-tasks", headers=_headers())).json()
+    by_id = {t["id"]: t for t in listed["scheduled_tasks"]}
+    assert by_id[watched.id]["last_checked_at"] == 1_700_000_000
+    assert by_id[watched.id]["checking"] is False
+    assert by_id[plain["id"]]["last_checked_at"] is None
+    assert by_id[plain["id"]]["checking"] is False
+
+    # Runs are stamped at the present, so the list's stale-run backstop leaves them alone.
+    now = int(time.time())
+    _seed_run(
+        db_uri,
+        watched.id,
+        uuid.uuid4().hex,
+        scheduled_at=now,
+        status="running",
+        conversation_id=uuid.uuid4().hex,
+        fired_at=now,
+        finished_at=None,
+    )
+    get_body = (
+        await auth_client.get(f"/v1/scheduled-tasks/{watched.id}", headers=_headers())
+    ).json()
+    assert get_body["checking"] is True
+    assert get_body["last_run_status"] == "running"
+
+    # A run that has finished is no longer a check in progress.
+    _seed_run(
+        db_uri,
+        watched.id,
+        uuid.uuid4().hex,
+        scheduled_at=now + 1,
+        status="succeeded",
+        fired_at=now + 1,
+        finished_at=now + 2,
+        conversation_id=uuid.uuid4().hex,
+    )
+    listed = (await auth_client.get("/v1/scheduled-tasks", headers=_headers())).json()
+    row_after = next(t for t in listed["scheduled_tasks"] if t["id"] == watched.id)
+    assert row_after["checking"] is False
+
+
+async def test_a_check_is_checking_while_its_session_runs_its_turn(
+    auth_client: httpx.AsyncClient, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check is the continued session's turn, which runs after its prompt is delivered.
+
+    The prompt's run is already succeeded by then, so the automation reads as checking only
+    while that session's turn runs. Each turn edge pushes the owner, and a session no
+    automation checks in pushes nothing.
+    """
+    import uuid
+
+    from omnigent.server.routes._sessions import helpers as session_helpers
+    from omnigent.server.routes._sessions.helpers import _session_status_cache
+    from omnigent.server.scheduled import check_sessions
+    from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+
+    _make_user(db_uri)
+    conv_id = uuid.uuid4().hex
+    other_conv_id = uuid.uuid4().hex
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.create_conversation(conversation_id=conv_id)
+    store = SqlAlchemyScheduledTaskStore(db_uri)
+    watched = store.create(
+        scheduled_task_id=uuid.uuid4().hex,
+        user_id="alice@example.com",
+        **_create_body(prompt=_WATCHED_SOURCE_PROMPT),
+    )
+    store.update(
+        watched.id, session_mode="continue", session_id=conv_id, last_run_at=1_700_000_000
+    )
+    now = int(time.time())
+    _seed_run(
+        db_uri,
+        watched.id,
+        uuid.uuid4().hex,
+        scheduled_at=now,
+        status="succeeded",
+        conversation_id=conv_id,
+        fired_at=now,
+        finished_at=now,
+    )
+    announced: list[str | None] = []
+    monkeypatch.setattr(session_helpers, "announce_automations_changed", announced.append)
+    monkeypatch.setattr(check_sessions, "_owners", {})
+    check_sessions.note_check_session(conv_id, "alice@example.com")
+
+    async def checking() -> bool:
+        body = (
+            await auth_client.get(f"/v1/scheduled-tasks/{watched.id}", headers=_headers())
+        ).json()
+        return body["checking"]
+
+    try:
+        assert await checking() is False
+        session_helpers._publish_status(conv_id, "running", persist_live_status=False)
+        assert await checking() is True
+        assert announced == ["alice@example.com"]
+
+        session_helpers._publish_status(conv_id, "idle", persist_live_status=False)
+        assert await checking() is False
+        assert announced == ["alice@example.com", "alice@example.com"]
+
+        # A turn in a session that no automation checks in pushes nothing.
+        session_helpers._publish_status(other_conv_id, "running", persist_live_status=False)
+        assert announced == ["alice@example.com", "alice@example.com"]
+    finally:
+        _session_status_cache.pop(conv_id, None)
+        _session_status_cache.pop(other_conv_id, None)
+
+
+async def test_a_plain_automation_with_a_running_run_is_not_checking(
+    auth_client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """Only a watched source's automation reports checking; a run in progress alone does not."""
+    import uuid
+
+    _make_user(db_uri)
+    plain = (
+        await auth_client.post("/v1/scheduled-tasks", json=_create_body(), headers=_headers())
+    ).json()
+    now = int(time.time())
+    _seed_run(
+        db_uri,
+        plain["id"],
+        uuid.uuid4().hex,
+        scheduled_at=now,
+        status="running",
+        conversation_id=uuid.uuid4().hex,
+        fired_at=now,
+        finished_at=None,
+    )
+    body = (await auth_client.get(f"/v1/scheduled-tasks/{plain['id']}", headers=_headers())).json()
+    assert body["last_run_status"] == "running"
+    assert body["checking"] is False
+
+
 async def test_paused_task_has_null_next_run_at(
     auth_client: httpx.AsyncClient, db_uri: str
 ) -> None:

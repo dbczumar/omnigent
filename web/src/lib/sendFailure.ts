@@ -1,6 +1,6 @@
-import { WRONG_REPLICA_CODE } from "./apiError";
+import { ApiError, WRONG_REPLICA_CODE } from "./apiError";
 import { formatDuration } from "./relativeTime";
-import { ApiError, ServerUnreachableError } from "./sessionsApi";
+import { ServerUnreachableError } from "./sessionsApi";
 
 // Mirrors the server's ErrorCode.RUNNER_UNAVAILABLE (omnigent/errors.py) —
 // the 503 returned by POST /events when a host-bound runner never connects
@@ -19,6 +19,15 @@ export function isServerOutage(err: unknown): boolean {
     return err.code === null && (err.status === 502 || err.status === 504);
   }
   return err instanceof ServerUnreachableError;
+}
+
+/**
+ * The server refused a send before it reached a runner, because the session's runner is
+ * reattaching to another replica (after a restart, say). Nothing was recorded, and the
+ * refusal says to retry, so a held send resends it under the same stable id.
+ */
+export function isRunnerReattaching(err: unknown): boolean {
+  return err instanceof ApiError && err.code === WRONG_REPLICA_CODE;
 }
 
 /**

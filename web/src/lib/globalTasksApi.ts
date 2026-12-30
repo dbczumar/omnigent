@@ -85,6 +85,19 @@ export interface GlobalTask {
   waiting_on_all?: WaitingSubtask[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
+  /**
+   * Whether a session linked to it that the viewer can read is running now: a turn, or
+   * background work after one, on a live runner. Always false once it's done. A task
+   * whose sub-task runs isn't itself running; read its `sub_tasks`. Older servers omit it.
+   */
+  running?: boolean;
+  /** What a running session says it's doing, from its own task list; null when it says nothing. */
+  step?: string | null;
+  /**
+   * The newest sessions linked to it that the viewer can read (at most three), watched on
+   * the updates stream so the list hears them start, stop or move on. Empty once it's done.
+   */
+  worker_session_ids?: string[];
 }
 
 /** The session stopped on a permission prompt for a task, and what the prompt asks. */
@@ -171,6 +184,8 @@ export interface TaskHandOff {
   agent_icon?: string | null;
   /** `"omni"` when that agent is the built-in Omni. */
   agent_builtin?: string | null;
+  /** That agent's id; omitted by older servers, and null when it can't be read. */
+  agent_id?: string | null;
   since: number;
   stalled: boolean;
 }
@@ -293,8 +308,8 @@ export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
   return `${asked.project_id}:${asked.id}`;
 }
 
-/** What a task waiting for its agent's monthly limit to free up shows. */
-export const PAUSED_BUDGET_LABEL = "Paused · budget";
+/** Why a task waits for its agent's monthly limit to free up, in its row's hover. */
+export const PAUSED_BUDGET_REASON = "Paused: its agent reached its monthly spend limit";
 
 export interface GlobalTaskProject {
   id: string;

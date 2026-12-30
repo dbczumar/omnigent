@@ -76,6 +76,7 @@ from omnigent.factory.assignees import (
     stored_assignee,
 )
 from omnigent.factory.board_scan import SYSTEM_ACTOR
+from omnigent.factory.decisions import RULE_CONFLICT_LABEL, record_rule_conflict_decision
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
     effective_router,
@@ -142,6 +143,7 @@ from omnigent.factory.ticket_store import (
     TicketNumberConflictError,
     TicketNumberCorruptionError,
     TicketNumberExhaustedError,
+    TicketParentNotFoundError,
     TicketProjectNotFoundError,
     TicketRef,
     TicketSession,
@@ -243,6 +245,8 @@ def _store_errors(cap_hint: str = "") -> Iterator[None]:
         ) from exc
     except TicketProjectNotFoundError as exc:
         raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND) from exc
+    except TicketParentNotFoundError as exc:
+        raise _ticket_not_found() from exc
     except TicketStoreError as exc:
         raise _invalid(str(exc)) from exc
 
@@ -958,6 +962,8 @@ class _Settled:
     cleared_by: str | None = None
     previous: Ask | None = None
     acted: bool = False
+    #: The rule-conflict question a person settled with a comment, to keep as a decision.
+    decided: Ask | None = None
 
 
 def _settle(
@@ -1021,7 +1027,11 @@ def _settle(
             settings=settings,
         )
         stored_question = comment if comment is not None else needs_human(after)
-        ask = replace(ask, question=normalize_question(stored_question))
+        ask = replace(
+            ask,
+            question=normalize_question(stored_question),
+            rule_conflict=RULE_CONFLICT_LABEL in label_values(routing_labels),
+        )
         if (
             caller.source_session_id is not None
             and ask.reason == QUESTION
@@ -1067,8 +1077,22 @@ def _settle(
         cleared_by = signed[-1]
     else:
         return _Settled(after, previous=current, acted=True)
+    decided = (
+        current
+        if cleared_by == "comment"
+        and current.rule_conflict
+        and current.reason == QUESTION
+        and caller.source_session_id is None
+        and caller.user_id is not None
+        and caller.level >= LEVEL_MANAGE
+        else None
+    )
     return _Settled(
-        without_needs_human(after), cleared_by=cleared_by, previous=current, acted=True
+        without_needs_human(after),
+        cleared_by=cleared_by,
+        previous=current,
+        acted=True,
+        decided=decided,
     )
 
 
@@ -1091,6 +1115,29 @@ def _marked(
     if audience is None and caller.source_session_id is not None and own_ask:
         return {**comment, "audience": "human"}
     return comment
+
+
+def _keep_decision(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket: Ticket,
+    ask: Ask,
+    events: Sequence[TicketEvent],
+) -> None:
+    """Keep the stored answer that settled a rule-conflict ask as a project decision."""
+    answer = next((event for event in events if event.kind == "comment"), None)
+    text = answer.payload.get("text") if answer is not None else None
+    if answer is None or not isinstance(text, str) or caller.user_id is None:
+        return
+    record_rule_conflict_decision(
+        factory.beta,
+        caller.project,
+        ticket.id,
+        ask,
+        answer=text,
+        answered_by=caller.user_id,
+        answered_at=answer.created_at,
+    )
 
 
 def _ask_events(
@@ -1120,11 +1167,14 @@ def create_ticket(
     source_ticket_id: str | None = None,
     follow_up_for: str | None = None,
     priority: str | int | None = None,
+    parent_ticket_id: str | None = None,
 ) -> dict[str, Any]:
     """File a ticket, in the project's initial stage unless *stage_id* names another.
 
     Filing needs Editor, as do its labels, related tickets and another stage. Whoever
-    files it may give it any *priority*.
+    files it may give it any *priority*. With *parent_ticket_id* it's filed as that
+    ticket's last child on this board, in the same write, so it's never a top-level row
+    while it waits to be placed.
     """
     require_level(caller, LEVEL_EDIT)
     level = _priority(priority) if priority is not None else 0
@@ -1166,6 +1216,11 @@ def create_ticket(
     if found:
         created["redacted"] = found
     related = _related(None, related_ids)
+    parent_id = None
+    if parent_ticket_id is not None:
+        parent_id = parse_id(parent_ticket_id)
+        if parent_id is None:
+            raise _ticket_not_found()
     if follow_up_for not in (None, "source_owner", "caller"):
         raise _invalid("Choose source_owner or caller for follow-up attribution")
     if follow_up_for is not None and source_ticket_id is None:
@@ -1241,7 +1296,7 @@ def create_ticket(
         return stage.id, {"stage": stage.snapshot()}
 
     with _store_errors():
-        ticket, recorded = factory.tickets.create_ticket_recording(
+        ticket, recorded, family = factory.tickets.create_ticket_recording(
             caller.project.id,
             title=title,
             description=description,
@@ -1257,9 +1312,14 @@ def create_ticket(
             choose_requester=choose_requester if source_id is not None else None,
             payload=created,
             events=events,
+            parent=None if parent_id is None else TicketRef(caller.project.id, parent_id),
         )
     # Published as soon as the commit returns, before any read that could still fail.
-    factory.ticket_events_written(ticket, recorded)
+    if family is None:
+        factory.ticket_events_written(ticket, recorded)
+    else:
+        factory.ticket_events_written(ticket, [*recorded, *family.child_events])
+        factory.ticket_events_written(family.parent, family.parent_events)
     factory.queue_usage(
         "ticket.filed",
         project_id=caller.project.id,
@@ -1397,6 +1457,9 @@ def update_ticket(
         None,
     )
 
+    # The rule-conflict answer this write settles, set by the edit that runs once.
+    decided: list[Ask] = []
+
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
@@ -1435,6 +1498,7 @@ def update_ticket(
                 raise _invalid("ask_options requires a comment with the question")
             settled = replace(settled, raised=replace(settled.raised, options=options))
         comment_payload = _marked(posted, settled, audience, caller)
+        decided[:] = [settled.decided] if settled.decided is not None else []
         labels = settled.labels if settled.labels != ticket.labels else None
         # A refreshed ask can be the only write when sanitized labels are unchanged.
         ask_redacted = [
@@ -1523,6 +1587,8 @@ def update_ticket(
         except Exception:
             logger.warning("Couldn't update the sub-tasks of %s", ticket.id, exc_info=True)
     factory.ticket_events_written(ticket, events)
+    if decided:
+        _keep_decision(factory, caller, ticket, decided[0], events)
     if any(event.kind == "updated" for event in events):
         changes = {
             {"stage_id": "stage", "related_ids": "related"}.get(field, field)
@@ -1612,6 +1678,9 @@ def comment_on_ticket(
     text = _text(text, "comment", COMMENT_MAX_CHARS)
     posted = _comment(caller, text, audience or default, final)
 
+    # The rule-conflict answer this comment settles, set by the edit that runs once.
+    decided: list[Ask] = []
+
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))
@@ -1626,6 +1695,7 @@ def comment_on_ticket(
             comment=posted["text"],
             explicit=False,
         )
+        decided[:] = [settled.decided] if settled.decided is not None else []
         comment_payload = _marked(posted, settled, audience, caller)
         settles = _settles_handoffs(caller, comment_payload, answering)
         # An agent's task reads its agent's latest update; a person's comment or answer is
@@ -1668,6 +1738,8 @@ def comment_on_ticket(
     ticket, events = written
     [event] = [event for event in events if event.kind == "comment"]
     factory.ticket_events_written(ticket, events)
+    if decided:
+        _keep_decision(factory, caller, ticket, decided[0], events)
     factory.queue_usage(
         "ticket.commented",
         project_id=caller.project.id,

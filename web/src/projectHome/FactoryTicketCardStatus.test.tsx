@@ -700,7 +700,7 @@ describe("ticket card metadata", () => {
       /Response needed/,
       /2 comments/,
       /Unread/,
-      /Cancelled/,
+      /Canceled/,
     ])
       expect(link).toHaveAccessibleDescription(text);
     expect(link).toHaveAccessibleDescription(new RegExp(`Kind: ${kind}`));

@@ -314,6 +314,129 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("own_question", [False, True])
+async def test_a_restart_limit_flag_and_its_question_lift_once_the_worker_is_back(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    own_question: bool,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+    def new_ticket(title: str) -> tuple[str, str]:
+        ticket = tickets.create_ticket(
+            project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=building.id,
+            labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        )
+        return ticket.id, _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+
+    ticket_id, worker = new_ticket("Renew the staging certificate")
+    other_id, other_worker = new_ticket("Move the bucket")
+
+    clock = [time.time()]
+    watch = FailureWatch(factory, conversations, _RecordingDelivery(), clock=lambda: clock[0])
+
+    def labels_of(ticket_id: str) -> list[dict[str, Any]]:
+        stored = tickets.get_ticket(project_id, ticket_id)
+        assert stored is not None
+        return stored.labels
+
+    def set_labels(ticket_id: str, replaced: dict[str, str]) -> None:
+        kept = [label for label in labels_of(ticket_id) if label["key"] not in replaced]
+        tickets.update_ticket(
+            project_id,
+            ticket_id,
+            actor=EventActor(user_id=ALICE),
+            labels=[*kept, *({"key": k, "value": v} for k, v in replaced.items())],
+        )
+
+    def say(ticket_id: str, text: str, session_id: str | None = None) -> None:
+        tickets.append_event(
+            project_id,
+            ticket_id,
+            kind="comment",
+            payload={"text": text},
+            actor=EventActor(
+                user_id=ALICE,
+                agent_id=builder.id if session_id else None,
+                session_id=session_id,
+            ),
+        )
+
+    for session_id in (worker, other_worker):
+        conversations.set_labels(session_id, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    for _ in range(MAX_RESTARTS + 1):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    for flagged in (ticket_id, other_id):
+        stuck = [label["value"] for label in labels_of(flagged) if label["key"] == STUCK_LABEL]
+        assert stuck == [f"{MAX_RESTARTS} restarts didn't help: its session failed"]
+
+    # On the other work a person replaced the watch's flag and question with their own,
+    # though the watch's flag line is still its newest.
+    person_flag = {STUCK_LABEL: "The hotfix didn't help: prod 500s", "needs-human": "Roll back?"}
+    set_labels(other_id, person_flag)
+    if own_question:
+        set_labels(ticket_id, {"needs-human": "Should the old certificate stay valid?"})
+
+    # Running again, and a person's comment, aren't the worker being back: the flag stays.
+    for session_id in (worker, other_worker):
+        assert conversations.replace_label_if(
+            session_id, LATEST_ACTIVITY_ERROR_LABEL_KEY, expected="error", value=None
+        )
+    say(ticket_id, "Looking now.")
+    await watch.check_once()
+    assert {label["key"] for label in labels_of(ticket_id)} >= {STUCK_LABEL, "needs-human"}
+
+    # The worker makes progress, and a person's reply after it doesn't hold the lift back.
+    say(ticket_id, "Picked it back up.", worker)
+    say(ticket_id, "Thanks.")
+    say(other_id, "Still on it.", other_worker)
+    await watch.check_once()
+    labels = {label["key"]: label["value"] for label in labels_of(ticket_id)}
+    assert STUCK_LABEL not in labels
+    assert labels.get("needs-human") == (
+        "Should the old certificate stay valid?" if own_question else None
+    )
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert lines[-1].payload["text"] == (
+        "Not stuck: the worker is back up, so the question is withdrawn."
+    )
+    other_labels = {label["key"]: label["value"] for label in labels_of(other_id)}
+    assert {key: other_labels.get(key) for key in person_flag} == person_flag
+    assert _watch_events(tickets, project_id, other_id)[-1].payload[MARKER_KEY]["kind"] == (
+        "stuck"
+    )
+
+    # A later failure starts its restarts afresh.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert _watch_events(tickets, project_id, ticket_id)[-1].payload["text"] == (
+        f"Restarting the worker because its session failed. Try 1 of {MAX_RESTARTS}."
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome", ["routine", "urgent, back up", "urgent, back up asking", "urgent, still down"]
 )
@@ -701,6 +824,7 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         "acknowledged": False,
         "their_task": None,
         "asking": None,
+        "agent_id": None,
         "agent_icon": None,
         "agent_builtin": None,
         "since": ticket.created_at,

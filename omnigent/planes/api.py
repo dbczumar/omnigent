@@ -386,6 +386,8 @@ class RoleSessionRequest(BaseModel):
     starter_authority: RoleSessionAuthority | None = None
     #: Set for one ticket's own session, which is labeled with it and not bound as the role's.
     ticket_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    #: The mode of the session that asked for a ticket's work; its worker runs no looser.
+    permission_ceiling: str | None = Field(default=None, max_length=64)
 
 
 class RoleSessionReply(BaseModel):
@@ -440,6 +442,7 @@ class TicketCreateRequest(TicketWriteRequest):
     source_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
     follow_up_for: Literal["source_owner", "caller"] | None = None
     external_ref: str | None = None
+    parent_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
 
 
 class TicketUpdateRequest(TicketWriteRequest):

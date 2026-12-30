@@ -225,7 +225,7 @@ def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: s
 
 def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
     ids: list[str] = []
-    for key in ("ticket_id", "source_ticket_id"):
+    for key in ("ticket_id", "source_ticket_id", "parent_ticket_id"):
         value = arguments.get(key)
         if isinstance(value, str) and value:
             ids.append(value)
@@ -738,6 +738,19 @@ def worker_refusal(
         refused,
     )
     return WORKER_OTHER_TICKET
+
+
+def filing_task(
+    factory: FactoryRuntime, scope: WorkerScope, conversation: Conversation
+) -> str | None:
+    """The task a back-office worker files its tickets under: the one it works, else ``None``.
+
+    The back office works one task per session and files that task's work as its children,
+    so the link is made by the server rather than remembered by the model.
+    """
+    if scope.task_id is None or not _same_id(scope.task_id, scope.ticket_id):
+        return None
+    return scope.task_id if _is_back_office(factory, conversation) else None
 
 
 def worker_create_fields(scope: WorkerScope, arguments: Mapping[str, Any]) -> dict[str, Any]:

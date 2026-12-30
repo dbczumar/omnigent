@@ -2906,7 +2906,7 @@ _PASSWORD_PANE_TAIL = (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("stage", "error", "expected_detail"),
+    ("stage", "error", "expected_detail", "blocked_on"),
     [
         pytest.param(
             "wait",
@@ -2917,6 +2917,7 @@ _PASSWORD_PANE_TAIL = (
             "Claude Code's input box never appeared. It may still be starting, or waiting "
             "on a prompt such as a password. Check the terminal, then switch models again."
             + _PASSWORD_PANE_TAIL,
+            "starting",
             id="launcher-password-prompt",
         ),
         pytest.param(
@@ -2928,6 +2929,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude Code can't start until you sign in to Databricks. "
             "Finish the sign-in in the terminal, then switch models again.",
+            "sign_in",
             id="sign-in",
         ),
         pytest.param(
@@ -2938,6 +2940,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude is waiting for an answer to a question or prompt. "
             "Answer it, then switch models again.",
+            "question",
             id="permission-prompt",
         ),
         pytest.param(
@@ -2948,6 +2951,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "Claude Code's terminal is showing a prompt or dialog. Open the terminal, "
             "answer or dismiss it, then switch models again." + _PASSWORD_PANE_TAIL,
+            "dialog",
             id="dialog",
         ),
         pytest.param(
@@ -2958,6 +2962,7 @@ _PASSWORD_PANE_TAIL = (
             ),
             "The Claude Code terminal has exited. Relaunch it, then switch models again."
             + _PASSWORD_PANE_TAIL,
+            "exited",
             id="exited",
         ),
     ],
@@ -2967,6 +2972,7 @@ async def test_events_model_change_names_the_step_a_blocked_terminal_needs(
     stage: str,
     error: Exception,
     expected_detail: str,
+    blocked_on: str,
 ) -> None:
     """A switch refused by a terminal awaiting the person names what to do, not the log path."""
 
@@ -2984,7 +2990,11 @@ async def test_events_model_change_names_the_step_a_blocked_terminal_needs(
     )
 
     assert resp.status_code == 503, resp.text
-    expected = {"error": "claude_native_model_failed", "detail": expected_detail}
+    expected = {
+        "error": "claude_native_model_failed",
+        "detail": expected_detail,
+        "blocked_on": blocked_on,
+    }
     if isinstance(
         error,
         claude_native_bridge.ClaudeSignInPending

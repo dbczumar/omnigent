@@ -4619,8 +4619,11 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    # Session start and each prompt's instruction update carry a binding hook and a rest hook.
-    assert len(python_commands) == 25
+    # Session start and each prompt's instruction update carry one hook per piece of their
+    # binding and rest parts.
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    assert len(python_commands) == 21 + 4 * HOOK_CONTEXT_CHUNKS
     elicitation_command = settings["hooks"]["Elicitation"][0]["hooks"][0]["command"]
     assert elicitation_command in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"
@@ -9102,6 +9105,100 @@ async def test_channel_server_relays_active_omnigent_tools(
                 "isError": result_kind == "image_error",
             }
         assert calls == [{"name": "sys_custom", "arguments": {"value": "hello"}}]
+    finally:
+        if relay is not None:
+            relay.close()
+        terminate_process(proc, timeout_s=5)
+
+
+@pytest.mark.asyncio
+async def test_tools_changed_waits_until_claude_lists_the_tools_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subprocess_bridge_root: Path,
+) -> None:
+    """
+    A tools-changed POST can hold its answer until Claude lists the tools again.
+
+    The runner holds a new agent's first turn on this, so Claude sees the
+    Factory tools in its list instead of searching for them mid-turn.
+    """
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._TRUSTED_PARENT",
+        subprocess_bridge_root.parent.parent,
+    )
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._BRIDGE_ROOT", subprocess_bridge_root
+    )
+    bridge_dir = prepare_bridge_dir("conv_relist", workspace=tmp_path)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "omnigent.harnesses.claude_native.bridge",
+            "serve-mcp",
+            "--bridge-dir",
+            str(bridge_dir),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    async def tool_executor(name: str, arguments: dict[str, object]) -> object:
+        """
+        Answer a relayed tool call; this test never makes one.
+
+        :param name: Tool name, e.g. ``"omni_agent_introduce"``.
+        :param arguments: Tool arguments from Claude.
+        :returns: An empty result.
+        """
+        return {}
+
+    relay = None
+    try:
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        initialize = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert initialize["id"] == 1
+        relay = start_tool_relay(
+            bridge_dir=bridge_dir,
+            tools=[
+                {
+                    "name": "omni_agent_introduce",
+                    "description": "Test-only Factory tool.",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+            tool_executor=tool_executor,
+            loop=asyncio.get_running_loop(),
+        )
+
+        # Nobody lists the tools again, so a short wait reports that.
+        assert not await asyncio.to_thread(post_tools_changed, bridge_dir, await_relist_s=0.3)
+        changed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert changed["method"] == "notifications/tools/list_changed"
+
+        notified = asyncio.create_task(
+            asyncio.to_thread(post_tools_changed, bridge_dir, await_relist_s=5.0)
+        )
+        changed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert changed["method"] == "notifications/tools/list_changed"
+        await asyncio.sleep(0.3)
+        assert not notified.done()
+
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        listed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert "omni_agent_introduce" in {tool["name"] for tool in listed["result"]["tools"]}
+        assert await asyncio.wait_for(notified, timeout=5.0) is True
     finally:
         if relay is not None:
             relay.close()

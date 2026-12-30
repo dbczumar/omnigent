@@ -16,7 +16,7 @@ from omnigent.omni_agents.system_skills import SYSTEM_SKILLS_DIR, load_system_sk
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
-from tests._helpers.omni_guidance import assert_lives_in, flat
+from tests._helpers.omni_guidance import assert_lives_in, flat, skill_text
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -64,3 +64,39 @@ async def test_a_quick_answer_turn_is_told_to_end_with_the_answer(
     finally:
         for stop in unregister:
             stop()
+
+
+async def test_a_plain_question_is_answered_inline_and_a_late_helper_adds_little() -> None:
+    # A question or lookup the agent can answer itself needs no helper; only slow multi-source
+    # work does, so the skill no longer sends every quick answer through one.
+    quick = skill_text("omni-quick-answers")
+    assert "Run the work through a helper" not in quick
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "Answer a question, advice or a lookup you can answer yourself in your reply, "
+        "with no helper",
+        "only for slow work that reads several sources",
+    )
+    assert "helper" not in flat(OMNI_GUIDANCE)
+
+    # A helper that reports after the answer adds nothing, or one line, and never repeats it.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "If a helper reports after you've answered, add nothing, or at most one line "
+        "saying what's new",
+        "Never repeat or reword the answer you already gave",
+    )
+
+
+async def test_small_inline_work_runs_in_the_foreground_without_meanwhile_narration() -> None:
+    # A small change done in the chat once ran as a background task, leaving an orphan
+    # "Meanwhile I'll write the project." line and a harness completion row in the chat.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "Do a small change here in the foreground, not as a background task",
+        "don't narrate work running behind you",
+        "no \"Meanwhile I'll …\" or \"while that runs\" lines",
+        "Say what you did once it's done",
+    )
+    # The always-loaded guidance never invites a "meanwhile" line for chat work.
+    assert "meanwhile i'll" not in flat(OMNI_GUIDANCE).lower()

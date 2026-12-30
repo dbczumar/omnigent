@@ -500,6 +500,7 @@ from omnigent.server.routes._sessions.helpers import (
     move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
     repin_budget_exhausted_session,
+    response_completed_at,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
 from omnigent.server.sandbox_profile_launch import (
@@ -5270,6 +5271,11 @@ def _new_external_conversation_item(
         item = item.model_copy(
             update={"stable_id": external_item_id(session_id, source_id.strip())}
         )
+    # The harness forwards a record when it reaches the server, which can be after a
+    # restart. The record's own time is the turn's time; the append time is not.
+    produced_at = body.data.get("created_at")
+    if isinstance(produced_at, int) and not isinstance(produced_at, bool) and produced_at > 0:
+        item = item.model_copy(update={"created_at": min(produced_at, int(time.time()))})
     return item
 
 
@@ -11025,8 +11031,13 @@ async def _record_turn_source(
 def _is_person_agent_chat(
     factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
 ) -> bool:
-    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
-    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made.
+
+    Decided from labels: every forward asks this, so it must not read the project.
+    A chat with an agent carries the agent's id, which is its project's id.
+    """
+    from omnigent.omni_agents.scope import is_team_session
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
     from omnigent.server.scheduled.harness_settings import (
         REVIEW_SELECTION_LABEL_KEYS,
         started_by_an_agent,
@@ -11035,17 +11046,17 @@ def _is_person_agent_chat(
 
     try:
         labels = conversation_store.get_labels(
-            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY, THREAD_LABEL_KEY)
         )
         row = replace(conv, labels={**(conv.labels or {}), **labels})
-        # Label-only exits first: every forward to every session asks this.
         if (
             row.project_id is None
+            or row.labels.get(THREAD_LABEL_KEY) != row.project_id
             or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
             or started_by_an_agent(row)
         ):
             return False
-        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
+        return not is_team_session(factory, row)
     except Exception:
         logging.getLogger(__name__).warning(
             "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
@@ -14199,6 +14210,9 @@ async def _relay_runner_stream_once(
                                 evaluate_response_phase=_deny_reason is None,
                                 # Only successful completion triggers final-response actions.
                                 turn_final=evt_type == "response.completed",
+                                # A turn ended while the server was down persists only once
+                                # the runner reattaches; keep the time it actually ended.
+                                produced_at=response_completed_at(event),
                             )
                         ) or turn_last_item_id
                         # A failed append leaves the buffered text intact for a retry
@@ -16476,6 +16490,24 @@ async def _agent_chat_away_from_host_home(
         raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
 
 
+def _keep_agent_thread_on_its_agent(labels: dict[str, str], project: Project | None) -> None:
+    """Keep a new session's agent-thread label only when it names the session's own agent.
+
+    The forward path trusts the label when it equals the session's project id, without
+    reading the project, so a create may only seed it on an agent's project.
+    """
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
+
+    keep = (
+        project is not None
+        and labels.get(THREAD_LABEL_KEY) == project.id
+        and is_agent_config(project.config)
+    )
+    for key in [key for key in labels if key.casefold() == THREAD_LABEL_KEY]:
+        if key != THREAD_LABEL_KEY or not keep:
+            del labels[key]
+
+
 def _keep_agent_chat_timezone(labels: dict[str, str], request: Request) -> None:
     """Keep the browser's time zone on a new chat with an agent, for its first message's date.
 
@@ -17581,6 +17613,14 @@ async def _create_session_from_existing_agent(
             else validated_launch_args,
         )
 
+    permission_ceiling = getattr(request.state, "role_permission_ceiling", None)
+    if permission_ceiling is not None and continuation is None and selected_harness is not None:
+        from omnigent.factory.role_launch import launch_args_within
+
+        validated_launch_args = launch_args_within(
+            selected_harness, validated_launch_args, permission_ceiling
+        )
+
     if reasoning_effort is None:
         effort_spec: AgentSpec | None = sub_spec if sub_spec is not None else own_spec
         spec_effort = effort_spec.executor.reasoning_effort if effort_spec is not None else None
@@ -17639,6 +17679,10 @@ async def _create_session_from_existing_agent(
     # Server-set after the reserved-label check: the HTTP resolution's and a role's launch window.
     initial_labels.update(project_resolution.launch_labels)
     initial_labels.update(getattr(request.state, "role_launch_labels", None) or {})
+    _keep_agent_thread_on_its_agent(
+        initial_labels,
+        launch_project if launch_project is not None and launch_project.id == project_id else None,
+    )
     _keep_agent_chat_timezone(initial_labels, request)
     from omnigent.factory.role_launch import (
         ROLE_PERMISSION_CONFIG_LABEL_KEY,

@@ -23,6 +23,7 @@ from sqlalchemy import create_engine, make_url
 from sqlalchemy.orm import Session
 
 from omnigent.db.db_models import current_workspace_id, workspace_scope
+from omnigent.db.utils import run_write_transaction
 from omnigent.entities.scheduled_task import ScheduledTaskPolicy
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.server.scheduled.schedule import (
@@ -1752,6 +1753,48 @@ def test_update_run_is_idempotent_on_already_terminal(
     assert run.status == "succeeded"
     assert run.finished_at == 202
     assert run.error_code is None
+
+
+def test_update_run_from_status_flips_only_a_run_in_that_status(
+    store: SqlAlchemyScheduledTaskStore,
+) -> None:
+    """A budget refusal flips a continued run from ``succeeded``, and only from there."""
+    run_id = _seed_running_run(store, "flip")
+    assert store.update_run(run_id, status="succeeded", finished_at=202) is not None
+    assert (
+        store.update_run(
+            run_id,
+            status="failed",
+            finished_at=303,
+            error_code="budget_exhausted",
+            from_status="running",
+        )
+        is None
+    )
+    flipped = store.update_run(
+        run_id,
+        status="failed",
+        finished_at=303,
+        error="out of budget",
+        error_code="budget_exhausted",
+        from_status="succeeded",
+    )
+    assert flipped is not None
+    assert (flipped.status, flipped.error, flipped.error_code) == (
+        "failed",
+        "out of budget",
+        "budget_exhausted",
+    )
+    assert (
+        store.update_run(
+            run_id,
+            status="failed",
+            finished_at=404,
+            error_code="incomplete",
+            from_status="succeeded",
+        )
+        is None
+    )
 
 
 def test_update_run_unknown_run_returns_none(
@@ -5504,3 +5547,146 @@ def test_a_full_page_of_stale_running_runs_is_busy_once_then_cleared(
         )
     assert store.get_in_flight_run_for_conversation(conversation_id, running_since=1000)
     assert store.get_in_flight_run_for_conversation(conversation_id, running_since=1000) is None
+
+
+# ── automation change announcements ───────────────────────────────────────────
+
+
+@pytest.fixture()
+def announced_owners() -> Iterator[list[str | None]]:
+    """Record each owner the store announces an automation change for."""
+    from omnigent.stores.scheduled_task_store.sqlalchemy_store import (
+        set_automation_change_listener,
+    )
+
+    owners: list[str | None] = []
+    set_automation_change_listener(owners.append)
+    try:
+        yield owners
+    finally:
+        set_automation_change_listener(None)
+
+
+def test_a_check_starting_and_finishing_announces_the_owner(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """A run starting and then finishing each announce the task's owner once.
+
+    The web's automation list reads a watched source's check state from the run
+    status, so both transitions must reach the owner's open clients.
+    """
+    task_id = _uid("st_announce")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+    )
+    assert announced_owners == ["alice"]
+
+    # A check starts as a starting run and is running once its session takes the prompt;
+    # each status write reaches the owner's clients.
+    store.create_run(
+        run_id=_uid("sr_starting"),
+        scheduled_task_id=task_id,
+        status="starting",
+        scheduled_at=100,
+        fired_at=100,
+    )
+    assert announced_owners == ["alice", "alice"]
+
+    store.create_run(
+        run_id=_uid("sr_announce"),
+        scheduled_task_id=task_id,
+        status="running",
+        scheduled_at=101,
+        fired_at=101,
+    )
+    assert announced_owners == ["alice", "alice", "alice"]
+
+    store.update_run(_uid("sr_announce"), status="succeeded", finished_at=102)
+    assert announced_owners == ["alice", "alice", "alice", "alice"]
+
+
+def test_a_schedule_only_write_announces_nothing(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """The scheduler's next-fire-time writes stay off the stream.
+
+    They move every tick for every automation; announcing them would refresh
+    every open client once a minute for nothing.
+    """
+    task_id = _uid("st_quiet")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+    )
+    announced_owners.clear()
+
+    # The scheduler moves next_run_at through the same session flush as user edits.
+    def move_next_run(session: Session) -> None:
+        row = session.get(SqlScheduledTask, (current_workspace_id(), task_id))
+        assert row is not None
+        row.next_run_at = 2_000_000_000
+
+    run_write_transaction(store._session_immediate, "move_next_run", move_next_run)
+    assert announced_owners == []
+
+
+def test_a_rolled_back_write_announces_nothing(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """A change that flushed and then rolled back is not announced to the owner."""
+    task_id = _uid("st_rolled_back")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+    )
+    announced_owners.clear()
+
+    class _Abort(Exception):
+        pass
+
+    def rename_then_abort(session: Session) -> None:
+        row = session.get(SqlScheduledTask, (current_workspace_id(), task_id))
+        assert row is not None
+        row.name = "renamed"
+        session.flush()
+        raise _Abort
+
+    with pytest.raises(_Abort):
+        run_write_transaction(store._session_immediate, "rename_then_abort", rename_then_abort)
+    assert announced_owners == []
+
+
+def test_clearing_a_task_project_announces_its_owner(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """Clearing a task's project is a core update, so it announces the owner explicitly."""
+    task_id = _uid("st_project")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+        project_id=_uid("proj"),
+    )
+    announced_owners.clear()
+    assert store.clear_project_id(task_id, store.get(task_id).project_id) is True
+    assert announced_owners == ["alice"]

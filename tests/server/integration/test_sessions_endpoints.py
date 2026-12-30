@@ -11365,9 +11365,10 @@ async def test_patch_model_override_surfaces_a_refused_native_forward(
         and event.get("error", {}).get("code") == "model_change_not_applied"
     ]
     assert len(errors) == 1, f"Expected one visible failure notice; got {published!r}"
-    assert "opus" in errors[0]["error"]["message"]
-    # The runner's own detail (the concrete cause) rides into the notice.
-    assert "did not confirm the switch" in errors[0]["error"]["message"]
+    # Plain words only: the runner's detail and the model id stay in the server log.
+    assert errors[0]["error"]["message"] == (
+        "The model wasn't switched. It's still running on its previous model."
+    )
 
 
 async def test_patch_model_override_stays_quiet_when_no_runner_answers(

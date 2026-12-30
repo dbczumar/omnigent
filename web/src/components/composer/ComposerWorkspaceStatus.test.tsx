@@ -20,7 +20,7 @@ const base = {
 };
 
 describe("ComposerWorkspaceStatus", () => {
-  it("renders the working directory and selected worktree as read-only secondary text", () => {
+  it("renders the working directory and selected worktree as read-only text", () => {
     render(<ComposerWorkspaceStatus {...base} />);
     const directory = screen.getByTestId("composer-workspace-dir");
     const worktree = screen.getByTestId("composer-git-branch");
@@ -30,8 +30,9 @@ describe("ComposerWorkspaceStatus", () => {
     expect(worktree).toHaveAccessibleName("Worktree: feature/login");
     expect(directory.tagName).toBe("SPAN");
     expect(worktree.tagName).toBe("SPAN");
-    expect(directory).toHaveClass("text-muted-foreground");
-    expect(worktree).toHaveClass("text-muted-foreground");
+    // Full foreground: muted text on the composer bar's shade is under 4.5:1.
+    expect(directory).toHaveClass("text-foreground");
+    expect(worktree).toHaveClass("text-foreground");
     expect(screen.queryByRole("button")).toBeNull();
   });
 

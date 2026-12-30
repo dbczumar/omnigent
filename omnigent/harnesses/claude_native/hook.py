@@ -48,7 +48,7 @@ from omnigent.native.elicitation_reattach import (
     RESOLVED_ELSEWHERE_HEADER,
 )
 from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
-from omnigent.runtime.project_instructions_notice import startup_context_parts
+from omnigent.runtime.project_instructions_notice import hook_chunk, startup_context_parts
 from omnigent.util.json_serialization import json_value_is_unencodable
 
 # The observer path (the default, most frequent invocation — Claude blocks
@@ -1524,7 +1524,7 @@ def _main_framework_context(
     if instructions_update:
         return _emit_additional_context(
             "UserPromptSubmit",
-            read_instructions_update(Path(args.bridge_dir), args.part),
+            read_instructions_update(Path(args.bridge_dir), args.part, args.chunk),
         )
     filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     path = Path(args.bridge_dir) / filename
@@ -1543,7 +1543,7 @@ def _main_framework_context(
                 text = "\n\n".join(part for part in (update, launch) if part)
             else:
                 binding, rest = startup_context_parts(update, launch)
-                text = binding if args.part == "binding" else rest
+                text = hook_chunk(binding if args.part == "binding" else rest, args.chunk)
         else:
             text = path.read_text(encoding="utf-8")
         if not startup:
@@ -1597,6 +1597,8 @@ def _parse_evaluate_policy_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--hook-started-at", type=float)
     # Session start context is split into payloads that each fit the inline limit.
     parser.add_argument("--part", choices=("binding", "rest"))
+    # Each part is cut into pieces under the cap, one hook per piece.
+    parser.add_argument("--chunk", type=int)
     return parser.parse_args(argv)
 
 

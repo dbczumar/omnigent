@@ -212,13 +212,14 @@ _CHAT_ANCESTORS = 5
 
 
 def _recording_chat(
-    factory: FactoryRuntime, project: Project, ticket: Ticket
+    factory: FactoryRuntime, project: Project, ticket: Ticket, *, placed: bool = True
 ) -> Conversation | None:
-    """The placed session on this board that recorded *ticket*, or the task above it.
+    """The session on this board that recorded *ticket*, or the task above it.
 
     That's the agent chat that recorded the task, or the session that filed the ticket,
     such as the back office filing work under the task. Its host and folder are where the
-    task's workers start when nothing saves one.
+    task's workers start when nothing saves one, so by default only a *placed* one, on a
+    host, counts.
     """
     from omnigent.omni_agents import agent_block
     from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
@@ -231,7 +232,9 @@ def _recording_chat(
         if not session_id:
             return None
         session = sessions.get_conversation(session_id)
-        if session is None or session.project_id != project.id or not session.host_id:
+        if session is None or session.project_id != project.id:
+            return None
+        if placed and not session.host_id:
             return None
         # Only the owner's sessions: the label is board-writable, and a collaborator's
         # host isn't the owner's to start on.
@@ -266,6 +269,43 @@ def _recording_chat(
             return None
         current = factory.tickets.get_ticket(project.id, parent.ticket_id)
     return None
+
+
+def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str | None:
+    """The mode of the session that recorded *ticket*, which its worker runs no looser than.
+
+    ``None`` when no session recorded it, as for a task filed from the Tasks page. A session
+    whose mode can't be read, and a standing job's run, count as ones that ask.
+    """
+    from omnigent.omni_agents.automations import SOURCE_TICKET_LABEL_KEY
+    from omnigent.server.scheduled.harness_settings import source_permission_mode
+    from omnigent.stores.conversation_store import (
+        SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+        SCHEDULED_TASK_RUN_LABEL_KEY,
+    )
+
+    # A standing job runs with no one watching, so what it files asks before it changes
+    # anything: "check my PRs" never pushes, comments or merges on its own.
+    source = next(
+        (
+            label.get("value")
+            for label in ticket.labels
+            if label.get("key") == SOURCE_TICKET_LABEL_KEY
+        ),
+        None,
+    )
+    if isinstance(source, str) and source.startswith("via "):
+        return "default"
+    chat = _recording_chat(factory, project, ticket, placed=False)
+    if chat is None:
+        return None
+    if (
+        SCHEDULED_TASK_RUN_LABEL_KEY in chat.labels
+        or SCHEDULED_TASK_ORIGIN_LABEL_KEY in chat.labels
+    ):
+        return "default"
+    mode = source_permission_mode(chat)
+    return "default" if mode in (None, "custom") else mode
 
 
 #: How old a session with no host and no runner must be before it counts as stranded,
@@ -874,6 +914,7 @@ class TicketWorkers:
         placement = await asyncio.to_thread(
             _task_placement, self._app, self._factory, project, ticket
         )
+        ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
         started = await start_identity_session(
             request,
             self._factory,
@@ -888,6 +929,7 @@ class TicketWorkers:
                 branch_name=None if review or office else ticket_branch_name(ticket.number),
                 chat_host_id=placement[0] if placement is not None else None,
                 chat_workspace=placement[1] if placement is not None else None,
+                permission_ceiling=ceiling,
             ),
         )
         session_id = started["session_id"]

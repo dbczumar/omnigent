@@ -252,7 +252,7 @@ def file_ticket(
     payload["source"]["request_id"] = reserve_admission(factory, own, target, source, filed_for)
     with tickets._store_errors():
         # Keep the created event, so the intake route can push it.
-        ticket, recorded = factory.tickets.create_ticket_recording(
+        ticket, recorded, _ = factory.tickets.create_ticket_recording(
             target.id,
             title=title,
             description=description,

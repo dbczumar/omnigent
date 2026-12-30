@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -3984,7 +3984,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       const serverOutage =
         !opts?.external &&
         posting &&
-        isServerOutage(err) &&
+        (isServerOutage(err) || isRunnerReattaching(err)) &&
         holdTarget !== null &&
         !opensSideChat &&
         !compacts &&
@@ -11246,8 +11246,15 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         sessionModelSeeded: false,
         pendingModelChange: null,
         // A re-report of the spent model (a relaunch) leaves the move pending, as on
-        // the server until a message hands the pane the new model.
+        // the server until a message hands the pane the new model. A switch to any
+        // other model is the person's pick, which the server's request follows.
         ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+        ...(s.budgetMovedModel !== null &&
+        event.model !== s.budgetMovedModel &&
+        s.llmModel !== null &&
+        event.model !== s.llmModel
+          ? { budgetMovedModel: null, sessionModelOverride: event.model }
+          : {}),
       }));
       return;
     case "error":

@@ -172,11 +172,18 @@ async def test_a_worker_on_an_editors_task_waits_for_the_requesters_ok(
     client, db_uri = factory_server
     project_id = await _shared_agent(client, db_uri)
     skills = f"/v1/omni-agents/{project_id}/skills"
-    rules = "## Rules\n- Ship weekly."
     alice_chat = _session(db_uri, project_id, ALICE)
-    failed, text = await _call(client, alice_chat, "mandate_propose", parse_json=False, text=rules)
-    assert not failed, text
-    assert _mandate(db_uri, project_id) == rules
+    failed, receipt = await _call(
+        client,
+        alice_chat,
+        "omni_mandate_edit",
+        operation="add_section",
+        section="Rules",
+        text="- Ship weekly.",
+    )
+    assert not failed and receipt["saved"] is True, receipt
+    rules = _mandate(db_uri, project_id)
+    assert rules is not None and "## Rules\n- Ship weekly." in rules, rules
 
     # Bob, an Editor, asks for work; the worker runs it with Alice's session rights.
     bob_task = await _task(client, _session(db_uri, project_id, BOB), "Review the migrations")

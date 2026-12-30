@@ -859,6 +859,7 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         text: event.text,
         outcome: event.outcome,
         ticketId: event.ticketId,
+        detail: event.detail,
       } satisfies TaskNoticeBlock;
       return;
     }

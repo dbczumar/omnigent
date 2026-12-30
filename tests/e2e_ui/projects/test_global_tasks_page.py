@@ -388,3 +388,46 @@ def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned
     assert abs(chip["x"] + chip["width"] + 10 - agent["x"]) < 1.5, (chip, agent)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_a_task_with_sub_tasks_shows_its_count_and_opens_them_underneath(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"subtasks-{uuid.uuid4().hex[:6]}")
+    parent = str(
+        _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Launch the export"})["id"]
+    )
+    subs = [
+        str(_post(base_url, f"/v1/projects/{board}/tickets", {"title": title})["id"])
+        for title in ("Draft the notes", "Cut the build", "Tell support")
+    ]
+    for sub in subs:
+        httpx.put(
+            f"{base_url}/v1/projects/{board}/tickets/{parent}/children",
+            json={"child_ticket_id": sub, "child_project_id": board},
+            timeout=20.0,
+        ).raise_for_status()
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id(f"task-row-sub-task-count-{parent}")).to_have_text(
+        "0/3", timeout=60_000
+    )
+    toggle = page.get_by_test_id(f"task-row-sub-tasks-toggle-{parent}")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    for sub in subs:
+        expect(page.get_by_test_id(f"global-task-{sub}")).to_be_visible()
+
+    def left(test_id: str) -> float:
+        found = page.get_by_test_id(test_id).bounding_box()
+        assert found is not None, test_id
+        return found["x"]
+
+    # Each sub-task sits one step in from its task, in the same agent column.
+    for sub in subs:
+        assert abs(left(f"task-row-title-{sub}") - left(f"task-row-title-{parent}") - 22) < 1.5
+        assert abs(left(f"task-row-agent-{sub}") - left(f"task-row-agent-{parent}")) < 1

@@ -6,7 +6,9 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
+import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
   approvalWait,
   askKey,
@@ -17,7 +19,7 @@ import {
   isBoardBookkeeping,
   isNotStarted,
   listTasks,
-  PAUSED_BUDGET_LABEL,
+  PAUSED_BUDGET_REASON,
   taskAsks,
   type TaskListScope,
 } from "@/lib/globalTasksApi";
@@ -25,7 +27,9 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
+import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
+import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import {
   type GroupBy,
   hasProject,
@@ -48,12 +52,15 @@ const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {
-  return useQuery({
-    queryKey: globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" }),
+  const queryKey = globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" });
+  const query = useQuery({
+    queryKey,
     queryFn: ({ signal }) => listTasks(scope as TaskListScope, signal),
     enabled: scope != null,
     refetchInterval: TASK_LIST_REFETCH_MS,
   });
+  useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  return query;
 }
 
 /** Per-row additions a host passes in, so every list renders the same row. */
@@ -63,8 +70,6 @@ export interface TaskRowContext {
   requesterOf?: (task: GlobalTask) => string | null;
   /** More about the task for the row's hover, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => string | null;
-  /** The agent whose list this is: its rows leave the agent cell empty. */
-  listAgentId?: string | null;
   /** Whether a worker on the task has a turn running; the list reads it for its rows. */
   workingOf?: (task: GlobalTask) => boolean;
   /** The question a stalled task is answered through; the list reads it for its rows. */
@@ -197,7 +202,7 @@ export function TaskList({
         >
           {needsYouLead?.content}
           {groups.needsYou.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -224,7 +229,7 @@ export function TaskList({
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               lit={task.id === lit}
@@ -246,7 +251,7 @@ export function TaskList({
           onOpenChange={setDoneOpen}
         >
           {groups.done.map((task) => (
-            <TaskRow
+            <TaskRowWithSubTasks
               key={`${task.project_id}:${task.id}`}
               task={task}
               onOpen={onOpen}
@@ -311,6 +316,59 @@ function TaskGroup({
       </h2>
       {open && <div className="flex flex-col">{children}</div>}
     </section>
+  );
+}
+
+/**
+ * A task row with its sub-tasks under it while the arrow has them open. Each sub-task is a row
+ * of its own one step in, so it takes the same columns and opens the same way.
+ */
+function TaskRowWithSubTasks({
+  task,
+  lit = false,
+  onOpen,
+  context,
+}: {
+  task: GlobalTask;
+  lit?: boolean;
+  onOpen: (task: GlobalTask) => void;
+  context: TaskRowContext;
+}) {
+  const [subTasksOpen, setSubTasksOpen] = useState(false);
+  const count = subTaskCount(task);
+  // Close when the last live sub-task goes, so a later one doesn't reopen the list by itself.
+  if (count == null && subTasksOpen) setSubTasksOpen(false);
+  return (
+    <>
+      <TaskRow
+        task={task}
+        lit={lit}
+        onOpen={onOpen}
+        context={context}
+        leading={
+          count != null ? (
+            <SubTaskToggle task={task} open={subTasksOpen} onOpenChange={setSubTasksOpen} />
+          ) : null
+        }
+        titleAfter={
+          count != null ? <SubTaskCount task={task} done={count.done} total={count.total} /> : null
+        }
+      />
+      {count != null &&
+        subTasksOpen &&
+        (task.sub_tasks ?? [])
+          // Same rows the count covers, so "1/3" never opens onto four.
+          .filter((subTask) => !subTask.canceled)
+          .map((subTask) => (
+            <TaskRow
+              key={`${subTask.project_id}:${subTask.id}`}
+              task={subTask}
+              onOpen={onOpen}
+              context={context}
+              depth={1}
+            />
+          ))}
+    </>
   );
 }
 
@@ -491,6 +549,7 @@ function rowHover(
           address: task.ask != null,
         }));
   return [
+    task.paused === "budget" && PAUSED_BUDGET_REASON,
     update,
     task.via && `via ${task.via}`,
     hasProject(task) && task.project_name,
@@ -499,6 +558,32 @@ function rowHover(
   ]
     .filter((part): part is string => Boolean(part))
     .join(" · ");
+}
+
+/**
+ * A running task's state icon: the app's spinner in the In progress blue. Its step is the hover
+ * and the name; with no step it reads as the board's own "Working".
+ */
+function RunningTaskIcon({ id, step }: { id: string; step: string | null }) {
+  return (
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span
+            role="img"
+            aria-label={step ? `Working now: ${step}` : "Working now"}
+            // An empty title keeps the row's own title from showing beside this step's hover.
+            title=""
+            className="flex size-[15px] shrink-0 items-center justify-center"
+            data-testid={`task-row-working-${id}`}
+          >
+            <RunningDot className="size-[15px] text-status-blue" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>{step ?? "Working"}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
 }
 
 /** A small gray chip, for the category cell and the title's flags. */
@@ -525,21 +610,18 @@ export function TaskRow({
   /** How many levels down a sub-task row is; each indents it, the right columns stay put. */
   depth?: number;
 }) {
-  const {
-    viewerId = null,
-    requesterOf,
-    extraOf,
-    listAgentId = null,
-    workingOf,
-    recoveryOf,
-  } = context;
+  const { viewerId = null, requesterOf, extraOf, workingOf, recoveryOf } = context;
   // A stall waits on the requester: its question, and its answers, are the row's.
   const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
   // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
   const needsYou = recovery != null || asks.length > 0;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
+  // A worker's running turn, from the row's own field or the live working set the list reads.
+  const working =
+    task.state !== "done" && !needsYou && (task.running === true || (workingOf?.(task) ?? false));
+  // The step is the running session's; a row the live set alone marks has none to show.
+  const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
@@ -555,13 +637,7 @@ export function TaskRow({
   const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
-  // The list's own agent isn't repeated; its cell stays empty.
-  const onListAgent =
-    listAgentId != null &&
-    (task.agent_id ? task.agent_id === listAgentId : task.project_id === listAgentId);
-  // A task the list's agent handed on shows who has it now.
-  const handedTo = onListAgent ? (task.hand_off ?? null) : null;
-  const agentName = handedTo ? handedTo.agent : onListAgent ? null : (task.agent ?? null);
+  const agent = currentAgentOf(task);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
@@ -573,7 +649,7 @@ export function TaskRow({
       data-lit={lit || undefined}
       data-open={replyOpen || undefined}
       className={cn(
-        "flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
+        "group/task-row flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
         // The slow fade is for a lit row's highlight; opening shades the row at once.
         replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
@@ -595,7 +671,7 @@ export function TaskRow({
             {leading}
           </span>
         )}
-        <TaskStateIcon state={state} />
+        {working ? <RunningTaskIcon id={task.id} step={step} /> : <TaskStateIcon state={state} />}
         <span
           className="flex min-w-0 items-center gap-1.5 @max-[640px]:items-baseline"
           data-testid={`task-row-title-${task.id}`}
@@ -617,23 +693,7 @@ export function TaskRow({
           </span>
           {titleAfter != null && <span className="flex shrink-0 items-center">{titleAfter}</span>}
           {task.task_project && <ProjectLink task={task} project={task.task_project} />}
-          {working && (
-            <span
-              role="img"
-              aria-label="Working now"
-              title="Working now"
-              className="flex shrink-0 items-center"
-              data-testid={`task-row-working-${task.id}`}
-            >
-              <RunningDot className="size-3" />
-            </span>
-          )}
           <UrgentMark priority={task.priority} />
-          {task.paused === "budget" && (
-            <span className={cn(CHIP_CLASS, "shrink-0")} data-testid={`task-row-paused-${task.id}`}>
-              {PAUSED_BUDGET_LABEL}
-            </span>
-          )}
           {overdue && (
             <span
               className={cn(CHIP_CLASS, "shrink-0")}
@@ -657,19 +717,16 @@ export function TaskRow({
           <span
             // On a narrow list's second line an empty cell takes no room.
             className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
-            title={agentName ?? undefined}
+            title={agent.name ?? undefined}
             data-testid={`task-row-agent-${task.id}`}
           >
-            {agentName && (
-              <AgentMark
-                icon={handedTo ? handedTo.agent_icon : task.agent_icon}
-                builtin={handedTo ? handedTo.agent_builtin : task.agent_builtin}
-                className="size-[15px]"
-              />
+            {agent.name && (
+              <AgentMark icon={agent.icon} builtin={agent.builtin} className="size-[15px]" />
             )}
           </span>
           <span
-            className="text-right text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+            // A shaded row darkens its time as it does the title, so it stays at 4.5:1.
+            className="text-right text-sm whitespace-nowrap text-muted-foreground tabular-nums group-hover/task-row:text-foreground group-data-open/task-row:text-foreground"
             title={formatWhenFull(moved) || undefined}
             data-testid={`task-row-when-${task.id}`}
           >
@@ -727,7 +784,7 @@ export function TaskRow({
             </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
-                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums @max-[640px]:hidden"
+                className="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums group-hover/task-row:text-foreground group-data-open/task-row:text-foreground @max-[640px]:hidden"
                 data-testid={`task-row-more-questions-${task.id}`}
               >
                 +{moreQuestions} more
@@ -737,9 +794,10 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              // The theme's link pink, not its primary: white on primary is under 4.5:1.
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-link text-primary-foreground hover:bg-link/90",
               // Pressed for as long as the reply is open.
-              replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
+              replyOpen && "translate-y-px bg-link ring-2 ring-link/30",
             )}
             aria-expanded={replyOpen}
             componentId="global-tasks.reply-open"

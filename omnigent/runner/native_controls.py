@@ -134,6 +134,35 @@ def _claude_waits_on_person(exc: BaseException) -> bool:
     return isinstance(exc, ClaudeSignInPending | ClaudeTerminalDialog | ClaudeUserPromptPending)
 
 
+def _claude_blocked_on(exc: BaseException) -> str | None:
+    """
+    Name what kept the pane from taking a command, so callers can word it plainly.
+
+    :param exc: The exception the prompt wait or command injection raised.
+    :returns: ``"question"``, ``"sign_in"``, ``"dialog"``, ``"exited"`` or
+        ``"starting"``, or ``None`` for a cause with no next step for the person.
+    """
+    from omnigent.harnesses.claude_native.bridge import (
+        ClaudePromptTimeout,
+        ClaudeSignInPending,
+        ClaudeTerminalDialog,
+        ClaudeTerminalExited,
+        ClaudeUserPromptPending,
+    )
+
+    # Checked in the same order as _claude_pane_blocked_detail.
+    for kind, name in (
+        (ClaudeSignInPending, "sign_in"),
+        (ClaudeUserPromptPending, "question"),
+        (ClaudeTerminalDialog, "dialog"),
+        (ClaudeTerminalExited, "exited"),
+        (ClaudePromptTimeout, "starting"),
+    ):
+        if isinstance(exc, kind):
+            return name
+    return None
+
+
 def _claude_pane_blocked_detail(exc: BaseException, *, retry: str) -> str | None:
     """
     Return a next step when the terminal is waiting on the person, else ``None``.
@@ -1554,6 +1583,11 @@ def build_native_controls(
                     "detail": _claude_pane_blocked_detail(exc, retry="switch models again")
                     or safe_detail,
                     **({"waiting_on_person": True} if _claude_waits_on_person(exc) else {}),
+                    **(
+                        {"blocked_on": blocked_on}
+                        if (blocked_on := _claude_blocked_on(exc))
+                        else {}
+                    ),
                 },
             )
 

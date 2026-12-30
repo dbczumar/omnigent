@@ -394,7 +394,7 @@ export const TicketCard = memo(function TicketCard({
           {ticket.title}
         </span>
         <span id={metadataId("cancelled")} className="sr-only">
-          {cancelled && "Cancelled"}
+          {cancelled && "Canceled"}
         </span>
       </span>
       <span id={metadataId("ask")} className="contents">

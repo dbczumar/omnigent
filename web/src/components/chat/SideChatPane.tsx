@@ -1872,6 +1872,8 @@ function SideChatComposer({
             dismissMention();
           },
           placeholder: fullSession ? "Reply to this session..." : "Ask a side question...",
+          // Named like the main composer's box, but distinct from it, as both can be on screen.
+          "aria-label": fullSession ? "Reply to this session" : "Ask a side question",
           rows: gridComposer ? 1 : undefined,
           heightMode: quotes.length ? "unbounded" : "compact",
           disabled: !ready,

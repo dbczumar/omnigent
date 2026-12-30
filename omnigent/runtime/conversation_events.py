@@ -118,12 +118,17 @@ class ConversationEventAccumulator:
 
 
 def assistant_text_item(
-    text: str, response_id: str | None, model_id: str | None
+    text: str,
+    response_id: str | None,
+    model_id: str | None,
+    *,
+    created_at: int | None = None,
 ) -> NewConversationItem:
     """Build the same assistant record for streamed and terminal text segments."""
     return NewConversationItem(
         type="message",
         response_id=response_id or f"turn_{uuid.uuid4().hex}",
+        created_at=created_at,
         data=parse_item_data(
             "message",
             {

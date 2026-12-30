@@ -789,13 +789,14 @@ class ScheduledTaskStore(ABC):
         finished_at: int,
         error: str | None = None,
         error_code: str | None = None,
+        from_status: str = "running",
     ) -> ScheduledTaskRun | None:
         """
-        Transition a still-``running`` run to a terminal status.
+        Transition a run in status *from_status* to a terminal status.
 
         Idempotent and conditional: the update only applies to a run whose
-        current status is ``running`` (guarded by ``WHERE status = running``),
-        so a run already advanced to a terminal state (a fire-time
+        current status is *from_status* (``running`` by default), so a run
+        already advanced to a terminal state (a fire-time
         ``skipped``/``failed``, or a prior reconciliation) is never clobbered
         and two concurrent sweeps cannot double-transition it.
 
@@ -807,9 +808,12 @@ class ScheduledTaskStore(ABC):
         :param error: Optional failure detail (only for ``failed``).
         :param error_code: Optional short failure classification (only for
             ``failed``), e.g. ``"incomplete"``.
-        :returns: The updated :class:`ScheduledTaskRun` if a ``running`` run
-            was transitioned; ``None`` if no matching ``running`` run existed
-            (not found, or already terminal).
+        :param from_status: The status the run must be in. A continued session's
+            run is already ``succeeded`` once its prompt is delivered, so a budget
+            refusal of its turn flips it from there.
+        :returns: The updated :class:`ScheduledTaskRun` if a run in *from_status*
+            was transitioned; ``None`` if no matching run existed (not found, or
+            not in *from_status*).
         """
         ...
 
