@@ -107,6 +107,7 @@ from omnigent.models.model_metadata import concrete_reported_model
 from omnigent.native.failure_telemetry import FailureContext
 from omnigent.native.mcp_startup_trace import trace as _startup_trace
 from omnigent.native.unprompted_tools import UNPROMPTED_MEMORY_TOOLS, UNPROMPTED_OMNIGENT_TOOLS
+from omnigent.runner.mcp_execution_registry import McpCallNotRunError
 from omnigent.runtime.ask_only_mcp import ask_only_mcp_calls
 from omnigent.runtime.tool_call_deadline import ToolCallDeadline, bind_tool_call_deadline
 from omnigent.util.json_serialization import (
@@ -12957,6 +12958,9 @@ def _run_relay_tool(
                     break
         else:
             result = future.result()
+    except McpCallNotRunError as exc:
+        # The server refused the call before running it, so there is no unknown outcome.
+        return _mcp_error(str(exc))
     except Exception as exc:  # noqa: BLE001 - relay converts callback failures to MCP errors.
         detail = str(exc).strip() or type(exc).__name__
         return _mcp_error(f"Omnigent tool dispatch failed: {detail}. Completion is unknown.")

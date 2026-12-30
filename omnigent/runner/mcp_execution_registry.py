@@ -46,6 +46,13 @@ class McpExecutionConflict(RuntimeError):
     """An operation id was retried with different execution parameters."""
 
 
+class McpCallNotRunError(RuntimeError):
+    """The server refused a tool call before running it, so the tool did not run.
+
+    Callers report it as a definite failure, not as an outcome that is unknown.
+    """
+
+
 @dataclass(frozen=True)
 class McpExecutionResult:
     """Serializable response produced by one runner MCP execution."""

@@ -51,6 +51,7 @@ from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
     RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
+    McpCallNotRunError,
     McpExecutionRegistry,
 )
 from omnigent.runner.mcp_manager import McpSchemasResult
@@ -650,6 +651,9 @@ class ProxyMcpManager:
         detached_deadline: float | None = None
         # Set once a send may have reached the runner, so "nothing ran" stops being true.
         may_have_run = False
+        # A managed route's 404 on the first send can be one replica's stale route; one
+        # resend on a fresh connection tells a rolling restart from a missing route.
+        not_found_retried = False
 
         while True:
             request_generation = pending_approvals.current_server_generation()
@@ -658,9 +662,10 @@ class ProxyMcpManager:
             resp: httpx.Response | None = None
             try:
                 # A pooled HTTP connection can still lead to the previous replica.
+                fresh_connection = (reattaching and not managed) or not_found_retried
                 client_context = (
                     self._reattach_client_factory()
-                    if reattaching and not managed and self._reattach_client_factory is not None
+                    if fresh_connection and self._reattach_client_factory is not None
                     else nullcontext(self._omnigent_client)
                 )
                 async with client_context as request_client:
@@ -725,7 +730,7 @@ class ProxyMcpManager:
                 # Only a first send's refusal proves the tool didn't run; a reattach
                 # follows a send whose outcome is unknown.
                 if resp is not None and resp.status_code == 429 and not reattaching:
-                    raise RuntimeError(
+                    raise McpCallNotRunError(
                         f"Tool {tool_name!r} wasn't run: the server is rate limiting this "
                         "session. Try again shortly."
                     ) from exc
@@ -735,10 +740,18 @@ class ProxyMcpManager:
                     and url.endswith(PI_ASK_MCP_PATH_SUFFIX)
                     and not reattaching
                 ):
-                    raise RuntimeError(
+                    raise McpCallNotRunError(
                         f"Tool {tool_name!r} wasn't run: this Omnigent server can't ask "
                         "before it in Pi's ask mode. Update the server."
                     ) from exc
+                if resp is not None and resp.status_code == 404 and managed and not reattaching:
+                    if not_found_retried:
+                        raise McpCallNotRunError(
+                            f"Tool {tool_name!r} wasn't run: the server returned 404 Not Found "
+                            f"for it twice. {MCP_CALL_NOT_RUN_MESSAGE}"
+                        ) from exc
+                    not_found_retried = True
+                    continue
                 raise RuntimeError(
                     f"MCP proxy call failed for tool {tool_name!r} in session "
                     f"{self._session_id!r}: {exc}"
