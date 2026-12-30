@@ -6013,6 +6013,7 @@ describe("chatStore — session configuration scope", () => {
     });
     expect(useChatStore.getState().budgetMovedModel).toBeNull();
     expect(useChatStore.getState().llmModel).toBe("claude-sonnet-5-6");
+    expect(useChatStore.getState().sessionModelOverride).toBe("claude-sonnet-5-6");
   });
 
   it("keeps a pick made while it reads a budget fallback", async () => {

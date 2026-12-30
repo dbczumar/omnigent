@@ -8520,6 +8520,7 @@ def _budget_failed_model(conv: Conversation) -> str | None:
 
 def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:
     from omnigent.omni_agents.launch_defaults import (
+        BUDGET_ANSWERED_LABEL_KEY,
         BUDGET_MOVED_FROM_LABEL_KEY,
         BUDGET_SPENT_MODEL_LABEL_KEY,
     )
@@ -8540,6 +8541,7 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
                 _LAST_TASK_ERROR_MESSAGE_LABEL_KEY,
                 BUDGET_MOVED_FROM_LABEL_KEY,
                 BUDGET_SPENT_MODEL_LABEL_KEY,
+                BUDGET_ANSWERED_LABEL_KEY,
             ),
         )
         sessions.extend(conv for conv in found.values() if conv.model_override is not None)
@@ -8550,18 +8552,25 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
 
 def _budget_refused_sessions(
     conversation_store: ConversationStore, host_id: str
-) -> list[Conversation]:
-    """*host_id*'s sessions whose own last turn found their model's budget used up.
+) -> tuple[list[Conversation], list[tuple[float, str]]]:
+    """*host_id*'s sessions whose own last turn found their model's budget used up,
+    and its sessions' answers on models marked out of budget (time, model).
 
     Only a session's own refusal counts: a refusal can name a budget another
     session's model doesn't bill to, so it never moves a session it didn't stop.
     """
+    from omnigent.omni_agents.launch_defaults import BUDGET_ANSWERED_LABEL_KEY
+
     refused: list[Conversation] = []
+    answers: list[tuple[float, str]] = []
     for conv in _sessions_on_host(conversation_store, host_id):
         error = _last_task_error_from_labels(conv.labels)
         if error is not None and error["code"] == "budget_exhausted":
             refused.append(conv)
-    return refused
+        at, _, model = (conv.labels.get(BUDGET_ANSWERED_LABEL_KEY) or "").partition(" ")
+        if at.isdigit() and model:
+            answers.append((float(at), model))
+    return refused, answers
 
 
 def _note_persisted_budget_exhaustion(
@@ -8569,6 +8578,7 @@ def _note_persisted_budget_exhaustion(
     host_id: str,
     failed: list[Conversation],
     agent_store: AgentStore | None,
+    answers: list[tuple[float, str]] | None = None,
 ) -> None:
     """Record each certain out-of-budget model of *failed* on *host_id*'s launch picks.
 
@@ -8576,12 +8586,14 @@ def _note_persisted_budget_exhaustion(
     could still pick a model the sessions already found out of budget. A later
     running turn clears the error label, so a label still set is the latest status;
     one older than the skip window has already expired and is not re-noted. A
-    refusal that didn't name the model for certain is not noted host-wide.
+    refusal that didn't name the model for certain is not noted host-wide, nor
+    one a later answer on the model (in *answers*, as time and model) disproved.
     """
     from omnigent.omni_agents.launch_defaults import (
         BUDGET_EXHAUSTED_SKIP_S,
         BUDGET_SPENT_MODEL_LABEL_KEY,
         note_budget_exhausted,
+        same_model,
     )
 
     now = time.time()
@@ -8594,6 +8606,9 @@ def _note_persisted_budget_exhaustion(
         except ValueError:
             continue
         if failed_ago_s > BUDGET_EXHAUSTED_SKIP_S:
+            continue
+        refused_at = now - failed_ago_s
+        if any(at >= refused_at and same_model(answered, model) for at, answered in answers or ()):
             continue
         harness = _resolve_harness(
             conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store
@@ -8625,9 +8640,16 @@ async def move_host_sessions_off_budget_exhausted_models(
         return 0
     _BUDGET_SWEPT_HOSTS.add(host_id)
     try:
-        failed = await asyncio.to_thread(_budget_refused_sessions, conversation_store, host_id)
+        failed, answers = await asyncio.to_thread(
+            _budget_refused_sessions, conversation_store, host_id
+        )
         await asyncio.to_thread(
-            _note_persisted_budget_exhaustion, conversation_store, host_id, failed, agent_store
+            _note_persisted_budget_exhaustion,
+            conversation_store,
+            host_id,
+            failed,
+            agent_store,
+            answers,
         )
         sessions = [conv for conv in failed if _budget_failed_model(conv) == conv.model_override]
         exhausted = {conv.model_override.lower() for conv in sessions if conv.model_override}

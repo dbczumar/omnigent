@@ -585,10 +585,44 @@ class TestMoveSessionsOffBudgetExhaustedModels:
         assert await _sweep(stores, {NEWER_OPUS}, rows) == (3, True)
         assert asked == ["claude-native"]
 
-    async def test_a_default_that_is_spent_too_moves_nothing(self) -> None:
+    async def test_a_default_that_is_spent_too_gives_way_to_a_model_with_budget(self) -> None:
         store = _Store(_Conv(model_override=NEWER_OPUS))
-        assert await _sweep([store], {NEWER_OPUS, DEFAULT_OPUS}) == (0, True)
+        assert await _sweep([store], {NEWER_OPUS, DEFAULT_OPUS}) == (1, True)
+        assert store.conv.model_override == "gw.claude-sonnet-5-6"
+
+    async def test_with_nothing_left_with_budget_a_session_stays(self) -> None:
+        store = _Store(_Conv(model_override=NEWER_OPUS))
+        every = {str(row["id"]) for row in MANAGED_ROWS}
+        assert await _sweep([store], every) == (0, True)
         assert store.conv.model_override == NEWER_OPUS
+
+    async def test_a_session_refused_on_the_hosts_default_moves_off_it(self) -> None:
+        # A refusal that didn't name the model leaves the host unmarked, so the
+        # host's default is still the default; the refused session moves anyway.
+        launch_defaults._budget_exhausted.clear()
+        store = _Store(_Conv(model_override=DEFAULT_OPUS))
+        assert await _sweep([store], {DEFAULT_OPUS}) == (1, True)
+        assert store.conv.model_override == NEWER_OPUS
+
+    async def test_a_session_whose_refusal_named_another_model_stays(self) -> None:
+        store = _Store(
+            _Conv(
+                model_override=DEFAULT_OPUS,
+                labels={launch_defaults.BUDGET_SPENT_MODEL_LABEL_KEY: "gw.claude-sonnet-5-6"},
+            )
+        )
+        assert await _sweep([store], {DEFAULT_OPUS}) == (0, True)
+        assert store.conv.model_override == DEFAULT_OPUS
+
+    async def test_a_refusal_naming_the_model_an_alias_runs_counts_as_its_own(self) -> None:
+        store = _Store(
+            _Conv(
+                model_override="opus",
+                labels={launch_defaults.BUDGET_SPENT_MODEL_LABEL_KEY: "claude-opus-5-5"},
+            )
+        )
+        assert await _sweep([store], {"opus"}, _rows) == (1, True)
+        assert store.conv.model_override == "sonnet"
 
     async def test_a_host_that_cant_list_models_moves_nothing(self) -> None:
         async def cold(_harness: str) -> list[dict[str, Any]]:
@@ -1176,8 +1210,16 @@ def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> N
     recent = failed("recent-model", now - 60)
     # A refusal that didn't name its model is never noted host-wide.
     uncertain = failed("uncertain-model", now - 60, certain=False)
+    # Another session answered on this one after its refusal, before the restart.
+    answered = failed("answered-model", now - 120)
     store = SimpleNamespace(get_conversation=lambda _id: None)
-    _note_persisted_budget_exhaustion(store, host, [stale, recent, uncertain], None)
+    _note_persisted_budget_exhaustion(
+        store,
+        host,
+        [stale, recent, uncertain, answered],
+        None,
+        [(now - 60, "answered-model"), (now - 600, "recent-model")],
+    )
     try:
         assert launch_defaults.budget_exhausted_models(host, "claude-native") == frozenset(
             {"recent-model"}
@@ -1777,6 +1819,17 @@ class TestBudgetRefusalAttribution:
             "Budget has reached its limit for claude-opus-5-5", self.ROUTE
         ) == (self.ROUTE, True)
 
+    def test_a_tool_name_is_not_a_model(self) -> None:
+        text = "claude-code: API Error: 403 Budget has reached its limit (claude-cli)"
+        assert launch_defaults.attribute_budget_refusal(text, self.ROUTE) == (self.ROUTE, False)
+
+    def test_another_catalogs_route_of_the_same_model_is_another_model(self) -> None:
+        text = "Budget has reached its limit for other_team.default.claude-opus-5-5"
+        assert launch_defaults.attribute_budget_refusal(text, self.ROUTE) == (
+            "other_team.default.claude-opus-5-5",
+            True,
+        )
+
     def test_a_bare_model_id_can_not_tie_a_budget_to_it(self) -> None:
         text = "Budget 'team_prod' has reached its limit"
         assert launch_defaults.attribute_budget_refusal(text, "claude-opus-5-5") == (
@@ -1814,6 +1867,25 @@ class TestUncertainBudgetRefusal:
         assert store.conv.model_override == DEFAULT_OPUS
         assert not launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
         assert launch_defaults.is_budget_exhausted("host", "claude-native", "gw.claude-sonnet-5-5")
+
+    async def test_a_refusal_naming_the_model_an_alias_runs_moves_the_session(self) -> None:
+        store = _Store(_on("opus"))
+        assert await _fall_back(store, _rows, _refusal_naming("claude-opus-5-5")) == "sonnet"
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", "opus")
+
+    def test_an_answer_clears_only_its_own_catalogs_route(self) -> None:
+        launch_defaults.note_budget_exhausted(
+            "host", "claude-native", "team_a.default.claude-opus-5-5"
+        )
+        launch_defaults.note_budget_exhausted(
+            "host", "claude-native", "team_b.default.claude-opus-5-5"
+        )
+        assert launch_defaults.clear_budget_exhausted(
+            "host", ["TEAM_A.default.claude-opus-5-5[1m]"]
+        )
+        assert launch_defaults.budget_exhausted_models("host", "claude-native") == frozenset(
+            {"team_b.default.claude-opus-5-5"}
+        )
 
     async def test_a_certain_refusal_is_kept_on_the_session_for_a_restart(self) -> None:
         store = _Store(_on(DEFAULT_OPUS))
@@ -1859,11 +1931,18 @@ class TestClaudeStartsOnClaude:
 
         # Any session's answer on it proves the budget, not only an agent's.
         answered = _TranscriptStore(
-            _Conv(project_id="plain", reported_model="claude-opus-5-5"),
+            _Conv(
+                project_id="plain", model_override=DEFAULT_OPUS, reported_model="claude-opus-5-5"
+            ),
             [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "OK")],
         )
         launch_defaults.note_answered_turn(answered, "conv")  # type: ignore[arg-type]
         assert not launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
+        at, _, model = answered.conv.labels[launch_defaults.BUDGET_ANSWERED_LABEL_KEY].partition(
+            " "
+        )
+        assert model == DEFAULT_OPUS
+        assert int(at) > 0
         fresh = _Store(_Conv(id="fresh"))
         await _apply(fresh, _other_vendor_rows)
         assert (fresh.conv.model_override, fresh.conv.reasoning_effort) == (DEFAULT_OPUS, "medium")
