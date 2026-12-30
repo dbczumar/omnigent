@@ -10033,6 +10033,7 @@ async def test_host_diagnostics_correlate_real_socket_closes_and_reset_on_reconn
 
     from omnigent.runner.transports.ws_tunnel.frames import (
         PingFrame,
+        PongFrame,
         decode_frame,
         encode_frame,
     )
@@ -10048,7 +10049,8 @@ async def test_host_diagnostics_correlate_real_socket_closes_and_reset_on_reconn
         hellos.append(hello)
         await ws.send(encode_frame(PingFrame(ts=123)))
         # The pong also carries the host's load sample, so only the echoed ts is compared.
-        assert decode_frame(await ws.recv()).ts == 123
+        pong_frame = decode_frame(await ws.recv())
+        assert isinstance(pong_frame, PongFrame) and pong_frame.ts == 123
         if abrupt:
             ws.transport.abort()
         else:
@@ -12316,6 +12318,7 @@ async def test_filesystem_frame_keeps_host_control_responsive(
     """A stalled filesystem request must not hold heartbeats or runner probes."""
     from omnigent.runner.transports.ws_tunnel.frames import (
         PingFrame,
+        PongFrame,
         decode_frame,
         encode_frame,
     )
@@ -12382,7 +12385,8 @@ async def test_filesystem_frame_keeps_host_control_responsive(
         status = await asyncio.wait_for(ws.outgoing.get(), timeout=5)
         assert not finished.is_set(), "control replies must arrive while filesystem I/O waits"
         # The pong also carries the host's load sample, so only the echoed ts is compared.
-        assert decode_frame(pong).ts == 123
+        decoded_pong = decode_frame(pong)
+        assert isinstance(decoded_pong, PongFrame) and decoded_pong.ts == 123
         assert decode_host_frame(status) == HostRunnerStatusResultFrame("status", "unknown")
         if disconnect:
             await _cancel(serving)

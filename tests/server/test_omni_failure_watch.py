@@ -7,6 +7,7 @@ turn; what matters here is which session the watcher asks and what it says.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import replace
@@ -36,7 +37,12 @@ from omnigent.factory.ticket_store import (
     TicketEvent,
     TicketRef,
 )
-from omnigent.factory.ticket_workers import STRANDED_AFTER_SECONDS, TICKET_WORKER_LABEL_KEY
+from omnigent.factory.ticket_workers import (
+    STRANDED_AFTER_SECONDS,
+    TICKET_WORKER_LABEL_KEY,
+    TicketWorkers,
+)
+from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
     BOARD_REVIVES_PER_WINDOW,
     HAND_OFF_RETRY_SECONDS,
@@ -3426,7 +3432,9 @@ async def test_a_dead_worker_moves_to_another_host_instead_of_a_lead_restart(
     )
     calls: list[bool] = []
 
-    async def replace(project: Any, ticket: Any, role: str, dead: Any, restarted: bool) -> Any:
+    async def replace(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
         calls.append(restarted)
         assert dead.id == worker
         return ("moved_session", "host_a", "host_b")
@@ -3458,7 +3466,9 @@ async def test_without_another_host_the_dead_worker_is_restarted_as_before(
     )
     calls: list[bool] = []
 
-    async def no_host(project: Any, ticket: Any, role: str, dead: Any, restarted: bool) -> Any:
+    async def no_host(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
         calls.append(restarted)
         return None
 
@@ -3489,7 +3499,9 @@ async def test_repeated_moves_still_reach_the_restart_limit_and_flag_stuck_once(
     calls: list[bool] = []
     clock = [time.time()]
 
-    async def move(project: Any, ticket: Any, role: str, dead: Any, restarted: bool) -> Any:
+    async def move(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
         calls.append(restarted)
         return ("moved_session", "host_a", "host_b")
 
@@ -3512,3 +3524,116 @@ async def test_repeated_moves_still_reach_the_restart_limit_and_flag_stuck_once(
         for event in _watch_events(tickets, project_id, ticket_id)
     ]
     assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck"]
+
+
+OLD_HOST = uuid.uuid4().hex
+NEW_HOST = uuid.uuid4().hex
+
+
+class _Socket:
+    """A host tunnel that takes frames and never answers, which is all a placement needs."""
+
+    async def send_text(self, data: str) -> None:
+        return None
+
+    async def receive_text(self) -> str:
+        await asyncio.sleep(3600)
+        return ""
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_is_moved_by_the_real_ticket_workers_move(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    # The worker ran on a host that is gone; a live host of the owner's is available.
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket")
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    # The app's own workers object is built at server start; this one shares its stores.
+    workers = TicketWorkers(app, factory)
+    placed: list[tuple[str, str | None]] = []
+
+    async def start(
+        project: Any, ticket: Any, role_id: str, *, placement_override: Any = None, **_: Any
+    ) -> str:
+        placed.append(placement_override)
+        return "moved_session"
+
+    # The start is the one step stubbed; the move decision and its archive run for real.
+    monkeypatch.setattr(workers, "_start", start)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    assert [target for target, _ in placed] == [NEW_HOST]
+    assert delivery.sent == []
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart", "moved"]
+    assert f"from host {OLD_HOST} to host {NEW_HOST}" in lines[-1].payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_move_leaves_the_real_worker_to_the_lead_restart(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket")
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    # The app's own workers object is built at server start; this one shares its stores.
+    workers = TicketWorkers(app, factory)
+
+    async def refuse(*_: Any, **__: Any) -> str:
+        raise RuntimeError("the target refused the start")
+
+    monkeypatch.setattr(workers, "_start", refuse)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    # Nothing moved: the lead is asked to restart the worker it still has.
+    assert len(delivery.sent) == 1
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, ticket_id)
+    ]
+    assert kinds == ["restart"]

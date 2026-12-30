@@ -137,6 +137,7 @@ def placement_candidates(
     conversations: Any,
     harness: str | None = None,
     exclude: Collection[str] = (),
+    pending: Mapping[str, int] | None = None,
 ) -> list[PlacementCandidate]:
     """Filter live connections down to the hosts that can take the session, with counts.
 
@@ -144,6 +145,7 @@ def placement_candidates(
     :param conversations: The conversation store that counts active sessions per host.
     :param harness: The harness the session needs, or ``None`` for any.
     :param exclude: Host ids that must not be chosen, e.g. the host a worker just died on.
+    :param pending: Sessions just placed per host that the count doesn't show yet.
     :returns: One candidate per eligible host.
     """
     needs_harness = bool(harness) and harness != "auto"
@@ -157,8 +159,9 @@ def placement_candidates(
     if not eligible:
         return []
     counts = _active_session_counts(conversations, [host_id for host_id, _ in eligible])
+    extra = pending or {}
     return [
-        candidate_for_connection(host_id, conn, counts.get(host_id, 0))
+        candidate_for_connection(host_id, conn, counts.get(host_id, 0) + extra.get(host_id, 0))
         for host_id, conn in eligible
     ]
 
@@ -187,6 +190,7 @@ def pick_placement_host(
     account_generation: str | None = None,
     harness: str | None = None,
     exclude: Collection[str] = (),
+    pending: Mapping[str, int] | None = None,
 ) -> str | None:
     """The least-busy live host the owner can use for a session, or ``None``.
 
@@ -196,6 +200,7 @@ def pick_placement_host(
     :param account_generation: When given, only hosts of this account generation count.
     :param harness: The harness the session needs, or ``None`` for any.
     :param exclude: Host ids that must not be chosen.
+    :param pending: Sessions just placed per host that the count doesn't show yet.
     :returns: The chosen host id, or ``None`` when no host fits.
     """
     connections = [
@@ -209,7 +214,11 @@ def pick_placement_host(
     ]
     ranked = rank_placement_hosts(
         placement_candidates(
-            connections, conversations=conversations, harness=harness, exclude=exclude
+            connections,
+            conversations=conversations,
+            harness=harness,
+            exclude=exclude,
+            pending=pending,
         )
     )
     return ranked[0] if ranked else None
