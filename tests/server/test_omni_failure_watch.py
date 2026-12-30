@@ -22,7 +22,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, FunctionCallData, MessageData, NewConversationItem
 from omnigent.factory import identity_sessions
 from omnigent.factory.agent_worker_harness import WORKER_HARNESS_KEY
-from omnigent.factory.assignees import identity_assignee, project_roles
+from omnigent.factory.assignees import Roles, identity_assignee, project_roles
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -44,11 +44,13 @@ from omnigent.factory.ticket_workers import (
     TICKET_WORKER_LABEL_KEY,
     TicketWorkers,
 )
+from omnigent.factory.tickets import event_view
 from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
 from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
     BOARD_CUT_AFTER_S,
     BOARD_REVIVES_PER_WINDOW,
+    FAILURE_WATCH_AGENT_ID,
     HAND_OFF_RETRY_SECONDS,
     MARKER_KEY,
     MAX_RESTARTS,
@@ -2852,6 +2854,36 @@ async def test_a_board_back_office_that_is_archived_is_started_again_on_the_time
     await watch.check_once()
     assert len(starts.calls) == 1
     assert len(_watch_events(board.tickets, board.project_id, board.ticket.id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_revived_back_office_is_bookkeeping_for_agents_not_news_for_the_person(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    before = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert before is not None
+    assert board.conversations.archive_conversation_if_project(
+        board.back_office, expected_project_id=board.project_id
+    )
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=_RoleStarts(db_uri),
+        clock=time.time,
+    )
+
+    await watch.check_once()
+    [line] = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert line.payload["audience"] == "agents"
+    assert line.actor.agent_id == FAILURE_WATCH_AGENT_ID
+    assert line.actor.session_id is None
+    assert event_view(line, Roles())["system"] is True
+    after = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert after is not None
+    assert after.latest_update == before.latest_update
 
 
 @pytest.mark.asyncio
