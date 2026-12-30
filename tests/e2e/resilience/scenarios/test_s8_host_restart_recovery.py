@@ -17,13 +17,16 @@ from collections.abc import Callable, Iterator
 import httpx
 import pytest
 
+from omnigent.server.host_session_recovery import RECOVERY_LOAD_WAIT_MAX_S
 from tests.e2e.resilience.lab.driver import SessionDriver, Turn
 from tests.e2e.resilience.lab.lab import Lab
 from tests.e2e.resilience.scenarios import _contract as contract
 
 # Recovery waits for the cut runner's liveness stamp to lapse, then for the host's
-# next recovery request, before it relaunches the session.
-_RESUME_S = contract.GRACE_S + 120.0
+# next recovery request, before it relaunches the session. A resume on a host over
+# the overload line is held for up to RECOVERY_LOAD_WAIT_MAX_S, which a loaded CI
+# runner can hit, so the wait covers that hold too.
+_RESUME_S = contract.GRACE_S + RECOVERY_LOAD_WAIT_MAX_S + 120.0
 # The continuation the server sends when it resumes a cut turn.
 _RESUMED = "[System: session resumed]"
 
@@ -88,7 +91,8 @@ def _assert_resumed_and_finished(
         driver.round_trip(timeout=contract.RECOVERY_S)
 
 
-@pytest.mark.timeout(900)
+# Each restart waits for up to two resumes, each able to take a full load hold.
+@pytest.mark.timeout(1800)
 @pytest.mark.parametrize("second_restart", [False, True], ids=["once", "again-mid-resume"])
 def test_s8_server_redeploy_then_host_restart_resumes(
     lab_factory: Callable[..., Lab], second_restart: bool
