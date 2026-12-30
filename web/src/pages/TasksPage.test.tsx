@@ -4,7 +4,7 @@
 import { expectSharedPageHeader } from "@/test/pageHeader";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setOmnigentHostConfig } from "@/lib/host";
 import { TasksPage } from "./TasksPage";
 import { useViewerId } from "@/hooks/useViewerId";
@@ -1037,6 +1037,30 @@ describe("automations shared with the viewer", () => {
     expect(within(tabs[0]).getByText("Your automations")).toHaveClass("max-md:hidden");
     expect(within(tabs[1]).getByText("Shared")).toHaveClass("md:hidden");
     for (const tab of tabs) expect(tab).toHaveClass("max-md:h-11", "max-md:flex-1");
+  });
+
+  it("names each tab with the label a phone shows, so speech input can say it", () => {
+    const base = window.matchMedia;
+    // A 390px-wide phone: only the max-md queries match.
+    const phoneViewport = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      ...base(query),
+      media: query,
+      matches: !/\(min-width: /.test(query),
+    }));
+    onTestFinished(() => phoneViewport.mockRestore());
+    setSharedPages([{ tasks: [], nextCursor: null }]);
+    openSharedTab();
+    const tabs = screen.getAllByRole("tab");
+    const phoneLabels = tabs.map((tab) => {
+      const short = tab.querySelector(".md\\:hidden");
+      return (short ?? tab).textContent ?? "";
+    });
+    expect(phoneLabels).toEqual(["Yours", "Shared", "Templates"]);
+    // WCAG 2.5.3: each accessible name contains the text the tab shows.
+    tabs.forEach((tab, index) => {
+      expect(tab.getAttribute("aria-label") ?? tab.textContent).toContain(phoneLabels[index]);
+    });
+    expect(screen.getByRole("tab", { name: "Yours" })).toBe(tabs[0]);
   });
 
   it("lists them on their own tab, naming each owner", () => {
