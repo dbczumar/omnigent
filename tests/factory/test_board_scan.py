@@ -805,7 +805,7 @@ async def test_a_legacy_free_text_wait_that_stalls_is_told_how_to_fix_it(scan_bo
 @pytest.mark.asyncio
 async def test_a_wait_on_a_ticket_ends_on_the_board_scan_timer(scan_board):
     # No push runs for this write, so the scan's timer is what ends the wait.
-    board, clock = scan_board
+    board, _clock = scan_board
     project = board.project()
     done = next(
         stage.id

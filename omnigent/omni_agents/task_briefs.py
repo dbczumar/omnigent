@@ -42,6 +42,7 @@ from omnigent.planes.project_records import (
     EventActor,
     Ticket,
     TicketChange,
+    TicketEvent,
     TicketRef,
     factory_settings,
 )
@@ -49,7 +50,6 @@ from omnigent.planes.project_records import (
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
-    from omnigent.factory.ticket_store import TicketEvent
 
 _logger = logging.getLogger(__name__)
 

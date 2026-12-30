@@ -1003,11 +1003,11 @@ def create_omni_agents_router(
         answered already, or no longer stalled, is a conflict.
         """
         from omnigent.factory.global_tasks import list_tasks
-        from omnigent.factory.project_settings import factory_settings
         from omnigent.factory.recovery_asks import board_of_ask, cancel_stage
         from omnigent.factory.stages import project_stages
         from omnigent.factory.ticket_routes import run_write
         from omnigent.factory.tickets import update_ticket
+        from omnigent.planes.project_records import factory_settings
 
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
@@ -1052,6 +1052,9 @@ def create_omni_agents_router(
                 # The router may have picked it up since the question was read.
                 if ticket is None or ticket.stage_id != first:
                     continue
+                # Cancel is offered only on a board with a cancelled stage, and the answer
+                # was checked against the question as read just now.
+                assert stage is not None
                 await run_write(
                     background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
                 )

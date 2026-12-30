@@ -927,7 +927,7 @@ class TicketWorkers:
             comment_on_ticket(
                 self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
             )
-        except Exception:  # noqa: BLE001 -- The worker's start matters more than the note.
+        except Exception:  # The worker's start matters more than the note.
             _logger.warning(
                 "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
             )
