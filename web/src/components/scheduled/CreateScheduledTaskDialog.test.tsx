@@ -1,4 +1,5 @@
 import { ApiError } from "@/lib/apiError";
+import { pip } from "@/components/pixelAvatars/avatars/pip";
 import type * as ConversationsModule from "@/hooks/useConversations";
 import type * as ReactQueryModule from "@tanstack/react-query";
 import type * as ProjectsApi from "@/lib/projectsApi";
@@ -10083,6 +10084,19 @@ describe("aimed at an agent", () => {
       "Omni gets each run, as its own identity, on its own host. Anything worth tracking " +
         "becomes a task; a repeat joins its open task.",
     );
+  });
+
+  it("marks each agent with its own avatar, as the sidebar does, in the list and the field", async () => {
+    automationAgents.current = [OMNI, { ...REVIEWER, icon: "pip" }];
+    render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} initialAgentId={REVIEWER.id} />);
+    const pixel = `[data-pixel-avatar="${pip.seed}"]`;
+    expect(screen.getByTestId("task-omni-agent-trigger").querySelector(pixel)).not.toBeNull();
+    openAgentPicker();
+    const row = await screen.findByTestId("task-omni-agent-option-proj_reviewer");
+    expect(row.querySelector(pixel)).not.toBeNull();
+    expect(row.querySelector('[data-testid="automation-agent-bot"]')).toBeNull();
+    // An agent with no avatar the app knows keeps the plain bot.
+    expect(screen.getByTestId("task-omni-agent-option-proj_omni").querySelector(pixel)).toBeNull();
   });
 
   it("starts on the agent whose page opened it", () => {

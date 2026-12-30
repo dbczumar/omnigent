@@ -2706,7 +2706,11 @@ function ScheduledTaskDialogContent({
                                 >
                                   Agent
                                 </span>
-                                <AutomationAgentIcon agent={agentTarget} className="size-4" />
+                                <AutomationAgentIcon
+                                  agent={agentTarget}
+                                  className="size-4"
+                                  size={16}
+                                />
                               </>
                             }
                             className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
