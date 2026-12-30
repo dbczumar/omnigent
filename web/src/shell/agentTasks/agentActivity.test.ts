@@ -11,8 +11,11 @@ import {
   checkedAgeLabel,
   isTicketWorkerOf,
   isWatchAutomation,
+  isWorkingSession,
   JUST_FILED_MS,
   runningTasksOf,
+  runningWork,
+  runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
@@ -20,6 +23,7 @@ import {
   watchSourceLabel,
   watchSourceOf,
   workerSessionsOf,
+  workersToStop,
 } from "./agentActivity";
 
 const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0);
@@ -135,8 +139,8 @@ describe("worker sessions", () => {
       ],
     });
     expect(workerSessionsOf(parent)).toEqual([
-      { sessionId: "p1", ticketId: "parent" },
-      { sessionId: "s1", ticketId: "run-sub" },
+      { sessionId: "p1", ticketId: "parent", listedRunning: false },
+      { sessionId: "s1", ticketId: "run-sub", listedRunning: true },
     ]);
   });
 
@@ -146,6 +150,81 @@ describe("worker sessions", () => {
     expect(isTicketWorkerOf({ labels }, "t-2")).toBe(false);
     expect(isTicketWorkerOf({ labels: {} }, "t-1")).toBe(false);
     expect(isTicketWorkerOf({ labels: null }, "t-1")).toBe(false);
+  });
+});
+
+describe("working sessions", () => {
+  const session = (
+    status: string,
+    backgroundWorkRunning: boolean | undefined,
+    ticketId = "sub",
+    createdAt = NOW_S,
+  ) => ({
+    status,
+    backgroundWorkRunning,
+    createdAt,
+    labels: { "omnigent.factory_ticket_worker": ticketId },
+  });
+  const ref = (sessionId: string, ticketId = "sub", listedRunning = true) => ({
+    sessionId,
+    ticketId,
+    listedRunning,
+  });
+
+  it("counts a turn, a wait on agents, and background work after an idle turn", () => {
+    expect(isWorkingSession(session("running", false))).toBe(true);
+    expect(isWorkingSession(session("waiting", false))).toBe(true);
+    expect(isWorkingSession(session("idle", true))).toBe(true);
+    expect(isWorkingSession(session("idle", false))).toBe(false);
+    expect(isWorkingSession(session("idle", undefined))).toBe(false);
+    expect(isWorkingSession(session("failed", false))).toBe(false);
+  });
+
+  it("takes a running sub-task's idle-status worker with background work as its running work", () => {
+    const refs = [ref("bg"), ref("idle"), ref("parent", "parent", false)];
+    const sessions = [
+      session("idle", true, "sub", NOW_S - 600),
+      session("idle", false, "sub", NOW_S - 3600),
+      session("idle", false, "parent", NOW_S - 7200),
+    ];
+    expect(runningWork(refs, sessions)).toEqual([true, false, false]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
+    // A chat working under the parent, which the list doesn't report running, isn't its start.
+    const chat = session("running", false, "other-task", NOW_S - 60 * 60 * 24);
+    expect(runningWorkStartedAt([...refs, ref("chat", "parent", false)], [...sessions, chat])).toBe(
+      (NOW_S - 600) * 1000,
+    );
+    expect(workersToStop(refs, sessions)).toEqual(["bg"]);
+  });
+
+  it("takes a running task's labelled workers when none of its sessions reads as working", () => {
+    // The list reports the sub-task running, but its sessions' snapshots all read idle.
+    const refs = [ref("w1"), ref("w2"), ref("chat"), ref("parent", "parent", false)];
+    const sessions = [
+      session("idle", false, "sub", NOW_S - 600),
+      session("idle", false, "sub", NOW_S - 300),
+      session("idle", false, "other-task", NOW_S - 3600),
+      session("idle", false, "parent", NOW_S - 7200),
+    ];
+    expect(runningWork(refs, sessions)).toEqual([true, true, false, false]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w1", "w2"]);
+  });
+
+  it("waits for every session of a running task before taking its idle workers", () => {
+    const refs = [ref("w1"), ref("w2")];
+    const sessions = [session("idle", false), undefined];
+    expect(runningWork(refs, sessions)).toEqual([false, false]);
+    expect(runningWorkStartedAt(refs, sessions)).toBeNull();
+    expect(workersToStop(refs, sessions)).toEqual([]);
+  });
+
+  it("stops only labelled workers, even of a working session", () => {
+    const refs = [ref("chat"), ref("w1")];
+    const sessions = [session("running", false, "other-task"), session("idle", false)];
+    // The working chat explains the running sub-task, so the idle worker is left alone.
+    expect(runningWork(refs, sessions)).toEqual([true, false]);
+    expect(workersToStop(refs, sessions)).toEqual([]);
   });
 });
 

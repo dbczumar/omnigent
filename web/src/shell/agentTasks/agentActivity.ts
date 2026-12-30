@@ -139,6 +139,8 @@ export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
 export interface WorkerRef {
   sessionId: string;
   ticketId: string;
+  /** Whether the list reports that task as running, as the chip reads it. */
+  listedRunning: boolean;
 }
 
 /**
@@ -146,17 +148,19 @@ export interface WorkerRef {
  * running sub-tasks, each with the task it was listed under. A session appears once.
  */
 export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
-  const refs = new Map<string, string>();
-  const add = (ticketId: string, sessionIds: readonly string[] | undefined) => {
-    for (const sessionId of sessionIds ?? []) {
-      if (!refs.has(sessionId)) refs.set(sessionId, ticketId);
+  const refs = new Map<string, WorkerRef>();
+  const add = (ticket: GlobalTask, listedRunning: boolean) => {
+    for (const sessionId of ticket.worker_session_ids ?? []) {
+      if (!refs.has(sessionId)) {
+        refs.set(sessionId, { sessionId, ticketId: ticket.id, listedRunning });
+      }
     }
   };
-  add(row.id, row.worker_session_ids);
+  add(row, row.running === true && row.state !== "done");
   for (const sub of row.sub_tasks ?? []) {
-    if (isRunningSubTask(sub)) add(sub.id, sub.worker_session_ids);
+    if (isRunningSubTask(sub)) add(sub, true);
   }
-  return [...refs].map(([sessionId, ticketId]) => ({ sessionId, ticketId }));
+  return [...refs.values()];
 }
 
 /**
@@ -166,6 +170,88 @@ export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
  */
 export function isTicketWorkerOf(session: SessionLabels, ticketId: string): boolean {
   return session.labels?.[TICKET_WORKER_LABEL_KEY] === ticketId;
+}
+
+/** A linked session as the hover card reads it. */
+interface WorkerSession extends SessionLabels {
+  status: string;
+  backgroundWorkRunning?: boolean;
+  createdAt: number;
+}
+
+/**
+ * Whether a session reads as working: a turn runs or waits on its background agents, or
+ * background work such as a shell outlives an idle turn on a live runner.
+ */
+export function isWorkingSession(session: WorkerSession): boolean {
+  return (
+    session.status === "running" ||
+    session.status === "waiting" ||
+    session.backgroundWorkRunning === true
+  );
+}
+
+/**
+ * Which of the refs are the running work of a task, given each one's session as read (undefined
+ * when it isn't). A session that reads as working is. The list can report a task as running
+ * while none of its sessions reads so, e.g. when the snapshot can't see the runner that reports
+ * the background work; once all of that task's sessions are read, its labelled workers are.
+ */
+export function runningWork(
+  refs: readonly WorkerRef[],
+  sessions: readonly (WorkerSession | undefined)[],
+): boolean[] {
+  const working = refs.map((_, index) => {
+    const session = sessions[index];
+    return session !== undefined && isWorkingSession(session);
+  });
+  const unexplained = new Set(refs.filter((ref) => ref.listedRunning).map((ref) => ref.ticketId));
+  refs.forEach((ref, index) => {
+    if (working[index] || sessions[index] === undefined) unexplained.delete(ref.ticketId);
+  });
+  return refs.map((ref, index) => {
+    const session = sessions[index];
+    return (
+      working[index] ||
+      (session !== undefined &&
+        unexplained.has(ref.ticketId) &&
+        isTicketWorkerOf(session, ref.ticketId))
+    );
+  });
+}
+
+/**
+ * When a running task's work started, in ms: the earliest start of the sessions doing the
+ * running work of the task and its sub-tasks the list reports as running. A session working
+ * under a task the list doesn't report running, such as a chat linked to it, doesn't count.
+ * Null when none is read yet.
+ */
+export function runningWorkStartedAt(
+  refs: readonly WorkerRef[],
+  sessions: readonly (WorkerSession | undefined)[],
+): number | null {
+  const counted = runningWork(refs, sessions);
+  const starts = sessions.flatMap((session, index) =>
+    session && counted[index] && refs[index].listedRunning ? [session.createdAt * 1000] : [],
+  );
+  return starts.length ? Math.min(...starts) : null;
+}
+
+/**
+ * The sessions Stop stops: those doing a task's running work that the server labels as the
+ * worker of the task they were listed under. Stopping a session ends its background work too.
+ */
+export function workersToStop(
+  refs: readonly WorkerRef[],
+  sessions: readonly (WorkerSession | undefined)[],
+): string[] {
+  const counted = runningWork(refs, sessions);
+  return refs.flatMap((ref, index) => {
+    const session = sessions[index];
+    return session && counted[index] && isTicketWorkerOf(session, ref.ticketId)
+      ? [ref.sessionId]
+      : [];
+  });
 }
 
 /**

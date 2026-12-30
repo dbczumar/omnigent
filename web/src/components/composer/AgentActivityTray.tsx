@@ -11,8 +11,8 @@ import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import {
   checkedAgeLabel,
-  isTicketWorkerOf,
   runningTasksOf,
+  runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
   TRAY_CHIP_LIMIT,
@@ -21,6 +21,7 @@ import {
   watchAccessibleName,
   watchSourceOf,
   workerSessionsOf,
+  workersToStop,
 } from "@/shell/agentTasks/agentActivity";
 import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
 import { listScheduledTaskRuns, type ScheduledTask } from "@/lib/scheduledTasksApi";
@@ -236,40 +237,35 @@ function TaskHoverDetail({
   onOpen: () => void;
 }) {
   const queryClient = useQueryClient();
-  // Only read while the card is open. A running task's start is its running worker's start.
-  const workerIds = row.worker_session_ids ?? [];
+  // Only read while the card is open: the sessions of the task and its running sub-tasks. A
+  // running task's start is that of its earliest working session.
+  const workerRefs = workerSessionsOf(row);
   const workers = useQueries({
-    queries: workerIds.map((id) => ({
-      queryKey: ["agent-activity-session", id],
-      queryFn: () => getSession(id),
+    queries: workerRefs.map(({ sessionId }) => ({
+      queryKey: ["agent-activity-session", sessionId],
+      queryFn: () => getSession(sessionId),
     })),
   });
-  const runningWorkers = workers.flatMap((query) =>
-    query.data && query.data.status === "running" ? [query.data] : [],
+  const startedAt = runningWorkStartedAt(
+    workerRefs,
+    workers.map((query) => query.data),
   );
-  const startedAt = runningWorkers.length
-    ? Math.min(...runningWorkers.map((session) => session.createdAt * 1000))
-    : null;
   const nowMs = useNow().getTime();
   const subtasks = row.sub_tasks ?? [];
 
   const stop = async () => {
-    // Every worker of the task and its running sub-tasks, read now: only a session that still
-    // runs, and that the server labels as a worker of the task it was listed under, is stopped.
+    // Every worker of the task and its running sub-tasks, read now: only a session doing the
+    // running work, its turn or background work after one, and that the server labels as a
+    // worker of the task it was listed under, is stopped. Stopping it ends its background work.
     // The current chat is left alone even when it is linked to the task.
-    const refs = workerSessionsOf(row).filter(({ sessionId }) => sessionId !== conversationId);
-    const reads = await Promise.allSettled(refs.map(({ sessionId }) => getSession(sessionId)));
-    const toStop: string[] = [];
-    let failed = false;
-    reads.forEach((read, index) => {
-      if (read.status === "rejected") {
-        failed = true;
-        return;
-      }
-      if (read.value.status === "running" && isTicketWorkerOf(read.value, refs[index].ticketId)) {
-        toStop.push(refs[index].sessionId);
-      }
-    });
+    const reads = await Promise.allSettled(
+      workerRefs.map(({ sessionId }) => getSession(sessionId)),
+    );
+    const failed = reads.some((read) => read.status === "rejected");
+    const toStop = workersToStop(
+      workerRefs,
+      reads.map((read) => (read.status === "fulfilled" ? read.value : undefined)),
+    ).filter((sessionId) => sessionId !== conversationId);
     const stops = await Promise.allSettled(toStop.map((sessionId) => stopSession(sessionId)));
     if (stops.some((result) => result.status === "fulfilled")) {
       // The running state of the task and its sub-tasks is the list's, which the stop changes.

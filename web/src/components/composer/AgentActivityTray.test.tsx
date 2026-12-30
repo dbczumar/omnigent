@@ -10,6 +10,7 @@ import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { listScheduledTaskRuns } from "@/lib/scheduledTasksApi";
 import { getSession, stopSession } from "@/lib/sessionsApi";
+import { toast } from "sonner";
 import { AgentActivityTray } from "./AgentActivityTray";
 
 vi.mock("@/shell/agentTasks/AgentTasksPanel", () => ({ useAgentTasks: vi.fn() }));
@@ -20,6 +21,7 @@ vi.mock("@/lib/scheduledTasksApi", async () => ({
   listScheduledTaskRuns: vi.fn(),
 }));
 vi.mock("@/lib/sessionsApi", () => ({ getSession: vi.fn(), stopSession: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/pages/globalTasks/openGlobalTask", () => ({ openGlobalTask: vi.fn() }));
 vi.mock("@/lib/routing", () => ({ useNavigate: () => vi.fn() }));
 
@@ -103,12 +105,18 @@ function renderTray(conversationId: string | null = null) {
 }
 
 /** A worker session as the server labels it for the task it works. */
-function worker(id: string, ticketId: string, status: "running" | "idle" = "running") {
+function worker(
+  id: string,
+  ticketId: string,
+  status: "running" | "idle" = "running",
+  extra: { backgroundWorkRunning?: boolean; createdAt?: number } = {},
+) {
   return {
     id,
     status,
     createdAt: NOW_S - 12 * 60,
     labels: { "omnigent.factory_ticket_worker": ticketId },
+    ...extra,
   } as never;
 }
 
@@ -265,6 +273,95 @@ describe("AgentActivityTray", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
     await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: globalTaskKeys.all }));
+  });
+
+  it("shows when a sub-task's work started while its worker's turn is idle", async () => {
+    // The worker runs a long shell in the background: the list reports the sub-task running,
+    // while the session's status is idle.
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        worker_session_ids: ["pw"],
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1"],
+          }),
+        ],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "pw"
+        ? worker("pw", "parent", "idle", { createdAt: NOW_S - 3 * 3600 })
+        : worker("sw1", "sub", "idle", { backgroundWorkRunning: true }),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+  });
+
+  it("Stop stops a running sub-task's worker whose turn is idle while its background work runs", async () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        worker_session_ids: ["pw", "current"],
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1", "sw2", "chat"],
+          }),
+        ],
+      }),
+    ]);
+    // sw1 runs a shell in the background; sw2 is idle with nothing running; chat works but is
+    // not labelled as the sub-task's worker; pw is the parent's idle coordinator; current is the
+    // chat the tray sits in.
+    vi.mocked(getSession).mockImplementation(async (id: string) => {
+      if (id === "sw1") return worker("sw1", "sub", "idle", { backgroundWorkRunning: true });
+      if (id === "sw2") return worker("sw2", "sub", "idle");
+      if (id === "chat")
+        return worker("chat", "other-task", "idle", { backgroundWorkRunning: true });
+      if (id === "current") return worker("current", "parent", "running");
+      return worker("pw", "parent", "idle");
+    });
+    renderTray("current");
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("Stop stops a running sub-task's idle-status workers when none reads as working", async () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1", "chat"],
+          }),
+        ],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "sw1" ? worker("sw1", "sub", "idle") : worker("chat", "other-task", "idle"),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
   });
 
   it("shows a parent with a running sub-task as running", () => {
