@@ -316,8 +316,9 @@ class BoardScan:
         self._project_after: tuple[int, str] | None = None
         self._cycles: dict[tuple[int, str], tuple[str | None, str, set[str]]] = {}
         self._finished_after: dict[tuple[int, str], str | None] = {}
-        # Each timed wait the scan has read, by board and ticket: when it's due. A due one
-        # sends its board ahead of the rotation, so the wake isn't a whole rotation late.
+        # Each timed wait the scan has read or a write set, by board and ticket: when it's
+        # due. A due one sends its board ahead of the rotation, so the wake isn't a whole
+        # rotation late.
         self._timed_waits: dict[tuple[int, str, str], float] = {}
         # Each board with a branch wait this server set or read, rechecked every tick so a
         # push ends a wait within a tick. The value changes on each note, so a recheck that
@@ -325,7 +326,7 @@ class BoardScan:
         self._branch_boards: dict[tuple[int, str], int] = {}
         self._branch_notes = itertools.count()
         self._tick_branch_checked: set[tuple[int, str]] = set()
-        runtime.on_ticket_events(self._note_branch_wait_set)
+        runtime.on_ticket_events(self._note_waits_set)
         self._github_transport = github_transport
         self._github_credential = github_credential or _public_credential
         # Merged links this process already reminded about; the event id is the durable dedupe.
@@ -507,6 +508,9 @@ class BoardScan:
                     # A wait set through this server is known only here, so it is still
                     # rechecked; ending one is idempotent under the ticket's lock.
                     await self._scan_branch_boards(None, deadline, tick)
+                    # Timed waits wake only with the lease: the holder's rotation reads
+                    # those set through here, so notes kept meanwhile would only pile up.
+                    self._timed_waits.clear()
                     return
             elif renew is not None and not await asyncio.to_thread(renew):
                 tick["outcome"] = "lost the outbox lease"
@@ -599,10 +603,12 @@ class BoardScan:
             self._project_after = None
 
     def _due_boards(self) -> list[tuple[int, str]]:
-        """Boards with a timed wait the scan has read that is due now, oldest first."""
+        """Boards with a timed wait the scan has read or a write set that is due now, oldest
+        first."""
         now = self._clock()
         due: dict[tuple[int, str], float] = {}
-        for (workspace, project_id, _ticket_id), at in self._timed_waits.items():
+        # A copy: a ticket write notes waits from its own thread.
+        for (workspace, project_id, _ticket_id), at in list(self._timed_waits.items()):
             key = (workspace, project_id)
             if at <= now:
                 due[key] = min(at, due.get(key, at))
@@ -660,7 +666,10 @@ class BoardScan:
         """Forget the board's timed waits, or only those due by *due_by*."""
         for key, at in list(self._timed_waits.items()):
             if key[:2] == (workspace, project_id) and at <= due_by:
-                del self._timed_waits[key]
+                # Only if unchanged: a write may have reset or dropped it since, from its
+                # own thread.
+                if self._timed_waits.get(key) == at:
+                    self._timed_waits.pop(key, None)
 
     def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
         """Remember when each timed wait on *page* is due, and forget the ones that ended."""
@@ -671,26 +680,35 @@ class BoardScan:
             else:
                 self._timed_waits[(workspace, project_id, ticket.id)] = wait[1]
 
-    def _note_branch_wait_set(self, change: TicketActivityChange) -> None:
-        """Note a board whose write set a branch wait, so the next tick checks it.
+    def _note_waits_set(self, change: TicketActivityChange) -> None:
+        """Note the waits a ticket write set, so the next tick acts on them.
 
-        Runs on the writer's thread, so a wait already met when it was set ends within a
-        tick on the server it was set through, whichever server holds the scan lease.
+        A timed wait is noted for the due pass, and a board whose write set a branch wait
+        is rechecked. Runs on the writer's thread, so a wait set after its board's last
+        rotation read still wakes on time when the server it was set through holds the
+        scan lease.
         """
+        board = (change.workspace_id, change.project_id)
         for event in change.events:
             payload = event.payload if isinstance(event.payload, dict) else {}
             changes = payload.get("changes")
             labels = changes.get("labels") if isinstance(changes, dict) else payload.get("labels")
-            if isinstance(labels, list) and any(
-                isinstance(label, dict)
-                and label.get("key") == WAITING_LABEL
-                and wait_branch(str(label.get("value", ""))) is not None
+            if not isinstance(labels, list):
+                continue
+            waits = [
+                label
                 for label in labels
-            ):
-                self._branch_boards[(change.workspace_id, change.project_id)] = next(
-                    self._branch_notes
-                )
-                return
+                if isinstance(label, dict)
+                and label.get("key") == WAITING_LABEL
+                and isinstance(label.get("value", ""), str)
+            ]
+            timed = parse_wait(waits)
+            if timed is None:
+                self._timed_waits.pop((*board, change.ticket_id), None)
+            else:
+                self._timed_waits[(*board, change.ticket_id)] = timed[1]
+            if any(wait_branch(label.get("value", "")) is not None for label in waits):
+                self._branch_boards[board] = next(self._branch_notes)
 
     async def _wait_stages(self, project: Project) -> Stages | None:
         """The board's stages for ending its waits, or ``None`` when its reminders are off."""
