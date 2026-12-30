@@ -393,9 +393,10 @@ def kickoff_text(
     branch: str | None = None,
     *,
     priority: int = PRIORITY_NONE,
+    shared_folder: bool = False,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
-    own *branch* when it has one."""
+    own *branch* when it has one, or, in a *shared_folder*, that it has none."""
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
@@ -409,7 +410,23 @@ def kickoff_text(
             f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
             "Commit and push only there."
         )
+    elif shared_folder:
+        text += f"\n{NO_WORKTREE_KICKOFF}"
     return text
+
+
+#: What a ticket's worker with no worktree of its own is told, and what its ticket says.
+NO_WORKTREE_KICKOFF = (
+    "You have no git worktree of your own: you started in your host's folder, which other "
+    "sessions share. The ticket already says so. Don't commit, rebase or switch branches "
+    "here; make your own branch in a worktree of your own first, or report on the ticket "
+    "that you can't."
+)
+NO_WORKTREE_COMMENT = (
+    "This worker has no git worktree of its own. Its host's folder isn't a git repository "
+    "it could make one in, so it started in that shared folder and won't commit there "
+    "until it has a branch of its own."
+)
 
 
 def back_office_kickoff_text(number: int | None, title: str, priority: int = PRIORITY_NONE) -> str:
@@ -854,6 +871,7 @@ class TicketWorkers:
         # Before the link, which is what lets the ticket's activity, such as the review
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.
+        shared_folder = False
         if review:
             kickoff = review_kickoff_text(ticket.number, ticket.title, ticket.priority)
         elif office:
@@ -865,7 +883,14 @@ class TicketWorkers:
                 else None
             )
             branch = started_session.git_branch if started_session is not None else None
-            kickoff = kickoff_text(ticket.number, ticket.title, branch, priority=ticket.priority)
+            shared_folder = branch is None and started.get("shared_folder") is True
+            kickoff = kickoff_text(
+                ticket.number,
+                ticket.title,
+                branch,
+                priority=ticket.priority,
+                shared_folder=shared_folder,
+            )
         await self._deliver(project, session_id, kickoff, "start", ticket.id)
         await asyncio.to_thread(
             self._factory.tickets.link_session,
@@ -874,8 +899,25 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
+        if shared_folder and started.get("created"):
+            await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
         self._refresh_agent_sessions(project)
         return session_id
+
+    def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
+        """Comment on *ticket*, as its worker, that the worker has no worktree of its own."""
+        from omnigent.factory.access import agent_caller
+        from omnigent.factory.tickets import comment_on_ticket
+
+        try:
+            caller = agent_caller(
+                self._factory, project, session_id, None, credential_owner=project.user_id
+            )
+            comment_on_ticket(
+                self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
+            )
+        except Exception:  # noqa: BLE001 -- The worker's start matters more than the note.
+            _logger.warning("Couldn't note T-%s's worker has no worktree", ticket.number)
 
     def _refresh_agent_sessions(self, project: Project) -> None:
         """Bring a just-linked agent worker its task's person's preferences."""
