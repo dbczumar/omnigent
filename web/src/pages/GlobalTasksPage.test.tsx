@@ -1091,8 +1091,8 @@ describe("GlobalTasksPage", () => {
       "Send",
     ]);
     const red = two.getByRole("button", { name: "Red" });
-    // The choices are the row's primary color, never the pink of a waiting approval.
-    expect(red).toHaveClass("text-primary");
+    // The choices use the readable link colour, never the pink of a waiting approval.
+    expect(red).toHaveClass("text-link");
     expect(red).not.toHaveClass("bg-pink-600");
     // A choice still wraps rather than running past the list.
     expect(red).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
