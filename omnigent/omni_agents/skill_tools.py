@@ -146,8 +146,8 @@ _SCHEMAS = [
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
             "for, the change waits for that person's OK; on a task, a `source` everyone can "
-            "see (on a Manager's task, its ticket too) shares it at once. Tell them with "
-            "the result's one-line `reply`."
+            "see (on a Manager's task, its ticket or work result too) shares it at once. "
+            "Tell them with the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
