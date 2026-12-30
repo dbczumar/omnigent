@@ -10200,6 +10200,20 @@ def _publish_error_event(session_id: str, error: ErrorData) -> None:
 
 #: Error code for a model change the terminal never applied.
 _MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied"
+_MODEL_CHANGE_NOT_APPLIED_MESSAGE = (
+    "The model wasn't switched. It's still running on its previous model."
+)
+#: Plain next steps keyed by the runner's ``blocked_on``; ids, statuses and
+#: runner detail stay in the server log.
+_MODEL_CHANGE_BLOCKED_MESSAGES = {
+    "question": "Answer the question first, then switch models.",
+    "sign_in": "Finish signing in first, then switch models.",
+    "dialog": "Answer or close the prompt in the terminal first, then switch models.",
+    "exited": "The terminal has stopped. Relaunch it, then switch models.",
+    "starting": "The terminal isn't ready yet. Check it, then switch models again.",
+}
+#: For a runner that marks a wait without saying what it waits on.
+_MODEL_CHANGE_WAITING_MESSAGE = "Answer what Claude is waiting on first, then switch models."
 
 
 async def _surface_model_change_forward_failure(
@@ -10251,8 +10265,9 @@ async def _surface_model_change_forward_failure(
         return False
     reason = f"the runner returned status {runner_result.status_code}"
     waiting_on_person = False
+    blocked_on: object = None
     # The runner's own detail names the concrete cause (e.g. "a dialog may
-    # be open in the pane"); carry it into the visible notice when present.
+    # be open in the pane"); it stays in the server log, not the visible notice.
     with contextlib.suppress(ValueError, TypeError):
         parsed_body = json.loads(runner_result.body)
         detail = parsed_body.get("detail") if isinstance(parsed_body, dict) else None
@@ -10261,6 +10276,7 @@ async def _surface_model_change_forward_failure(
         waiting_on_person = (
             isinstance(parsed_body, dict) and parsed_body.get("waiting_on_person") is True
         )
+        blocked_on = parsed_body.get("blocked_on") if isinstance(parsed_body, dict) else None
     _logger.warning(
         "Model change not applied to the terminal for session=%s model=%r: %s (body=%s)",
         session_id,
@@ -10269,36 +10285,78 @@ async def _surface_model_change_forward_failure(
         runner_result.body,
         extra={"session_id": session_id},
     )
-    target = model or "its default model"
-    error = ErrorData(
-        source="execution",
-        code=_MODEL_CHANGE_NOT_APPLIED_CODE,
-        message=(
-            f"The terminal was not switched to {target}: {reason}. "
-            "It is still running on its previous model."
-        ),
+    message = _MODEL_CHANGE_BLOCKED_MESSAGES.get(
+        blocked_on if isinstance(blocked_on, str) else "",
+        _MODEL_CHANGE_WAITING_MESSAGE if waiting_on_person else _MODEL_CHANGE_NOT_APPLIED_MESSAGE,
     )
     if waiting_on_person:
-        notice = NewConversationItem(
-            type="error",
-            response_id=generate_task_id(),
-            data=error.model_copy(update={"level": "info"}),
-        )
-        try:
-            persisted = await asyncio.to_thread(conversation_store.append, session_id, [notice])
-        except Exception:  # noqa: BLE001 - fall back to the live error so the picker settles.
-            _logger.warning(
-                "Failed to persist model-change notice for session %s",
-                session_id,
-                exc_info=True,
-                extra={"session_id": session_id},
-            )
-        else:
-            if persisted:
-                _publish_external_conversation_item(session_id, persisted[0])
-                return True
-    _publish_error_event(session_id, error)
+        await _persist_model_change_waiting_notice(session_id, message, conversation_store)
+        return True
+    _publish_error_event(
+        session_id,
+        ErrorData(source="execution", code=_MODEL_CHANGE_NOT_APPLIED_CODE, message=message),
+    )
     return True
+
+
+async def _persist_model_change_waiting_notice(
+    session_id: str, message: str, conversation_store: ConversationStore
+) -> None:
+    """
+    Show *message* as the chat's one notice for a switch the pane is waiting to allow.
+
+    A retry while the notice is still the newest item adds nothing, so repeated
+    attempts read as one line. Once anything follows it (an answer, a new turn),
+    the next refusal is a fresh notice where the person is looking.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param message: Plain next step for the person.
+    :param conversation_store: Store the notice is persisted to.
+    :returns: None.
+    """
+    try:
+        latest = await asyncio.to_thread(
+            conversation_store.list_items, session_id, limit=1, order="desc"
+        )
+        newest = latest.data[0] if latest.data else None
+        if (
+            newest is not None
+            and isinstance(newest.data, ErrorData)
+            and newest.data.code == _MODEL_CHANGE_NOT_APPLIED_CODE
+            and newest.data.message == message
+        ):
+            return
+        persisted = await asyncio.to_thread(
+            conversation_store.append,
+            session_id,
+            [
+                NewConversationItem(
+                    type="error",
+                    response_id=generate_task_id(),
+                    data=ErrorData(
+                        source="execution",
+                        code=_MODEL_CHANGE_NOT_APPLIED_CODE,
+                        message=message,
+                        level="info",
+                    ),
+                )
+            ],
+        )
+    except Exception:  # noqa: BLE001 - fall back to the live error so the picker settles.
+        _logger.warning(
+            "Failed to persist model-change notice for session %s",
+            session_id,
+            exc_info=True,
+            extra={"session_id": session_id},
+        )
+        persisted = []
+    if persisted:
+        _publish_external_conversation_item(session_id, persisted[0])
+        return
+    _publish_error_event(
+        session_id,
+        ErrorData(source="execution", code=_MODEL_CHANGE_NOT_APPLIED_CODE, message=message),
+    )
 
 
 async def _persist_native_policy_notice(

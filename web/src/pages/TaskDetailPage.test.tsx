@@ -2881,6 +2881,23 @@ describe("aimed at an agent", () => {
     }
   });
 
+  it("says a budget stop once, in its error line", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    setRuns([
+      run({
+        id: "run_budget",
+        status: "failed",
+        errorCode: "budget_exhausted",
+        errorDetail: "This model's budget is used up. Pick another model to keep going.",
+        agentOutcome: "Stopped: this model's budget is used up.",
+      }),
+    ]);
+    renderPage();
+
+    expect(screen.getByText(/Pick another model to keep going/)).toBeInTheDocument();
+    expect(screen.queryByTestId("run-agent-outcome")).toBeNull();
+  });
+
   it("disables the controls that change it for a viewer who doesn't manage the agent", () => {
     setTask(
       task({

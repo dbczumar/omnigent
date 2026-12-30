@@ -560,6 +560,21 @@ describe("AgentTasksPanel", () => {
     ).toHaveLength(2);
   });
 
+  it("spins a running task's state icon with its step, and not a task with no worker", async () => {
+    renderPanel([
+      task({
+        id: "t-running",
+        title: "Triage the release",
+        running: true,
+        step: "Reading the release logs",
+      }),
+      task({ id: "t-idle", title: "Write the summary", running: false, step: "Stale step" }),
+    ]);
+    const running = await screen.findByTestId("task-row-working-t-running");
+    expect(running.getAttribute("aria-label")).toBe("Working now: Reading the release logs");
+    expect(screen.queryByTestId("task-row-working-t-idle")).toBeNull();
+  });
+
   it("links a task realized through a project to that project's page, not the task", async () => {
     renderPanel([
       task({ id: "t-own", title: "Answer the release question" }),
