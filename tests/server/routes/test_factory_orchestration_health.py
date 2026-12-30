@@ -115,6 +115,7 @@ async def test_scorecard_reads_an_agents_recorded_tasks(client_for: Any) -> None
     assert body["finished"] == {"clean": 1, "done": 1, "cancelled": 0, "open": 2}
     assert body["timings"]["request_to_recorded"]["count"] == 3
     assert body["timings"]["recorded_to_worker"]["count"] == 1
+    assert body["timings"]["recorded_to_worker"]["worst_task"]["ticket_id"] == clean
     assert body["timings"]["recorded_to_progress"]["count"] == 1
     assert (body["restarts"], body["crash_loops"]) == (1, 1)
     assert body["flags"]["by_kind"] == {

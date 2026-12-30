@@ -163,9 +163,25 @@ def test_summary_counts_clean_finishes_timings_and_never_started() -> None:
     )
     assert body["attempts"] == 5
     assert body["finished"] == {"clean": 1, "done": 2, "cancelled": 1, "open": 2}
-    assert body["timings"]["request_to_recorded"] == {"count": 2, "median_s": 6, "worst_s": 8}
-    assert body["timings"]["recorded_to_worker"] == {"count": 2, "median_s": 20, "worst_s": 30}
-    assert body["timings"]["recorded_to_progress"] == {"count": 1, "median_s": 40, "worst_s": 40}
+    # Each worst names its task so a slow outlier can be traced to the ticket.
+    assert body["timings"]["request_to_recorded"] == {
+        "count": 2,
+        "median_s": 6,
+        "worst_s": 8,
+        "worst_task": {"project_id": "p", "ticket_id": restarted.ticket_id, "number": 1},
+    }
+    assert body["timings"]["recorded_to_worker"] == {
+        "count": 2,
+        "median_s": 20,
+        "worst_s": 30,
+        "worst_task": {"project_id": "p", "ticket_id": restarted.ticket_id, "number": 1},
+    }
+    assert body["timings"]["recorded_to_progress"] == {
+        "count": 1,
+        "median_s": 40,
+        "worst_s": 40,
+        "worst_task": {"project_id": "p", "ticket_id": clean.ticket_id, "number": 1},
+    }
     # The open task past the threshold never started; the one just recorded hasn't had time.
     assert body["never_started"]["tasks"] == [
         {"project_id": "p", "ticket_id": never.ticket_id, "number": 1}
