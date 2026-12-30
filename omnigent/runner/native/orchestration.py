@@ -12199,6 +12199,8 @@ async def _auto_create_claude_terminal(
     # families, so only it needs the routed-spawn note and the pre-approval for
     # the three Omnigent tools that carry out the re-route. A pinned session's
     # argv must stay byte-identical.
+    from omnigent.harnesses.claude_native.bridge import CLAUDE_PASTE_DELIVERY_NOTE
+
     routed_spawn_note, routed_spawn_tools = _routed_spawn_launch_args(
         launch_metadata.auto_harness,
         router_started=subagent_router_dir is not None,
@@ -12303,6 +12305,7 @@ async def _auto_create_claude_terminal(
         agent_spec,
         server_client,
         session_id,
+        CLAUDE_PASTE_DELIVERY_NOTE,
         routed_spawn_note,
         claude_memory_import,
         workspace=workspace,
