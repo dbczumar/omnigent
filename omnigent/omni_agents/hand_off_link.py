@@ -224,8 +224,12 @@ def _taken_by_others(
     return taken
 
 
+# An agent filing the request may retype straight quotes as curly ones, or the other way.
+_QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'"})
+
+
 def _title_key(ticket: Ticket) -> str:
-    return " ".join(ticket.title.casefold().split()).rstrip(" .…")
+    return " ".join(ticket.title.translate(_QUOTES).casefold().split()).rstrip(" .…")
 
 
 def _same_request(sender: Ticket, receiver: Ticket) -> bool:
@@ -248,14 +252,19 @@ def _only_hand_off(factory: FactoryRuntime, sender: Ticket, chat_id: str, board_
 def _link_holds(
     factory: FactoryRuntime, sender: Ticket, receiver: Ticket, acknowledged: str | None
 ) -> bool:
-    """Whether a link still has what made it: the agent named the ticket, or it is the
-    request by its title, or nothing else of the chat's went to that agent."""
+    """Whether a link still has what made it: the receiver's reference names this hand-off,
+    or the agent named the ticket, or it is the request by its title, or nothing else of the
+    chat's went to that agent."""
+    hand_off = _hand_off_of(factory, sender)
+    # The reference is what the receiver is picked by first, so a link it made always holds;
+    # otherwise the pass would drop it and link the same ticket again.
+    if hand_off is not None and _references(receiver, sender, hand_off[0], hand_off[2]):
+        return True
     named = _named_number(acknowledged) if acknowledged is not None else None
     if named is not None:
         return named == receiver.number
     if _same_request(sender, receiver):
         return True
-    hand_off = _hand_off_of(factory, sender)
     return hand_off is not None and _only_hand_off(factory, sender, hand_off[0], hand_off[2])
 
 

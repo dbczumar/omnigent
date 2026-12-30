@@ -1015,6 +1015,32 @@ async def test_unacknowledged_hand_offs_link_by_title_and_a_wrong_guess_is_undon
 
 
 @pytest.mark.asyncio
+async def test_a_receiver_retyped_with_curly_quotes_is_the_request_by_its_title(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    _record(db_uri, omni_id, chat.id, thread.id, builder_id, "Keep the menu on screen")
+    steps = _record(
+        db_uri, omni_id, chat.id, thread.id, builder_id, 'Call a plan\'s items "steps"'
+    )
+    filed = _receiver(db_uri, builder_id, chat.id, "Call a plan’s items “steps”")
+
+    await _watch(factory, db_uri, filed.created_at + 60).check_once()
+
+    assert _labels(db_uri, omni_id, steps.id)[HAND_OFF_TASK_LABEL] == f"{builder_id}:{filed.id}"
+
+
+@pytest.mark.asyncio
 async def test_an_unacknowledged_receiver_with_another_title_is_not_guessed_for_a_busy_chat(
     client_for: Any,  # noqa: F811
     db_uri: str,
