@@ -59,7 +59,7 @@ from omnigent.factory.recovery_asks import (
     STILL_DOWN_ASK_LABEL,
     router_is_down,
 )
-from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.runtime import IDENTITY_START_TIMEOUT_SECONDS, FactoryRuntime
 from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
@@ -79,6 +79,7 @@ from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    TICKET_WORKER_LABEL_KEY,
     NoConnectedHostForRole,
     first_worker_at,
     open_ticket_worker,
@@ -136,6 +137,7 @@ from omnigent.stores.conversation_store import (
     RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
     ConversationStore,
+    runner_seen_is_fresh,
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
@@ -160,6 +162,9 @@ BOARD_REVIVE_WINDOW_S = 60 * 60
 #: deploy cuts it, is resumed without counting toward the cap: it wasn't failing on its own.
 #: Only so many such resumes in a window go uncounted, so a host that keeps dropping is flagged.
 BOARD_CUT_AFTER_S = 10 * 60
+#: How recently a board role must have written in its own session to count as still at work
+#: when its runner's signals say it stopped: a stale heartbeat mid-turn isn't a stop.
+BOARD_BUSY_WITHIN_S = 10 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
 _CHECK_SECONDS = 60
@@ -493,6 +498,35 @@ def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int, what: str = "") -> st
     if what:
         seed = f"{seed}:{what}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+#: How many of a project's newest sessions are read for a role's other open sessions.
+_ROLE_SESSION_SCAN = 50
+
+
+def role_sessions(conversations: Any, project: Project, identity_id: str) -> list[Conversation]:
+    """The role's open sessions in *project*, most recently active first."""
+    if not project.user_id or not project.name:
+        return []
+    page = conversations.list_conversations(
+        limit=_ROLE_SESSION_SCAN,
+        kind="default",
+        owned_by=project.user_id,
+        project=project.name,
+        sort_by="updated_at",
+        order="desc",
+    )
+    return [
+        session
+        for session in page.data
+        if session.project_id == project.id
+        and (session.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY) == identity_id
+        # A ticket's own worker carries the role's label too, but isn't the role's session.
+        and TICKET_WORKER_LABEL_KEY not in (session.labels or {})
+        and session.parent_conversation_id is None
+        and not session.archived
+        and not is_session_closed(session.labels, session.title, conversation_id=session.id)
+    ]
 
 
 def _worker_item(item: Any) -> bool:
@@ -2264,10 +2298,17 @@ class FailureWatch:
             key = (project.id, identity_id)
             session_id = roles.sessions.get(identity_id)
             session = await self._session(session_id) if session_id else None
+            if session is None or (session.host_id is None and session.runner_id is None):
+                runnable = await self._adopt_runnable(project, identity_id, label, session)
+                if runnable is not None:
+                    session_id, session = runnable.id, runnable
+                    revived = True
             # The same judgement a worker gets: a missing, closed, archived or disconnected
             # session is down; an idle one is fine.
             now = self._clock()
             found = assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
+            if found.health == "dead" and await self._still_at_work(session, now):
+                found = Assessment("ok")
             if found.health != "dead":
                 self._gave_up.discard(key)
                 self._no_host_asked.discard(key)
@@ -2365,6 +2406,65 @@ class FailureWatch:
         if not revived:
             return roles
         return await asyncio.to_thread(project_roles, self._factory.identities, project)
+
+    async def _adopt_runnable(
+        self, project: Project, identity_id: str, label: str, current: Conversation | None
+    ) -> Conversation | None:
+        """Point the role at another of its open sessions that is at work, when its own has none.
+
+        A role has one session. One left without its pointer, or replaced by a session that
+        never got a host, would otherwise run beside a new start or not run at all. The
+        hostless session it replaces has no runner to stop, so it is archived.
+        """
+        try:
+            sessions = await asyncio.to_thread(
+                role_sessions, self._conversations, project, identity_id
+            )
+        except Exception:
+            _logger.warning("Failure watch couldn't list the %s's sessions", label, exc_info=True)
+            return None
+        now = self._clock()
+        if current is not None and now - current.created_at < IDENTITY_START_TIMEOUT_SECONDS:
+            # A start still binding its host isn't hostless yet.
+            return None
+        runnable = None
+        for session in sessions:
+            if session.host_id is None or (current is not None and session.id == current.id):
+                continue
+            fresh = session.runner_id is not None and runner_seen_is_fresh(
+                session.runner_last_seen, int(now)
+            )
+            seen = None if fresh else await self._worker_seen(session.id)
+            if fresh or (seen is not None and now - seen < BOARD_BUSY_WITHIN_S):
+                runnable = session
+                break
+        if runnable is None:
+            return None
+        if not await asyncio.to_thread(
+            self._factory.identities.set_active_session,
+            project.id,
+            identity_id,
+            runnable.id,
+            expected=current.id if current is not None else None,
+        ):
+            return None
+        _logger.info("Failure watch gave the %s back its running session %s", label, runnable.id)
+        if current is not None and not current.archived:
+            await asyncio.to_thread(
+                self._conversations.update_conversation, current.id, archived=True
+            )
+        return await self._session(runnable.id)
+
+    async def _still_at_work(self, session: Conversation | None, now: float) -> bool:
+        """Whether a board role whose runner looks gone still wrote in its session lately.
+
+        Only the runner's own signals, a stale heartbeat or a dropped connection, are doubted:
+        a closed, archived or failed session is down whatever it wrote.
+        """
+        if session is None or _agent_state(session, int(now)) not in ("unknown", "disconnected"):
+            return False
+        seen = await self._worker_seen(session.id)
+        return seen is not None and now - seen < BOARD_BUSY_WITHIN_S
 
     def _cooling(self, project_id: str, identity_id: str) -> bool:
         """Whether *identity_id* was revived less than a cooldown ago on this project."""

@@ -30,6 +30,7 @@ from omnigent.factory.identity_store import (
 )
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.runtime import IDENTITY_START_TIMEOUT_SECONDS
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL, WAITING_LABEL
 from omnigent.factory.ticket_store import (
@@ -48,6 +49,7 @@ from omnigent.factory.tickets import event_view
 from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
 from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
+    BOARD_BUSY_WITHIN_S,
     BOARD_CUT_AFTER_S,
     BOARD_REVIVES_PER_WINDOW,
     FAILURE_WATCH_AGENT_ID,
@@ -2793,6 +2795,130 @@ async def test_a_board_coordinator_that_lost_its_runner_is_revived_once_on_the_t
     clock[0] += RESTART_COOLDOWN_S + 1
     await watch.check_once()
     assert len(starts.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_back_office_still_at_work_mid_turn_is_left_alone_and_one_gone_quiet_is_revived(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    # Its connection dropped mid-turn, but it wrote in its own session just before.
+    _say(board.conversations, board.back_office, "assistant")
+    board.conversations.set_labels(
+        board.back_office, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected"}
+    )
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    await watch.check_once()
+    assert starts.calls == []
+    assert _watch_events(board.tickets, board.project_id, board.ticket.id) == []
+
+    # Quiet past the window, it's down: started again once.
+    clock[0] += BOARD_BUSY_WITHIN_S + 1
+    await watch.check_once()
+    assert starts.calls == [BACK_OFFICE_IDENTITY_UUID]
+    clock[0] += 1
+    await watch.check_once()
+    assert len(starts.calls) == 1
+    assert len(_watch_events(board.tickets, board.project_id, board.ticket.id)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["pointer", "to a hostless start"])
+async def test_a_back_office_that_lost_its_role_gets_its_running_session_back_not_a_new_one(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    lost: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(ALICE)
+    running = board.back_office
+    board.conversations.set_host_id(running, uuid.uuid4().hex, workspace="/work")
+    _say(board.conversations, running, "assistant")
+    # The owner's own sessions, as a role's start files them.
+    permissions.grant(ALICE, running, LEVEL_OWNER)
+    hostless = None
+    if lost == "pointer":
+        assert identities.set_active_session(board.project_id, BACK_OFFICE_IDENTITY_UUID, None)
+    else:
+        hostless = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
+        permissions.grant(ALICE, hostless, LEVEL_OWNER)
+    # A ticket's worker for the role, newer and on a host, is still not the role's session.
+    worker = _ticket_worker(db_uri, board.project_id, board.ticket.id, BACK_OFFICE_IDENTITY_UUID)
+    board.conversations.set_host_id(worker, uuid.uuid4().hex, workspace="/work")
+    starts = _RoleStarts(db_uri)
+    # Past the time a start has to bind its host, so the hostless one isn't still starting.
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: time.time() + IDENTITY_START_TIMEOUT_SECONDS + 1,
+    )
+
+    await watch.check_once()
+    # One back office, the one that can run; nothing new was started and nothing said.
+    assert starts.calls == []
+    role = identities.get_identity(board.project_id, BACK_OFFICE_IDENTITY_UUID)
+    assert role is not None and role.active_session_id == running
+    assert _watch_events(board.tickets, board.project_id, board.ticket.id) == []
+    if hostless is not None:
+        retired = board.conversations.get_conversation(hostless)
+        assert retired is not None and retired.archived
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_start_keeps_the_role_and_a_quiet_session_with_a_host_does_not_get_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    identities = SqlAlchemyProjectIdentityStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(ALICE)
+    sibling = board.back_office
+    board.conversations.set_host_id(sibling, uuid.uuid4().hex, workspace="/work")
+    _say(board.conversations, sibling, "assistant")
+    permissions.grant(ALICE, sibling, LEVEL_OWNER)
+    starting = _role_session(db_uri, board.project_id, BACK_OFFICE_IDENTITY_UUID)
+    permissions.grant(ALICE, starting, LEVEL_OWNER)
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=_RoleStarts(db_uri),
+        clock=time.time,
+    )
+
+    # A start still binding its host keeps the role, even beside a sibling at work.
+    await watch.check_once()
+    role = identities.get_identity(board.project_id, BACK_OFFICE_IDENTITY_UUID)
+    assert role is not None and role.active_session_id == starting
+    kept = board.conversations.get_conversation(starting)
+    assert kept is not None and not kept.archived
+
+    # Once the sibling has gone quiet, a host alone doesn't give it the role.
+    late = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time() + BOARD_BUSY_WITHIN_S + 1,
+    )
+    await late.check_once()
+    role = identities.get_identity(board.project_id, BACK_OFFICE_IDENTITY_UUID)
+    assert role is not None and role.active_session_id == starting
 
 
 @pytest.mark.asyncio
