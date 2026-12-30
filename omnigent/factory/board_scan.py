@@ -87,6 +87,7 @@ class _CatchUp:
 
     def __init__(self) -> None:
         self._start: Any = self._UNSET
+        self._last: Any = self._UNSET
         self._wrapped = False
         self.done = False
 
@@ -94,16 +95,25 @@ class _CatchUp:
         """Whether the rotation, about to resume after *after*, is still catching up."""
         if self._start is self._UNSET:
             self._start = after
+        elif after != self._last:
+            # Adopted from another lease holder; a cursor behind this server's last one means
+            # that holder reached the end.
+            behind = after is None or (self._last is not None and after < self._last)
+            self._passed(after, wrapped=behind)
         return not self.done
 
     def advanced(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
         """Note that the rotation stopped after *after*, having reached the end if *wrapped*."""
+        self._last = after
+        self._passed(after, wrapped=wrapped)
+
+    def _passed(self, after: tuple[int, str] | None, *, wrapped: bool) -> None:
         if wrapped:
             # Back at the start, or round twice: a handoff moved the rotation past the start.
-            self.done = self._start is None or self._wrapped
+            self.done = self.done or self._start is None or self._wrapped
             self._wrapped = True
-        elif self._wrapped and after is not None and after >= self._start:
-            self.done = True
+        if self._wrapped and after is not None and self._start is not None:
+            self.done = self.done or after >= self._start
 
 
 SCAN_SECONDS = 60
