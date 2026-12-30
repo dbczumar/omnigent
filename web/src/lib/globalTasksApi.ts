@@ -179,6 +179,17 @@ export function handOffStatus(task: GlobalTask): string | null {
   return `Handed to ${handOff.agent}`;
 }
 
+/**
+ * Whether nobody has picked an open task up yet: it waits in its board's first stage, or it was
+ * handed off and its worker hasn't started. Such a task is to-do work, not in progress.
+ */
+export function isNotStarted(task: GlobalTask): boolean {
+  if (task.state === "done") return false;
+  const handOff = task.hand_off;
+  if (handOff && !handOff.their_task && handOff.started !== null) return !handOff.started;
+  return task.started === false;
+}
+
 /** A task's state, read from its sub-tasks' stages and asks; never stored. */
 export type TaskProgressState = "in_progress" | "waiting" | "stuck" | "done";
 

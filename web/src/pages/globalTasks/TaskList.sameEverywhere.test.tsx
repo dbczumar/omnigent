@@ -196,8 +196,12 @@ describe("one task list everywhere", () => {
     mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
     const panel = await listed();
 
-    // Folding an unpicked task into In progress leaves no Not started group.
-    expect(page.groups).toEqual(["global-tasks-needs-you", "global-tasks-group-in-progress"]);
+    // An unpicked task waits under To do, after the work in progress.
+    expect(page.groups).toEqual([
+      "global-tasks-needs-you",
+      "global-tasks-group-in-progress",
+      "global-tasks-group-to-do",
+    ]);
     expect(panel.groups).toEqual(page.groups);
     // Each stalled task is a Needs you row in every list, with the question and its answers.
     expect(project.recovery).toBe(page.recovery);
