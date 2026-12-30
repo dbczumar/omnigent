@@ -18,6 +18,7 @@ import { useProjectConfig } from "@/hooks/useConversations";
 import { useHosts, type Host } from "@/hooks/useHosts";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
+import { AgentSavedApprovals } from "@/pages/AgentSavedApprovals";
 import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
@@ -528,6 +529,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
       <SkillsSettings agent={agent} canEdit={canEdit} />
+
+      <AgentSavedApprovals agent={agent} />
 
       {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
 
