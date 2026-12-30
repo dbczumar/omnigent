@@ -79,14 +79,14 @@ def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -
     )
 
 
-def test_a_job_sends_as_the_person_except_to_senior_or_unknown_recipients() -> None:
+def test_a_job_sends_as_the_person_within_only_the_limits_they_set() -> None:
     assert_lives_in(
         "skill:omni-standing-jobs",
         "Inside the job, send in the person's name on your own (a message, a PR review comment "
         "but not an approval, or a calendar reply).",
-        "A send to someone at director, VP or Senior Staff engineer level or above, or whose "
-        "level you can't confirm, goes on the item's task as a draft for their OK, and nobody "
-        "sends it.",
+        "Only the person limits who you send to or what: their words when they gave the job, "
+        "their preferences and the mandate.",
+        "Where they set no limit, send it; don't add a draft-first step or ask them about one.",
         "Other outside writes, such as pushes, merges and approvals on a service, still wait",
         "unless they approved that write for this job when they gave it.",
     )
@@ -175,8 +175,7 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
     )
     assert "each new item it finds then becomes its own task, which its workers do" in ask
     assert "Report-only only when the person asks." in ask
-    assert "In a job, send in the person's name yourself, except to a director" in ask
-    assert "or anyone whose level you can't confirm: draft those on the task." in ask
+    assert "In a job, send in the person's name yourself, within any limit the person set" in ask
     assert "Outside a job, nothing is sent as the person." in ask
     assert "Other outside writes wait for their OK" in ask
     assert (

@@ -418,12 +418,12 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
     assert "keep it to one friendly line" in text
-    # Sends as the person happen only inside a job, and senior or unknown recipients get a draft.
-    rule = text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
-    assert (
-        "To a director, VP, Senior Staff or above, or anyone of unknown level, draft it on its "
-        "task." in rule
+    # Sends as the person happen only inside a job, limited only by what the person set.
+    rule = flat(
+        text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
     )
+    assert "Only they limit to whom: in their words, preferences or the mandate." in rule
+    assert "With no limit, send." in rule
 
 
 def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
