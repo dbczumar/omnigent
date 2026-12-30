@@ -6,7 +6,8 @@ import { automationsOfAgent, isAutomationRunning } from "@/shell/agentTasks/agen
 
 /**
  * The ids of the agents with an automation whose run is going, for the sidebar's spinners. It
- * reads the same list, and the same test, as the chat's tray. The list is refreshed by the
+ * uses the chat tray's test over the caller's own automations; ones shared into a project aren't
+ * read here. The list is refreshed by the
  * server's automations_changed push, which the session updates stream invalidates, so this
  * query has no timer of its own; it is a separate observer, so it doesn't poll like the
  * Automations page does.

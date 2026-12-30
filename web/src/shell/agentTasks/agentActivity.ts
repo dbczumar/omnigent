@@ -107,16 +107,15 @@ export function isSourceWatch(task: ScheduledTask): boolean {
 
 /**
  * The automations an agent's board has, from the caller's list: its trigger automations, and the
- * scheduled ones on its board, whether they watch a source or not.
+ * scheduled ones on its board that are armed or running, whether they watch a source or not.
  */
 export function automationsOfAgent(boardId: string, automations: readonly ScheduledTask[]) {
-  return automations.filter((task) =>
-    isWatchAutomation(task)
-      ? task.omniAgentId === boardId
-      : task.omniAgentId == null
-        ? task.projectId === boardId
-        : task.omniAgentId === boardId,
-  );
+  return automations.filter((task) => {
+    if (isWatchAutomation(task)) return task.omniAgentId === boardId;
+    // A paused, finished or unscheduled one does nothing now, so it gets no chip.
+    if (task.nextRunAt == null && !isScheduledRunRunning(task)) return false;
+    return task.omniAgentId == null ? task.projectId === boardId : task.omniAgentId === boardId;
+  });
 }
 
 /** The watches an agent's board files: its automations that read a source. */

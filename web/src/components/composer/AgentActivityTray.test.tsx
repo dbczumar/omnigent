@@ -959,7 +959,12 @@ describe("AgentActivityTray", () => {
   it("leaves out automations of other agents, and shows one that reads no source", () => {
     mockAutomations([
       automation({ id: "other", name: "Elsewhere", omniAgentId: OTHER_BOARD }),
-      automation({ id: "plain", name: "Daily report", prompt: "Summarize the week." }),
+      automation({
+        id: "plain",
+        name: "Daily report",
+        prompt: "Summarize the week.",
+        nextRunAt: "2026-12-31T17:00:00Z",
+      }),
     ]);
     renderTray();
     expect(screen.getAllByTestId("agent-activity-watch").map((chip) => chip.textContent)).toEqual([
@@ -1029,6 +1034,16 @@ describe("AgentActivityTray", () => {
     expect(chip.textContent).toBe("Every 15 minutes2m");
     expect(chip.querySelector(".lucide-clock")).not.toBeNull();
     expect(within(chip).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("gives a paused, finished or unscheduled automation no chip", () => {
+    mockAutomations([
+      scheduled({ id: "paused", name: "Paused sweep", state: "paused", nextRunAt: null }),
+      scheduled({ id: "once", name: "Ran once", rrule: "FREQ=DAILY;COUNT=1", nextRunAt: null }),
+      scheduled({ id: "none", name: "No schedule", rrule: null, nextRunAt: null }),
+    ] as ScheduledTask[]);
+    renderTray();
+    expect(screen.queryByTestId("agent-activity-watch")).toBeNull();
   });
 
   it("spins a scheduled automation's chip in place of its last run while the run goes", () => {
