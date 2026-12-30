@@ -19,7 +19,11 @@ import pytest
 
 from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD
-from omnigent.omni_agents.inline_jobs import INLINE_JOB_MESSAGE, INLINE_JOB_WRITE_LIMIT_S
+from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_GUARD_LABEL_KEY,
+    INLINE_JOB_MESSAGE,
+    INLINE_JOB_WRITE_LIMIT_S,
+)
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.activity_logging import install_server_activity_observer
 from omnigent.server.activity_measures import INLINE_JOB_GUARD
@@ -247,6 +251,75 @@ async def test_a_reused_allow_in_a_persons_turn_ends_at_the_limit(
 
         _later(monkeypatch, 200)
         assert ALLOW_CACHE_FIELD not in await _evaluate(client, chat, _READ)
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_the_scorecard_counts_each_guarded_turn_once_per_session(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused turn retrying its writes is one trigger; an override is counted apart."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        chat = _agent_chat(db_uri, project_id, ALICE)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        _native(db_uri, chat_id)
+        await _forward(client, db_uri, chat_id, person=True)
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
+        for write in (_EDIT, _COMMIT, _EDIT):
+            assert (await _evaluate(client, chat, write))["result"] == "POLICY_ACTION_DENY"
+
+        # The turn was stopped, leaving its mark; the person's next request is its own turn.
+        # Turns are told apart by the second they started in.
+        await asyncio.sleep(1.1)
+        SqlAlchemyConversationStore(db_uri).append(
+            chat_id,
+            [
+                NewConversationItem(
+                    type="message",
+                    response_id="resp-2",
+                    data=MessageData(
+                        role="user",
+                        content=[{"type": "input_text", "text": "Now add the FAQ."}],
+                        user_authored=True,
+                    ),
+                )
+            ],
+        )
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
+        assert (await _evaluate(client, chat, _EDIT))["result"] == "POLICY_ACTION_DENY"
+
+        await _person_says(client, db_uri, chat_id, "Just do it here, please.")
+        _later(monkeypatch, INLINE_JOB_WRITE_LIMIT_S + 5)
+        for write in (_EDIT, _COMMIT):
+            assert (await _evaluate(client, chat, write))["result"] == "POLICY_ACTION_ALLOW"
+
+        health = await client.get(
+            "/v1/factory/orchestration-health", headers={"X-Forwarded-Email": ALICE}
+        )
+        assert health.status_code == 200, health.text
+        guard = health.json()["hand_off_guard"]
+        assert guard["refused"] == 2
+        assert guard["overridden"] == 1
+        assert guard["truncated"] is False
+        assert [
+            (entry["session_id"], entry["board_id"], entry["refused"], entry["overridden"])
+            for entry in guard["sessions"]
+        ] == [(chat_id, project_id, 2, 1)]
+
+        # Only the guard writes its counts.
+        forged = await client.patch(
+            f"/v1/sessions/{chat_id}",
+            json={"labels": {INLINE_JOB_GUARD_LABEL_KEY: '{"n":[0,9],"t":[]}'}},
+            headers={"X-Forwarded-Email": ALICE},
+        )
+        assert forged.status_code == 400, forged.text
+        assert "long-turn guard" in forged.text
     finally:
         for undo in unregister:
             undo()
