@@ -55,6 +55,7 @@ import {
   useSharedScheduledTasks,
   useUpdateScheduledTask,
 } from "@/hooks/useScheduledTasks";
+import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useNow } from "@/hooks/useNow";
 import { runNowErrorMessage, showScheduledTaskActionFailed } from "@/hooks/useFactoryWatcher";
 import { useViewerId } from "@/hooks/useViewerId";
@@ -89,7 +90,7 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
 // A phone splits the row into equal 44px tabs, so the longer labels shorten to fit 390px.
 const VIEW_TAB_CLASS = "h-8 flex-none px-3 max-md:h-11 max-md:flex-1";
 
-/** The tab's name, shortened on a phone; its aria-label keeps the full name. */
+/** The tab's name, shortened on a phone. */
 function ViewTabLabel({ full, short }: { full: string; short: string }) {
   return (
     <>
@@ -148,6 +149,8 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
   useDocumentTitle("Automations");
   const newTaskButtonRef = useRef<HTMLButtonElement>(null);
   const [pointerTabInteraction, setPointerTabInteraction] = useState(false);
+  // A phone shows "Yours"; the tab's name must contain it so speech input can say it.
+  const phoneLayout = useIsMobileViewport();
   const { trackClick, trackValueChange } = useOmnigentAnalytics();
   // A single shared, slowly-ticking clock for the whole list. Passing it down to
   // each row (rather than each row owning a timer) keeps the relative next-run
@@ -475,7 +478,11 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
               "[&_[role=tab]:focus-visible]:border-transparent [&_[role=tab]:focus-visible]:ring-0 [&_[role=tab]:focus-visible]:outline-none",
           )}
         >
-          <TabsTrigger value="yours" aria-label="Your automations" className={VIEW_TAB_CLASS}>
+          <TabsTrigger
+            value="yours"
+            aria-label={phoneLayout ? "Yours" : "Your automations"}
+            className={VIEW_TAB_CLASS}
+          >
             <ViewTabLabel full="Your automations" short="Yours" />
           </TabsTrigger>
           {(sharedListAvailable || view === "shared") && (
