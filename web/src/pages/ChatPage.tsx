@@ -109,7 +109,7 @@ import { useSessionShared } from "@/hooks/useSessionShared";
 import type { NativeModelOption, Session, SessionStatus, SkillSummary } from "@/lib/types";
 import { usePromptHistory } from "@/hooks/usePromptHistory";
 import { useReplyDraft } from "@/hooks/useReplyDraft";
-import { useModelPickerHotkey } from "@/hooks/useModelPickerHotkey";
+import { useModelPickerHotkey, useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { useFocusComposerHotkey } from "@/hooks/useFocusComposerHotkey";
 import { useTypeToComposer } from "@/hooks/useTypeToComposer";
 import { useAutoGrowTextarea } from "@/hooks/useAutoGrowTextarea";
@@ -3089,6 +3089,7 @@ function ComposerImpl(
   const modelPickerHotkeyEnabled =
     showModels && codexModelOptions.length > 0 && !isReadOnly && !unreachable && !configBusy;
   useModelPickerHotkey(() => openPicker("harness"), modelPickerHotkeyEnabled);
+  useModelPickerRequests(composerSessionId, () => openPicker("harness"), modelPickerHotkeyEnabled);
   const hydratedComposerContext = useMemo(
     () => composerContextFromLabels(composerSession?.labels),
     [composerSession?.labels],
