@@ -4049,11 +4049,15 @@ function NewChatLandingContent({
       }
       // Sandbox no longer offered (e.g. the server dropped it) — fall through.
     } else if (lastChoice) {
-      // Restore offline hosts too; availability gates creation, not selection.
-      // Wait for the list so a remembered host cannot lose to a default.
+      // Restore a remembered host that is still online. One that has gone offline
+      // yields to an online default, so the picker never lands on "unavailable";
+      // with nothing else online it is restored, as before. Wait for the list so a
+      // remembered host cannot lose to a default.
       if (hostsLoading) return;
       const stored = (hosts ?? []).find((h) => h.host_id === lastChoice);
-      if (stored && (!floating || panelAllowsHost(panelHostId, stored))) {
+      const storedYields =
+        stored?.status === "offline" && (hosts ?? []).some((h) => h.status === "online");
+      if (stored && !storedYields && (!floating || panelAllowsHost(panelHostId, stored))) {
         autoPickedHostRef.current = null;
         setSelectedHostId(stored.host_id);
         return;
@@ -4061,7 +4065,7 @@ function NewChatLandingContent({
       // A transient host-list gap must not replace the saved VM with the local
       // or sandbox default. Leave the slot empty until it returns or the user picks again.
       // The panel hides that host, so it takes its default.
-      if (!floating) return;
+      if (!floating && stored === undefined) return;
     }
 
     if (managedSandboxesEnabled) {

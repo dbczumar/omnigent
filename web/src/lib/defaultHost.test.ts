@@ -60,6 +60,31 @@ describe("defaultOnlineHost", () => {
   it("has no default when nothing is online", () => {
     expect(defaultOnlineHost([host("h_1", "host1", "offline")])).toBeUndefined();
   });
+
+  it("picks a fallback-only host only when no other host is online", () => {
+    const marked = { ...host("h_a", "alpha"), fallback_only: true };
+    const team = { ...host("h_z", "zulu"), fallback_only: false };
+    const hosts = [marked, team];
+    expect(defaultOnlineHost(hosts)?.host_id).toBe("h_z");
+    expect(defaultOnlineHost([...hosts].reverse())?.host_id).toBe("h_z");
+    expect(defaultOnlineHost([marked])?.host_id).toBe("h_a");
+  });
+
+  it("ranks an unmarked host ahead of a marked one even when the marked one is on the server's commit", () => {
+    const marked = { ...host("h_a", "alpha"), fallback_only: true, on_server_build: true };
+    const team = { ...host("h_z", "zulu"), on_server_build: false };
+    expect(defaultOnlineHost([marked, team])?.host_id).toBe("h_z");
+  });
+
+  it("never picks a marked offline host, and keeps the server-commit order within unmarked hosts", () => {
+    const hosts = [
+      { ...host("h_off", "alpha", "offline"), fallback_only: false },
+      { ...host("h_b", "bravo"), fallback_only: true },
+      { ...host("h_c", "charlie"), fallback_only: false, on_server_build: false },
+      { ...host("h_d", "delta"), fallback_only: false, on_server_build: true },
+    ];
+    expect(defaultOnlineHost(hosts)?.host_id).toBe("h_d");
+  });
 });
 
 describe("hostsThatCanRun", () => {

@@ -214,6 +214,7 @@ import { codexApprovalModeFromSession } from "@/lib/codexApprovalMode";
 import type { AutomationSourceSession } from "@/lib/automationFromSession";
 import { DEFAULT_AUTOMATION_PROJECT } from "@/lib/automationSessions";
 import type { Session } from "@/lib/types";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import {
   AutomationAgentIcon,
   type AutomationAgent,
@@ -1024,7 +1025,7 @@ function ScheduledTaskDialogContent({
   useEffect(() => {
     if (open) targetChosenRef.current = false;
   }, [open]);
-  const defaultHostId = hosts?.find((h) => h.status === "online")?.host_id;
+  const defaultHostId = defaultOnlineHost(hosts ?? [])?.host_id;
   const targetInputsLoaded = !curationPending && !hostsPending;
   // From a session: a sandbox when the offered provider lists repositories (with the
   // session's repository), else the session's own connected host and directory, else
@@ -1348,8 +1349,7 @@ function ScheduledTaskDialogContent({
   // Host whose `configured_harnesses` drives the picker's "needs setup" badges.
   // Before a host is picked (or for an older unpinned task), fall back to the
   // first ONLINE host so unconfigured agents show "needs setup" right away.
-  const badgeHost =
-    selectedHost ?? hostOptions.find((h) => h.status === "online") ?? hostOptions[0];
+  const badgeHost = selectedHost ?? defaultOnlineHost(hostOptions) ?? hostOptions[0];
   // Trigger messages fit what both the server and the pinned polling host deliver.
   const savedMessageMaxChars =
     editingTemplateTrigger && originalTargetSelected

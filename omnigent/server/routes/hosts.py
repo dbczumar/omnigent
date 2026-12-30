@@ -95,6 +95,7 @@ from omnigent.server.project_session_cleanup import runner_binding_options
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.routes._host_launch import (
     LAUNCH_TIMEOUT_ENV_VAR,
+    fallback_host_ids,
     host_absent_error,
     resolve_host_launch,
     resolve_host_liveness_window_s,
@@ -1089,6 +1090,7 @@ def create_hosts_router(
         )
         harness_setup_enabled = harness_install_enabled(harness_install_gate)
         server_commit = await asyncio.to_thread(running_build_commit)
+        fallback_ids = fallback_host_ids()
         result: list[dict[str, Any]] = []
         for host in hosts:
             # Status comes from the DB, not host_registry. The registry
@@ -1114,6 +1116,9 @@ def create_hosts_router(
                 # user-connectable machines.
                 "sandbox_provider": host.sandbox_provider,
                 "configured_harnesses": host.configured_harnesses,
+                # Set by the deployment (OMNIGENT_FALLBACK_HOST_IDS). Pickers
+                # default to such a host only when no other host is online.
+                "fallback_only": host.host_id in fallback_ids,
                 # Held in memory from the host's connect handshake, not the
                 # hosts row. ``None`` means this replica has no report yet —
                 # emitted as-is so a client can tell "unknown" from "not
@@ -1189,6 +1194,7 @@ def create_hosts_router(
             # server-managed sandbox host (e.g. "modal").
             "sandbox_provider": host.sandbox_provider,
             "configured_harnesses": host.configured_harnesses,
+            "fallback_only": host.host_id in fallback_host_ids(),
             # Same semantics as list_hosts: reported on connect and held in
             # memory, so ``None`` is "no report on this replica yet".
             "gateway_inference": host_registry.gateway_inference(host.host_id),

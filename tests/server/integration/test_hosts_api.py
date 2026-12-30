@@ -809,6 +809,30 @@ async def test_hosts_api_marks_which_hosts_run_the_server_commit(
     assert {h["on_server_build"] for h in listing.json()["hosts"]} == {None}
 
 
+async def test_hosts_api_marks_fallback_only_hosts_from_the_deployment(
+    host_api_app: tuple[FastAPI, HostRegistry, HostStore, SqlAlchemyConversationStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host the deployment names in OMNIGENT_FALLBACK_HOST_IDS is flagged, the rest are not."""
+    monkeypatch.setenv("OMNIGENT_FALLBACK_HOST_IDS", f" {_STALE_HOST_ID} ,, unknown_host ")
+    app, registry, _hs, _cs = host_api_app
+    _team = await _connect_host(app, registry)
+    _fallback = await _connect_host(app, registry, _STALE_HOST_ID, "bonus")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        listing = await client.get("/v1/hosts")
+        single = await client.get(f"/v1/hosts/{_STALE_HOST_ID}")
+        other = await client.get(f"/v1/hosts/{_HOST_ID}")
+
+    assert listing.status_code == 200
+    assert {h["host_id"]: h["fallback_only"] for h in listing.json()["hosts"]} == {
+        _HOST_ID: False,
+        _STALE_HOST_ID: True,
+    }
+    assert single.json()["fallback_only"] is True
+    assert other.json()["fallback_only"] is False
+
+
 async def test_gateway_inference_reconverges_after_a_server_restart(
     db_uri: str,
 ) -> None:

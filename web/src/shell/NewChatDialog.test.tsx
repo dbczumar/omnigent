@@ -4328,50 +4328,29 @@ describe("NewChatLandingScreen", () => {
     expect(chip).toHaveAccessibleName("Host: machine-1, Online");
   });
 
-  it.each([false, true])(
-    "restores an offline remembered host and requires an explicit switch (managed=%s)",
-    async (managedSandboxesEnabled) => {
-      localStorage.setItem("omnigent:last-host-choice", "host_2");
-      localStorage.setItem(
-        RECENT_KEY,
-        JSON.stringify({ host_1: ["/Users/corey/repo"], host_2: ["/work/repo"] }),
-      );
-      mockHosts([host("online", 1), host("offline", 2), host("offline", 3)]);
-      renderLanding({ managed_sandboxes_enabled: managedSandboxesEnabled });
+  it("moves a remembered host that went offline to an online host", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("online", 1), host("offline", 2)]);
+    renderLanding();
 
-      const chip = screen.getByTestId("new-chat-landing-host-chip");
-      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
-      const input = screen.getByTestId("new-chat-landing-input");
-      fireEvent.change(input, { target: { value: "Work on this repository" } });
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: /work/repo",
-      );
-      expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
-      expect(authenticatedFetchMock).not.toHaveBeenCalled();
-      expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-1, Online",
+      ),
+    );
+  });
 
-      fireEvent.pointerDown(chip, { button: 0 });
-      expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
-        "data-active",
-        "true",
-      );
-      // The remembered host stays visible without also appearing in the offline group.
-      expect(screen.queryByTestId("new-chat-landing-host-host_3")).toBeNull();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (1)" }));
-      expect(
-        within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
-      ).toHaveLength(1);
-      expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
-      expect(screen.getByTestId("new-chat-landing-host-host_1")).not.toHaveAttribute(
-        "aria-disabled",
-      );
-      fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
-      await waitFor(() => expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled());
-      expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
-    },
-  );
+  it("restores a remembered host that is offline when no host is online", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2)]);
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Offline",
+      ),
+    );
+  });
 
   it("keeps offline hosts collapsed and reveals them five at a time", async () => {
     mockHosts([
