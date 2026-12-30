@@ -23,9 +23,13 @@ if mode == "hang":
 print(json.dumps({"type": "system", "subtype": "init", "model": "m"}))
 if mode == "crash":
     sys.exit(1)
-result = {"type": "result", "subtype": "success", "is_error": mode == "refused"}
-if mode == "refused":
+result = {"type": "result", "subtype": "success", "is_error": mode != "ok"}
+if mode == "rate-limited":
     result["result"] = "API Error: 429 budget exhausted"
+if mode == "not-found":
+    result["result"] = (
+        'API Error: 404 {"type":"error","error":{"type":"not_found_error","message":"model: m"}}'
+    )
 print(json.dumps(result))
 """
 
@@ -44,20 +48,22 @@ def _fake_claude(tmp_path: Path, mode: str) -> tuple[tuple[str, list[str], dict[
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mode", "answered"),
+    ("mode", "verdict"),
     [
-        pytest.param("ok", True, id="answers"),
-        pytest.param("refused", False, id="error-reply"),
-        pytest.param("crash", False, id="no-result"),
-        pytest.param("hang", False, id="too-slow"),
+        pytest.param("ok", "answered", id="answers"),
+        pytest.param("not-found", "unserved", id="not-found"),
+        # A rate limit, a crash or a slow reply says nothing about whether it is served.
+        pytest.param("rate-limited", "unknown", id="rate-limited"),
+        pytest.param("crash", "unknown", id="no-result"),
+        pytest.param("hang", "unknown", id="too-slow"),
     ],
 )
-async def test_only_a_successful_reply_in_time_counts_as_answering(
-    tmp_path: Path, mode: str, answered: bool
+async def test_only_a_reply_in_time_answers_and_only_a_not_found_refusal_is_unserved(
+    tmp_path: Path, mode: str, verdict: str
 ) -> None:
     invocation, log = _fake_claude(tmp_path, mode)
 
-    assert await claude_native.claude_model_answers(invocation, timeout_s=2.0) is answered
+    assert await claude_native.claude_model_answer(invocation, timeout_s=2.0) == verdict
 
     (call,) = [json.loads(line) for line in log.read_text().splitlines()]
     # An empty scratch directory, removed afterwards: no project memory read or written.
@@ -84,3 +90,59 @@ def test_the_probe_asks_one_reply_of_the_named_model_without_leaving_a_session(
     assert args[args.index("--max-turns") + 1] == "1"
     assert "--no-session-persistence" in args
     assert json.loads(args[args.index("--settings") + 1]) == {"disableAllHooks": True}
+
+
+def _result(*, is_error: bool, subtype: str = "success", result: str = "") -> str:
+    init = json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-6"})
+    return f"{init}\n" + json.dumps(
+        {"type": "result", "subtype": subtype, "is_error": is_error, "result": result}
+    )
+
+
+_NOT_FOUND = (
+    'API Error: 404 {"type":"error","error":{"type":"not_found_error",'
+    '"message":"model: claude-opus-5-6"}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "verdict"),
+    [
+        pytest.param(_result(is_error=False, result="ok"), "answered", id="reply"),
+        pytest.param(_result(is_error=True, result=_NOT_FOUND), "unserved", id="not-found"),
+        pytest.param(
+            _result(
+                is_error=True,
+                result="There's an issue with the selected model (claude-opus-5-6). "
+                "It may not exist or you may not have access to it.",
+            ),
+            "unserved",
+            id="claude-model-issue",
+        ),
+        pytest.param(
+            _result(
+                is_error=True,
+                result='API Error: 429 {"type":"error","error":{"type":"rate_limit_error",'
+                '"message":"Number of request tokens has exceeded your per-minute rate limit"}}',
+            ),
+            "unknown",
+            id="rate-limited",
+        ),
+        pytest.param(
+            _result(
+                is_error=True,
+                result='API Error: 529 {"type":"error","error":{"type":"overloaded_error",'
+                '"message":"Overloaded"}}',
+            ),
+            "unknown",
+            id="overloaded",
+        ),
+        pytest.param(_result(is_error=True, subtype="error_max_turns"), "unknown", id="max-turns"),
+        pytest.param("not json\n", "unknown", id="no-result"),
+        pytest.param("", "unknown", id="no-output"),
+    ],
+)
+def test_only_a_reply_answers_and_only_a_not_found_refusal_is_unserved(
+    stdout: str, verdict: str
+) -> None:
+    assert claude_native.claude_model_answer_from_output(stdout) == verdict

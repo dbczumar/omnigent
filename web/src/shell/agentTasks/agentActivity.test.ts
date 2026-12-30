@@ -12,14 +12,17 @@ import {
   checkedAgeLabel,
   isTicketWorkerOf,
   isWatchAutomation,
+  isWatchChecking,
   isWorkingSession,
   JUST_FILED_MS,
   runningTasksOf,
   runningWorkStartedAt,
+  scheduledWatchSource,
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
   watchAccessibleName,
+  watchCheckedAt,
   watchSourceLabel,
   watchSourceOf,
   oldestStampedBlockS,
@@ -91,6 +94,76 @@ describe("watches", () => {
   });
 });
 
+describe("scheduled watches", () => {
+  const WEEKDAYS = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0";
+  const slack = task({
+    id: "slack",
+    name: "Weekday Slack watch: what needs me",
+    prompt: "Check my messages for work I need to do.",
+    rrule: WEEKDAYS,
+    nextRunAt: "2026-12-31T17:00:00Z",
+    omniAgentId: "b",
+  });
+  const scheduled = (overrides: Partial<ScheduledTask>) =>
+    task({ rrule: WEEKDAYS, nextRunAt: "2026-12-31T17:00:00Z", ...overrides });
+
+  it("counts a recurring automation that names a source as watching it", () => {
+    expect(scheduledWatchSource(slack)).toBe("slack");
+    expect(scheduledWatchSource(scheduled({ prompt: "Look through my gmail inbox." }))).toBe(
+      "gmail",
+    );
+    expect(
+      scheduledWatchSource(scheduled({ prompt: "Check new invites on Google  Calendar." })),
+    ).toBe("google_calendar");
+    expect(scheduledWatchSource(scheduled({ prompt: "Monitor my linear tickets." }))).toBe(
+      "linear",
+    );
+    expect(watchSourceOf(slack)?.source).toBe("slack");
+  });
+
+  it("takes the source the name names before the prompt's, and the first one named", () => {
+    const both = scheduled({ name: "Check Jira and Slack", prompt: "Check Gmail." });
+    expect(scheduledWatchSource(both)).toBe("jira");
+    expect(scheduledWatchSource(scheduled({ name: "Daily", prompt: "Check Gmail." }))).toBe(
+      "gmail",
+    );
+  });
+
+  it("leaves out one-time runs, unscheduled automations and ones that name no source", () => {
+    expect(scheduledWatchSource({ ...slack, rrule: "FREQ=DAILY;COUNT=1" })).toBeNull();
+    expect(scheduledWatchSource({ ...slack, rrule: null })).toBeNull();
+    expect(
+      scheduledWatchSource(task({ prompt: "Summarize the week.", rrule: WEEKDAYS })),
+    ).toBeNull();
+    // "linear" as an everyday word is not the service.
+    expect(
+      scheduledWatchSource(task({ prompt: "Fit a linear model to sales.", rrule: WEEKDAYS })),
+    ).toBeNull();
+  });
+
+  it("keeps the scheduled watches filed on the agent's board", () => {
+    const filed = task({ ...slack, id: "filed", omniAgentId: null, projectId: "b" });
+    const other = task({ ...slack, id: "other", omniAgentId: "x", projectId: "x" });
+    // Another agent's automation filed on this board is that agent's watch.
+    const onBoard = task({ ...slack, id: "on-board", omniAgentId: "x", projectId: "b" });
+    expect(watchesOfAgent("b", [slack, filed, other, onBoard]).map((t) => t.id)).toEqual([
+      "slack",
+      "filed",
+    ]);
+  });
+
+  it("checks its source each time it runs", () => {
+    const ran = { ...slack, lastRunAt: NOW_S - 60, lastCheckedAt: null };
+    expect(watchCheckedAt(ran)).toBe(NOW_S - 60);
+    expect(isWatchChecking({ ...ran, lastRunStatus: "running" })).toBe(true);
+    expect(isWatchChecking({ ...ran, lastRunStatus: "succeeded" })).toBe(false);
+    // A trigger reports its own checks, which its runs don't stand for.
+    const trigger = task({ prompt: GMAIL, sessionMode: "continue", lastRunAt: NOW_S - 60 });
+    expect(watchCheckedAt(trigger)).toBeNull();
+    expect(isWatchChecking({ ...trigger, lastRunStatus: "running" })).toBe(false);
+  });
+});
+
 describe("agentBoardOfSession", () => {
   it("is the agent's board for an agent's thread", () => {
     expect(
@@ -110,23 +183,32 @@ describe("agentBoardOfSession", () => {
 
 describe("running tasks", () => {
   it("counts a task whose own session runs", () => {
-    expect(runningTasksOf([row({ id: "a", running: true })]).map((t) => t.id)).toEqual(["a"]);
+    expect(runningTasksOf([row({ id: "a", spinning: true })]).map((t) => t.id)).toEqual(["a"]);
   });
 
-  it("counts a parent with a running sub-task, though the parent itself isn't running", () => {
+  it("counts a parent the server marks as spinning, through its sub-task", () => {
     const parent = row({
       id: "parent",
-      running: false,
-      sub_tasks: [row({ id: "sub", running: true })],
+      spinning: true,
+      sub_tasks: [row({ id: "sub", spinning: true })],
     });
     expect(runningTasksOf([parent]).map((t) => t.id)).toEqual(["parent"]);
   });
 
-  it("ignores a done task, and a sub-task that is done though flagged running", () => {
-    const finished = row({ id: "done", state: "done", running: true });
+  it("takes the server's flag alone, so a parent it doesn't mark spinning is not counted", () => {
     const parent = row({
       id: "parent",
-      sub_tasks: [row({ id: "sub", running: true, state: "done" })],
+      spinning: false,
+      sub_tasks: [row({ id: "sub", spinning: true })],
+    });
+    expect(runningTasksOf([parent])).toEqual([]);
+  });
+
+  it("ignores a done task, and a sub-task that is done though flagged running", () => {
+    const finished = row({ id: "done", state: "done", spinning: true });
+    const parent = row({
+      id: "parent",
+      sub_tasks: [row({ id: "sub", spinning: true, state: "done" })],
     });
     expect(runningTasksOf([finished, parent])).toEqual([]);
   });
@@ -139,7 +221,7 @@ describe("worker sessions", () => {
       worker_session_ids: ["p1"],
       sub_tasks: [
         row({ id: "idle-sub", worker_session_ids: ["i1"] }),
-        row({ id: "run-sub", running: true, worker_session_ids: ["s1", "p1"] }),
+        row({ id: "run-sub", running: true, spinning: true, worker_session_ids: ["s1", "p1"] }),
       ],
     });
     const refs = workerSessionsOf(parent);
@@ -192,6 +274,19 @@ describe("working sessions", () => {
     expect(isWorkingSession(session("idle", { bg: false }))).toBe(false);
     expect(isWorkingSession(session("idle"))).toBe(false);
     expect(isWorkingSession(session("failed"))).toBe(false);
+  });
+
+  it("a sub-task that spins with no live worker has no workers to stop or to time", () => {
+    const parent = row({
+      id: "parent",
+      spinning: true,
+      sub_tasks: [row({ id: "sub", spinning: true, running: false, worker_session_ids: ["sw1"] })],
+    });
+    const refs = workerSessionsOf(parent);
+    const sessions = reads({ sw1: session("idle", { bg: true, ageS: 600 }) });
+    expect(refs.some((item) => item.listedRunning)).toBe(false);
+    expect(workersToStop(refs, sessions)).toEqual([]);
+    expect(runningWorkStartedAt(refs, sessions)).toBeNull();
   });
 
   it("takes a running sub-task's idle-status worker with background work as its running work", () => {

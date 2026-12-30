@@ -475,6 +475,11 @@ _MANAGED_RUNNER_REPLACEMENT_WAIT_S = 15 * 60.0
 _HOST_RUNNER_STATUS_TIMEOUT_S = 3.0
 
 
+# How late a healthy peer's answer to a ping may arrive before the wake check
+# counts its tunnel as stale.
+_MANAGED_RESUMABLE_TUNNEL_LATE_REPLY_MARGIN_S = 5.0
+
+
 _MANAGED_RESUMABLE_TUNNEL_STALE_S = 30.0
 
 
@@ -626,8 +631,14 @@ _RUNNER_RELAY_READY_TIMEOUT_S = 5.0
 _RUNNER_FORWARD_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=10.0)
 
 
+# Item types only the server writes: an approval verdict records a person's answer,
+# so a client posting one would show an answer nobody gave.
+SERVER_WRITTEN_ITEM_TYPES: frozenset[str] = frozenset({"approval_verdict"})
+
 # Event types clients post; ``/v1/info`` advertises these as ``session_event_types``.
-CLIENT_SESSION_EVENT_TYPES: frozenset[str] = frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) | {
+CLIENT_SESSION_EVENT_TYPES: frozenset[str] = (
+    frozenset(ITEM_TYPE_TO_DATA_CLS.keys()) - SERVER_WRITTEN_ITEM_TYPES
+) | {
     _INTERRUPT_TYPE,
     _APPROVAL_TYPE,
     _MCP_ELICITATION_TYPE,
@@ -1404,6 +1415,7 @@ __all__ = [
     "_LAST_TASK_ERROR_REMEDIATION_LABEL_KEY",
     "_LAST_TASK_ERROR_TITLE_LABEL_KEY",
     "_MANAGED_LAUNCH_FAILURE_RECORD_TIMEOUT_S",
+    "_MANAGED_RESUMABLE_TUNNEL_LATE_REPLY_MARGIN_S",
     "_MANAGED_RESUMABLE_TUNNEL_STALE_S",
     "_MANAGED_RUNNER_REPLACEMENT_WAIT_S",
     "_MAX_TERMINAL_LAUNCH_ARGS",

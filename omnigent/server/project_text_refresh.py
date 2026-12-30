@@ -142,12 +142,14 @@ async def _push_text(
     envelope = await with_session_instructions({SESSION_INIT_PAYLOAD_KEY: {}}, conversation)
     init = envelope.get(SESSION_INIT_PAYLOAD_KEY)
     text = init.get("session_instructions") if isinstance(init, dict) else None
-    if not isinstance(text, str):
+    if not isinstance(init, dict) or not isinstance(text, str):
         return None
     body: dict[str, Any] = {"session_instructions": text}
     # An Omni Agent's skills ride along; runners without skill support ignore the field.
     if isinstance(init, dict) and isinstance(init.get("agent_skills"), list):
         body["agent_skills"] = init["agent_skills"]
+    if isinstance(init, dict) and "session_update_instructions" in init:
+        body["session_update_instructions"] = init["session_update_instructions"]
     return await runner_client.post(
         f"/v1/sessions/{quote(conversation.id, safe='')}/instructions",
         json=body,

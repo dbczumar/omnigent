@@ -176,6 +176,31 @@ def reminder_id(
     ).hex
 
 
+def _log_merged(project_id: str, ticket_id: str, url: str, merged_at: object) -> None:
+    """Log a merge once, when its reminder's fixed id first saves, keyed like KPIs' PRs."""
+    try:
+        # Imported here so loading the server doesn't load the beta package.
+        from omnigent.factory.beta.pr_metrics import pr_key
+
+        key = pr_key(url)
+    except (ImportError, ValueError) as exc:
+        # Telemetry never stops the scan's remaining reminders; the error type keeps the URL out.
+        _logger.warning(
+            "Board scan couldn't key a merged PR for telemetry: %s", type(exc).__name__
+        )
+        return
+    _logger.info(
+        "Factory ticket PR merged",
+        extra=debug_event(
+            "factory_pr_merged",
+            project_id=project_id,
+            ticket_id=ticket_id,
+            pr_key=key,
+            merged_at=merged_at,
+        ),
+    )
+
+
 async def _public_credential(_user_id: str | None) -> tuple[str, str | None]:
     return github_pr_status.PUBLIC_SCOPE, None
 
@@ -374,7 +399,7 @@ class BoardScan:
         self._branch_boards: dict[tuple[int, str], int] = {}
         self._branch_notes = itertools.count()
         self._tick_branch_checked: set[tuple[int, str]] = set()
-        runtime.on_ticket_events(self._note_waits_set)
+        self._stop_noting_waits = runtime.on_ticket_events(self._note_waits_set)
         self._github_transport = github_transport
         self._github_credential = github_credential or _public_credential
         # Merged links this process already reminded about; the event id is the durable dedupe.
@@ -772,6 +797,10 @@ class BoardScan:
                 self._timed_waits.pop((workspace, project_id, ticket.id), None)
             else:
                 self._timed_waits[(workspace, project_id, ticket.id)] = wait[1]
+
+    def close(self) -> None:
+        """Stop noting the waits that writes set, once this scan's server stops."""
+        self._stop_noting_waits()
 
     def _note_waits_set(self, change: TicketActivityChange) -> None:
         """Note the waits a ticket write set, so the next tick acts on them.
@@ -1578,6 +1607,8 @@ class BoardScan:
                     ),
                 )
                 budget.remaining -= 1
+                if saved:
+                    _log_merged(project.id, ticket.id, url, status.get("merged_at"))
                 if (
                     saved
                     and links[ticket.id] > 1

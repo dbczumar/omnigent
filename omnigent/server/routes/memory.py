@@ -7,7 +7,9 @@ arrives from a runner carrying the owner's credential, plus the calling session
 in the orchestration-source header. For those calls the route also requires that
 the session is the owner's, that the runner is the one bound to it, and that no
 one else can add input to it (a collaborator's turn would otherwise run with the
-owner's memory).
+owner's memory). A session on an Omni Agent's board is held to that agent's subtree of
+the person's memory, ``/agents/<agent>/``: everything else in it belongs to other
+agents, or to the person across all of them.
 """
 
 from __future__ import annotations
@@ -21,12 +23,12 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import RESERVED_USER_LOCAL, AuthProvider
 from omnigent.server.feature_flags import Feature
+from omnigent.server.routes._agent_origin import is_agent_connection
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.session_orchestration import require_private_bound_source
-from omnigent.stores.conversation_store import ConversationStore
+from omnigent.stores.conversation_store import Conversation, ConversationStore
 from omnigent.stores.memory_store import (
     ACTOR_TYPE_USER,
     DEFAULT_PAGE_SIZE,
@@ -192,6 +194,39 @@ class _MemoryPreferenceRoute(APIRoute):
         return preference_handler
 
 
+def _within(root: str, path: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def _outside(root: str) -> OmnigentError:
+    return OmnigentError(
+        f"This agent's memory is under {root}/, and nothing outside it is read or changed "
+        f"here. A person's standing preferences for this agent go in {root}/preferences, "
+        "saved from their own chat (the board's `memory_write` with path `preferences`).",
+        code=ErrorCode.FORBIDDEN,
+    )
+
+
+def _confined_path(root: str | None, path: str) -> str:
+    if root is not None and not _within(root, path):
+        raise _outside(root)
+    return path
+
+
+def _confined_prefix(root: str | None, prefix: str | None) -> tuple[bool, str | None]:
+    """Whether *prefix* reaches into *root*, and the prefix to read there.
+
+    One that takes in all of *root* reads just *root*; one outside it reads nothing, so
+    a listing of the usual places comes back empty rather than failing.
+    """
+    if root is None:
+        return True, prefix
+    trimmed = (prefix or "").rstrip("/")
+    if not trimmed or _within(trimmed, root):
+        return True, root
+    return _within(root, trimmed), trimmed
+
+
 def create_memory_router(
     memory_store: MemoryStore,
     *,
@@ -199,6 +234,7 @@ def create_memory_router(
     conversation_store: ConversationStore,
     permission_store: PermissionStore | None,
     user_settings_store: UserSettingsStore | None = None,
+    agent_root: Callable[[Conversation], str | None] | None = None,
 ) -> APIRouter:
     """
     Build the ``/memory`` router; mount it with ``prefix="/v1"``.
@@ -209,17 +245,28 @@ def create_memory_router(
     :param permission_store: Session sharing state. ``None`` refuses tool calls
         from authenticated users, whose calling session cannot be checked.
     :param user_settings_store: Current user choices, checked on every agent operation.
+    :param agent_root: The memory subtree a tool call's session is held to, or ``None``
+        for one that may use all of the person's memory.
     :returns: The router.
     """
     router = APIRouter(route_class=_MemoryRoute)
 
     async def resolve_actor(request: Request) -> MemoryActor:
-        agent_call = bool((request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip())
+        return (await resolve_call(request))[0]
+
+    async def resolve_call(request: Request) -> tuple[MemoryActor, str | None]:
+        """The memory's owner, and the subtree the calling session is held to."""
+        # Any runner header marks an agent's call: one carrying only the runner's token
+        # names no session, so it is refused rather than treated as the person's own.
+        agent_call = is_agent_connection(request)
         check_preference = agent_call and user_settings_store is not None
         return await asyncio.to_thread(checked_actor, request, agent_call, check_preference)
 
-    def checked_actor(request: Request, agent_call: bool, check_preference: bool) -> MemoryActor:
+    def checked_actor(
+        request: Request, agent_call: bool, check_preference: bool
+    ) -> tuple[MemoryActor, str | None]:
         user_id = require_user(request, auth_provider)
+        root = None
         if agent_call and user_id is not None:
             # A tool call: the session must be the owner's and private, and the
             # caller must be its bound runner. Without sharing state that cannot
@@ -229,22 +276,27 @@ def create_memory_router(
                     "Memory tool calls need session permissions on this server",
                     code=ErrorCode.FORBIDDEN,
                 )
-            require_private_bound_source(
+            source = require_private_bound_source(
                 request, user_id, conversation_store, permission_store, owner_private=True
             )
+            root = agent_root(source) if agent_root is not None else None
         if check_preference and user_settings_store is not None:
             if not user_settings_store.get_managed_memory_enabled(user_id=user_id):
                 raise OmnigentError(
                     "Managed memory use is disabled in your settings",
                     code=ErrorCode.FORBIDDEN,
                 )
-        return actor_for_user(user_id)
+        return actor_for_user(user_id), root
 
     @router.put("/memory/entry", response_model=MemoryEntryResponse)
     async def write_entry(request: Request, body: MemoryWriteRequest) -> MemoryEntryResponse:
-        actor = await resolve_actor(request)
+        actor, root = await resolve_call(request)
         entry = await asyncio.to_thread(
-            memory_store.write, actor, body.path, body.content, body.description
+            memory_store.write,
+            actor,
+            _confined_path(root, body.path),
+            body.content,
+            body.description,
         )
         return _entry_response(entry)
 
@@ -252,8 +304,8 @@ def create_memory_router(
     async def get_entry(
         request: Request, path: Annotated[str, Query(max_length=MAX_PATH_LENGTH)]
     ) -> MemoryEntryResponse:
-        actor = await resolve_actor(request)
-        entry = await asyncio.to_thread(memory_store.get, actor, path)
+        actor, root = await resolve_call(request)
+        entry = await asyncio.to_thread(memory_store.get, actor, _confined_path(root, path))
         if entry is None:
             raise OmnigentError(f"No memory at {path!r}", code=ErrorCode.NOT_FOUND)
         return _entry_response(entry)
@@ -262,16 +314,16 @@ def create_memory_router(
     async def delete_entry(
         request: Request, path: Annotated[str, Query(max_length=MAX_PATH_LENGTH)]
     ) -> MemoryDeleteResponse:
-        actor = await resolve_actor(request)
+        actor, root = await resolve_call(request)
         return MemoryDeleteResponse(
-            deleted=await asyncio.to_thread(memory_store.delete, actor, path)
+            deleted=await asyncio.to_thread(memory_store.delete, actor, _confined_path(root, path))
         )
 
     @router.post("/memory/entries:batchDelete", response_model=MemoryBatchDeleteResponse)
     async def batch_delete_entries(
         request: Request, body: MemoryBatchDeleteRequest | MemoryBatchDeleteByIdRequest
     ) -> MemoryBatchDeleteResponse:
-        if (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip():
+        if is_agent_connection(request):
             raise OmnigentError(
                 "Batch deletion is available only for memory management",
                 code=ErrorCode.FORBIDDEN,
@@ -299,7 +351,10 @@ def create_memory_router(
         page_token: Annotated[str | None, Query(max_length=_MAX_PAGE_TOKEN_LENGTH)] = None,
         page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     ) -> MemoryEntryList:
-        actor = await resolve_actor(request)
+        actor, root = await resolve_call(request)
+        inside, prefix = _confined_prefix(root, prefix)
+        if not inside:
+            return MemoryEntryList(entries=[], next_page_token=None)
         page = await asyncio.to_thread(memory_store.list, actor, prefix, page_token, page_size)
         return MemoryEntryList(
             entries=[_entry_response(entry) for entry in page.entries],
@@ -308,11 +363,14 @@ def create_memory_router(
 
     @router.post("/memory/search", response_model=MemorySearchResponse)
     async def search_entries(request: Request, body: MemorySearchRequest) -> MemorySearchResponse:
-        actor = await resolve_actor(request)
+        actor, root = await resolve_call(request)
         if not memory_store.supports_search:
             raise OmnigentError(MEMORY_SEARCH_UNSUPPORTED, code=ErrorCode.NOT_FOUND)
+        inside, path_prefix = _confined_prefix(root, body.path_prefix)
+        if not inside:
+            return MemorySearchResponse(hits=[])
         hits = await asyncio.to_thread(
-            memory_store.search, actor, body.query, body.path_prefix, body.limit
+            memory_store.search, actor, body.query, path_prefix, body.limit
         )
         return MemorySearchResponse(
             hits=[

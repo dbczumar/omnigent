@@ -1319,6 +1319,47 @@ async def test_forward_pane_signals_fails_and_interrupts_a_rejected_api_retry(
     assert len(sent_keys) == 3
 
 
+@pytest.mark.asyncio
+async def test_rejected_api_retry_and_its_turn_end_post_one_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A turn's StopFailure after its rejected API retry was reported, the Escape lost, posts
+    under that report's id, so the parent takes the turn once. The next prompt's turn end
+    posts under its own."""
+    bridge_dir, panes, _sent_keys = _fake_tmux_pane(monkeypatch, tmp_path, failed_send_keys=1)
+    calls, transport = _btw_recording_client_calls()
+    dedupe = forwarder._ForwardDedupeState()
+    hook_state = forwarder.HookForwardState(event_cursor=0, byte_offset=0)
+
+    async def _hook(event: str) -> None:
+        nonlocal hook_state
+        record_hook_event(bridge_dir, {"hook_event_name": event})
+        hook_state = await forwarder._forward_available_status_events(
+            client=client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            state=hook_state,
+            retry_tracker=forwarder._PostRetryTracker(),
+            dedupe=dedupe,
+            task_subjects={},
+            task_statuses={},
+            task_order=[],
+        )
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://ap") as client:
+        await _hook("UserPromptSubmit")
+        panes.append(_claude_pane(f"✻ {_BUDGET_RETRY_ERROR} · Retrying in 2s · attempt 3/10"))
+        await forwarder._forward_pane_signals(
+            client, session_id="conv1", bridge_dir=bridge_dir, dedupe=dedupe
+        )
+        for event in ("StopFailure", "UserPromptSubmit", "Stop"):
+            await _hook(event)
+
+    reports = [call["data"] for call in calls if call["type"] == "external_session_status"]
+    assert [report["status"] for report in reports] == ["failed", "failed", "idle"]
+    assert reports[0]["report_id"] == reports[1]["report_id"] != reports[2]["report_id"]
+
+
 @pytest.mark.parametrize(
     "status_row",
     [
@@ -1688,6 +1729,134 @@ async def test_a_silent_turn_on_a_served_model_is_left_running(
             await asyncio.wait({dedupe.model_check_task})
 
     assert checked == [None]
+    assert _failed_status_posts(calls) == []
+    assert sent_keys == []
+
+
+@pytest.mark.asyncio
+async def test_a_silent_turn_claude_is_retrying_is_not_probed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A retry row is Claude Code riding out an overload or rate limit; a probe adds load."""
+    bridge_dir, panes, sent_keys = _fake_tmux_pane(monkeypatch, tmp_path)
+    calls, transport = _btw_recording_client_calls()
+    dedupe = forwarder._ForwardDedupeState()
+    record_hook_event(bridge_dir, {"hook_event_name": "UserPromptSubmit"})
+    checked: list[str | None] = []
+
+    async def _check(model: str | None) -> forwarder.UnservedModel | None:
+        checked.append(model)
+        return forwarder.UnservedModel("Opus 5.6", "Sonnet", "claude-opus-5-6")
+
+    async def _poll(pane: str) -> None:
+        dedupe.pane_next_read = 0.0
+        panes.append(_claude_pane(pane))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+        if dedupe.model_check_task is not None:
+            await asyncio.wait({dedupe.model_check_task})
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://ap") as client:
+        await forwarder._forward_available_status_events(
+            client=client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            state=forwarder.HookForwardState(event_cursor=0, byte_offset=0),
+            retry_tracker=forwarder._PostRetryTracker(),
+            dedupe=dedupe,
+            task_subjects={},
+            task_statuses={},
+            task_order=[],
+        )
+        dedupe.hook_activity_at = time.monotonic() - 60.0
+        await _poll("✻ API error · Retrying in 2s · attempt 3/10")
+        assert checked == []
+
+        # Once the retries stop and the turn is still silent, its one check runs.
+        await _poll("✻ Working…")
+        await _poll("✻ Working…")
+        assert checked == [None]
+
+    assert len(_failed_status_posts(calls)) == 1
+    assert len(sent_keys) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_model_check_is_cancelled_when_its_prompt_settles(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A probe still running when its turn ends is stopped, not left to finish unread."""
+    bridge_dir, panes, sent_keys = _fake_tmux_pane(monkeypatch, tmp_path)
+    calls, transport = _btw_recording_client_calls()
+    dedupe = forwarder._ForwardDedupeState()
+    started = asyncio.Event()
+
+    async def _check(model: str | None) -> forwarder.UnservedModel | None:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    hook_state = forwarder.HookForwardState(event_cursor=0, byte_offset=0)
+
+    async def _hook(event: str) -> None:
+        nonlocal hook_state
+        record_hook_event(bridge_dir, {"hook_event_name": event})
+        hook_state = await forwarder._forward_available_status_events(
+            client=client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            state=hook_state,
+            retry_tracker=forwarder._PostRetryTracker(),
+            dedupe=dedupe,
+            task_subjects={},
+            task_statuses={},
+            task_order=[],
+        )
+
+    async def _poll() -> None:
+        dedupe.pane_next_read = 0.0
+        panes.append(_claude_pane("✻ Working…"))
+        await forwarder._forward_pane_signals(
+            client,
+            session_id="conv1",
+            bridge_dir=bridge_dir,
+            dedupe=dedupe,
+            unserved_model_check=_check,
+        )
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://ap") as client:
+        await _hook("UserPromptSubmit")
+        dedupe.hook_activity_at = time.monotonic() - 60.0
+        await _poll()
+        task = dedupe.model_check_task
+        assert task is not None
+        await started.wait()
+
+        await _hook("Stop")
+        await _poll()
+        assert dedupe.model_check_task is None
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # A rotated session's state is dropped the same way.
+        await _hook("UserPromptSubmit")
+        dedupe.hook_activity_at = time.monotonic() - 60.0
+        started.clear()
+        await _poll()
+        rotated = dedupe.model_check_task
+        assert rotated is not None
+        await started.wait()
+        forwarder._cancel_model_check(dedupe)
+        with pytest.raises(asyncio.CancelledError):
+            await rotated
+
     assert _failed_status_posts(calls) == []
     assert sent_keys == []
 

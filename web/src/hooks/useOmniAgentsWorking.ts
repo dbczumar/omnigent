@@ -1,5 +1,5 @@
-// Which agents and tasks have a turn running, for the spinners on their rows. The server
-// answers for the agent's task workers and older chats; the sidebar's session lists carry
+// Which agents have a turn running or a task in hand, for the spinners on their rows. The
+// server answers for each agent's own board and older chats; the sidebar's session lists carry
 // the caller's own loaded chats live, so a chat that starts spins before the next poll.
 
 import { useCallback, useMemo, useSyncExternalStore } from "react";
@@ -53,16 +53,3 @@ export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorking
     return { agentWorking: (agentId) => agents.has(agentId) };
   }, [data, cached]);
 }
-
-/** Whether a worker on a task has a turn running, by its board and ticket ids. */
-export function useWorkingTasks(): (projectId: string, ticketId: string) => boolean {
-  const { data } = useQuery(workingQuery);
-  return useMemo(() => {
-    const tasks = new Set(
-      (data?.tasks ?? []).map((task) => taskKey(task.project_id, task.ticket_id)),
-    );
-    return (projectId, ticketId) => tasks.has(taskKey(projectId, ticketId));
-  }, [data]);
-}
-
-const taskKey = (projectId: string, ticketId: string) => `${projectId}\u0000${ticketId}`;

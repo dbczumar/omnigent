@@ -6,7 +6,7 @@ import type { SessionUpdatesFrame } from "./sessionUpdatesSocket";
 
 /** The server truncates a watch-set past this many ids. */
 export const SERVER_MAX_WATCHED = 500;
-export const SERVER_MAX_WATCHED_TICKETS = 10;
+export const SERVER_MAX_WATCHED_TICKETS = 25;
 /** How long a starting tab waits for a leader before opening its own socket. */
 export const JOIN_TIMEOUT_MS = 3_000;
 // The server heartbeats every 30 s and the leader relays every frame, so a
@@ -27,6 +27,8 @@ const TAB_LOCK_PREFIX = "omnigent:session-updates:v1:tab:";
 export interface TicketWatch {
   project_id: string;
   ticket_id: string;
+  /** Only a list follows it: under the server's cap, tickets a view shows go first. */
+  background?: true;
 }
 
 export function ticketWatchKey(ticket: TicketWatch): string {
@@ -774,7 +776,22 @@ export class SharedSessionUpdates implements Omit<UpdatesTransport, "isWatching"
         .map((ticket) => [ticketWatchKey(ticket), ticket]),
     );
     for (const [key, ticket] of desired) if (!ordered.has(key)) ordered.set(key, ticket);
-    this.ticketUnion = [...ordered.values()];
+    // A ticket any tab shows counts as shown, and shown tickets keep their place ahead of
+    // those a list only follows; within each, the earlier keeps its place.
+    const foreground = new Set(
+      [...this.tickets, ...[...this.memberTickets.values()].flat()]
+        .filter((ticket) => !ticket.background)
+        .map(ticketWatchKey),
+    );
+    const merged = [...ordered].map(([key, ticket]) =>
+      foreground.has(key) && ticket.background
+        ? { project_id: ticket.project_id, ticket_id: ticket.ticket_id }
+        : ticket,
+    );
+    this.ticketUnion = [
+      ...merged.filter((ticket) => foreground.has(ticketWatchKey(ticket))),
+      ...merged.filter((ticket) => !foreground.has(ticketWatchKey(ticket))),
+    ];
     // Overflow tabs keep their HTTP fallback until a ticket receives an acknowledgement.
     this.transport.setWatched([...union], {
       force,

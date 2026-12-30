@@ -181,6 +181,7 @@ from omnigent.stores.conversation_store import (
     STARTUP_WITHDRAWN,
     STUCK_LABEL_KEY,
     STUCK_NOTIFIED_LABEL_KEY,
+    TIMER_WAKE_FAILURE_LABEL_PREFIX,
     BoundedSessionOwner,
     CleanupArchivedLaunchError,
     ConcurrentLabelInsert,
@@ -284,6 +285,8 @@ _DELETE_METADATA_BATCH_SIZE = 100
 _DELETE_LABEL_BATCH_SIZE = 100
 _LABEL_KEY_BATCH_SIZE = 500
 _USAGE_METADATA_BATCH_SIZE = 500
+#: Item pairs read in one batch; well under the bound-parameter limits of every backend.
+_GET_ITEMS_CHUNK = 200
 # Remembered external ids checked per call. An id past the bound is not reported present,
 # so its session is read again, which is safe.
 _MAX_EXTERNAL_ID_PROBES = 200
@@ -6167,6 +6170,26 @@ class SqlAlchemyConversationStore(ConversationStore):
         [data] = self._decode_item_data_batch([row.data])
         return _to_item(row, data)
 
+    def get_items(
+        self, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], ConversationItem]:
+        wanted = list(dict.fromkeys(refs))
+        found: dict[tuple[str, str], ConversationItem] = {}
+        with self._conv_session("get_items") as session:
+            for start in range(0, len(wanted), _GET_ITEMS_CHUNK):
+                rows = session.scalars(
+                    select(SqlConversationItem).where(
+                        SqlConversationItem.workspace_id == current_workspace_id(),
+                        tuple_(SqlConversationItem.conversation_id, SqlConversationItem.id).in_(
+                            wanted[start : start + _GET_ITEMS_CHUNK]
+                        ),
+                    )
+                ).all()
+                decoded = self._decode_item_data_batch([row.data for row in rows])
+                for row, data in zip(rows, decoded, strict=True):
+                    found[(row.conversation_id, row.id)] = _to_item(row, data)
+        return found
+
     def factory_delivery_saved(
         self, conversation_id: str, item_id: str, *, candidate: NewConversationItem | None = None
     ) -> bool:
@@ -11722,6 +11745,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 and not key.startswith(FAMILY_PIN_LABEL_PREFIX)
                 # A loop's timer stays with its session; the fork has none.
                 and not key.startswith(LOOP_TIMER_LABEL_PREFIX)
+                and not key.startswith(TIMER_WAKE_FAILURE_LABEL_PREFIX)
                 and not key.startswith(SCHEDULED_TASK_PENDING_RUN_LABEL_PREFIX)
                 and not key.startswith(f"{_SANDBOX_REPO_LABEL_KEY}.")
                 and not (source_workspace_missing and key.startswith("omnigent.last_task_error_"))
