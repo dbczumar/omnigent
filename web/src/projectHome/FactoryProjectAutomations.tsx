@@ -64,19 +64,26 @@ export function automationsFiledUnder(
 
 /**
  * The automations filed under *projectId* that the caller owns or that are shared with them. Reads
- * one bounded page of the project's list at a time.
+ * one bounded page of the project's list at a time. With no project, none are filed and neither
+ * list is read.
  */
-export function useFiledAutomations(projectId: string) {
+export function useFiledAutomations(projectId: string | null) {
   const sharedAvailable = sharedAutomationsListed(useServerInfo());
-  const own = useScheduledTasks();
-  const shared = useSharedScheduledTasks(sharedAvailable, projectId);
+  // Only a project's own list polls, so a chat with no project starts no timer.
+  const own = useScheduledTasks({ active: projectId !== null });
+  const shared = useSharedScheduledTasks(
+    sharedAvailable && projectId !== null,
+    projectId ?? undefined,
+  );
   const { hasNextPage, isFetching, isError, fetchNextPage } = shared;
   const tasks = useMemo(
     () =>
-      automationsFiledUnder(projectId, [
-        own.data ?? [],
-        shared.data?.pages.flatMap((page) => page.tasks) ?? [],
-      ]),
+      projectId === null
+        ? []
+        : automationsFiledUnder(projectId, [
+            own.data ?? [],
+            shared.data?.pages.flatMap((page) => page.tasks) ?? [],
+          ]),
     [projectId, own.data, shared.data],
   );
   return {

@@ -7878,6 +7878,45 @@ describe("Composer pending elicitation", () => {
     expect(onSend).toHaveBeenCalledWith("queue this", undefined);
   });
 
+  it("offers Send on a phone and queues a draft tapped while an elicitation is pending", () => {
+    const restoreViewport = forceMobileViewport();
+    onTestFinished(restoreViewport);
+    useChatStore.setState({ conversationId: "conv_phone_pending", blocks: [elicitationBlock()] });
+    const onStop = vi.fn();
+    const onSend = vi.fn();
+    render(
+      <Composer {...composerProps({ isWorking: computeIsWorking("waiting"), onStop, onSend })} />,
+    );
+
+    expect(screen.getByRole("button", { name: "Interrupt" })).toBeEnabled();
+    fireEvent.change(textarea(), { target: { value: "queue this from the phone" } });
+    // A software keyboard's Enter is a newline on a phone; Send is the explicit tap.
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Interrupt" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(onStop).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith("queue this from the phone", undefined);
+    expect(textarea().value).toBe("");
+  });
+
+  it("says why a command tapped on a phone stays in the draft while an elicitation is pending", () => {
+    const restoreViewport = forceMobileViewport();
+    onTestFinished(restoreViewport);
+    useChatStore.setState({ conversationId: "conv_phone_cmd", blocks: [elicitationBlock()] });
+    const onSend = vi.fn();
+    render(<Composer {...composerProps({ isWorking: computeIsWorking("waiting"), onSend })} />);
+
+    const info = vi.spyOn(toast, "info");
+    fireEvent.change(textarea(), { target: { value: "/compact" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("/compact");
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
+  });
+
   it("keeps ChatPage's waiting elicitation interruptible", () => {
     // A pending request blocks sending but keeps the waiting turn interruptible.
     useChatStore.setState({ conversationId: "conv_wiring", blocks: [elicitationBlock()] });

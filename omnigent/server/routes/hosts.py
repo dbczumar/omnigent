@@ -882,6 +882,8 @@ def host_load_view(
         load, checked_at = stored.load_sample, stored.load_sample_at
     else:
         return None
+    if load is None:
+        return None
     return {
         "checked_at": checked_at,
         "load1": load.load1,

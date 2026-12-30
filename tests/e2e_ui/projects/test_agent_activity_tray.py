@@ -1280,3 +1280,72 @@ def test_activity_tray_sits_below_task_focus_tray_on_phone(
     session_id = _seed_busy_agent(base_url, db_uri)
     _open_chat_focused_on_task(page, base_url, session_id)
     _check_activity_tray_clears_task_focus_tray(page, "task-focus-phone.png")
+
+
+def _check_filed_task_line(page: Page, base_url: str, db_uri: str) -> None:
+    """The chat shows one line for a task a watch filed, and none for a task made by hand."""
+    watch_name = f"Inbound mail {uuid.uuid4().hex[:6]}"
+    session_id, project_id, watch_id = _seed_agent_with_watch(base_url, watch_name)
+    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Fix the composer draft")
+    hand_made = httpx.post(
+        f"{base_url}/v1/projects/{project_id}/tickets",
+        json={"title": "Write the release notes"},
+        timeout=20.0,
+    )
+    hand_made.raise_for_status()
+
+    page.goto(f"{base_url}/c/{session_id}")
+    # The tray already shows the filed task, so the setup reached the chat.
+    tray = page.get_by_test_id("agent-activity-tray")
+    expect(
+        tray.get_by_test_id("agent-activity-tasks").get_by_role(
+            "button", name="Fix the composer draft"
+        )
+    ).to_be_visible(timeout=60_000)
+    lines = page.get_by_test_id("filed-task-line")
+    expect(lines).to_have_count(1, timeout=60_000)
+    line = lines.first
+    expect(line).to_contain_text("Filed")
+    expect(line).to_contain_text("from Gmail")
+    expect(line).to_contain_text(re.compile(r"\d{1,2}:\d{2}"))
+    # The title is the line's link to the task, and the hand-made task has no line.
+    expect(line.get_by_role("button", name="Fix the composer draft")).to_be_visible()
+    expect(lines.filter(has_text="Write the release notes")).to_have_count(0)
+    # One row: the line is a single line of small text, not a wrapped block.
+    box = line.bounding_box()
+    assert box is not None
+    assert box["height"] <= 48, box
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_agent_chat_shows_a_line_for_a_task_a_watch_filed(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    _check_filed_task_line(page, base_url, db_uri)
+    if shots := os.environ.get("FILED_TASK_LINE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "filed-task-line-desktop.png"))
+        page.get_by_test_id("filed-task-line").first.screenshot(
+            path=str(Path(shots) / "filed-task-line-desktop-row.png")
+        )
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_agent_chat_shows_a_line_for_a_task_a_watch_filed(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    _check_filed_task_line(page, base_url, db_uri)
+    line_box = page.get_by_test_id("filed-task-line").first.bounding_box()
+    assert line_box is not None
+    # The row fits the phone's width, and the title truncates before the source does.
+    assert line_box["x"] + line_box["width"] <= 390 + 0.5, line_box
+    source = page.get_by_test_id("filed-task-line-source").first
+    assert source.evaluate("el => el.scrollWidth <= el.clientWidth"), "source is cut off"
+    if shots := os.environ.get("FILED_TASK_LINE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "filed-task-line-phone.png"))
+        page.get_by_test_id("filed-task-line").first.screenshot(
+            path=str(Path(shots) / "filed-task-line-phone-row.png")
+        )
