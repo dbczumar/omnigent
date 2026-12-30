@@ -201,6 +201,39 @@ describe("taskGrouping", () => {
       ]);
     });
 
+    it("asks about an agent's not-started tasks once, on the oldest, and keeps the rest listed", () => {
+      const notStarted: RecoveryAsk = {
+        id: "not_started:p-a",
+        question: "Scout isn't running, so 3 tasks can't start.",
+        options: [
+          { id: "start", label: "Start it now" },
+          { id: "cancel", label: "Cancel 3 tasks" },
+        ],
+        ticket_ids: ["newest", "oldest", "middle"],
+        raised_at: 10,
+        cause: { kind: "not_started", agent: "Scout" },
+      };
+      const tasks = [
+        task("newest", { started: false, created_at: 30 }),
+        task("oldest", { started: false, created_at: 10 }),
+        task("middle", { started: false, created_at: 20 }),
+      ];
+      const groups = groupTasks(tasks, "state", [notStarted]);
+      expect(groups.needsYou.map((t) => t.id)).toEqual(["oldest"]);
+      expect([...groups.recoveries.keys()]).toEqual(["p-a\u0000oldest"]);
+      expect(groups.active.flatMap((g) => g.tasks.map((t) => t.id)).sort()).toEqual([
+        "middle",
+        "newest",
+      ]);
+      expect(needsYouItemCount(tasks, [notStarted])).toBe(1);
+      // It holds up every task it covers, so it sorts ahead of a question about one.
+      const withQuestion = [...tasks, task("asked", { needs_you: true, priority: "urgent" })];
+      expect(groupTasks(withQuestion, "state", [notStarted]).needsYou.map((t) => t.id)).toEqual([
+        "oldest",
+        "asked",
+      ]);
+    });
+
     it("leaves a done task out of its ask", () => {
       const groups = groupTasks([task("a", { state: "done" }), task("z")], "state", [restart]);
       expect(groups.recoveries.size).toBe(0);

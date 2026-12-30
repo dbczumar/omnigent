@@ -37,7 +37,9 @@ function expectOneLinePrefixButton(button: HTMLElement, prefix: string) {
   expect(button).not.toHaveClass("h-auto");
   const shownPrefix = within(button).getByText(prefix);
   expect(shownPrefix).toHaveClass("truncate", "min-w-0", "shrink-[1000]");
-  expect(shownPrefix).toHaveClass("mobile-app:whitespace-normal", "mobile-app:break-all");
+  // Wrap at spaces; only a single token too long for the line breaks inside.
+  expect(shownPrefix).toHaveClass("mobile-app:whitespace-normal", "mobile-app:wrap-anywhere");
+  expect(shownPrefix.className).not.toMatch(/break-all/);
   expect(shownPrefix.parentElement).toHaveClass("min-w-0", "mobile-app:flex-wrap");
   expect(shownPrefix.parentElement).not.toHaveClass("flex-wrap");
 }
@@ -552,8 +554,9 @@ describe("ApprovalCard — binary approve/reject", () => {
     );
     const prefix = screen.getByText('[".venv/bin/python","-m","pytest"]');
     expect(prefix).toBeVisible();
-    // The compact JSON has no spaces, so without break-all a long prefix overflows the card.
-    expect(prefix).toHaveClass("break-all", "max-h-64", "overflow-y-auto");
+    // The compact JSON has no spaces, so without wrap-anywhere a long prefix overflows the card.
+    expect(prefix).toHaveClass("wrap-anywhere", "max-h-64", "overflow-y-auto");
+    expect(prefix).not.toHaveClass("break-all");
   });
 });
 

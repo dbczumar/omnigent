@@ -2041,7 +2041,7 @@ describe("chatStore — delivered-but-unacked send", () => {
     });
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/v1/sessions/conv_existing/events") && init?.method === "POST") {
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ detail: "Failed to fetch" }, { ok: false, status: 500 });
       }
       return defaultFetchHandler(input, init);
     });
@@ -2075,7 +2075,7 @@ describe("chatStore — delivered-but-unacked send", () => {
   function dropEventPosts(): void {
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/v1/sessions/conv_existing/events") && init?.method === "POST") {
-        return Promise.reject(new TypeError("Load failed"));
+        return mockResponse({ detail: "Load failed" }, { ok: false, status: 500 });
       }
       return defaultFetchHandler(input, init);
     });
@@ -2180,7 +2180,7 @@ describe("chatStore — delivered-but-unacked send", () => {
     useChatStore.setState({ pendingRetryStableId: stableId });
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/v1/sessions/conv_existing/events") && init?.method === "POST") {
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ detail: "Failed to fetch" }, { ok: false, status: 500 });
       }
       return defaultFetchHandler(input, init);
     });
@@ -2302,7 +2302,7 @@ describe("chatStore — delivered-but-unacked send", () => {
     });
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/v1/sessions/conv_existing/events") && init?.method === "POST") {
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ detail: "Failed to fetch" }, { ok: false, status: 500 });
       }
       return defaultFetchHandler(input, init);
     });
@@ -2378,7 +2378,7 @@ describe("chatStore — delivered-but-unacked send", () => {
       const url = String(input);
       if (url.endsWith("/v1/sessions/conv_existing/events") && init?.method === "POST") {
         posted = true;
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ detail: "Failed to fetch" }, { ok: false, status: 500 });
       }
       // Only the snapshot fetched AFTER the failed POST carries the verdict.
       if (

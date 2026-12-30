@@ -9,6 +9,7 @@ import pytest
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.guidance import OMNI_GUIDANCE
+from omnigent.omni_agents.memory import PERSONAL_ROOT, PREFERENCES_LEAF, personal_root
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
     SKILL_FILE,
@@ -28,6 +29,7 @@ from omnigent.omni_agents.system_skills import (
     system_skills,
 )
 from omnigent.spec.parser import _discover_skills
+from tests._helpers.omni_guidance import flat
 
 HAND_OFF = "omni-hand-off"
 
@@ -56,6 +58,22 @@ def test_harness_skill_discovery_reads_them_the_same_way() -> None:
     assert set(discovered) == SYSTEM_SKILL_NAMES
     for skill in system_skills():
         assert " ".join(discovered[skill.name].description.split()) == skill.description
+
+
+#: Claude Code fits every skill's name and description into a listing of about 2,000
+#: characters and drops descriptions past that. Half is left for the person's own skills
+#: and the plugins' skills, so a system skill's description is never the one dropped.
+SYSTEM_SKILL_LISTING_MAX_CHARS = 1_000
+
+
+def test_system_skill_listing_leaves_room_for_other_skills() -> None:
+    listed = sum(len(f"{skill.name}: {skill.description}") for skill in system_skills())
+
+    assert listed <= SYSTEM_SKILL_LISTING_MAX_CHARS, (
+        f"System skills' names and descriptions take {listed:,} characters of the skill "
+        f"listing, over {SYSTEM_SKILL_LISTING_MAX_CHARS:,}. Shorten a description to one "
+        "line saying when to load it, or merge a skill."
+    )
 
 
 @pytest.mark.parametrize(
@@ -120,11 +138,6 @@ def test_the_store_refuses_to_write_ask_about_or_delete_a_system_skill() -> None
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Omni's mode lines name their skills once the guidance split lands.",
-)
 def test_every_skill_the_mode_lines_name_exists() -> None:
     named = set(re.findall(r"`(omni-[a-z0-9-]+)` skill", OMNI_GUIDANCE))
 
@@ -151,3 +164,11 @@ def test_a_broken_shipped_folder_leaves_the_other_skills_offered(
         assert system_skill(broken) is None
     finally:
         system_skills.cache_clear()
+
+
+def test_the_memory_skill_names_the_paths_memory_really_uses() -> None:
+    text = flat(load_system_skill(SYSTEM_SKILLS_DIR / "omni-feedback-and-memory").instructions)
+
+    assert f"under `{PERSONAL_ROOT}/<agent>/`" in text
+    assert f"one entry at `{PREFERENCES_LEAF}`" in text
+    assert personal_root("<agent>") == f"{PERSONAL_ROOT}/<agent>"
