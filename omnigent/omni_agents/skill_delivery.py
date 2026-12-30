@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
+from omnigent.omni_agents.scope import serves_scaled_up_skills
 from omnigent.omni_agents.skills import (
     AgentSkill,
     add_skills_listener,
@@ -35,7 +36,7 @@ from omnigent.omni_agents.task_projects import scaled_up_projects
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
-    from omnigent.entities import Conversation
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
 
 _logger = logging.getLogger(__name__)
@@ -97,6 +98,20 @@ def push_agent_skill_changes(app: Any, loop: asyncio.AbstractEventLoop) -> Calla
     return add_skills_listener(changed)
 
 
+def _home_for(
+    runtime: FactoryRuntime, conversation: Conversation, project: Project | None
+) -> Project | None:
+    """The agent whose skills *conversation* on *project* gets, or ``None``.
+
+    A project scaled up from a task gives its role sessions, their helpers and its task
+    workers the agent's skills, not a person's chat there.
+    """
+    home = skills_home(runtime, project)
+    if home is None or home.id == conversation.project_id:
+        return home
+    return home if serves_scaled_up_skills(runtime, conversation) else None
+
+
 class AgentSkillsProvider:
     """Adds the agent's skills to the init of every session on an active Omni Agent's project.
 
@@ -123,7 +138,7 @@ class AgentSkillsProvider:
         assert conversation.project_id is not None
         with background_scope(current_workspace_id()):
             project = self._runtime.project(conversation.project_id, refresh_gate=False)
-            home = skills_home(self._runtime, project)
+            home = _home_for(self._runtime, conversation, project)
             if home is None:
                 return None
             if not self._runtime.project_active(home):

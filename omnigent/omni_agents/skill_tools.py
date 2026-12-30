@@ -31,6 +31,7 @@ from omnigent.omni_agents.scope import (
     front_lead_scope,
     is_task_worker,
     is_team_session,
+    serves_scaled_up_skills,
 )
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
@@ -262,6 +263,10 @@ class OmniSkillTools:
         home = skills_home(self._factory, own)
         if own is None or home is None or not agent_project_active(self._factory, home.id):
             return _error(NOT_AN_AGENT)
+        if home.id != own.id and not serves_scaled_up_skills(self._factory, conversation):
+            # A person's chat on a scaled-up project doesn't use the agent's skills, so it
+            # can't list, read or change them either.
+            return _error(NO_REQUESTER)
         project_id = home.id
         if name == LIST_TOOL:
             skills = [
@@ -310,13 +315,9 @@ class OmniSkillTools:
                 }
             )
         acting = self._acting(own, home, conversation)
-        if (
-            acting is None
-            and own.id != home.id
-            and not is_team_session(self._factory, conversation)
-        ):
-            # A project scaled up from a task takes writes from its task's workers only; a
-            # person's chat there has no task to act for.
+        if acting is None and own.id != home.id:
+            # A project scaled up from a task has no direct write: every write, a team
+            # session's included, acts with the linked task's requester, or is refused.
             return _error(NO_REQUESTER)
         if acting is not None:
             return self._task_change(
@@ -341,11 +342,14 @@ class OmniSkillTools:
 
         On the agent's own project that's its tasks' requesters. On a project scaled up from
         a task, it's the person the agent's task is for, since the project's own tickets
-        name no one.
+        name no one. A person's chat there has no task, so it gets ``None``.
         """
         if own.id == home.id:
             return acting_for(self._factory, own, conversation)
-        if not is_task_worker(self._factory, own.id, conversation):
+        # A person's chat on the scaled-up project has no task to act for.
+        if not is_task_worker(self._factory, own.id, conversation) and not is_team_session(
+            self._factory, conversation
+        ):
             return None
         from omnigent.omni_agents.automations import agent_level
 
@@ -454,6 +458,10 @@ class OmniSkillsInstructionsProvider:
             project = self._runtime.project(conversation.project_id, refresh_gate=False)
             home = skills_home(self._runtime, project)
             if home is None or not self._runtime.project_active(home):
+                return None
+            if home.id != conversation.project_id and not serves_scaled_up_skills(
+                self._runtime, conversation
+            ):
                 return None
             skills = read_skills(self._runtime, home.id)
         index = skills_index(skills)
