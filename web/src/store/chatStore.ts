@@ -1191,6 +1191,11 @@ export interface ConversationState {
    */
   sendLatchSeenRunning: number | null;
   /**
+   * The last committed transcript item when the send latch was set, or null
+   * for an empty transcript: a user message committed after it is that send's.
+   */
+  sendLatchTranscriptTail: string | null;
+  /**
    * LLM model identifier from the bound agent's spec for the active
    * session, e.g. ``"anthropic/claude-sonnet-4-6"``. Populated from
    * the session snapshot on bind; ``null`` before bind or when the
@@ -2862,6 +2867,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   restoredSendDraft: null,
   sendLatchedAt: null,
   sendLatchSeenRunning: null,
+  sendLatchTranscriptTail: null,
   llmModel: null,
   pendingModelChange: null,
   sessionHarness: null,
@@ -3576,13 +3582,14 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // Latch on the SAME entry as `status`, in one patch, so they can't
       // diverge — a new chat buffers both on root and `adoptPreSessionState`
       // moves them onto the entry together.
-      pinnedSetter({
+      pinnedSetter((s) => ({
         status: "streaming",
         activeResponse: null,
         sendLatchedAt: Date.now(),
         sendLatchSeenRunning: null,
+        sendLatchTranscriptTail: lastCommittedItemId(s.blocks),
         ...(startsTurn ? { stopRequested: false } : {}),
-      });
+      }));
     }
 
     // Push to `pendingUserMessages` BEFORE the POST so the bubble
@@ -3837,6 +3844,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           status: "streaming",
           sendLatchedAt: Date.now(),
           sendLatchSeenRunning: null,
+          sendLatchTranscriptTail: lastCommittedItemId(s.blocks),
         }));
         initialDispatched = true;
       }
@@ -4383,12 +4391,13 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     );
     if (!alreadyStreaming) {
       // See `send`: latch and status on one entry, in one patch.
-      pinnedSetter({
+      pinnedSetter((s) => ({
         status: "streaming",
         activeResponse: null,
         sendLatchedAt: Date.now(),
         sendLatchSeenRunning: null,
-      });
+        sendLatchTranscriptTail: lastCommittedItemId(s.blocks),
+      }));
     }
     // Optimistic echo of the typed command, mirroring `send`. Without it
     // the chat shows nothing until the server's `slash_command` receipt
@@ -7829,7 +7838,11 @@ function reconnectStatusPatch(
       completedAt: Date.now(),
     };
     patch.status = "idle";
-  } else if (snapshotEnded && latchedTurnSeenBefore(latchBeforeFetch, s)) {
+  } else if (
+    snapshotEnded &&
+    (latchedTurnSeenBefore(latchBeforeFetch, s) ||
+      (latchBeforeFetch.sendLatchedAt === s.sendLatchedAt && latchedSendAnswered(s, s)))
+  ) {
     patch.status = "idle";
     patch.sendLatchedAt = null;
     patch.sendLatchSeenRunning = null;
@@ -7864,6 +7877,53 @@ function reconnectStatusPatch(
 }
 
 type SendLatchEvidence = Pick<ChatState, "status" | "sendLatchedAt" | "sendLatchSeenRunning">;
+
+type LatchedSendTranscript = Pick<ChatState, "blocks" | "pendingUserMessages">;
+
+/** The id of the newest committed item in *blocks*, or null when none is committed. */
+function lastCommittedItemId(blocks: AnyBlock[]): string | null {
+  return blocks.findLast((block) => block.ctx.itemId)?.ctx.itemId ?? null;
+}
+
+/**
+ * Whether the transcript shows the latched send already answered: a message
+ * committed after the latch was set, then a committed reply. A send whose turn
+ * started and ended while the stream was away never shows a `running` edge, so
+ * this is the only proof a turn-end snapshot can settle it with.
+ */
+function latchedSendAnswered(
+  s: Pick<ChatState, "status" | "sendLatchedAt" | "sendLatchTranscriptTail" | "activeResponse">,
+  transcript: LatchedSendTranscript,
+): boolean {
+  if (s.status !== "streaming" || s.sendLatchedAt === null) return false;
+  if (s.activeResponse?.state === "streaming" || transcript.pendingUserMessages.length > 0) {
+    return false;
+  }
+  const { blocks } = transcript;
+  let from = 0;
+  if (s.sendLatchTranscriptTail !== null) {
+    const tail = blocks.findLastIndex((block) => block.ctx.itemId === s.sendLatchTranscriptTail);
+    // The window was replaced since the latch, so nothing places the send in it.
+    if (tail === -1) return false;
+    from = tail + 1;
+  }
+  const after = blocks.slice(from);
+  const sent = after.findIndex(
+    (block) =>
+      block.type === "user_message" &&
+      Boolean(block.ctx.itemId) &&
+      !isSystemUserContent(block.content),
+  );
+  return (
+    sent !== -1 &&
+    after
+      .slice(sent + 1)
+      .some(
+        (block) =>
+          block.type === "text_done" && Boolean(block.ctx.itemId) && !isLiveProvisionalBlock(block),
+      )
+  );
+}
 
 /**
  * Whether the send latch held when a snapshot read began had already seen its
@@ -8495,6 +8555,10 @@ async function reconcileOnReconnect(
   }
   if (stale()) return "skipped";
   // A live turn edge or send latch change during these reads owns the turn lifecycle.
+  const turnUnchangedSinceFetch = (s: ChatState): boolean =>
+    (streamTurnEdgeRevisions.get(id) ?? 0) === turnEdgesBeforeFetch &&
+    s.sendLatchedAt === stateBeforeFetch.sendLatchedAt &&
+    s.sendLatchSeenRunning === stateBeforeFetch.sendLatchSeenRunning;
   const statusPatchFor = (s: ChatState): Partial<ChatState> =>
     settleStatus
       ? reconnectStatusPatch(
@@ -8502,9 +8566,7 @@ async function reconcileOnReconnect(
           s,
           launchBeforeFetch,
           stateBeforeFetch,
-          (streamTurnEdgeRevisions.get(id) ?? 0) === turnEdgesBeforeFetch &&
-            s.sendLatchedAt === stateBeforeFetch.sendLatchedAt &&
-            s.sendLatchSeenRunning === stateBeforeFetch.sendLatchSeenRunning,
+          turnUnchangedSinceFetch(s),
         )
       : {};
 
@@ -8664,6 +8726,18 @@ async function reconcileOnReconnect(
     nextBlocks =
       snapshotCompactionSpinners(nextBlocks, s.activeResponse, patch.activeResponse) ?? nextBlocks;
     if (nextBlocks !== s.blocks) patch.blocks = nextBlocks;
+    // The backfill itself can be the only sign that a latched send was answered.
+    if (
+      settleStatus &&
+      patch.status === undefined &&
+      (session.status === "idle" || session.status === "failed") &&
+      turnUnchangedSinceFetch(s) &&
+      latchedSendAnswered(s, { blocks: nextBlocks, pendingUserMessages: pending })
+    ) {
+      patch.status = "idle";
+      patch.sendLatchedAt = null;
+      patch.sendLatchSeenRunning = null;
+    }
     return patch;
   });
   if (session.usageIncluded === false) void hydrateSessionUsage(id);
