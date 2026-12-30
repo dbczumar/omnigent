@@ -167,6 +167,10 @@ export interface TaskHandOff {
   acknowledged?: boolean;
   /** Its own task number, e.g. "T-3", when its acknowledgement names one. */
   their_task?: string | null;
+  /** That agent's pixel-avatar name; omitted by older servers. */
+  agent_icon?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
   since: number;
   stalled: boolean;
 }
