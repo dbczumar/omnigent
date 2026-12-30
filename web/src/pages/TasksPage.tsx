@@ -15,14 +15,13 @@
 
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ClockIcon, InfoIcon, Loader2Icon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import {
-  ClockIcon,
-  InfoIcon,
-  Loader2Icon,
-  PlusIcon,
-  SearchIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { PermissionsModal } from "@/components/PermissionsModal";
 import { Button } from "@/components/ui/button";
@@ -419,9 +418,9 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
-      contentClassName="px-4 md:px-8"
+      contentClassName={PAGE_COLUMN_PADDING}
     >
       {tasks !== undefined && (view === "yours" || introOpens > 0) && (
         <AutomationsIntro
@@ -429,35 +428,34 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           onClose={() => (introOpens > 0 ? introButtonRef : newTaskButtonRef).current?.focus()}
         />
       )}
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-1">
-            <h1 className="text-2xl font-medium">Automations</h1>
-            <Button
-              ref={introButtonRef}
-              variant="ghost"
-              size="icon-xs"
-              aria-label="About automations"
-              data-testid="tasks-intro-button"
-              componentId="tasks.intro.open"
-              className="mobile-touch-target text-muted-foreground"
-              onClick={() => setIntroOpens((n) => n + 1)}
-            >
-              <InfoIcon className="size-4" />
-            </Button>
-          </div>
-        </div>
-        <Button
-          ref={newTaskButtonRef}
-          data-testid="new-task-button"
-          className="mobile-touch-target shrink-0"
-          componentId="tasks.new"
-          onClick={openManual}
-        >
-          <PlusIcon />
-          New
-        </Button>
-      </div>
+      <PageHeader
+        title="Automations"
+        titleAccessory={
+          <Button
+            ref={introButtonRef}
+            variant="ghost"
+            size="icon-xs"
+            aria-label="About automations"
+            data-testid="tasks-intro-button"
+            componentId="tasks.intro.open"
+            className="mobile-touch-target text-muted-foreground"
+            onClick={() => setIntroOpens((n) => n + 1)}
+          >
+            <InfoIcon className="size-4" />
+          </Button>
+        }
+        subtitle="Work that runs on a schedule or when something happens."
+        action={
+          <PageHeaderNewButton
+            ref={newTaskButtonRef}
+            data-testid="new-task-button"
+            componentId="tasks.new"
+            onClick={openManual}
+          >
+            New
+          </PageHeaderNewButton>
+        }
+      />
 
       <Tabs
         value={view}

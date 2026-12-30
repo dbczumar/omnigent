@@ -1,13 +1,18 @@
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
-  PlusIcon,
   SearchIcon,
   SlidersHorizontalIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
 import {
@@ -129,28 +134,23 @@ export function GlobalTasksPage() {
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
-      contentClassName="px-4 md:px-8"
+      contentClassName={PAGE_COLUMN_PADDING}
     >
-      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
-      <div className="mb-6 flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-medium">Tasks</h1>
-          <Button
-            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+      <PageHeader
+        title="Tasks"
+        subtitle="Work you've handed to agents, and what they need from you."
+        action={
+          <PageHeaderNewButton
             componentId="global-tasks.new"
             data-testid="global-tasks-new"
             onClick={() => setNewOpen(true)}
           >
-            <PlusIcon />
             New task
-          </Button>
-        </div>
-        <p className="text-ui text-muted-foreground">
-          Work you've handed to agents, and what they need from you.
-        </p>
-      </div>
+          </PageHeaderNewButton>
+        }
+      />
 
       <div className="relative mb-4">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
