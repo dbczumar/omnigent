@@ -543,6 +543,15 @@ def test_reply_quote_dismiss_sits_centered_inside_its_card(
     assert_no_overlap(parts["preview"], remove)
 
 
+_LABEL_FITS = """els => els.map(e => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    const style = getComputedStyle(e);
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    return [e.textContent.trim(), range.getBoundingClientRect().width, e.clientWidth - padding];
+})"""
+
+
 @pytest.mark.parametrize("surface", ["landing", "live"])
 @pytest.mark.parametrize("viewport", [PHONE, DESKTOP], ids=["phone", "desktop"])
 def test_picker_rows_follow_the_row_grid(
@@ -641,12 +650,13 @@ def test_picker_rows_follow_the_row_grid(
                 # The levels share the row evenly, so a picked "Medium" doesn't crowd "High".
                 assert segment["width"] == pytest.approx(first["width"], abs=TOLERANCE)
             assert first["y"] + first["height"] <= model_boxes[0]["y"]
-            # Equal widths never cut a label: each level's name fits inside its segment.
-            fits = segments.evaluate_all(
-                "els => els.map(e => [e.textContent.trim(), e.scrollWidth, e.clientWidth])"
-            )
-            for _name, scroll_width, client_width in fits:
-                assert scroll_width <= client_width
+            # Equal widths never cut a label, down to a 360px phone: each level's text fits
+            # inside its segment's content box.
+            for width in (PHONE["width"], 360):
+                page.set_viewport_size({"width": width, "height": PHONE["height"]})
+                _settle_menu(submenu)
+                for name, text_width, content_width in segments.evaluate_all(_LABEL_FITS):
+                    assert text_width <= content_width + 0.5, (name, width)
         else:
             submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
             effort_menu = page.get_by_test_id("composer-agent-effort-menu")

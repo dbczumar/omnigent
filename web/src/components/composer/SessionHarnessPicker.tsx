@@ -732,9 +732,9 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         // A phone's menu holds effort, models and harness on one page, so it takes the
         // room it has rather than 40% of a short screen.
         isMobile && "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
-        // Sized to its content, so the even Effort row's equal columns all grow to fit the
-        // widest level ("Medium") instead of cutting it; the menu's min and max widths still hold.
-        isMobile && "w-max",
+        // Wide enough that five equal Effort columns fit "Medium" at the phone's 14px text,
+        // down to a 360px screen, where the shared max width takes over.
+        isMobile && "w-[22.5rem]",
       )}
     >
       {isMobile && harnessOpen && harnessLockedReason === null ? (
@@ -862,8 +862,9 @@ function EffortSegments({ section }: { section: ComposerConfigSection }) {
               choice.onSelect?.();
             }}
             className={cn(
-              "mobile-touch-target flex min-h-8 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:text-foreground",
-              !evenRow && "min-w-fit flex-1",
+              "mobile-touch-target flex min-h-8 cursor-pointer items-center justify-center rounded-md text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:text-foreground",
+              // Equal columns share the fixed width, so side padding would only squeeze the label.
+              evenRow ? "px-0" : "min-w-fit flex-1 px-1.5",
               choice.checked && "bg-background text-foreground shadow-sm ring-1 ring-border",
             )}
           >
