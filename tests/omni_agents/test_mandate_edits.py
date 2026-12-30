@@ -353,3 +353,18 @@ def test_seeding_bullets_only_plain_prose_lines() -> None:
     assert seeded_mandate("Example:\n```\n- a\n\n- b\n```") == (
         "## Instructions\n- Example:\n```\n- a\n\n- b\n```"
     )
+
+
+def test_a_rule_naming_a_skill_is_spotted() -> None:
+    from omnigent.omni_agents.mandate_edits import names_a_skill
+
+    for text in (
+        "Follow the release-notes skill every time.",
+        "Use the `notes` skill.",
+        "See skill `notes` first.",
+    ):
+        assert names_a_skill(text), text
+    # A saved skill's plain name counts once the text speaks of a skill.
+    assert names_a_skill("Run notes first; that skill has the steps.", ["notes"])
+    assert not names_a_skill("Write notes for each release.", ["notes"])
+    assert not names_a_skill("Hire for Python skills.", ["release-notes"])

@@ -612,8 +612,8 @@ Skills are this agent's reusable procedures and reference material, shared with 
 everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
 any scripts or reference files.
 - **Where things go:** standing behavior goes in the mandate, a reusable procedure \
-or reference goes in a skill, and facts go in memory. One correction can update all \
-three.
+or reference goes in a skill, and facts go in memory. Never name a skill in the \
+mandate: the list below offers each one, so its description says when to use it.
 - **Make a skill** when someone teaches you a procedure ("when reviewing migrations, \
 follow this checklist") or when you notice you repeat one. Write it with \
 `omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
@@ -621,7 +621,8 @@ follow this checklist") or when you notice you repeat one. Write it with \
 read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, or on a task someone asked for, a new or changed skill \
 waits for that person's OK, since everyone will use it, unless it cites a `source` \
-everyone with access can see. Tell them so in one line.
+everyone with access can see. Tell them so in one line, and don't call it saved \
+before they OK it.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
 )
 
