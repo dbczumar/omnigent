@@ -895,6 +895,12 @@ async def test_a_question_on_the_receivers_sub_task_is_pointed_at(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == hand.sender.id)
     assert row["hand_off"]["asking"] == {"project_id": builder_id, "ticket_id": sub_task.id}
+    # The person's own task needs them, with the question, answered on the sub-task.
+    assert row["needs_you"] is True
+    assert row["waiting_on"]["project_id"] == builder_id
+    assert row["waiting_on"]["ticket_id"] == sub_task.id
+    assert row["waiting_on"]["needs_human"] == "OK to run npm install?"
+    assert row["waiting_on_all"] == [row["waiting_on"]]
 
 
 def _older_request(
