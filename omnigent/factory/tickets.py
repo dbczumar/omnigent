@@ -911,7 +911,7 @@ def _with_ask(
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -2170,16 +2170,23 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket)
 
 
 def _with_family(
-    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any]
+    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any], ticket: Ticket
 ) -> dict[str, Any]:
     family = factory.tickets.get_family(caller.project.id, view["id"])
-    if family is None:
-        return {**view, "parent": None, "children": []}
-    return {**view, **family_view(factory, caller, family)}
+    shown = (
+        {**view, "parent": None, "children": []}
+        if family is None
+        else {**view, **family_view(factory, caller, family)}
+    )
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import receiving_view
+
+    receiving = receiving_view(factory, caller, ticket)
+    return shown if receiving is None else {**shown, "receiving_ticket": receiving}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)

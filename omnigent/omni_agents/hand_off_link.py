@@ -523,6 +523,61 @@ def hand_off_question(
     return {**waiting, "project_name": board.name} if board else None
 
 
+def receiving_view(
+    factory: FactoryRuntime, caller: FactoryCaller, sender: Ticket
+) -> dict[str, Any] | None:
+    """The state, latest update and question of the agent's ticket a chat's ticket was handed
+    to, as the chat's own ticket reads it; ``None`` when it isn't linked or is finished.
+
+    Only that one ticket is read, never the rest of its board. An agent session reads it as
+    the hand-off's own record; a person reads it only where they can read the receiving
+    board, as the task's panel shows its receiver. Its question is shown only when the
+    person answers it there, as the Tasks list shows it.
+    """
+    if link_of(sender) is None:
+        return None
+    current = project_stages(factory_settings(caller.project.config)).get(sender.stage_id)
+    if current is None or current.is_complete:
+        return None
+    try:
+        receiver = linked_receiver(factory, sender)
+        if receiver is None:
+            return None
+        board = factory.project(receiver.project_id, refresh_gate=False)
+        if board is None:
+            return None
+        if (
+            caller.source_session_id is None
+            and factory.project_level(board, caller.user_id) is None
+        ):
+            return None
+        stage = project_stages(factory_settings(board.config)).get(receiver.stage_id)
+        asking = asking_of(factory, receiver)
+        waiting = None
+        if asking is not None:
+            asking_board = factory.project(asking["project_id"], refresh_gate=False)
+            level = factory.project_level(asking_board, caller.user_id) if asking_board else None
+            if level is not None and asking_board is not None:
+                found = hand_off_waiting(
+                    factory, asking, caller.user_id, {asking["project_id"]: level}
+                )
+                waiting = None if found is None else {**found, "project_name": asking_board.name}
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        _logger.warning("Could not read a hand-off's receiving ticket (%s)", type(exc).__name__)
+        return None
+    return {
+        "agent": _value(sender, HANDED_OFF_LABEL),
+        "project_id": receiver.project_id,
+        "ticket_id": receiver.id,
+        "number": receiver.number,
+        "title": receiver.title,
+        "stage": stage.name if stage is not None else receiver.stage_id,
+        "is_complete": stage.is_complete if stage is not None else False,
+        "latest_update": receiver.latest_update,
+        "waiting": waiting,
+    }
+
+
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:
     """The sender's end stage the receiver's end *stage_id* closes it to, or ``None`` if open."""
     receiver_stage = project_stages(factory_settings(receiver_board.config)).get(stage_id)
