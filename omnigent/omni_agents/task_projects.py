@@ -22,6 +22,7 @@ task scales it up first, because Factory shares a whole board, not one ticket.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import uuid
@@ -43,6 +44,10 @@ if TYPE_CHECKING:
     from omnigent.planes.project_records import Ticket
 
 _logger = logging.getLogger(__name__)
+
+# Waits between tries to brief a task project's lead: about half a minute in all, long
+# enough for hosts to reconnect after a server restart, so the person never has to ask.
+_LEAD_BRIEF_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
 
 #: The task's label naming the project it's realized through.
 TASK_PROJECT_LABEL = "project"
@@ -417,7 +422,9 @@ async def brief_project_lead(
 
     A just-made project's lead is briefed once, however often this runs; each later ask is
     its own turn. Nothing is sent for an existing project without an ask. Returns whether
-    a brief went to the lead's session, started or live; it may still be held for a host.
+    a brief went to a lead's session on a host, started or live. A start that fails, or
+    that finds no host to run on, is tried again for about half a minute before this
+    gives up.
     """
     from omnigent.inner._subprocess_lifecycle import to_thread_joined
 
@@ -438,6 +445,28 @@ async def brief_project_lead(
     text = await to_thread_joined(
         project_lead_brief, factory, board, task, handoff=handoff, made=made
     )
-    # The same ask said again later is a new turn, not a repeat to drop.
+    # The same ask said again later is a new turn, not a repeat to drop. Each try keeps the
+    # key, so a brief that did go through before a later failure is still one turn.
     key = "made" if made else uuid.uuid4().hex
-    return await workers.keep_coordinator(project, brief=(text, f"task-project-{key}")) is not None
+    brief = (text, f"task-project-{key}")
+    hostless = False
+    for delay in (*_LEAD_BRIEF_RETRY_DELAYS, None):
+        try:
+            session_id = await workers.keep_coordinator(
+                project, brief=brief, replace_hostless=hostless
+            )
+        except Exception:
+            if delay is None:
+                raise
+            _logger.info("Lead of %s didn't take its brief; retrying", project.id, exc_info=True)
+            session_id = None
+        if session_id is not None:
+            # A lead started with no host holds its brief where nothing can run it.
+            session = await to_thread_joined(factory.project_session, project, session_id)
+            if session is None or session.host_id is not None or session.runner_id is not None:
+                return True
+            hostless = True
+        if delay is None:
+            return False
+        await asyncio.sleep(delay)
+    return False

@@ -4,13 +4,15 @@ A real ``omnigent`` server with Factory on and a real host daemon. An Omni Agent
 host records a task with sub-tasks and a comment, then scales it up with the person's
 ask. The new project's Lead must start on its own within a minute, and its first turn
 must carry the ask, the comment and the sub-tasks as work already under way. A later ask
-about the task must reach the same Lead.
+about the task must reach the same Lead. A scale-up while the chat's host is reconnecting
+still briefs the Lead once the host is back, without the person asking again.
 
 No model runs a turn, so no LLM credentials are needed.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -50,11 +52,7 @@ class _Env:
     workspace: Path
 
 
-@pytest.fixture(scope="module")
-def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
-    root = tmp_path_factory.mktemp("omni_task_scale_up_lead_e2e")
-    workspace = root / "workspace"
-    workspace.mkdir()
+def _agent_yaml(root: Path) -> Path:
     agent_yaml = root / "agent.yaml"
     agent_yaml.write_text(
         yaml.safe_dump(
@@ -66,10 +64,18 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         ),
         encoding="utf-8",
     )
+    return agent_yaml
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
+    root = tmp_path_factory.mktemp("omni_task_scale_up_lead_e2e")
+    workspace = root / "workspace"
+    workspace.mkdir()
     with (
         isolated_local_server(
             root / "server",
-            extra_args=["--agent", str(agent_yaml)],
+            extra_args=["--agent", str(_agent_yaml(root))],
             env={"OMNIGENT_FEATURES": "factory"},
         ) as url,
         httpx.Client(base_url=url, trust_env=False, timeout=60.0) as client,
@@ -157,10 +163,10 @@ def _lead_turn(client: httpx.Client, db_uri: str, project_id: str, needle: str) 
         time.sleep(0.5)
 
 
-async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env: _Env) -> None:
-    """Guards that the new project's Lead starts at once with the context, and gets follow-ups."""
-    with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
-        agent = _ok(client.post("/v1/omni-agents", json={"name": "Build desk"}))
+def _agent_board(url: str, name: str) -> tuple[str, str]:
+    """A new Omni Agent's board, set to run the e2e agent: the board's id and the agent's."""
+    with httpx.Client(base_url=url, trust_env=False, timeout=60.0) as client:
+        agent = _ok(client.post("/v1/omni-agents", json={"name": name}))
         board = _ok(client.post(f"/v1/omni-agents/{agent['id']}/activate"))["id"]
         agents = _ok(client.get("/v1/agents"))
         agent_id = next(
@@ -172,7 +178,22 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         assert "host_id" not in project["config"], project["config"]
         config = {**project["config"], "agent_id": agent_id}
         _ok(client.patch(f"/v1/projects/{board}", json={"config": config}))
+    return board, agent_id
 
+
+def _wait_offline(client: httpx.Client, host_id: str) -> None:
+    deadline = time.monotonic() + 30.0
+    while True:
+        hosts = _ok(client.get("/v1/hosts"))["hosts"]
+        if not any(h["host_id"] == host_id and h.get("status") == "online" for h in hosts):
+            return
+        assert time.monotonic() < deadline, f"host {host_id} stayed online"
+        time.sleep(0.2)
+
+
+async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env: _Env) -> None:
+    """Guards that the new project's Lead starts at once with the context, and gets follow-ups."""
+    board, agent_id = _agent_board(env.url, "Build desk")
     chat = _chat(env.db_uri, board, agent_id, env.host_id, env.workspace)
     async with httpx.AsyncClient(base_url=env.url, trust_env=False, timeout=60.0) as rpc:
         failed, task = await _call(rpc, chat, "omni_task_record", title=_TITLE)
@@ -242,3 +263,59 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
     assert "new ask" in turn
     # A later ask carries the whole context too, so a Lead that missed its first brief learns it.
     assert all(title in turn for title in _SUB_TASKS)
+
+
+async def test_a_scale_up_while_the_host_reconnects_still_briefs_the_lead(
+    tmp_path: Path,
+) -> None:
+    """Guards that a brief that can't start the Lead yet is retried, not left for the person.
+
+    The project's only host is the chat's, briefly gone, as when hosts reconnect after a
+    server restart.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    host_id = uuid.uuid4().hex
+    with (
+        isolated_local_server(
+            tmp_path / "server",
+            extra_args=["--agent", str(_agent_yaml(tmp_path))],
+            env={"OMNIGENT_FEATURES": "factory"},
+        ) as url,
+        httpx.Client(base_url=url, trust_env=False, timeout=60.0) as client,
+    ):
+        db_uri = f"sqlite:///{tmp_path / 'server' / 'chat.db'}"
+        with isolated_host(tmp_path / "host-1", url, host_id=host_id) as host:
+            host.wait_online(client, timeout=45.0, poll_interval=0.2, require_readiness=False)
+            board, agent_id = _agent_board(url, "Wiki desk")
+        _wait_offline(client, host_id)
+
+        chat = _chat(db_uri, board, agent_id, host_id, workspace)
+        async with httpx.AsyncClient(base_url=url, trust_env=False, timeout=90.0) as rpc:
+            failed, task = await _call(rpc, chat, "omni_task_record", title=_TITLE)
+            assert not failed, task
+            scaling = asyncio.create_task(
+                _call(
+                    rpc,
+                    chat,
+                    "omni_task_scale_up",
+                    task_id=task["id"],
+                    handoff="More agents on this, in parallel.",
+                )
+            )
+            await asyncio.sleep(2.0)
+            # The Lead has no host to start on yet, so the call waits for one.
+            # The same host comes back, as a restarted daemon does.
+            with isolated_host(tmp_path / "host-2", url, host_id=host_id) as back:
+                await asyncio.to_thread(
+                    back.wait_online,
+                    client,
+                    timeout=45.0,
+                    poll_interval=0.2,
+                    require_readiness=False,
+                )
+                failed, scaled = await scaling
+                assert not failed, scaled
+                assert scaled["made"] is True and scaled["lead_briefed"] is True, scaled
+                lead, _ = _lead_turn(client, db_uri, scaled["project_id"], "in parallel")
+                assert _ok(client.get(f"/v1/sessions/{lead}"))["host_id"] == host_id
