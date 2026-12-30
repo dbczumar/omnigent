@@ -66,6 +66,8 @@ export interface OpenSessionFacts {
   canCreateAutomation: boolean;
   /** `false` in a person's thread with an agent, which is named after the agent. */
   canRename?: boolean;
+  /** Rename here renames the agent the thread is with. */
+  renamesAgent?: boolean;
   archived: boolean;
   /** The desktop shell binds Pin, Fork and Archive in its menu bar. */
   desktopShortcuts: boolean;
@@ -140,7 +142,7 @@ export function openSessionCommands(facts: OpenSessionFacts): OpenSessionCommand
     },
     {
       id: "rename",
-      label: "Rename session",
+      label: facts.renamesAgent ? "Rename agent" : "Rename session",
       keywords: ["rename", "title"],
       icon: PencilIcon,
       availability: offeredUnless(facts.canRename !== false),

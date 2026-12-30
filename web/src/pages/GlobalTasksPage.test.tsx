@@ -15,6 +15,9 @@ import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { getFocusedTask, resetTaskFocusForTesting, useTaskDetailShown } from "@/store/taskFocus";
 
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/useIsMobileViewport", () => ({ useIsMobileViewport: () => viewport.phone }));
+
 vi.mock("@/lib/identity", () => ({
   authenticatedFetch: vi.fn(),
   // The New task picker names the viewer "you" in an agent's entry.
@@ -204,6 +207,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  viewport.phone = false;
   fetchMock.mockReset();
   toast.dismiss();
   resetTaskFocusForTesting();
@@ -538,6 +542,120 @@ describe("GlobalTasksPage", () => {
     for (const id of ["new", "show", "filter", "display"]) {
       expect(screen.getByTestId(`global-tasks-${id}`)).toHaveClass("max-md:h-11");
     }
+  });
+
+  it("sizes the search box, every menu row and New task's controls for a thumb", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    expect(screen.getByTestId("global-tasks-search")).toHaveClass("max-md:h-11");
+    const expectMenuRowsSized = async (id: string) => {
+      await user.click(screen.getByTestId(`global-tasks-${id}`));
+      const rows = await screen.findAllByRole("menuitemradio");
+      for (const row of rows) expect(row).toHaveClass("mobile-touch-target");
+      await user.keyboard("{Escape}");
+    };
+    await expectMenuRowsSized("show");
+    await expectMenuRowsSized("display");
+    await user.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-title")).toHaveClass("mobile-touch-target");
+    expect(screen.getByTestId("new-task-create")).toHaveClass("mobile-touch-target");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("mobile-touch-target");
+  });
+
+  it("on a phone, opens a filter's choices in the Filter menu's place", async () => {
+    viewport.phone = true;
+    const name = "Organize and keep moving the long migration for every service we run";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({ id: "t-long", number: 9, project_id: "p-long", project_name: name }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.queryByTestId("global-tasks-filter-agent")).toBeNull();
+    const row = await screen.findByRole("menuitemcheckbox", { name: new RegExp(name) });
+    expect(row).toHaveClass("mobile-touch-target");
+    expect(within(row).getByText(name)).toHaveClass("line-clamp-2");
+    await user.click(screen.getByTestId("global-tasks-filter-back"));
+    expect(await screen.findByTestId("global-tasks-filter-agent")).toBeInTheDocument();
+  });
+
+  it("offers no filter value with nothing in the list, unless it's picked", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    await screen.findByRole("menuitemcheckbox", { name: /Launch/ });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Shelved/ })).toBeNull();
+  });
+
+  it("keeps a picked value with nothing listed, and one just unpicked until the menu closes", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    const shelved = () => screen.queryByRole("menuitemcheckbox", { name: /Shelved/ });
+    const openProjects = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-project"));
+      await screen.findByRole("menuitemcheckbox", { name: /No project/ });
+    };
+    const foldDone = async () =>
+      user.click(
+        within(await screen.findByTestId("global-tasks-done")).getByTestId(
+          "task-group-toggle-done",
+        ),
+      );
+    await foldDone();
+    await openProjects();
+    fireEvent.click(shelved()!);
+    await user.keyboard("{Escape}{Escape}");
+    await foldDone();
+    await openProjects();
+    // Its only task is folded away, but it's picked, so it's still offered.
+    expect(shelved()).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(shelved()!);
+    expect(shelved()).toHaveAttribute("aria-checked", "false");
+    await user.keyboard("{Escape}{Escape}");
+    await openProjects();
+    expect(shelved()).toBeNull();
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -1121,7 +1239,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
   });
 
-  it("assigns to Omni by default, filing on its board", async () => {
+  it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
@@ -1133,7 +1251,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
-          ([path, init]) => path === "/v1/projects/p-omni/tickets" && init?.method === "POST",
+          ([path, init]) => path === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST",
         ),
       ).toBe(true),
     );
@@ -1273,7 +1391,7 @@ describe("GlobalTasksPage", () => {
       const paths = fetchMock.mock.calls
         .filter(([, init]) => init?.method === "POST")
         .map(([path]) => path);
-      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/projects/p-kv/tickets"]);
+      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/omni-agents/a-kv/tasks"]);
     });
   });
 
@@ -1321,7 +1439,7 @@ describe("GlobalTasksPage", () => {
     });
     fetchMock.mockImplementation(
       ((inner) => async (path: Parameters<typeof authenticatedFetch>[0], init?: RequestInit) => {
-        if (String(path) === "/v1/projects/p-omni/tickets" && init?.method === "POST") {
+        if (String(path) === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST") {
           filed = true;
           return respond({ id: "t-new", number: 9, title: "Plan the offsite" });
         }

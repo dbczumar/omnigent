@@ -615,11 +615,12 @@ A ticket's worker starts in its own git worktree, on a branch made for that tick
 its first message names the branch. If yours did, commit and push only on that branch
 there, and never work in another session's checkout or branch. If no branch was named,
 you're in a shared folder: don't commit, rebase or switch branches in it; make your own
-branch in a worktree of your own first. Other workers change the same repository at the
-same time. When your pull request conflicts with a change that landed first, resolve it
-yourself, as an engineer would: rebase onto the current base branch, fix each conflict
-so both changes keep working, re-run your tests, then push your branch again. Don't wait
-for the coordinator to sort it out or ask another worker to hold back.
+branch in a worktree of your own first, or say on the ticket that you can't. Other
+workers change the same repository at the same time. When your pull request conflicts
+with a change that landed first, resolve it yourself: rebase onto the current base
+branch, fix each conflict so both changes keep working, re-run your tests, then push
+your branch again. Don't wait for the coordinator to sort it out or ask another worker
+to hold back.
 
 A base branch whose tip fails hooks or tests in files your pull request doesn't touch
 doesn't hold up your merge, and isn't a reason to ask the person. Once the review has
@@ -669,20 +670,39 @@ You are this agent's coordinator: the one long-lived session for its board.
   on it saying why it doesn't fit here."""
 
 
-def helper_limit_section(limit: int) -> str:
-    """A role's helper limit, how to re-read it, and that it is guidance, not enforcement."""
+#: How a role works independent tickets in parallel where it is one long-lived session.
+_CHILD_WORKERS = (
+    "When you have several independent tickets, work them in parallel: "
+    "start one worker per ticket as a child "
+    "session of your main session using the default `sys_session_create` placement, "
+    "so it is visible under your role. Title each worker with its ticket, for example "
+    "`T-12: fix login redirect`, and link it with `omnigent_factory__ticket_link_session`. "
+    "Coordinate workers from your main session, keep within the advisory helper limit "
+    "below, and keep approvals and sign-offs in your main session."
+)
+
+#: On an Omni Agent's board the server starts each ticket's worker (see ticket_workers).
+_AGENT_BOARD_WORKERS = (
+    "On this board every ticket already gets its own worker: assigning a ticket to a role "
+    "starts a fresh session from that role for it, linked to the ticket, and that session "
+    "ends when the ticket does. Don't start a worker for a ticket yourself: assign the "
+    "ticket and follow up on it. Use helpers only for steps of work you already own. Keep "
+    "approvals and sign-offs in your main session."
+)
+
+
+def helper_limit_section(limit: int, *, agent_board: bool = False) -> str:
+    """A role's helper limit, how to re-read it, and that it is guidance, not enforcement.
+
+    On an Omni Agent's board (*agent_board*) assignment starts each ticket's worker, so a
+    role never starts one per ticket itself.
+    """
     return (
         "## Helper sessions\n"
         "You're a long-lived session, and your context is the project's most expensive resource. "
         "You are recommended to focus on decisions and leverage helpers with fresh context and "
         "potentially cheaper models to take repeated or expensive actions.\n\n"
-        "When you have several independent tickets, work them in parallel: "
-        "start one worker per ticket as a child "
-        "session of your main session using the default `sys_session_create` placement, "
-        "so it is visible under your role. Title each worker with its ticket, for example "
-        "`T-12: fix login redirect`, and link it with `omnigent_factory__ticket_link_session`. "
-        "Coordinate workers from your main session, keep within the advisory helper limit "
-        "below, and keep approvals and sign-offs in your main session.\n\n"
+        f"{_AGENT_BOARD_WORKERS if agent_board else _CHILD_WORKERS}\n\n"
         f"Keep to at most {limit} helper sessions at once. A helper is any background session "
         "or subagent you start for parallel work, including your harness's own subagents; your "
         "own session doesn't count. If the project's or your role's instructions name a lower "
@@ -874,4 +894,5 @@ def for_session(
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
     if coordinator:
         text = f"{text}\n\n{COORDINATOR_SECTION}"
-    return f"{text}\n\n{helper_limit_section(max_concurrent_helpers(settings or {}))}"
+    limit = max_concurrent_helpers(settings or {})
+    return f"{text}\n\n{helper_limit_section(limit, agent_board=agent_board)}"

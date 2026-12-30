@@ -1592,7 +1592,9 @@ export function markTicketSeen(
 /** One page of projects shared with the caller while Factory is enabled. */
 export function listSharedFactoryProjects(
   after: string | null,
-): Promise<Page<{ id: string; name: string; owner_id?: string | null }>> {
+): Promise<
+  Page<{ id: string; name: string; owner_id?: string | null; omni_agent_id?: string | null }>
+> {
   return request(`/v1/factory/shared-projects${query({ after, limit: 200 })}`);
 }
 

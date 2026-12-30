@@ -98,6 +98,8 @@ export interface Project {
   shared?: boolean;
   /** Owner user id on an authorized shared-project response. */
   owner_id?: string | null;
+  /** The Omni Agent this project backs; set on an agent's backing project, shared or not. */
+  omni_agent_id?: string | null;
 }
 
 interface ProjectListResponse {

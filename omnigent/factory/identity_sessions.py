@@ -1702,6 +1702,15 @@ async def _start_identity_session(
         result["session_notice"] = (
             "Started a new session because the previous session is no longer resumable."
         )
+    if (
+        ticket is not None
+        and ticket.branch_name is not None
+        and worktree_branch is None
+        and validated is not None
+        and validated.start.fields.get("host_type") != "managed"
+    ):
+        # A worker meant to get its own branch starts in its host's folder instead.
+        result["shared_folder"] = True
     return result
 
 

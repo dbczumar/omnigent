@@ -31,7 +31,6 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
@@ -49,7 +48,11 @@ from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
-from omnigent.planes.project_records import factory_enabled, validate_mandate
+from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
+    validate_mandate,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
@@ -65,6 +68,7 @@ from omnigent.server.omni_agents import (
 )
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
+from omnigent.server.routes._session_create_validation import validate_session_model_metadata
 from omnigent.server.routes.projects import delete_project_and_factory_data
 from omnigent.server.routes.scheduled_task_permissions import (
     display_names_or_ids,
@@ -114,6 +118,10 @@ class UpdateOmniAgentRequest(BaseModel):
     icon: str | None = Field(default=None, min_length=1, max_length=32)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
     monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
+    #: The model new chats and workers start on; an explicit ``null`` drops the saved one.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort new chats and workers start on; an explicit ``null`` clears it.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class TransferOmniAgentRequest(BaseModel):
@@ -360,6 +368,18 @@ def create_omni_agents_router(
             raise OmnigentError(
                 "Only a person can change an agent's instructions", code=ErrorCode.FORBIDDEN
             )
+        launch_changes = {
+            key: getattr(body, key) for key in ("model", "effort") if key in body.model_fields_set
+        }
+        if launch_changes and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can change an agent's model or effort", code=ErrorCode.FORBIDDEN
+            )
+        if launch_changes:
+            # Checked as the chat would be, so a value the launch can't take is refused here.
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
+            )
         previous: list[int | None] = []
         on_board: list[bool] = []
         to_mandate: list[bool] = []
@@ -390,6 +410,8 @@ def create_omni_agents_router(
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
                 agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
+            if agent is not None and launch_changes:
+                agent = service.set_launch_defaults(owner, current.id, launch_changes)
             return replace(agent, access=current.access) if agent is not None else None
 
         # The mandate goes last, so a field the block rejects leaves it untouched.

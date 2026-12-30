@@ -12667,6 +12667,10 @@ def _mcp_tool_schema_from_spec(tool_spec: _JsonObject) -> _JsonObject:
         and tool_spec.get("annotations") == {"readOnlyHint": True}
     ):
         descriptor["annotations"] = {"readOnlyHint": True}
+    meta = tool_spec.get("_meta")
+    if isinstance(meta, dict) and meta:
+        # Claude Code reads this to keep the tool out of tool search.
+        descriptor["_meta"] = meta
     return descriptor
 
 
@@ -12965,6 +12969,9 @@ def _normalize_relay_tool_specs(
         }
         if name in managed_memory_tools and name in MEMORY_READ_TOOL_NAMES:
             spec["annotations"] = {"readOnlyHint": True}
+        meta = tool.get("_meta")
+        if isinstance(meta, dict) and meta:
+            spec["_meta"] = meta
         normalized.append(spec)
     return normalized
 

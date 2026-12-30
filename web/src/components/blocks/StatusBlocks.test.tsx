@@ -1,4 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +15,7 @@ import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
+import { useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
@@ -171,6 +181,87 @@ describe("ErrorBanner", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("offers this chat's model picker, not Retry, when a spent budget left no model to move to", () => {
+    const onRetry = vi.fn();
+    const onOpen = vi.fn();
+    renderHook(() => useModelPickerRequests("conv_budget", onOpen));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={onRetry}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose model" }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+    // After the pick, Retry continues the turn on the chosen model.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ code: "budget_exhausted" }));
+  });
+
+  it("keeps Retry on a spent budget when the chat's composer can't open a picker", () => {
+    // Another session's picker (e.g. the main chat beside a side chat) must not be offered.
+    renderHook(() => useModelPickerRequests("conv_other", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_side">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+  });
+
+  it("offers no action on a spent budget where recovery is off", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  // A second refusal of one turn can be stored before the first finishes moving the chat.
+  it("keeps Retry when the latest budget refusal moved the chat to another model", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          relatedErrors={[
+            {
+              itemId: "later-refusal",
+              message:
+                "Opus 5.6's budget is used up, so this chat switched to Opus 5.5. Retry to keep going on it.",
+              source: "execution",
+              code: "budget_exhausted",
+            },
+          ]}
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
   });
 
   it("resumes a lost runner grouped with a spent budget before retrying the turn", () => {

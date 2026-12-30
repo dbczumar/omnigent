@@ -160,6 +160,53 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(row).to_be_visible(timeout=30_000)
 
 
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_an_open_reply_shows_a_reworded_question_and_says_it_changed(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"rename-{uuid.uuid4().hex[:6]}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Name the beta"})
+    me = str(asked["requested_by"])
+    store = SqlAlchemyProjectTicketStore(db_uri)
+
+    def ask(question: str) -> None:
+        store.edit_ticket(
+            board,
+            str(asked["id"]),
+            actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+            edit=lambda _project, ticket, _event: TicketChange(
+                labels=[*ticket.labels, {"key": "needs-human", "value": "beta name"}],
+                events=[(ASK_EVENT, Ask(QUESTION, (me,), question).payload())],
+            ),
+        )
+
+    ask("Call it Beta or Preview?")
+    page.goto(f"{base_url}/inbox")
+    row = page.get_by_test_id(f"global-task-{asked['id']}")
+    question = page.get_by_test_id(f"task-row-question-{asked['id']}")
+    expect(question).to_have_text("Call it Beta or Preview?", timeout=60_000)
+    row.get_by_role("button", name="Reply", exact=True).click()
+    page.get_by_label("Reply to Name the beta").fill("Preview")
+
+    # The agent rewords the question while the reply is open; the next refresh brings it.
+    ask("Call it Preview or Early access?")
+    expect(question).to_have_text("Call it Preview or Early access?", timeout=60_000)
+    changed = row.locator("[data-testid^='task-ask-question-changed-']")
+    expect(changed).to_have_text("This question changed while you had it open.")
+    # The draft stays, and the answer goes to the question now shown.
+    expect(page.get_by_label("Reply to Name the beta")).to_have_value("Preview")
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-question-changed.png"))
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(row.get_by_role("button", name="Reply", exact=True)).to_be_hidden(timeout=30_000)
+    events = httpx.get(
+        f"{base_url}/v1/projects/{board}/tickets/{asked['id']}/events", timeout=20.0
+    ).json()["data"]
+    assert any(e["kind"] == "comment" and e["payload"].get("text") == "Preview" for e in events)
+
+
 def _ask_with_context(page: Page, board_server: tuple[str, str]) -> str:
     """Raises an ask that carries Waiting/Meanwhile context; returns the ticket id."""
     base_url, db_uri = board_server

@@ -125,6 +125,7 @@ from omnigent.factory.responder import (
 )
 from omnigent.factory.signoffs import APPROVED_LABEL, label_values
 from omnigent.factory.stages import project_stages, review_stage
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.factory.ticket_store import (
     AGENT_MENTIONS_KEY,
     BATCH_PAYLOAD_KEY,
@@ -153,6 +154,7 @@ from omnigent.factory.ticket_store import (
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import hand_off_link, task_outcomes
+from omnigent.omni_agents.budget import is_budget_item
 from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
@@ -2833,12 +2835,21 @@ class FactoryNotifications:
         if event.kind == "output" and _agent_authored(event):
             decision.reason = "routine"
             return NOTIFICATION_SKIPPED
+        # The spend limit's notices are system items for the owner and Managers, read on the
+        # board; no router or worker is woken over them, now or in a digest.
+        if event.actor.agent_id == BUDGET_AGENT_ID:
+            decision.reason = "routine"
+            return NOTIFICATION_SKIPPED
         if event.kind not in ("comment", "updated"):
             return NOTIFICATION_DIGEST_PENDING
         ticket = self._runtime.tickets.get_ticket(project.id, event.ticket_id)
         if ticket is None:
             return NOTIFICATION_SKIPPED
         if event.kind == "comment" and event.actor.session_id is None:
+            # A person's answer to a spend-limit heads-up is handled by its budget watch.
+            if is_budget_item(ticket):
+                decision.reason = "routine"
+                return NOTIFICATION_SKIPPED
             return self._person_comment(project, ticket, event, decision)
         load_roles = load_roles or self._pass_roles_for(project)
         reprioritized = self._priority_to_worker(project, ticket, event, load_roles)

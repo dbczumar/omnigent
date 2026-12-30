@@ -22,7 +22,9 @@ vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
   continueFailedTurn: vi.fn(() => Promise.resolve()),
 }));
 
-const userBubble = (overrides: Partial<Bubble> = {}): Bubble => ({
+type UserBubble = Extract<Bubble, { kind: "user" }>;
+
+const userBubble = (overrides: Partial<UserBubble> = {}): Bubble => ({
   kind: "user",
   itemId: "msg_1",
   content: [{ type: "input_text", text: "Add the cache." }],
