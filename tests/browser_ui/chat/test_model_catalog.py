@@ -204,7 +204,7 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     # Browsing scrolls only the model rows. The heading, search and effort stay in place.
     catalog = menu.locator("[data-model-list]")
     search = menu.get_by_role("textbox", name="Search models")
-    fixed = [menu.get_by_text("Models", exact=True), search, menu.get_by_role("slider")]
+    fixed = [menu.get_by_text("Model", exact=True), search, menu.get_by_role("slider")]
     # Wait for the submenu's opening animation before measuring the effect of scrolling.
     search.click(trial=True)
     catalog.evaluate("element => { element.scrollTop = 0; }")

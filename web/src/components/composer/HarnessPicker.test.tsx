@@ -428,8 +428,9 @@ describe("HarnessPicker", () => {
       expect(label).toHaveTextContent("Claude Code");
       expect(label).toHaveClass("truncate");
       expect(screen.getByTestId("model")).toHaveTextContent(summary);
-      expect(screen.getByTestId("model")).toHaveClass("shrink-0", "whitespace-nowrap");
-      expect(screen.getByTestId("model")).not.toHaveClass("truncate");
+      expect(screen.getByTestId("model")).toHaveClass("shrink-0", "max-w-full", "truncate");
+      // It doesn't take the row's spare width, so the harness label is what shrinks first.
+      expect(screen.getByTestId("model")).not.toHaveClass("flex-1");
     },
   );
 
