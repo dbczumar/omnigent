@@ -1092,6 +1092,15 @@ describe("HeaderConversationMenu Rename in an agent chat", () => {
     expect(screen.getByTestId("header-rename-conversation-input")).toHaveValue("Trip agent");
     expect(dialog).toBeInTheDocument();
   });
+
+  it("names the agent in the command palette's Rename", () => {
+    renderMenu({ agentChat: true, agentName: agent.name, canShare: false, renameAgent: agent });
+    const labels = Object.values(usePaletteCommandsStore.getState().groups)
+      .filter((group) => group.heading === "Session")
+      .flatMap((group) => group.commands.map((command) => command.label));
+    expect(labels).toContain("Rename agent");
+    expect(labels).not.toContain("Rename session");
+  });
 });
 
 describe("HeaderConversationMenu header in an agent chat", () => {

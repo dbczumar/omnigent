@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
@@ -233,6 +233,45 @@ it("renames an agent from its menu and shows the new name in the nav at once", a
   );
   await waitFor(() =>
     expect(screen.getByTestId("sidebar-agent-deploys").textContent).toContain("Releases"),
+  );
+});
+
+it("keeps an agent's page on it when the agent is renamed there", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  let search = "";
+  function SearchProbe() {
+    search = useLocation().search;
+    return null;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Deploys"]}>
+        <AgentsSection />
+        <SearchProbe />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-deploys");
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
+
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-rename"));
+  const input = await screen.findByTestId("rename-agent-input");
+  fireEvent.change(input, { target: { value: "Releases" } });
+  fireEvent.submit(input.closest("form")!);
+
+  await waitFor(() => expect(new URLSearchParams(search).get("project")).toBe("Releases"));
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").getAttribute("aria-current")).toBe("page"),
   );
 });
 

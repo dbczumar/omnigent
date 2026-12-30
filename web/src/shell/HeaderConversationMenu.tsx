@@ -369,6 +369,7 @@ export function HeaderConversationMenu({
       canMarkUnread: canFlagUnread(conversation),
       canCreateAutomation,
       canRename: !agentChat || renameAgent !== null,
+      renamesAgent: agentChat,
       archived: isArchived,
       desktopShortcuts,
     },
