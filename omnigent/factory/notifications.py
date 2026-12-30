@@ -150,6 +150,7 @@ from omnigent.factory.ticket_store import (
     TicketValueTooLargeError,
     notification_batch,
     notification_singleton_recipient,
+    parent_on_another_project,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -1827,7 +1828,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 events,
                 session_id=session_id,
-                text=ticket_batch_turn(events, _sender_names(await asyncio.to_thread(load_roles))),
+                text=ticket_batch_turn(
+                    events,
+                    _sender_names(await asyncio.to_thread(load_roles)),
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comments=creation_comments,
             )
         except TicketValueTooLargeError:
@@ -1935,7 +1940,11 @@ class FactoryNotifications:
         # Names come only from roles this pass already read; a cold pass names senders by session.
         roles = load_roles.read_so_far()
         try:
-            text = ticket_batch_turn([event], _sender_names(roles) if roles is not None else None)
+            text = ticket_batch_turn(
+                [event],
+                _sender_names(roles) if roles is not None else None,
+                reports_to_requester=is_agent_board(project),
+            )
         except TicketValueTooLargeError:
             # No digest can hold this event, so retrying would fail on every pass.
             settled = await to_thread_joined(
@@ -2807,7 +2816,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 [creation_event, comment_event],
                 session_id=router.id,
-                text=ticket_batch_turn([creation_event, comment_event], names),
+                text=ticket_batch_turn(
+                    [creation_event, comment_event],
+                    names,
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comment=True,
             )
         except EnvelopeWorkspaceError:
@@ -3004,6 +3017,9 @@ class FactoryNotifications:
             return not self._mentions_router(project, event, load_roles)
         changes = payload.get("changes")
         if event.kind != "updated" or not isinstance(changes, dict):
+            return False
+        # The agent reports to the requester's Lead, which must hear of the placement.
+        if is_agent_board(project) and parent_on_another_project(event) is not None:
             return False
         # Written with the edit, so a missing marker (an older server's event) wakes the router.
         if "labels" in changes and not event.label_routine:

@@ -128,6 +128,7 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         board = _plain_board(db_uri)
         deploys = await _daves_shared_agent(client, db_uri, board)
         release_lead = _lead(db_uri, board, ALICE)
+        deploys_lead = _lead(db_uri, deploys, DAVE)
 
         # The Release Lead finds Deploys among the agents Alice can use, open to filing.
         failed, listed = await _call(client, release_lead, AGENT_LIST_FOR_LEAD_TOOL_NAME)
@@ -166,8 +167,17 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         child = tickets.get_ticket(deploys, filed["id"])
         assert child is not None and child.requested_by == ALICE
 
+        # Deploys' Lead hears of the placement at once, with the parent it reports to.
+        [placement] = [
+            turn
+            for session_id, turn in deliveries.turns
+            if session_id == deploys_lead[ORCHESTRATION_SOURCE_HEADER]
+            and "placed under" in turn.text
+        ]
+        assert f"placed under ticket `{parent['id']}`" in placement.text
+        assert f"project_lead_report(ticket_id=`{filed['id']}`)" in placement.text
+
         # Deploys' Lead moves its ticket and reports; the report reaches the Release Lead.
-        deploys_lead = _lead(db_uri, deploys, DAVE)
         failed, moved = await _call(
             client, deploys_lead, "ticket_update", ticket_id=filed["id"], stage_id="in_progress"
         )

@@ -29,6 +29,7 @@ from omnigent.factory.ticket_store import (
     Ticket,
     TicketEvent,
     TicketValueTooLargeError,
+    parent_on_another_project,
     public_event_payload,
 )
 
@@ -213,8 +214,12 @@ def _sender_header(event: TicketEvent, names: Mapping[str, str]) -> str:
     return f"From {_flat(actor.user_id or 'the project owner')}:"
 
 
-def _event_line(event: TicketEvent, limit: int) -> str:
-    """One event as a line: its kind, its text or what it changed."""
+def _event_line(event: TicketEvent, limit: int, *, reports_to_requester: bool = False) -> str:
+    """One event as a line: its kind, its text or what it changed.
+
+    *reports_to_requester* is set on an agent's board, where a ticket placed under another
+    project's ticket must report its progress to that project's Lead.
+    """
     payload = public_event_payload(event)
     # An ask's payload names no audience; asks are put to people, so it reads as theirs.
     audience = payload.get("audience") or ("human" if event.kind == "ask" else "agents")
@@ -245,8 +250,18 @@ def _event_line(event: TicketEvent, limit: int) -> str:
     priority = _event_priority(event)
     if priority is not None:
         parts.append(f"priority: {priority_title(priority) or 'none'}")
+    requester = parent_on_another_project(event) if reports_to_requester else None
+    if requester is not None:
+        parts.append(
+            f"placed under ticket `{requester['ticket_id']}` on another project's "
+            f"board: send project_lead_report(ticket_id=`{event.ticket_id}`) when this ticket "
+            "moves stage, needs a person, or finishes"
+        )
     others = sorted(
-        key for key in changes if key not in ("labels", "stage_id", "title", "priority")
+        key
+        for key in changes
+        if key not in ("labels", "stage_id", "title", "priority")
+        and not (key == "parent" and requester is not None)
     )
     if others:
         parts.append(
@@ -272,7 +287,13 @@ def _event_priority(event: TicketEvent) -> int | None:
         return None
 
 
-def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int) -> str:
+def _digest_body(
+    events: list[TicketEvent],
+    names: Mapping[str, str],
+    limit: int,
+    *,
+    reports_to_requester: bool = False,
+) -> str:
     """Each ticket's lines in order, with a sender header wherever the sender changes.
 
     Tickets come in the order to triage them: by the latest priority their events set,
@@ -291,7 +312,7 @@ def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int
         if last_header.get(event.ticket_id) != header:
             lines.append(header)
             last_header[event.ticket_id] = header
-        lines.append(_event_line(event, limit))
+        lines.append(_event_line(event, limit, reports_to_requester=reports_to_requester))
         level = _event_priority(event)
         if level is not None:
             levels[event.ticket_id] = level
@@ -305,18 +326,26 @@ def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int
 
 
 # web/src/lib/ticketUpdateMessage.ts reads this digest into chat cards; change both together.
-def ticket_batch_turn(events: list[TicketEvent], names: Mapping[str, str] | None = None) -> str:
+def ticket_batch_turn(
+    events: list[TicketEvent],
+    names: Mapping[str, str] | None = None,
+    *,
+    reports_to_requester: bool = False,
+) -> str:
     """One digest of *events*: a single notice and fence, grouped by ticket then sender.
 
     *names* maps a session id to its role's name, so each sender is named once. Comments
     are trimmed further until the digest fits the batch size; one that still doesn't
-    raises :class:`TicketValueTooLargeError`, so the caller splits it.
+    raises :class:`TicketValueTooLargeError`, so the caller splits it. Set
+    *reports_to_requester* for an agent's board (see :func:`_event_line`).
     """
     names = names or {}
     limit = DIGEST_TEXT_MAX_CHARS
     while True:
         text = _DIGEST_HEADING + fenced_data(
-            "TICKET_EVENT", _DIGEST_SOURCE, _digest_body(events, names, limit)
+            "TICKET_EVENT",
+            _DIGEST_SOURCE,
+            _digest_body(events, names, limit, reports_to_requester=reports_to_requester),
         )
         if len(text.encode()) <= BATCH_TEXT_MAX_BYTES or limit == 0:
             break
