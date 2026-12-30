@@ -760,8 +760,10 @@ def list_tasks(
         row["via"] = via.get(ticket.project_id)
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         asking = asking_of(factory, receiver) if receiver is not None else None
+        # A finished task's hand-off is history: no progress or stall to read, only who did it,
+        # so its row keeps naming that agent.
         hand_off = (
-            None
+            hand_off_view(ticket, None, now)
             if row["state"] == "done"
             else hand_off_view(ticket, sessions, now, receiver=receiver, asking=asking)
         )
