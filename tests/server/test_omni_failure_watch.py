@@ -3532,7 +3532,7 @@ async def test_repeated_moves_still_reach_the_restart_limit_and_flag_stuck_once(
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket_id)
     ]
-    assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck"]
+    assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck", "still_down_told"]
 
 
 OLD_HOST = uuid.uuid4().hex
