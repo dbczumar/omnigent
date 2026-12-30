@@ -7,6 +7,7 @@ so the count an agent reports is the same rule the list and the sidebar use.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from typing import Any
 
@@ -15,6 +16,8 @@ from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.tickets import pull_requests
 from omnigent.server.auth import LEVEL_MANAGE
+
+_logger = logging.getLogger(__name__)
 
 #: Most task numbers any group lists; each group's count stays exact.
 IN_FLIGHT_LISTED_MAX = 20
@@ -82,8 +85,12 @@ def _classified(
             finished.append(row)
     finished.sort(key=lambda row: row["number"], reverse=True)
     for row in finished[:DONE_READ_MAX]:
-        shipped = bool(pull_requests(factory, caller, row["id"])["data"])
-        work[row["id"]] = "shipped" if shipped else "done_without_pr"
+        found = pull_requests(factory, caller, row["id"])
+        if found["data"]:
+            work[row["id"]] = "shipped"
+        elif found["next_cursor"] is None:
+            work[row["id"]] = "done_without_pr"
+        # Otherwise its link may sit past the first page of outputs: unknown, so left out.
     return work
 
 
@@ -130,7 +137,12 @@ def with_work(
     if not tickets:
         return page
     ids = {ticket["id"] for ticket in tickets if ticket.get("id")}
-    work = _classified(factory, caller, _board_rows(factory, caller), ids)
+    try:
+        work = _classified(factory, caller, _board_rows(factory, caller), ids)
+    except Exception:
+        # The listing still answers; only its tasks' work is missing.
+        _logger.exception("in flight: could not read the work of %d tickets", len(ids))
+        return page
     for ticket in tickets:
         state = work.get(ticket.get("id"))
         if state is not None:

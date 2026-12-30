@@ -170,3 +170,49 @@ async def test_ticket_list_and_search_rows_say_what_each_task_is_doing(
 
     assert {row["id"]: row.get("work") for row in listed["data"]} == expected
     assert {row["id"]: row.get("work") for row in searched["data"]} == expected
+
+
+@pytest.mark.asyncio
+async def test_a_done_task_whose_link_may_be_on_a_later_page_isnt_called_unshipped(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    busy = _task(factory, db_uri, builder_id, "done")
+
+    def more_outputs_to_read(factory: Any, caller: Any, ticket_id: str, **kwargs: Any) -> Any:
+        """A first page of outputs with no link on it, and more pages after it."""
+        return {"data": [], "next_cursor": "later"}
+
+    monkeypatch.setattr(in_flight_module, "pull_requests", more_outputs_to_read)
+
+    listed = _with_work(tickets.list_tickets)(factory, _caller(db_uri, builder_id))
+
+    [row] = [row for row in listed["data"] if row["id"] == busy.id]
+    assert "work" not in row
+
+
+@pytest.mark.asyncio
+async def test_a_listing_still_answers_when_its_tasks_work_cant_be_read(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    task = _task(factory, db_uri, builder_id, _IN_PROGRESS)
+
+    def unreadable(*args: Any, **kwargs: Any) -> Any:
+        """The Tasks list read, failing as a store outage would."""
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(in_flight_module, "list_tasks", unreadable)
+
+    listed = _with_work(tickets.list_tickets)(factory, _caller(db_uri, builder_id))
+
+    assert [row["id"] for row in listed["data"]] == [task.id]
+    assert "work" not in listed["data"][0]

@@ -63,7 +63,7 @@ from omnigent.factory.identity_store import (
     api_identity_id,
     identity_key,
 )
-from omnigent.factory.in_flight import in_flight, with_work
+from omnigent.factory.in_flight import DONE_READ_MAX, in_flight, with_work
 from omnigent.factory.intake import FileTicket, PreparedIntake, file_ticket, prepare_intake
 from omnigent.factory.notifications import OPENER_PROOF_ACTOR_KEY, tool_turn
 from omnigent.factory.project_settings import factory_settings
@@ -1156,7 +1156,8 @@ TOOLS: tuple[_Tool, ...] = (
         "cancelled end stages. A ticket counts by the stage it's in now. Also returns "
         "in_flight: the tasks really running (in_flight.count), held on an open question "
         "(held, with each question once in held.blockers), stale (open and stuck), and "
-        "done_without_pr. Stage counts include the held, stale and unshipped ones, so count "
+        f"done_without_pr, read from the {DONE_READ_MAX} newest done tasks. "
+        "Stage counts include the held, stale and unshipped ones, so count "
         "work in flight from in_flight, not from stages." + _SCOPE,
         _NoArguments,
         _in_thread(_board_summary),
