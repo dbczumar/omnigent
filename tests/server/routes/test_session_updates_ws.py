@@ -1563,6 +1563,26 @@ def test_projects_changed_event_forwards_to_client(
         assert frame["type"] == "projects_changed"
 
 
+def test_automations_changed_event_forwards_to_the_owner(
+    app: FastAPI, stores, fast_rescan: None
+) -> None:
+    """An ``automations_changed`` announcement reaches the owner's open client.
+
+    A watched source's check starting or finishing changes what the automation
+    list shows, and the list has no other push. The frame lets the web refetch the
+    list instead of waiting for its fallback poll.
+    """
+    s1 = _seed_session(stores, owner=ALICE, title="watched")
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates", headers={"X-Forwarded-Email": ALICE}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "watch", "session_ids": [s1]}))
+        _recv_until(ws, {"snapshot"})
+        sessions_routes.announce_automations_changed(ALICE)
+        frame = _recv_until(ws, {"automations_changed"})
+        assert frame == {"type": "automations_changed"}
+
+
 def test_updates_disconnect_does_not_close_a_socket_the_client_left(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:

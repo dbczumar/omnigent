@@ -2115,6 +2115,20 @@ describe("SessionUpdatesProvider projects_changed frames", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: OMNI_AGENTS_QUERY_KEY });
   });
 
+  it("refetches the automation lists when a watched source's check changes elsewhere", () => {
+    // A check starting or finishing changes the watched source's state on the automation
+    // list, which has no other push; the frame refetches both own and shared lists.
+    const client = new QueryClient();
+    seedConversations(client, ["conv_a"]);
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    renderProvider(client, ["/"]);
+    const frameListener = subscribe.mock.calls.at(-1)?.[0] as unknown as (frame: unknown) => void;
+    act(() => frameListener({ type: "automations_changed" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-tasks"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-tasks-shared"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-task"] });
+  });
+
   it("refreshes both caches when a change arrives during the save's settlement refetch", async () => {
     const client = new QueryClient();
     const oldProjects = [{ id: "a", name: "A" }];

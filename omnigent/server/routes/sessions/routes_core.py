@@ -5194,6 +5194,17 @@ def register_core_routes(
                                 "hosts-changed push failed; client will rely on fallback poll",
                                 exc_info=True,
                             )
+                elif evt_type == "automations_changed":
+                    async with emit_lock:
+                        try:
+                            await _send({"type": "automations_changed"})
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "automations-changed push failed; client will rely on fallback poll",
+                                exc_info=True,
+                            )
                 elif evt_type == "projects_changed":
                     async with emit_lock:
                         try:

@@ -37,6 +37,7 @@ import { reducedUiPollingEnabled, subscribeServerInfo } from "@/lib/capabilities
 import { getCurrentUserId } from "@/lib/identity";
 import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { useActiveConversationId } from "@/hooks/useActiveConversationId";
+import { SCHEDULED_TASKS_KEY, SHARED_SCHEDULED_TASKS_KEY } from "@/hooks/useScheduledTasks";
 import { useReducedUiPolling } from "@/hooks/useReducedUiPolling";
 import {
   childSessionsQueryKey,
@@ -709,6 +710,14 @@ export function SessionUpdatesProvider({ children }: { children: ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["project-config"] });
           // An agent renaming itself on its first turn also changes its project's name.
           void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
+          return;
+        case "automations_changed":
+          // A check started or finished (or an automation was edited) elsewhere. The
+          // automation list's check state comes from the server, so refetch it; the
+          // 60 s poll stays as the fallback if this frame is missed.
+          void queryClient.invalidateQueries({ queryKey: SCHEDULED_TASKS_KEY });
+          void queryClient.invalidateQueries({ queryKey: SHARED_SCHEDULED_TASKS_KEY });
+          void queryClient.invalidateQueries({ queryKey: ["scheduled-task"] });
           return;
         case "access_changed":
           // The server decides whether the session now belongs in Shared.

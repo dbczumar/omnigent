@@ -870,6 +870,21 @@ def announce_hosts_changed(user_id: str | None) -> None:
     user_session_stream.publish(_discovery_key(user_id), {"type": "hosts_changed"})
 
 
+def announce_automations_changed(user_id: str | None) -> None:
+    """
+    Push an ``automations_changed`` event to a user's session-updates streams.
+
+    Called when an automation owned by ``user_id`` is created, changed or deleted, or
+    when one of its checks starts or ends, so the client refreshes its automation
+    lists and a watched source's ``checking`` and ``last_checked_at`` live. A no-op
+    when the user has no stream connected.
+
+    :param user_id: Owner of the automation that changed, or ``None`` in single-user
+        mode.
+    """
+    user_session_stream.publish(_discovery_key(user_id), {"type": "automations_changed"})
+
+
 def announce_projects_changed(user_id: str | None) -> None:
     """
     Push a ``projects_changed`` event to a user's session-updates streams.

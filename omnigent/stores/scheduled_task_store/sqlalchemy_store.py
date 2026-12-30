@@ -31,6 +31,8 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy import event as sa_event
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -132,6 +134,98 @@ from omnigent.stores.scheduled_task_store.dispatch import (
 )
 
 _logger = logging.getLogger(__name__)
+
+# Called with an owner's user id (None in single-user mode) once per commit that changed
+# that owner's automations or their checks. Set by the server at startup.
+AutomationChangeListener = Callable[[str | None], None]
+_automation_change_listener: AutomationChangeListener | None = None
+# A task's fields the web's automation lists and check view read. A write to any other
+# field, such as the next fire time the scheduler moves each tick, announces nothing.
+_ANNOUNCED_TASK_FIELDS = frozenset(
+    (
+        "name",
+        "prompt",
+        "rrule",
+        "state",
+        "last_run_at",
+        "session_mode",
+        "session_id",
+        "project_id",
+        "agent_id",
+        "trigger_config",
+    )
+)
+_PENDING_AUTOMATION_OWNERS = "omnigent.pending_automation_owners"
+
+
+def set_automation_change_listener(listener: AutomationChangeListener | None) -> None:
+    """Route each committed automation change to *listener*; ``None`` turns it off."""
+    global _automation_change_listener
+    _automation_change_listener = listener
+
+
+def _has_change(obj: Any, names: Collection[str]) -> bool:
+    attrs = sa_inspect(obj).attrs
+    return any(name in attrs and attrs[name].history.has_changes() for name in names)
+
+
+def _note_automation_changes(session: Session, _flush_context: Any) -> None:
+    """Record each owner whose automations a flush changes, for the commit to announce.
+
+    Every automation row and run write goes through a session flush, so this is the one
+    place the list's status and last-run fields change. Runs carry no owner, so their
+    task's owner is read from the flush itself.
+    """
+    if _automation_change_listener is None:
+        return
+    owners: set[str | None] = set()
+    run_task_ids: set[str] = set()
+    for obj in session.new:
+        if isinstance(obj, SqlScheduledTask):
+            owners.add(obj.user_id)
+        elif isinstance(obj, SqlScheduledTaskRun):
+            run_task_ids.add(obj.scheduled_task_id)
+    for obj in session.deleted:
+        if isinstance(obj, SqlScheduledTask):
+            owners.add(obj.user_id)
+        elif isinstance(obj, SqlScheduledTaskRun):
+            run_task_ids.add(obj.scheduled_task_id)
+    for obj in session.dirty:
+        if isinstance(obj, SqlScheduledTask) and _has_change(obj, _ANNOUNCED_TASK_FIELDS):
+            owners.add(obj.user_id)
+        elif isinstance(obj, SqlScheduledTaskRun) and _has_change(obj, ("status",)):
+            run_task_ids.add(obj.scheduled_task_id)
+    if run_task_ids:
+        with session.no_autoflush:
+            owners.update(
+                session.scalars(
+                    select(SqlScheduledTask.user_id).where(SqlScheduledTask.id.in_(run_task_ids))
+                )
+            )
+    if owners:
+        session.info.setdefault(_PENDING_AUTOMATION_OWNERS, set()).update(owners)
+
+
+def _announce_committed_automations(session: Session) -> None:
+    owners = session.info.pop(_PENDING_AUTOMATION_OWNERS, None)
+    listener = _automation_change_listener
+    if not owners or listener is None:
+        return
+    for owner in owners:
+        try:
+            listener(owner)
+        except Exception:
+            # A push is a convenience; the client's fallback poll still converges.
+            _logger.warning("Could not announce an automation change", exc_info=True)
+
+
+def _drop_pending_automation_changes(session: Session) -> None:
+    session.info.pop(_PENDING_AUTOMATION_OWNERS, None)
+
+
+sa_event.listen(Session, "after_flush", _note_automation_changes)
+sa_event.listen(Session, "after_commit", _announce_committed_automations)
+sa_event.listen(Session, "after_rollback", _drop_pending_automation_changes)
 
 # Sentinel meaning "caller did not supply this argument; leave the column unchanged."
 # Distinct from None, which means "set the column to NULL."
