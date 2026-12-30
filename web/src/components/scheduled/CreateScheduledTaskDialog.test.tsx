@@ -10326,6 +10326,29 @@ describe("aimed at an agent", () => {
     expect(input).not.toHaveProperty("permissionMode");
   });
 
+  it("shows an edited automation's agent with its own avatar", () => {
+    renderWithProjects(
+      <CreateScheduledTaskDialog
+        open
+        onOpenChange={vi.fn()}
+        editingTask={scheduledTask({
+          projectId: REVIEWER.id,
+          omniAgentId: REVIEWER.id,
+          omniAgent: {
+            id: REVIEWER.id,
+            name: REVIEWER.name,
+            builtin: null,
+            icon: "pip",
+            canManage: true,
+          },
+        })}
+      />,
+    );
+    const trigger = screen.getByTestId("task-omni-agent-trigger");
+    expect(trigger.querySelector(`[data-pixel-avatar="${pip.seed}"]`)).not.toBeNull();
+    expect(within(trigger).queryByTestId("automation-agent-bot")).toBeNull();
+  });
+
   it("keeps today's pickers for a Factory preset", () => {
     automationAgents.current = [OMNI];
     render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} factoryIntakePreset />);

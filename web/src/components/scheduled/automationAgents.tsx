@@ -66,8 +66,8 @@ export function recentFirstAgents<Agent extends Pick<AutomationAgent, "id">>(
 }
 
 /**
- * The agent's mark, as in the sidebar: Omni's starfish, else its own avatar. An automation
- * row's agent carries no avatar, so it gets a plain bot.
+ * The agent's mark, as in the sidebar: Omni's starfish, else its own avatar, or a plain bot
+ * when it has none.
  */
 export function AutomationAgentIcon({
   agent,

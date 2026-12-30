@@ -488,6 +488,7 @@ function ScheduledTaskDialogContent({
           id: editingTask.omniAgent.id,
           name: editingTask.omniAgent.name,
           builtin: editingTask.omniAgent.builtin,
+          icon: editingTask.omniAgent.icon,
         }
       : null);
   const startsFromSessionId = fromSession?.id ?? editingTask?.sourceSessionId ?? null;
