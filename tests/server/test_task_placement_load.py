@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -130,13 +131,28 @@ def test_the_least_busy_host_takes_the_task_not_the_most_recent() -> None:
 
 
 def test_a_lighter_host_that_needs_sign_in_loses_to_a_ready_one() -> None:
+    """The store hasn't heard yet; only the live connection says sign-in is needed."""
     registry = HostRegistry()
     _connect(registry, "needs_auth", load1=0.5, harnesses={CODEX: "needs-auth"})
     _connect(registry, "ready", load1=5.0, harnesses={CODEX: True})
-    rows = [_row("needs_auth", {CODEX: "needs-auth"}), _row("ready", {CODEX: True})]
+    rows = [_row("needs_auth"), _row("ready")]
 
     placement = ticket_workers._task_placement(
-        _app(rows, registry), _factory(), _project(), None, CODEX
+        _app(rows, registry), _factory({"ready": 3}), _project(), None, CODEX
+    )
+
+    assert placement is not None and placement[0] == "ready"
+
+
+def test_with_no_harness_known_an_idle_host_with_nothing_ready_is_passed_over() -> None:
+    """The default agent needs a ready harness; an idle host where all need sign-in has none."""
+    registry = HostRegistry()
+    _connect(registry, "all_auth", load1=0.1, harnesses={CODEX: "needs-auth"})
+    _connect(registry, "ready", load1=5.0, harnesses={CODEX: True})
+    rows = [_row("all_auth"), _row("ready")]
+
+    placement = ticket_workers._task_placement(
+        _app(rows, registry), _factory({"ready": 3}), _project(), None
     )
 
     assert placement is not None and placement[0] == "ready"
@@ -157,12 +173,17 @@ def test_a_burst_of_tasks_spreads_over_equally_idle_hosts() -> None:
     registry = HostRegistry()
     _connect(registry, "a", load1=1.0)
     _connect(registry, "b", load1=1.0)
-    app = _app([_row("a"), _row("b")], registry, _Placements())
+    placements = _Placements()
+    app = _app([_row("a"), _row("b")], registry, placements)
 
     first = ticket_workers._task_placement(app, _factory(), _project(), None)
+    assert first is not None
+    # A lookup alone counts nothing; the start records the host once the worker lands.
+    assert placements.placed == []
+    placements.record_placement(first[0])
     second = ticket_workers._task_placement(app, _factory(), _project(), None)
 
-    assert first is not None and second is not None
+    assert second is not None
     assert {first[0], second[0]} == {"a", "b"}
 
 
@@ -183,12 +204,38 @@ def test_without_a_registry_the_recency_pick_skips_a_host_needing_sign_in() -> N
     assert placement is not None and placement[0] == "ready"
 
 
-def test_with_no_harness_known_any_live_host_still_takes_the_task() -> None:
+def test_with_no_harness_known_the_recency_pick_skips_a_host_with_nothing_ready() -> None:
     rows = [_row("first", {CODEX: "needs-auth"}), _row("second")]
 
     placement = ticket_workers._task_placement(_app(rows), _factory(), _project(), None)
 
-    assert placement is not None and placement[0] == "first"
+    assert placement is not None and placement[0] == "second"
+
+
+def test_the_worker_harness_is_the_agents_saved_one_when_the_role_names_none() -> None:
+    factory = SimpleNamespace(
+        identities=SimpleNamespace(
+            get_identity=lambda project_id, role_id: SimpleNamespace(agent_id=None)
+        ),
+        agent_store=None,
+    )
+    project = SimpleNamespace(id="project-1", config={"omni_agent": {"worker_harness": CODEX}})
+
+    assert ticket_workers._worker_harness(factory, project, "role-1") == CODEX
+
+
+def test_placements_count_for_a_minute_then_expire(monkeypatch: pytest.MonkeyPatch) -> None:
+    workers = ticket_workers.TicketWorkers.__new__(ticket_workers.TicketWorkers)
+    workers._placements = []
+    workers._placements_lock = threading.Lock()
+    clock = [1000.0]
+    monkeypatch.setattr(ticket_workers.time, "monotonic", lambda: clock[0])
+
+    workers.record_placement("a")
+    workers.record_placement("a")
+    assert workers.pending_placements() == {"a": 2}
+    clock[0] += ticket_workers._PENDING_PLACEMENT_S + 1
+    assert workers.pending_placements() == {}
 
 
 def test_no_owned_host_that_can_run_the_harness_leaves_the_task_unplaced() -> None:

@@ -321,6 +321,23 @@ _PENDING_PLACEMENT_S = 60.0
 
 
 # TODO(T-635): choose by load with omnigent.server.host_placement.pick_placement_host.
+def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
+    """The native harness a role's worker starts on, or ``None`` when it isn't known up front.
+
+    A role naming an agent starts on that agent's harness; one that names none starts on the
+    agent's saved worker harness, when it has one.
+    """
+    from omnigent.factory.agent_worker_harness import saved_worker_harness
+    from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
+
+    role = factory.identities.get_identity(project.id, role_id)
+    if role is not None and role.agent_id is not None:
+        agent = factory.agent_store.get(role.agent_id) if factory.agent_store else None
+        native = native_coding_agent_for_agent_name(agent.name if agent is not None else None)
+        return native.harness if native is not None else None
+    return saved_worker_harness(project.config)
+
+
 def _task_placement(
     app: Any,
     factory: FactoryRuntime,
@@ -390,7 +407,8 @@ def _least_busy_owned_host(
     """The least busy of *owned* connected to this replica, or ``None`` when none is.
 
     The registry only holds this replica's connections, so ``None`` leaves the caller its
-    most-recently-active pick, which also covers a host another replica holds.
+    most-recently-active pick, which also covers a host another replica holds. A pick is only
+    a lookup: :meth:`TicketWorkers._start` records it once a worker really starts there.
     """
     from omnigent.server.host_placement import pick_placement_host
 
@@ -413,8 +431,6 @@ def _least_busy_owned_host(
     except Exception:
         _logger.warning("Could not rank the owner's hosts; using the most recent", exc_info=True)
         return None
-    if target is not None and workers is not None:
-        workers.record_placement(target)
     return target
 
 
@@ -775,9 +791,13 @@ class TicketWorkers:
                 )
             # A reviewer hears again when the ticket next moves into review.
             return worker.id
+        hostless = review is None and worker.host_id is None and worker.runner_id is None
+        harness = await asyncio.to_thread(_worker_harness, self._factory, project, role_id)
         placement = (
-            await asyncio.to_thread(_task_placement, self._app, self._factory, project, ticket)
-            if review is None and worker.host_id is None and worker.runner_id is None
+            await asyncio.to_thread(
+                _task_placement, self._app, self._factory, project, ticket, harness
+            )
+            if hostless
             else None
         )
         if _stranded_placement(project, worker, placement):
@@ -893,8 +913,9 @@ class TicketWorkers:
                     if ticket_id is not None
                     else None
                 )
+                harness = await asyncio.to_thread(_worker_harness, factory, project, role.id)
                 placement = await asyncio.to_thread(
-                    _task_placement, self._app, factory, project, ticket
+                    _task_placement, self._app, factory, project, ticket, harness
                 )
                 if live and session is not None:
                     archive = getattr(self._app.state, "session_archive", None)
@@ -1063,6 +1084,21 @@ class TicketWorkers:
         record_worker_replacement()
         return session_id, old_host, target
 
+    async def _note_placement(self, session_id: str, host_id: str) -> None:
+        """Count a fresh start toward its host, once it really landed there.
+
+        A role or board that pins its host ignores the placement, so the pick isn't counted.
+        """
+        if self._factory._sessions is None:
+            return
+        try:
+            session = await asyncio.to_thread(self._factory._sessions.get_conversation, session_id)
+        except Exception:
+            _logger.warning("Couldn't read a started worker's host", exc_info=True)
+            return
+        if session is not None and session.host_id == host_id:
+            self.record_placement(host_id)
+
     def record_placement(self, host_id: str) -> None:
         """Note a worker this process just placed, for :meth:`pending_placements`."""
         with self._placements_lock:
@@ -1105,13 +1141,13 @@ class TicketWorkers:
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         # The back office files work and writes no code, so it gets no branch of its own.
         office = not review and identity_key(role_id) == BACK_OFFICE_IDENTITY_UUID
-        placement = (
-            placement_override
-            if placement_override is not None
-            else await asyncio.to_thread(
-                _task_placement, self._app, self._factory, project, ticket
+        if placement_override is not None:
+            placement = placement_override
+        else:
+            harness = await asyncio.to_thread(_worker_harness, self._factory, project, role_id)
+            placement = await asyncio.to_thread(
+                _task_placement, self._app, self._factory, project, ticket, harness
             )
-        )
         ceiling = await asyncio.to_thread(_asking_mode, self._factory, project, ticket)
         started = await start_identity_session(
             request,
@@ -1131,6 +1167,8 @@ class TicketWorkers:
             ),
         )
         session_id = started["session_id"]
+        if placement_override is None and placement is not None:
+            await self._note_placement(session_id, placement[0])
         # Before the link, which is what lets the ticket's activity, such as the review
         # turn, find the session: the kickoff comes first. Also when this start joined
         # one a timed-out attempt left unlinked: the stable id keeps it to one kickoff.

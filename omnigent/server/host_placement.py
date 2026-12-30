@@ -99,13 +99,18 @@ def host_runs_harness(
 
     :param configured_harnesses: The host's readiness map, or ``None`` when unreported.
     :param harness: The harness a session needs, e.g. ``"claude-native"``; ``None`` or
-        ``"auto"`` means any host will do.
+        ``"auto"`` means the start picks one the host can run.
     :param unattended: ``True`` for a session no person watches, e.g. a ticket worker: a
-        host whose harness needs sign-in or has an unresponsive CLI is out too.
+        host whose harness needs sign-in or has an unresponsive CLI is out too, and with no
+        harness named, a host that reports none ready.
     :returns: ``True`` when the host can run the harness.
     """
     if not harness or harness == "auto":
-        return True
+        # The start then picks a default agent the host can run. Unattended, that needs at
+        # least one harness ready; a host that hasn't reported any stays in.
+        if not unattended or not configured_harnesses:
+            return True
+        return any(value is True for value in configured_harnesses.values())
     # Nobody is there to sign in for an unattended worker, so a host that needs it is out.
     availability = reported_harness_availability if unattended else harness_launch_availability
     available, _ = availability(harness, configured_harnesses)
@@ -160,7 +165,7 @@ def placement_candidates(
     :param unattended: Whether no person watches the session; see :func:`host_runs_harness`.
     :returns: One candidate per eligible host.
     """
-    needs_harness = bool(harness) and harness != "auto"
+    needs_harness = unattended or (bool(harness) and harness != "auto")
     eligible = [
         (host_id, conn)
         for host_id, conn in connections
