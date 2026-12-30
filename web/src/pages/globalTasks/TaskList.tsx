@@ -75,12 +75,13 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, agent and date. Every row, group and sub-task row uses the same
- * widths, and empty cells keep their place, so nothing shifts with the text. A narrow list
- * moves category, agent and date to a second line under the title.
+ * stretches), category, agent and date. Agent and date keep fixed widths at the right edge,
+ * so they line up on every row; the category takes only its chip's width, up to 132px, and
+ * gives the rest to the title. A narrow list moves category, agent and date to a second line
+ * under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_132px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
