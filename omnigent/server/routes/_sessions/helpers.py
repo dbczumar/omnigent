@@ -11723,6 +11723,21 @@ async def _relay_response_policy_deny_reason(
     return str(verdict.get("reason") or "Denied by policy")
 
 
+def response_completed_at(event: Mapping[str, Any]) -> int | None:
+    """When a ``response.completed`` event says the runner finished its turn, or ``None``.
+
+    :param event: A runner SSE event, e.g. ``{"type": "response.completed", "response": {...}}``.
+    :returns: The response's ``completed_at`` epoch seconds, if the event carries them.
+    """
+    if event.get("type") != "response.completed":
+        return None
+    response = event.get("response")
+    completed_at = response.get("completed_at") if isinstance(response, Mapping) else None
+    if isinstance(completed_at, bool) or not isinstance(completed_at, int) or completed_at <= 0:
+        return None
+    return completed_at
+
+
 async def _flush_relay_text(
     conversation_store: ConversationStore | None,
     session_id: str,
@@ -11733,6 +11748,7 @@ async def _flush_relay_text(
     deny_reason: str | None = None,
     evaluate_response_phase: bool = False,
     turn_final: bool = False,
+    produced_at: int | None = None,
 ) -> str | None:
     """
     Persist buffered assistant text as a message item and clear the buffer.
@@ -11797,6 +11813,10 @@ async def _flush_relay_text(
         turn. Completion policies can use it to skip intermediate and
         unsuccessful-turn segments. Content policies should check every
         segment. Empty segments never invoke policies.
+    :param produced_at: When the runner finished the segment (epoch seconds),
+        e.g. the terminal event's ``completed_at``. Stamped on the item instead
+        of the append time, which a restarted server only reaches once the
+        runner reattaches. ``None`` stamps the append time.
     """
     if not text_acc:
         return None
@@ -11832,7 +11852,7 @@ async def _flush_relay_text(
         text_acc[:] = [text]
         _publish_policy_deny(session_id, deny_reason)
     try:
-        item = assistant_text_item(text, response_id, model_id)
+        item = assistant_text_item(text, response_id, model_id, created_at=produced_at)
         persisted = await asyncio.to_thread(conversation_store.append, session_id, [item])
     except Exception:  # noqa: BLE001
         # Keep text_acc + the in-flight buffer so the narration isn't lost:

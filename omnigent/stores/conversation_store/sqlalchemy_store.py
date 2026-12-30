@@ -6644,7 +6644,7 @@ class SqlAlchemyConversationStore(ConversationStore):
                 "id": item_id,
                 "conversation_id": conversation_id,
                 "response_id": item.response_id,
-                "created_at": now,
+                "created_at": item.created_at if item.created_at is not None else now,
                 "status": encode_item_status(item.status),
                 "type": encode_item_type(item.type),
                 "data": data,
