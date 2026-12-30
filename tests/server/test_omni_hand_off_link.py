@@ -785,6 +785,42 @@ async def test_a_receivers_question_shows_on_its_sub_task_and_waits_once(
 
 
 @pytest.mark.asyncio
+async def test_a_receiver_already_under_its_own_task_is_not_listed_twice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    store = SqlAlchemyProjectTicketStore(db_uri)
+    plan = store.create_ticket(
+        omni_id,
+        title="Plan the release",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+    )
+    store.place_child(
+        TicketRef(omni_id, plan.id),
+        TicketRef(builder_id, hand.receiver.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    for project_id in (omni_id, builder_id):
+        shares.grant(projects.get(project_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+
+    listed = _bobs_list(factory, hand, omni_id)
+    shown = [sub["id"] for entry in listed for sub in entry["sub_tasks"]]
+    assert shown.count(hand.receiver.id) == 1
+    plan_row = next(entry for entry in listed if entry["id"] == plan.id)
+    assert [sub["id"] for sub in plan_row["sub_tasks"]] == [hand.receiver.id]
+
+
+@pytest.mark.asyncio
 async def test_an_unlinked_hand_off_has_no_sub_task(
     client_for: Any,  # noqa: F811
     db_uri: str,

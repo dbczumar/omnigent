@@ -452,7 +452,7 @@ def _receiver_sub_task(
         and waiting is not None
         and (waiting["project_id"], waiting["ticket_id"]) == (ref.project_id, ref.ticket_id)
     ):
-        rows[0].update(ask=waiting["ask"], needs_you=True, ask_needs_you=True, mine=True)
+        rows[0].update(ask=copy.deepcopy(waiting["ask"]), needs_you=True, mine=True)
     return rows
 
 
@@ -898,6 +898,12 @@ def list_tasks(
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
     attached: set[tuple[str, str]] = set()
+    # A receiver already shown as a sub-task of its own parent is never shown twice.
+    listed_sub_task_refs = {
+        (entry.ref.project_id, entry.ref.ticket_id)
+        for row in rows
+        for entry in sub_tasks.get((row["project_id"], row["id"]), [])
+    }
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
             sub_tasks.get((row["project_id"], row["id"]), []),
@@ -921,7 +927,8 @@ def list_tasks(
             and target not in attached
             and target not in emitted
             and target not in children
-            and not sub_tasks.get((row["project_id"], row["id"]))
+            and target not in listed_sub_task_refs
+            and not row["sub_tasks"]
         ):
             # The receiving agent's ticket is the work the hand-off waits on, so a row with no
             # sub-tasks of its own shows it as its one, even when it isn't the viewer's to list.
