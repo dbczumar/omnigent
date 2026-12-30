@@ -150,6 +150,11 @@ function ScheduledTaskRowContent({
     navigate(`/automations/${task.id}`);
   }
 
+  const scheduleClass = cn(
+    "shrink-0 truncate",
+    task.omniAgent ? "max-w-[calc(100%-3rem)]" : "max-w-full",
+  );
+
   const body = (
     <>
       <span className="flex min-w-0 items-center gap-2">
@@ -184,27 +189,25 @@ function ScheduledTaskRowContent({
           </span>
         )}
       </span>
-      {/* On a narrow row "Next run…" goes first, then the agent's name shortens; a time
-          schedule stays whole, since it's what the row is for. */}
+      {/* On a narrow row "Next run…" goes first, then the owner, then the agent's name down
+          to a stub. The schedule is what the row is for, so it doesn't shrink; one longer
+          than the line ends in an ellipsis, short of the agent's stub. */}
       <span
         className="flex min-w-0 items-center overflow-hidden text-ui text-muted-foreground"
         data-testid="task-schedule-line"
       >
         <span className="contents" data-testid="task-schedule-text">
           {readOnly && (
-            <span
-              className="min-w-0 shrink-[1000] truncate whitespace-pre"
-              data-testid="task-owner"
-            >
+            <span className="min-w-0 shrink-[100] truncate whitespace-pre" data-testid="task-owner">
               Shared by {automationOwnerName(task)} ·{" "}
             </span>
           )}
           {triggerMode && !task.triggerConfig ? (
-            <span className="min-w-0 truncate">
+            <span className={scheduleClass}>
               {triggerWatchSummary(task.prompt) ?? "Runs when new items match"}
             </span>
           ) : (
-            <span className="shrink-0" data-testid="task-schedule-summary">
+            <span className={scheduleClass} data-testid="task-schedule-summary">
               {scheduleSummary}
             </span>
           )}
@@ -216,7 +219,7 @@ function ScheduledTaskRowContent({
           )}
         </span>
         {task.omniAgent && (
-          <span className="flex min-w-0 items-center whitespace-pre">
+          <span className="flex min-w-12 items-center overflow-hidden whitespace-pre">
             <AutomationAgentSuffix task={task} truncate />
           </span>
         )}

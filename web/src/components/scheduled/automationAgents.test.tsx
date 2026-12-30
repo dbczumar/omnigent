@@ -79,20 +79,21 @@ describe("an automation's row", () => {
     expect(screen.getByTestId("task-agent")).toHaveAttribute("data-agent-id", "proj_omni");
   });
 
-  it("on a narrow row, shortens the next run and the agent's name, never the schedule", () => {
+  it("on a narrow row, shortens the next run, then the agent's name, not the schedule", () => {
     renderRow(task({ omniAgentId: OMNI.id, omniAgent: OMNI, nextRunAt: "2026-03-10T16:00:30Z" }));
     const text = screen.getByTestId("task-schedule-text");
     expect(text).toHaveTextContent("Every day at 9:00 AM · Next run in 4 hours");
     expect(text).not.toContainElement(screen.getByTestId("task-agent"));
     const schedule = screen.getByTestId("task-schedule-summary");
     expect(schedule).toHaveTextContent(/^Every day at 9:00 AM$/);
-    expect(schedule).toHaveClass("shrink-0");
-    // "Next run…" gives way well before the agent's name does.
+    // The schedule never shrinks; a schedule longer than the line stops short of the
+    // agent's stub and ends in an ellipsis.
+    expect(schedule).toHaveClass("shrink-0", "truncate", "max-w-[calc(100%-3rem)]");
     expect(screen.getByTestId("task-next-run").parentElement).toHaveClass(
       "shrink-[1000]",
       "truncate",
     );
-    expect(screen.getByTestId("task-agent").parentElement).toHaveClass("min-w-0");
+    expect(screen.getByTestId("task-agent").parentElement).toHaveClass("min-w-12");
     expect(screen.getByTestId("task-agent").querySelector(".truncate")).toHaveTextContent(/^Omni$/);
   });
 
