@@ -639,7 +639,7 @@ export function TaskRow({
             >
               {question}
             </span>
-            {moreQuestions > 0 && (
+            {moreQuestions > 0 && !replyOpen && (
               <span
                 className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
                 data-testid={`task-row-more-questions-${task.id}`}
@@ -681,12 +681,13 @@ export function TaskRow({
           {recovery ? (
             <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
           ) : (
-            asks.map((asked) => (
+            asks.map((asked, index) => (
               <AskItem
                 key={askKey(asked)}
                 asked={asked}
                 viewerId={viewerId}
-                showQuestion={asks.length > 1}
+                // The first question is the row's own line; the rest are listed above their answers.
+                showQuestion={index > 0}
                 open={replyOpen}
               />
             ))

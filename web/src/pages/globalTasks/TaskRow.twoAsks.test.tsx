@@ -78,9 +78,10 @@ it("shows each of a task's two open questions in its own place, once Reply opens
       screen.getByTestId("global-task-t-1").querySelectorAll('[data-testid^="answer-"]'),
     ).map((answer) => (answer as HTMLElement).dataset.testid);
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
-  expect(screen.getByTestId("task-ask-question-p-agent:t-colours")).toHaveTextContent(
-    "Which code colours?",
-  );
+  // The first question stays the row's line, shown once; "+1 more" gives way to the list.
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which code colours\?$/);
+  expect(screen.queryByTestId("task-ask-question-p-agent:t-colours")).toBeNull();
+  expect(screen.queryByTestId("task-row-more-questions-t-1")).toBeNull();
   expect(screen.getByTestId("task-ask-question-p-agent:t-sign-off")).toHaveTextContent(
     "Approve the project?",
   );
