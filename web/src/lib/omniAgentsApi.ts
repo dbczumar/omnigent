@@ -793,3 +793,50 @@ export async function deleteOmniAgentSkill(agentId: string, name: string): Promi
   );
   if (!res.ok) throw await apiErrorFromResponse(res);
 }
+
+/** A saved "Don't ask again" rule on the agent (server: `standing_approval`). */
+export interface OmniAgentStandingApproval {
+  id: string;
+  object: "standing_approval";
+  agent_id: string;
+  /** The person whose tasks' workers start with the rule. */
+  owner: string;
+  harness: "claude" | "codex";
+  rule: { type: "tool" | "domain" | "command_prefix"; tool?: string; domain?: string };
+  /** What the rule allows, in a few words. */
+  label: string;
+  /** Epoch seconds. */
+  created_at: number;
+  created_from_session_id: string | null;
+}
+
+export function omniAgentStandingApprovalsQueryKey(agentId: string, owner: "me" | "all") {
+  return [...OMNI_AGENTS_QUERY_KEY, agentId, "standing-approvals", owner] as const;
+}
+
+/** The caller's saved rules on the agent, or everyone's for `"all"` (Managers only). */
+export async function listOmniAgentStandingApprovals(
+  agentId: string,
+  owner: "me" | "all",
+  signal?: AbortSignal,
+): Promise<OmniAgentStandingApproval[]> {
+  const body = await json<{ data: OmniAgentStandingApproval[] }>(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/standing-approvals?owner=${owner}`,
+      { signal },
+    ),
+  );
+  return body.data;
+}
+
+/** Revoke a saved rule: the caller's own, or anyone's for a Manager. */
+export async function revokeOmniAgentStandingApproval(
+  agentId: string,
+  approvalId: string,
+): Promise<void> {
+  const res = await authenticatedFetch(
+    `${BASE}/${encodeURIComponent(agentId)}/standing-approvals/${encodeURIComponent(approvalId)}`,
+    { method: "DELETE", retryRateLimited: true },
+  );
+  if (!res.ok) throw await apiErrorFromResponse(res);
+}

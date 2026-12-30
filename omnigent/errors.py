@@ -819,11 +819,20 @@ class ElicitationDeclinedError(Exception):
         reason that triggered the elicitation.
     :param policy_name: Name of the deciding policy, e.g.
         ``"intent_based_authorization"``. ``None`` when not available.
+    :param content: The decline's content, e.g. ``{"feedback": "use the other folder"}``
+        when the person typed a note. ``None`` when they gave none.
     """
 
-    def __init__(self, message: str = "", *, policy_name: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        policy_name: str | None = None,
+        content: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(message)
         self.policy_name = policy_name
+        self.content = content
 
 
 # Exception type names (matched across the MRO) treated as a transient upstream

@@ -43,6 +43,7 @@ import { managedSandboxHostId } from "@/lib/managedSandboxHost";
 import { isLegacyAttachRefusal, LEGACY_ATTACH_MESSAGE } from "@/lib/sandboxAttach";
 import { composeSandboxWorkspace, sandboxRepoProblem } from "@/lib/sandboxRepositories";
 import { getSessionSlim, launchManagedHost, launchRunner, updateSession } from "@/lib/sessionsApi";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import { captureLaunchStatus, useChatStore } from "@/store/chatStore";
 
 /**
@@ -135,7 +136,7 @@ export function ResumeWithDirectoryDialog({
   const defaultHostId = useMemo(() => {
     if (hasSource) return sourceHostOnline ? sourceHostId : null;
     const preferred = onlineHosts.find((h) => h.host_id === prefill?.hostId);
-    return (preferred ?? onlineHosts[0])?.host_id ?? null;
+    return (preferred ?? defaultOnlineHost(onlineHosts))?.host_id ?? null;
   }, [hasSource, sourceHostOnline, sourceHostId, onlineHosts, prefill?.hostId]);
 
   const [selectedHostId, setSelectedHostId] = useState<string | null>(null);

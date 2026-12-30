@@ -47,6 +47,7 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
+from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
@@ -612,58 +613,6 @@ def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> s
     )
 
 
-#: The start of the Stuck reason for a task no owned host can run the worker's harness on.
-NO_HARNESS_HOST_REASON_PREFIX = "No online host of yours has "
-
-
-def _is_placement_stuck_reason(value: object) -> bool:
-    """Whether a Stuck flag's value is one a task's placement sets, so placement may clear it."""
-    from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
-
-    return value == OWN_WORK_NO_HOST_REASON or (
-        isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
-    )
-
-
-def _runs_on_owned_hosts(project: Project) -> bool:
-    """Whether a project's workers are placed on the owner's own hosts."""
-    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE
-    from omnigent.omni_agents import agent_block
-
-    config = project.config
-    return (
-        agent_block(config) is not None
-        and config.get("host_type") != "managed"
-        and config.get("host_id") != SANDBOX_HOST_CHOICE
-    )
-
-
-def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> str | None:
-    """Why no owned host can run *harness*, in the person's words, or ``None`` when one can.
-
-    ``None`` too when the owner has no live host at all: that case keeps the usual start path.
-    """
-    from omnigent.native.native_coding_agents import native_coding_agent_for_harness
-    from omnigent.stores.host_store import host_is_live
-
-    hosts = getattr(app.state, "host_store", None)
-    if hosts is None or harness is None or not project.user_id:
-        return None
-    live = [
-        host
-        for host in hosts.list_hosts(project.user_id)
-        if host.sandbox_provider is None and host_is_live(host)
-    ]
-    if not live or any(_host_runs_harness(host, harness) for host in live):
-        return None
-    native = native_coding_agent_for_harness(harness)
-    name = native.display_name if native is not None else harness
-    return (
-        f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
-        "Set it up on a host, then restart the task."
-    )
-
-
 class NoConnectedHostForRole(RuntimeError):
     """A board role's start was refused: no connected host can run its harness.
 
@@ -773,12 +722,14 @@ def kickoff_text(
     priority: int = PRIORITY_NONE,
     shared_folder: bool = False,
     categories: list[str] | None = None,
+    ships_prs: bool = False,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
     own *branch* when it has one, or, in a *shared_folder*, that it has none.
 
     *categories*, the board's, is given only for a ticket with no category of its own: the
-    worker names one, since whoever filed the ticket may not have.
+    worker names one, since whoever filed the ticket may not have. *ships_prs*: its
+    project's owner pre-authorized pushing and merging its own PR.
     """
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
@@ -793,6 +744,10 @@ def kickoff_text(
             f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
             "Commit and push only there."
         )
+        if ships_prs:
+            from omnigent.factory.worker_shipping import kickoff_note
+
+            text += f"\n{kickoff_note(branch)}"
     elif shared_folder:
         text += f"\n{NO_WORKTREE_KICKOFF}"
     if categories is not None:
@@ -860,6 +815,11 @@ COORDINATOR_RETRY_SECONDS = 300.0
 KICKOFF_RETRY_SECONDS = (5.0, 15.0, 40.0)
 #: Who a no-host Stuck flag's activity line is from.
 KICKOFF_ACTOR_NAME = "task-start"
+
+
+def _active_session_id(factory: FactoryRuntime, project: Project, identity_id: str) -> str | None:
+    identity = factory.identities.get_identity(project.id, identity_id)
+    return identity.active_session_id if identity is not None else None
 
 
 class TicketWorkers:
@@ -1125,14 +1085,21 @@ class TicketWorkers:
         task.add_done_callback(self._tasks.discard)
 
     async def keep_coordinator(
-        self, project: Project, *, ticket_id: str | None = None
+        self,
+        project: Project,
+        *,
+        ticket_id: str | None = None,
+        brief: tuple[str, str] | None = None,
     ) -> str | None:
         """Start the board's coordinator when it has no live session.
 
         Returns the started session's id, or ``None`` when the coordinator is live or the
         board has none. One start per project at a time, so a burst of writes starts one.
         With *ticket_id*, the ticket whose write prompted the check, a board that saves no
-        host starts it where that ticket's workers would.
+        host starts it where that ticket's workers would. *brief*, a ``(text, key)`` pair,
+        is sent to the coordinator whether it starts or is already live, in place of the
+        restart turn, and the session it went to is returned; *key* makes a repeat of the
+        same brief one turn.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.coordinator_tools import ensure_coordinator_tools
@@ -1181,6 +1148,9 @@ class TicketWorkers:
                             exc_info=True,
                         )
                 if live and (session.host_id is not None or session.runner_id is not None):
+                    if brief is not None:
+                        await self._deliver(project, session.id, brief[0], brief[1], None)
+                        return session.id
                     return None
                 ticket = (
                     await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
@@ -1198,6 +1168,9 @@ class TicketWorkers:
                         or project.user_id is None
                         or not _stranded_placement(project, session, placement)
                     ):
+                        if brief is not None:
+                            await self._deliver(project, session.id, brief[0], brief[1], None)
+                            return session.id
                         return None
                     _logger.info("Replacing hostless coordinator %s", session.id)
                     await archive(_background_request(self._app), project.user_id, session.id)
@@ -1206,12 +1179,16 @@ class TicketWorkers:
                     factory,
                     FactoryCaller(project.user_id, project, LEVEL_MANAGE),
                     role.id,
-                    trigger="coordinator_restart",
+                    trigger="coordinator_restart" if brief is None else "coordinator_brief",
                     chat_placement=placement,
                 )
                 session_id = started["session_id"]
                 if started.get("created") is False:
-                    # It joined a start already under way, such as a person's: not ours to brief.
+                    # It joined a start already under way, such as a person's: not ours to
+                    # brief, though a brief carries someone's ask, so it still goes.
+                    if brief is not None:
+                        await self._deliver(project, session_id, brief[0], brief[1], None)
+                        return session_id
                     return None
                 # Only a task the coordinator owns reads Stuck when no host takes its brief.
                 owned = (
@@ -1221,9 +1198,8 @@ class TicketWorkers:
                     and identity_key(_assigned_role(ticket)) == identity_key(role.id)
                     else None
                 )
-                await self._deliver(
-                    project, session_id, COORDINATOR_RESTART_TEXT, "coordinator", owned
-                )
+                text, key = brief or (COORDINATOR_RESTART_TEXT, "coordinator")
+                await self._deliver(project, session_id, text, key, owned)
                 _logger.info("Started coordinator %s for %s", session_id, project.id)
                 return session_id
         finally:
@@ -1246,12 +1222,33 @@ class TicketWorkers:
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):
             raise NoConnectedHostForRole(identity_id)
+        previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
             request, self._factory, caller, identity_id, trigger="board_watch"
         )
-        return started.get("session_id")
+        session_id = started.get("session_id")
+        if previous is not None and session_id is not None and session_id != previous:
+            # A role has one session: the one this start replaced stops, even if it still runs.
+            await self._retire_role_session(project, previous)
+        return session_id
+
+    async def _retire_role_session(self, project: Project, session_id: str) -> None:
+        archive = getattr(self._app.state, "session_archive", None)
+        if archive is None or project.user_id is None:
+            return
+        try:
+            sessions = self._factory._sessions
+            session = (
+                await asyncio.to_thread(sessions.get_conversation, session_id)
+                if sessions is not None
+                else None
+            )
+            if session is not None and session.project_id == project.id and not session.archived:
+                await archive(_background_request(self._app), project.user_id, session_id)
+        except Exception:
+            _logger.warning("Couldn't stop replaced role session %s", session_id, exc_info=True)
 
     async def replace_worker(
         self,
@@ -1363,6 +1360,10 @@ class TicketWorkers:
             _logger.warning("Could not move a ticket worker; keeping it", exc_info=True)
             await self._restore_worker(project, ticket, worker, involvement)
             return None
+        if session_id is None:
+            # The start declined to place the worker, so it stays where it was.
+            await self._restore_worker(project, ticket, worker, involvement)
+            return None
         self.record_placement(target)
         record_worker_replacement()
         return session_id, old_host, target
@@ -1414,7 +1415,7 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
-    ) -> str:
+    ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.omni_agents.scope import is_task
@@ -1485,6 +1486,7 @@ class TicketWorkers:
                 branch,
                 priority=ticket.priority,
                 shared_folder=shared_folder,
+                ships_prs=project_ships_prs(factory_settings(project.config)),
                 categories=(
                     await asyncio.to_thread(self._board_categories, project)
                     if is_task(ticket) and ticket_category(ticket.labels) is None

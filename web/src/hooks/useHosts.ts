@@ -52,6 +52,11 @@ export interface Host {
   build_commit?: string | null;
   /** Whether the host runs the server's commit; null/absent when either commit is unknown. */
   on_server_build?: boolean | null;
+  /**
+   * Whether the deployment marks this host fallback-only: a picker defaults to it
+   * only when no other host is online. Absent on older servers, and false there.
+   */
+  fallback_only?: boolean;
   /** Non-secret account metadata reported by newer hosts. */
   harness_accounts?: Record<string, HarnessAccount> | null;
   /** Whether this connected host supports on-demand account probes. */

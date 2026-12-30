@@ -101,6 +101,13 @@ def normalized_rule(harness: str, rule: Mapping[str, Any]) -> dict[str, Any]:
             domain = domain.lower()
             if _HOST.fullmatch(domain):
                 return {"type": "domain", "tool": "WebFetch", "domain": domain}
+    elif kind == "command" and harness == "claude":
+        # Only the server's shipping rules; a saved approval is never one.
+        from omnigent.factory.worker_shipping import is_shipping_command
+
+        command = rule.get("command")
+        if rule.get("tool", "Bash") == "Bash" and is_shipping_command(command):
+            return {"type": "command", "tool": "Bash", "command": command}
     elif kind == "command_prefix" and harness == "codex":
         command = rule.get("command")
         if (
@@ -121,6 +128,8 @@ def rule_label(rule: Mapping[str, Any]) -> str:
         return f"WebFetch on {rule['domain']}"
     if rule["type"] == "command_prefix":
         return f"Commands starting with `{' '.join(rule['command'])}`"
+    if rule["type"] == "command":
+        return f"Run `{rule['command']}`"
     return f"Any {rule['tool']} call"
 
 
@@ -218,6 +227,8 @@ def save_rule(
 ) -> StandingApproval:
     """Save *rule* for *owner* on the agent, or return the one already saved. No access check."""
     stored = normalized_rule(harness, rule)
+    if stored["type"] == "command":
+        raise _invalid("That isn't a rule the harness offered")
     if not _agent_active(factory, agent_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     key = _key(owner, harness, stored)
@@ -368,6 +379,10 @@ def claude_allow_rules(rules: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
             found.append(rule["tool"])
         elif rule["type"] == "domain":
             found.append(f"WebFetch(domain:{rule['domain']})")
+        elif rule["type"] == "command":
+            from omnigent.factory.worker_shipping import claude_rule
+
+            found.append(claude_rule(rule["command"]))
     return tuple(dict.fromkeys(found))
 
 

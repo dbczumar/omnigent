@@ -952,6 +952,24 @@ async def test_activity_capacity_preserves_stage_moves_and_final_updates(
     assert (await call("GET", ticket))["stage_id"] == "review"
 
 
+async def test_a_full_waiting_ticket_can_still_close_and_its_wait_ends(
+    board: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A close drops the ticket's wait, and that must not cost it the reserved stage move."""
+    call = board.request
+    blocker = await call("POST", title="Blocker")
+    ticket = "/" + (await call("POST", title="Waiting ticket"))["id"]
+    wait = {"key": "waiting", "value": f"on T-{blocker['number']}"}
+    await call("PATCH", ticket, add_labels=[wait])
+    monkeypatch.setattr(ticket_store, "TICKET_EVENT_CAP", 8)
+    monkeypatch.setattr(ticket_store, "STAGE_MOVE_RESERVE", 3)
+    for index in range(3):
+        await call("POST", ticket + "/comments", text=f"Progress {index}")
+    await call("POST", ticket + "/comments", text="Too much", status=409)
+    done = await call("PATCH", ticket, stage_id="done")
+    assert done["stage_id"] == "done" and wait not in done["labels"]
+
+
 async def test_outputs_are_distinct_and_activity_cursors_resume_in_both_directions(
     board: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

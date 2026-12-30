@@ -248,6 +248,13 @@ class _ConversationStore:
         conv = self._conversations[conversation_id]
         conv.labels.update(updates)
 
+    def get_labels(self, conversation_id: str, keys: tuple[str, ...]) -> dict[str, str]:
+        """Return the named labels of an in-memory conversation."""
+        conv = self._conversations.get(conversation_id)
+        if conv is None:
+            return {}
+        return {key: conv.labels[key] for key in keys if key in conv.labels}
+
     def set_host_id(
         self,
         conversation_id: str,
