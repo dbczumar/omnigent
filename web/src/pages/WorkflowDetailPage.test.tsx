@@ -1528,14 +1528,24 @@ describe("WorkflowDetailPage", () => {
       await user.tab({ shift: true });
       expect(screen.getByRole("button", { name: "Run" })).toHaveFocus();
 
-      // The Cancel button, after a discarded edit, does the same.
+      // Cancel pressed from the keyboard, after a discarded edit, does the same.
       act(() => editButton().focus());
       await user.keyboard("{Enter}");
       await user.type(screen.getByRole("textbox", editorName), " More.");
-      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.tab();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+      await user.keyboard("{Enter}");
       expect(confirm).toHaveBeenCalledOnce();
       expect(screen.queryByRole("textbox", editorName)).toBeNull();
       expect(editButton()).toHaveFocus();
+
+      // A pointer Cancel leaves focus alone, so the button's tooltip doesn't open under it.
+      await user.click(editButton());
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("textbox", editorName)).toBeNull();
+      expect(editButton()).not.toHaveFocus();
+      expect(screen.queryByRole("tooltip")).toBeNull();
       expect(patches).toEqual([]);
     } finally {
       confirm.mockRestore();

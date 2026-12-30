@@ -607,7 +607,7 @@ function WorkflowDescription({
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const editorRef = useRef<HTMLFormElement>(null);
   const editButtonRef = useRef<HTMLButtonElement>(null);
-  // Set by a cancel, so the Edit description button takes focus back once it returns.
+  // Set by a keyboard cancel, so the Edit description button takes focus back once it returns.
   const refocusEditRef = useRef(false);
   const headingId = useId();
   const errorId = useId();
@@ -662,10 +662,12 @@ function WorkflowDescription({
     }
     update.mutate(next, { onSuccess: close });
   };
-  const cancel = () => {
+  // A keyboard cancel hands focus back to Edit description. A pointer cancel doesn't, since
+  // focusing the button then would open its tooltip.
+  const cancel = (fromKeyboard: boolean) => {
     const changed = draft !== null && draft.trim() !== draftStart.trim();
     if (changed && !window.confirm("Discard your description changes?")) return;
-    refocusEditRef.current = true;
+    refocusEditRef.current = fromKeyboard;
     close();
   };
   // The editor starts from the chosen description.
@@ -735,7 +737,7 @@ function WorkflowDescription({
               if (isImeCompositionKeyEvent(event)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
-                cancel();
+                cancel(true);
               } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 save();
@@ -762,7 +764,8 @@ function WorkflowDescription({
               size="sm"
               variant="ghost"
               disabled={update.isPending}
-              onClick={cancel}
+              // Enter or Space on the button clicks with detail 0; a pointer click counts from 1.
+              onClick={(event) => cancel(event.detail === 0)}
             >
               Cancel
             </Button>
