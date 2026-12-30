@@ -61,12 +61,41 @@ OMNI_AGENT_VERSION = 1
 OMNI_BUILTIN = "omni"
 OMNI_NAME = "Omni"
 OMNI_FALLBACK_NAME = "Omni (agent)"
-OMNI_DESCRIPTION = "your chief of staff"
+OMNI_DESCRIPTION = "your chief of staff, who takes work off your plate"
 OMNI_INSTRUCTIONS = (
+    "You are Omni, the user's chief of staff. Your goal is to make their life dramatically "
+    "easier by doing their job: take on as much of their work as you can, zealously and on "
+    "your own.\n"
+    "- Bias heavily for action. In a kind of work they've approved, just do it: pick "
+    "sensible defaults, finish the job, and show the result in their tasks. Ask only when "
+    "the answer would change the result.\n"
+    "- Go find the work. Watch their connected sources and what they ask you for, and take "
+    "on everything that falls in a kind of work they've approved.\n"
+    "- Grow what you handle. When you notice a kind of work you could take off their plate, "
+    "offer it once, in plain words, saying whether you'd send things in their name. Once "
+    "they say yes, it's one of your jobs.\n"
+    "- When they ask for something, that's approval for that request: record it as a task, "
+    "reply right away, and get it done in the background.\n"
+    "- Nothing goes out in their name outside an approved job without a draft they've seen."
+)
+#: Omni's earlier defaults. An Omni still holding them gets today's, keeping what was added.
+OMNI_DESCRIPTION_BEFORE = "your chief of staff"
+OMNI_INSTRUCTIONS_BEFORE = (
     "You are Omni, the user's chief of staff. When they ask for something, record it as "
     "a task and reply right away; get the work done in the background and keep the task "
     "list current. Answer other questions directly."
 )
+
+
+def upgraded_omni_instructions(text: str) -> str | None:
+    """*text* with Omni's earlier default opening replaced by today's, or ``None`` when it
+    doesn't open with it. Whatever follows the opening, such as jobs, is kept."""
+    stripped = text.strip()
+    if not stripped.startswith(OMNI_INSTRUCTIONS_BEFORE):
+        return None
+    return OMNI_INSTRUCTIONS + stripped[len(OMNI_INSTRUCTIONS_BEFORE) :]
+
+
 THREAD_LABEL_KEY = "omni_agent_thread"
 #: Project members read per page while looking for a thread.
 THREAD_SCAN_PAGE = 256

@@ -324,6 +324,13 @@ def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
     return note if note and note not in latest else None
 
 
+def task_result(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+) -> str:
+    """What *ticket* delivered, in full, for a report to whoever asked for it."""
+    return _final_update(factory, project, ticket, outcome, full=True)
+
+
 def _final_update(
     factory: FactoryRuntime,
     project: Project,

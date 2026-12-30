@@ -534,6 +534,12 @@ class FactoryInstructionsProvider:
                 blocks.append(memory.checkpoint)
             if memory.index:
                 blocks.append(memory.index)
+        elif is_agent_config(project.config):
+            # A person's chat with an agent shares the agent's project memory, so it gets
+            # the same index its roles do; without it the chat looks in private memory.
+            memory = self._runtime.role_memory_guidance(project, None)
+            if memory.index:
+                blocks.append(memory.index)
         if WORK_RULES_SETTING in settings:
             rules = project_work_rules(settings)
             guidance = "\n\n".join(
