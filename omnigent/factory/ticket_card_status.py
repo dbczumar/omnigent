@@ -21,7 +21,6 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
-    UNTIMED_WAIT_QUIET_SECONDS,
     genuine_activity,
     stall_rules,
     stall_watched,
@@ -338,18 +337,13 @@ def _stall_clocks(
         for label in row["labels"]
         if label.get("key") == "assignee" and label.get("identity_id") and not label.get("removed")
     }
-    # A role's untimed wait is watched only after a day of silence, which the clock shows.
-    quiet = {
-        row["id"]
+    # A role's untimed wait past the first stage is judged like an idle card, as the scanner does.
+    candidates = [
+        row
         for row in watched
         if untimed_wait_watched(
             labels_of[row["id"]], row["stage_id"], first_stage, rules.watched, roles
         )
-    }
-    candidates = [
-        row
-        for row in watched
-        if row["id"] in quiet
         or stall_watched(
             labels_of[row["id"]],
             row["stage_id"],
@@ -368,8 +362,6 @@ def _stall_clocks(
         genuine = genuine_activity(activity.get(row["id"], []))
         if genuine is not None:
             after = rules.minutes_for(row["stage_id"]) * 60
-            if row["id"] in quiet:
-                after = max(after, UNTIMED_WAIT_QUIET_SECONDS)
             clocks[row["id"]] = {"idle_since": genuine.created_at, "after_s": int(after)}
     return clocks
 

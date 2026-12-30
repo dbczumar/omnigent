@@ -23,6 +23,7 @@ from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_NONE, PRIORITY_URG
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ASSIGNEE
 from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.ticket_store import (
     NOTIFICATION_DIGEST_PENDING,
     NOTIFICATION_PENDING,
@@ -31,6 +32,7 @@ from omnigent.factory.ticket_store import (
     TicketEvent,
 )
 from omnigent.omni_agents.wakes import coordinator_wake, is_urgent_ticket, wakes_now
+from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory.test_notifications import OWNER, _Board, _written
 
@@ -447,3 +449,97 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
     assert coordinator_wake(agents, raised, settings) == "urgent"
     assert coordinator_wake(other, raised, factory_settings(other.config)) is None
     assert wakes_now("urgent") and not wakes_now("routine") and not wakes_now(None)
+
+
+async def test_a_wait_on_a_ticket_clears_when_that_ticket_is_done(board: _Board) -> None:
+    project = _agent_board(board)
+    blocker, blocker_worker, _ = _assigned(board, project)
+    reviewer = board.role(project, "Reviewer")
+    assert reviewer.active_session_id is not None
+    waiting = board.ticket(project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": ASSIGNEE_LABEL, "value": identity_assignee(reviewer.id)}],
+    )
+    number = board.factory.tickets.get_ticket(project.id, blocker)
+    assert number is not None and number.number is not None
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": WAITING_LABEL, "value": f"on T-{number.number}"}],
+    )
+    board.sent.turns.clear()
+
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, blocker_worker),
+            blocker,
+            stage_id=_end_stage(project),
+        )
+    )
+    await board.worker.after_write(changes)
+
+    stored = board.factory.tickets.get_ticket(project.id, waiting)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    texts = [
+        event.payload.get("text")
+        for event in board.factory.tickets.list_events(project.id, waiting, limit=100).items
+    ]
+    assert f"No longer waiting: T-{number.number} is done" in texts
+    # The waiting ticket's worker hears about it at once, without a digest.
+    assert reviewer.active_session_id in board.sent.to()
+    assert any(
+        "is no longer waiting" in turn.text
+        for turn in board.sent.turns
+        if turn.session_id == reviewer.active_session_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_ends_on_a_down_worker_restarts_it_without_a_separate_turn(
+    board: _Board,
+) -> None:
+    project = _agent_board(board)
+    blocker, blocker_worker, _ = _assigned(board, project)
+    reviewer = board.role(project, "Reviewer")
+    assert reviewer.active_session_id is not None
+    waiting = board.ticket(project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": ASSIGNEE_LABEL, "value": identity_assignee(reviewer.id)}],
+    )
+    number = board.factory.tickets.get_ticket(project.id, blocker)
+    assert number is not None and number.number is not None
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": WAITING_LABEL, "value": f"on T-{number.number}"}],
+    )
+    # The waiting ticket's worker is down: the failure watch restarts it with the reason.
+    board.conversations.set_labels(
+        reviewer.active_session_id, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"}
+    )
+    board.sent.turns.clear()
+
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, blocker_worker),
+            blocker,
+            stage_id=_end_stage(project),
+        )
+    )
+    await board.worker.after_write(changes)
+
+    stored = board.factory.tickets.get_ticket(project.id, waiting)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    assert not [turn for turn in board.sent.turns if turn.session_id == reviewer.active_session_id]

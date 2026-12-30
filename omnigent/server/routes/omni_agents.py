@@ -19,7 +19,7 @@ import json
 import logging
 import time
 from dataclasses import replace
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -68,6 +68,14 @@ from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 
 _logger = logging.getLogger(__name__)
+
+
+class OmniAgentOrderRequest(BaseModel):
+    """The caller's own agents in sidebar order; Omni stays first and isn't ranked."""
+
+    ordered_agent_ids: list[
+        Annotated[str, Field(min_length=32, max_length=32, pattern="^[0-9a-f]{32}$")]
+    ] = Field(..., max_length=10000)
 
 
 class CreateOmniAgentRequest(BaseModel):
@@ -236,6 +244,14 @@ def create_omni_agents_router(
             return [{**agent.to_response(), **details[agent.id]} for agent in agents]
 
         return {"object": "list", "data": await asyncio.to_thread(read)}
+
+    @router.put("/omni-agents/order")
+    async def save_omni_agent_order(request: Request, body: OmniAgentOrderRequest) -> Response:
+        """Save the caller's agent order and refresh their other open windows."""
+        user_id = require_user(request, auth_provider)
+        await asyncio.to_thread(service.save_order, user_id, body.ordered_agent_ids)
+        announce_projects_changed(user_id)
+        return Response(status_code=204)
 
     @router.get("/omni-agents/working")
     async def list_working_omni_agents(request: Request) -> dict[str, Any]:
