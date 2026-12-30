@@ -353,7 +353,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     user_session_stream,
 )
 from omnigent.server.runner_session_init import complete_session_init
-from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.schemas import (
     BackgroundTaskInfo,
     ChildSessionSummary,
@@ -6405,6 +6405,9 @@ def _notify_status_turn_end(
     )
 
 
+_RUNNING_STATUSES = frozenset(("running", "waiting"))
+
+
 def _publish_status(
     session_id: str,
     status: str,
@@ -6765,6 +6768,13 @@ def _publish_status(
     if blocked_on is None:
         payload.pop("blocked_on", None)
     session_stream.publish(session_id, payload)
+    # A watched source's check runs as its session's turn, and the automation list shows
+    # "checking" while that turn runs. Push the owner once the new status is out, but only
+    # when the running flag flips, so a turn's extra edges cost nothing.
+    if check_sessions.is_check_session(session_id) and (previous_status in _RUNNING_STATUSES) != (
+        status in _RUNNING_STATUSES
+    ):
+        announce_automations_changed(check_sessions.check_session_owner(session_id))
 
 
 def reconcile_orphaned_running_status(

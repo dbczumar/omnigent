@@ -5406,3 +5406,54 @@ def test_a_schedule_only_write_announces_nothing(
 
     run_write_transaction(store._session_immediate, "move_next_run", move_next_run)
     assert announced_owners == []
+
+
+def test_a_rolled_back_write_announces_nothing(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """A change that flushed and then rolled back is not announced to the owner."""
+    task_id = _uid("st_rolled_back")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+    )
+    announced_owners.clear()
+
+    class _Abort(Exception):
+        pass
+
+    def rename_then_abort(session: Session) -> None:
+        row = session.get(SqlScheduledTask, (current_workspace_id(), task_id))
+        assert row is not None
+        row.name = "renamed"
+        session.flush()
+        raise _Abort
+
+    with pytest.raises(_Abort):
+        run_write_transaction(store._session_immediate, "rename_then_abort", rename_then_abort)
+    assert announced_owners == []
+
+
+def test_clearing_a_task_project_announces_its_owner(
+    store: SqlAlchemyScheduledTaskStore, announced_owners: list[str | None]
+) -> None:
+    """Clearing a task's project is a core update, so it announces the owner explicitly."""
+    task_id = _uid("st_project")
+    store.create(
+        scheduled_task_id=task_id,
+        name="n",
+        prompt="p",
+        rrule="FREQ=MINUTELY",
+        user_id="alice",
+        agent_id=_uid("ag"),
+        timezone="UTC",
+        project_id=_uid("proj"),
+    )
+    announced_owners.clear()
+    assert store.clear_project_id(task_id, store.get(task_id).project_id) is True
+    assert announced_owners == ["alice"]

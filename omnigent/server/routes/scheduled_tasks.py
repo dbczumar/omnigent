@@ -23,7 +23,7 @@ import math
 import time
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
@@ -917,12 +917,38 @@ async def _encoded_task_list(build: Callable[[], dict[str, Any]]) -> JSONRespons
 _CHECKING_RUN_STATUSES = frozenset(("starting", "running"))
 
 
+def _running_check_task_ids(
+    conversation_store: ConversationStore, tasks: Sequence[ScheduledTask]
+) -> frozenset[str]:
+    """The trigger automations whose continued session is running a turn now.
+
+    A check is the session's turn after its prompt lands, so the run status alone misses
+    it. One batch read covers every trigger automation in the list, and non-trigger tasks
+    are never read.
+    """
+    watched = {
+        task.id: task.session_id
+        for task in tasks
+        if task.session_id is not None and is_trigger_automation(task)
+    }
+    if not watched:
+        return frozenset()
+    sessions = conversation_store.get_conversations(sorted(set(watched.values())))
+    return frozenset(
+        task_id
+        for task_id, session_id in watched.items()
+        if session_id in sessions
+        and _session_status_from_cache(session_id, sessions[session_id].live_status) == "running"
+    )
+
+
 def _to_response(
     task: ScheduledTask,
     *,
     shareable: bool,
     hide_trigger_rrule: bool,
     last_run_status: str | None = None,
+    session_running: bool = False,
     next_run_at: str | None = None,
     viewer_role: ScheduledTaskViewerRole = "owner",
     owner_display_name: str | None = None,
@@ -1002,7 +1028,7 @@ def _to_response(
         "next_run_at": next_run_at,
         # Only a trigger automation watches a source; both are null or false otherwise.
         "last_checked_at": task.last_run_at if watched else None,
-        "checking": watched and last_run_status in _CHECKING_RUN_STATUSES,
+        "checking": watched and (last_run_status in _CHECKING_RUN_STATUSES or session_running),
         "updated_at": task.updated_at,
         "viewer_role": viewer_role,
         "owner_display_name": owner_display_name,
@@ -3230,6 +3256,9 @@ def create_scheduled_tasks_router(
         # dead run as ``failed`` rather than a stuck ``running``.
         await asyncio.to_thread(force_fail_stale_runs, store, running)
         latest_status = await asyncio.to_thread(store.list_latest_run_status_for_tasks, task_ids)
+        running_checks = await asyncio.to_thread(
+            _running_check_task_ids, conversation_store, tasks
+        )
         hide_trigger_rrule = _hides_trigger_rrule(request)
         ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
         owned_responses = [
@@ -3239,6 +3268,7 @@ def create_scheduled_tasks_router(
                 shareable=scheduled_task_shareable(permission_store, t.id),
                 hide_trigger_rrule=hide_trigger_rrule,
                 last_run_status=latest_status.get(t.id),
+                session_running=t.id in running_checks,
                 next_run_at=_next_run_at(t, request),
             )
             for t in tasks
@@ -3422,6 +3452,9 @@ def create_scheduled_tasks_router(
         ids = [task.id for task in tasks]
         # Reads one run per automation; a stale running run fails when its history is read.
         latest_status = await asyncio.to_thread(store.list_latest_run_status_for_tasks, ids)
+        running_checks = await asyncio.to_thread(
+            _running_check_task_ids, conversation_store, tasks
+        )
         names = await _owner_display_names(tasks)
         hide_trigger_rrule = _hides_trigger_rrule(request)
         ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
@@ -3432,6 +3465,7 @@ def create_scheduled_tasks_router(
                 shareable=scheduled_task_shareable(permission_store, task.id),
                 hide_trigger_rrule=hide_trigger_rrule,
                 last_run_status=latest_status.get(task.id),
+                session_running=task.id in running_checks,
                 next_run_at=_next_run_at(task, request),
                 viewer_role="viewer",
                 owner_display_name=names.get(task.user_id or "", task.user_id),
@@ -3463,11 +3497,15 @@ def create_scheduled_tasks_router(
         owner_name = None
         if role == "viewer":
             owner_name = (await _owner_display_names([task])).get(task.user_id or "", task.user_id)
+        running_checks = await asyncio.to_thread(
+            _running_check_task_ids, conversation_store, [task]
+        )
         response = _to_response(
             task,
             shareable=scheduled_task_shareable(permission_store, task.id),
             hide_trigger_rrule=_hides_trigger_rrule(request),
             last_run_status=latest_status.get(task.id),
+            session_running=task.id in running_checks,
             next_run_at=_next_run_at(task, request),
             viewer_role=role,
             owner_display_name=owner_name,
@@ -4466,11 +4504,15 @@ def create_scheduled_tasks_router(
             latest_status = await asyncio.to_thread(
                 store.list_latest_run_status_for_tasks, [updated.id]
             )
+            running_checks = await asyncio.to_thread(
+                _running_check_task_ids, conversation_store, [updated]
+            )
             updated_response = _to_response(
                 updated,
                 shareable=scheduled_task_shareable(permission_store, updated.id),
                 hide_trigger_rrule=_hides_trigger_rrule(request),
                 last_run_status=latest_status.get(updated.id),
+                session_running=updated.id in running_checks,
                 next_run_at=_next_run_at(updated, request),
             )
             await _with_agent_fields(request, [(updated, updated_response)])

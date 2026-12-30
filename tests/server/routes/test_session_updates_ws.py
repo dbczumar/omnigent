@@ -1583,6 +1583,28 @@ def test_automations_changed_event_forwards_to_the_owner(
         assert frame == {"type": "automations_changed"}
 
 
+def test_automations_changed_event_does_not_reach_another_user(
+    app: FastAPI, stores, fast_rescan: None
+) -> None:
+    """An owner's automation change is not pushed to a different user's open client."""
+    with TestClient(app).websocket_connect(
+        "/v1/sessions/updates", headers={"X-Forwarded-Email": BOB}
+    ) as ws:
+        ws.send_text(json.dumps({"type": "watch", "session_ids": []}))
+        _recv_until(ws, {"snapshot"})
+        sessions_routes.announce_automations_changed(ALICE)
+        # Bob's own stream then gets a marker event; anything Alice's change sent arrives first.
+        sessions_routes.user_session_stream.publish(BOB, {"type": "projects_changed"})
+        seen: list[str] = []
+        for _ in range(50):
+            frame_type = ws.receive_json()["type"]
+            seen.append(frame_type)
+            if frame_type == "projects_changed":
+                break
+        assert "projects_changed" in seen
+        assert "automations_changed" not in seen
+
+
 def test_updates_disconnect_does_not_close_a_socket_the_client_left(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:

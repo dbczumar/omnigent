@@ -72,6 +72,11 @@ import * as identity from "@/lib/identity";
 import * as projectsApi from "@/lib/projectsApi";
 import { modalHostId } from "@/lib/sessionHost";
 import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import {
+  SCHEDULED_TASK_KEY,
+  SCHEDULED_TASKS_KEY,
+  SHARED_SCHEDULED_TASKS_KEY,
+} from "@/hooks/useScheduledTasks";
 
 type SidebarDataValue = NonNullable<ContextType<typeof SidebarDataContext>>;
 const identityPendingSidebarData = {
@@ -2124,9 +2129,9 @@ describe("SessionUpdatesProvider projects_changed frames", () => {
     renderProvider(client, ["/"]);
     const frameListener = subscribe.mock.calls.at(-1)?.[0] as unknown as (frame: unknown) => void;
     act(() => frameListener({ type: "automations_changed" }));
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-tasks"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-tasks-shared"] });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scheduled-task"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SCHEDULED_TASKS_KEY });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SHARED_SCHEDULED_TASKS_KEY });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SCHEDULED_TASK_KEY });
   });
 
   it("refreshes both caches when a change arrives during the save's settlement refetch", async () => {

@@ -139,8 +139,8 @@ _logger = logging.getLogger(__name__)
 # that owner's automations or their checks. Set by the server at startup.
 AutomationChangeListener = Callable[[str | None], None]
 _automation_change_listener: AutomationChangeListener | None = None
-# A task's fields the web's automation lists and check view read. A write to any other
-# field, such as the next fire time the scheduler moves each tick, announces nothing.
+# The task fields the web's automation lists show. A write to any other field, such as the
+# next fire time the scheduler moves each tick, announces nothing.
 _ANNOUNCED_TASK_FIELDS = frozenset(
     (
         "name",
@@ -196,14 +196,33 @@ def _note_automation_changes(session: Session, _flush_context: Any) -> None:
         elif isinstance(obj, SqlScheduledTaskRun) and _has_change(obj, ("status",)):
             run_task_ids.add(obj.scheduled_task_id)
     if run_task_ids:
-        with session.no_autoflush:
-            owners.update(
-                session.scalars(
-                    select(SqlScheduledTask.user_id).where(SqlScheduledTask.id.in_(run_task_ids))
+        # A claim or a run's transition has usually locked its task already, so its owner
+        # is read from the session rather than with another query.
+        loaded = {
+            obj.id: obj.user_id
+            for obj in session.identity_map.values()
+            if isinstance(obj, SqlScheduledTask)
+        }
+        owners.update(loaded[task_id] for task_id in run_task_ids if task_id in loaded)
+        unloaded = run_task_ids - loaded.keys()
+        if unloaded:
+            with session.no_autoflush:
+                owners.update(
+                    session.scalars(
+                        select(SqlScheduledTask.user_id).where(
+                            SqlScheduledTask.workspace_id == current_workspace_id(),
+                            SqlScheduledTask.id.in_(unloaded),
+                        )
+                    )
                 )
-            )
     if owners:
         session.info.setdefault(_PENDING_AUTOMATION_OWNERS, set()).update(owners)
+
+
+def _note_automation_owner(session: Session, owner: str | None) -> None:
+    """Queue *owner* for the commit's announcement; for writes that skip the ORM flush hook."""
+    if _automation_change_listener is not None:
+        session.info.setdefault(_PENDING_AUTOMATION_OWNERS, set()).add(owner)
 
 
 def _announce_committed_automations(session: Session) -> None:
@@ -2070,7 +2089,18 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
                     .values(project_id=None, updated_at=now_epoch())
                 ),
             )
-            return result.rowcount > 0
+            if result.rowcount == 0:
+                return False
+            _note_automation_owner(
+                session,
+                session.scalar(
+                    select(SqlScheduledTask.user_id).where(
+                        SqlScheduledTask.workspace_id == current_workspace_id(),
+                        SqlScheduledTask.id == scheduled_task_id,
+                    )
+                ),
+            )
+            return True
 
         return run_write_transaction(self._session_immediate, "clear_task_project", write)
 

@@ -37,7 +37,11 @@ import { reducedUiPollingEnabled, subscribeServerInfo } from "@/lib/capabilities
 import { getCurrentUserId } from "@/lib/identity";
 import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import { useActiveConversationId } from "@/hooks/useActiveConversationId";
-import { SCHEDULED_TASKS_KEY, SHARED_SCHEDULED_TASKS_KEY } from "@/hooks/useScheduledTasks";
+import {
+  SCHEDULED_TASK_KEY,
+  SCHEDULED_TASKS_KEY,
+  SHARED_SCHEDULED_TASKS_KEY,
+} from "@/hooks/useScheduledTasks";
 import { useReducedUiPolling } from "@/hooks/useReducedUiPolling";
 import {
   childSessionsQueryKey,
@@ -717,7 +721,7 @@ export function SessionUpdatesProvider({ children }: { children: ReactNode }) {
           // 60 s poll stays as the fallback if this frame is missed.
           void queryClient.invalidateQueries({ queryKey: SCHEDULED_TASKS_KEY });
           void queryClient.invalidateQueries({ queryKey: SHARED_SCHEDULED_TASKS_KEY });
-          void queryClient.invalidateQueries({ queryKey: ["scheduled-task"] });
+          void queryClient.invalidateQueries({ queryKey: SCHEDULED_TASK_KEY });
           return;
         case "access_changed":
           // The server decides whether the session now belongs in Shared.
