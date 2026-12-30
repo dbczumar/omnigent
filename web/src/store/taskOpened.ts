@@ -47,7 +47,8 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   // Another tab opening a task should clear the dot here too.
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY) return;
+    // A null key means the whole storage was cleared, which also forgets every opened task.
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
     opened = null;
     emit();
   };

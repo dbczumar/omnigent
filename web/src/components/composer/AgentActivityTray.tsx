@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleIcon, EyeIcon, ExternalLinkIcon, SquareIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import { toast } from "sonner";
@@ -6,16 +6,19 @@ import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { useNow } from "@/hooks/useNow";
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import { globalTaskKeys, type GlobalTask } from "@/lib/globalTasksApi";
 import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import {
   checkedAgeLabel,
+  isTicketWorkerOf,
   runningTasksOf,
   startedAgoLabel,
   tasksFiledByWatches,
+  TRAY_CHIP_LIMIT,
   watchesOfAgent,
   watchSourceOf,
+  workerSessionsOf,
 } from "@/shell/agentTasks/agentActivity";
 import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
 import { listScheduledTaskRuns, type ScheduledTask } from "@/lib/scheduledTasksApi";
@@ -28,15 +31,25 @@ import { ComposerChipRow } from "./ChatComposer";
 
 const NO_ROWS: readonly GlobalTask[] = [];
 
-/** The chip classes the composer's local-review chips use. */
+/**
+ * The chip classes the composer's local-review chips use. A chip keeps its readable width and
+ * never shrinks below it; its label truncates instead.
+ */
 const CHIP_CLASS =
-  "flex min-w-0 shrink items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
+  "flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source
  * for it, and the tasks its watches just filed. Nothing shows when none of those exist.
+ * `conversationId` is the chat the row sits in, which a task opened from it continues.
  */
-export function AgentActivityTray({ boardId }: { boardId: string }) {
+export function AgentActivityTray({
+  boardId,
+  conversationId,
+}: {
+  boardId: string;
+  conversationId: string | null;
+}) {
   const navigate = useNavigate();
   const agent = useBoardAgent(boardId);
   // The list the agent's Tasks panel shows: Omni's board is all of its tasks, another agent's is the viewer's.
@@ -50,12 +63,13 @@ export function AgentActivityTray({ boardId }: { boardId: string }) {
       queryFn: () => listScheduledTaskRuns(watch.id),
     })),
   });
+  const nowMs = useNow().getTime();
   const filedIds = tasksFiledByWatches(
     runs.map((query) => query.data ?? []),
     boardId,
+    nowMs,
   );
   const opened = useOpenedTaskIds();
-  const nowMs = useNow().getTime();
 
   const running = runningTasksOf(rows);
   const runningIds = new Set(running.map((row) => row.id));
@@ -69,26 +83,39 @@ export function AgentActivityTray({ boardId }: { boardId: string }) {
   );
   if (running.length === 0 && watches.length === 0 && filed.length === 0) return null;
 
-  const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate);
+  // Running chips win the room, then watches, then just-filed tasks.
+  const shownRunning = running.slice(0, TRAY_CHIP_LIMIT);
+  const shownWatches = watches.slice(0, TRAY_CHIP_LIMIT - shownRunning.length);
+  const shownFiled = filed.slice(0, TRAY_CHIP_LIMIT - shownRunning.length - shownWatches.length);
+
+  const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate, conversationId);
   return (
     <ComposerChipRow
       className="flex-nowrap justify-end gap-1.5 overflow-hidden whitespace-nowrap"
       data-testid="agent-activity-tray"
     >
-      {running.map((row) => (
+      {shownRunning.map((row) => (
         <TaskChip
           key={row.id}
           row={row}
           running
           isNew={filedIds.has(row.id) && !opened.has(row.id)}
+          conversationId={conversationId}
           onOpen={() => openTask(row)}
         />
       ))}
-      {filed.map((row) => (
-        <TaskChip key={row.id} row={row} running={false} isNew onOpen={() => openTask(row)} />
-      ))}
-      {watches.map((watch) => (
+      {shownWatches.map((watch) => (
         <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />
+      ))}
+      {shownFiled.map((row) => (
+        <TaskChip
+          key={row.id}
+          row={row}
+          running={false}
+          isNew
+          conversationId={conversationId}
+          onOpen={() => openTask(row)}
+        />
       ))}
     </ComposerChipRow>
   );
@@ -98,17 +125,19 @@ function TaskChip({
   row,
   running,
   isNew,
+  conversationId,
   onOpen,
 }: {
   row: GlobalTask;
   running: boolean;
   /** Filed by a watch and not opened in this browser yet. */
   isNew: boolean;
+  conversationId: string | null;
   onOpen: () => void;
 }) {
   return (
     <HoverCard openDelay={250} closeDelay={100}>
-      <span className={cn(CHIP_CLASS, "max-w-[260px]")}>
+      <span className={CHIP_CLASS}>
         <HoverCardTrigger asChild>
           <button
             type="button"
@@ -135,7 +164,12 @@ function TaskChip({
         className="max-h-64 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto break-words"
         align="start"
       >
-        <TaskHoverDetail row={row} running={running} onOpen={onOpen} />
+        <TaskHoverDetail
+          row={row}
+          running={running}
+          conversationId={conversationId}
+          onOpen={onOpen}
+        />
       </HoverCardContent>
     </HoverCard>
   );
@@ -145,12 +179,15 @@ function TaskChip({
 function TaskHoverDetail({
   row,
   running,
+  conversationId,
   onOpen,
 }: {
   row: GlobalTask;
   running: boolean;
+  conversationId: string | null;
   onOpen: () => void;
 }) {
+  const queryClient = useQueryClient();
   // Only read while the card is open. A running task's start is its running worker's start.
   const workerIds = row.worker_session_ids ?? [];
   const workers = useQueries({
@@ -169,18 +206,28 @@ function TaskHoverDetail({
   const subtasks = row.sub_tasks ?? [];
 
   const stop = async () => {
-    // Read each worker's state at the click, so an idle worker is left alone.
-    try {
-      const sessions = await Promise.all(workerIds.map((id) => getSession(id)));
-      const results = await Promise.allSettled(
-        sessions
-          .filter((session) => session.status === "running")
-          .map((session) => stopSession(session.id)),
-      );
-      if (results.some((result) => result.status === "rejected")) {
-        toast.error("Couldn't stop this task's worker.");
+    // Every worker of the task and its running sub-tasks, read now: only a session that still
+    // runs, and that the server labels as a worker of the task it was listed under, is stopped.
+    // The current chat is left alone even when it is linked to the task.
+    const refs = workerSessionsOf(row).filter(({ sessionId }) => sessionId !== conversationId);
+    const reads = await Promise.allSettled(refs.map(({ sessionId }) => getSession(sessionId)));
+    const toStop: string[] = [];
+    let failed = false;
+    reads.forEach((read, index) => {
+      if (read.status === "rejected") {
+        failed = true;
+        return;
       }
-    } catch {
+      if (read.value.status === "running" && isTicketWorkerOf(read.value, refs[index].ticketId)) {
+        toStop.push(refs[index].sessionId);
+      }
+    });
+    const stops = await Promise.allSettled(toStop.map((sessionId) => stopSession(sessionId)));
+    if (stops.some((result) => result.status === "fulfilled")) {
+      // The running state of the task and its sub-tasks is the list's, which the stop changes.
+      void queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+    }
+    if (failed || stops.some((result) => result.status === "rejected")) {
       toast.error("Couldn't stop this task's worker.");
     }
   };
@@ -250,13 +297,13 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
   // A check in progress shows its spinner, and no age until it finishes.
   const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs);
   return (
-    <span data-testid="agent-activity-watch" className={cn(CHIP_CLASS, "max-w-[200px]")}>
+    <span data-testid="agent-activity-watch" className={CHIP_CLASS}>
       {watch.checking ? (
         <RunningDot className="size-3" />
       ) : (
         <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
       )}
-      <span className="truncate">{watch.name}</span>
+      <span className="min-w-0 truncate">{watch.name}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
     </span>
   );

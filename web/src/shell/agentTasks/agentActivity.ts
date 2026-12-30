@@ -2,6 +2,7 @@
 // watch a source for it, and the tasks those automations just filed.
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { relativeTime } from "@/lib/relativeTime";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
@@ -9,6 +10,31 @@ import {
   TRIGGER_TEMPLATES,
   triggerPromptSource,
 } from "@/components/scheduled/triggerTemplates";
+
+/** The label the server gives a session that works a task; its value is that task's id. */
+export const TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker";
+/** How long a task an automation filed stays "just filed" in the tray. */
+export const JUST_FILED_MS = 24 * 60 * 60 * 1000;
+/**
+ * Chips the tray shows at once, running ones first, then watches, then just-filed tasks. The
+ * rest wait for the overflow ticket; this keeps one row from growing without bound.
+ */
+export const TRAY_CHIP_LIMIT = 4;
+
+/** A session as the tray reads it: which board it belongs to and its labels. */
+interface SessionLabels {
+  projectId?: string | null;
+  labels?: Record<string, string> | null;
+}
+
+/**
+ * The agent whose board a chat is, or null for a chat that isn't an agent's thread. An agent's
+ * thread carries the agent's id as a label, and its project is the agent's board.
+ */
+export function agentBoardOfSession(session: SessionLabels | null | undefined): string | null {
+  const agent = session?.labels?.[OMNI_AGENT_THREAD_LABEL];
+  return agent ? (session?.projectId ?? agent) : null;
+}
 
 /**
  * A watch: an automation set up from a trigger template, which polls its source for new items
@@ -45,24 +71,72 @@ export function startedAgoLabel(startedAtMs: number, nowMs: number): string {
   return `${Math.floor(hours / 24)} d ago`;
 }
 
-/** The tasks the tray shows as running. The server never reports a done task as running. */
-export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
-  return rows.filter((row) => row.running === true && row.state !== "done");
+function isRunningSubTask(sub: GlobalTask): boolean {
+  return sub.running === true && sub.state !== "done";
 }
 
 /**
- * The tasks a watch's runs filed on the agent's board. A run that only added to a task that was
- * already open did not file a new one, so it doesn't count.
+ * The tasks the tray shows as running: a task whose own session runs, or one with a running
+ * sub-task. A parent that only waits on its sub-tasks still counts as running through them.
+ */
+export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
+  return rows.filter(
+    (row) =>
+      row.state !== "done" &&
+      (row.running === true || (row.sub_tasks ?? []).some(isRunningSubTask)),
+  );
+}
+
+/** A session that may be a worker of a task, and the task it was listed under. */
+export interface WorkerRef {
+  sessionId: string;
+  ticketId: string;
+}
+
+/**
+ * The worker sessions a running task can stop: its own sampled sessions and those of its
+ * running sub-tasks, each with the task it was listed under. A session appears once.
+ */
+export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
+  const refs = new Map<string, string>();
+  const add = (ticketId: string, sessionIds: readonly string[] | undefined) => {
+    for (const sessionId of sessionIds ?? []) {
+      if (!refs.has(sessionId)) refs.set(sessionId, ticketId);
+    }
+  };
+  add(row.id, row.worker_session_ids);
+  for (const sub of row.sub_tasks ?? []) {
+    if (isRunningSubTask(sub)) add(sub.id, sub.worker_session_ids);
+  }
+  return [...refs].map(([sessionId, ticketId]) => ({ sessionId, ticketId }));
+}
+
+/**
+ * Whether a session is the worker of *ticketId*, as the server labels it. The worker list is a
+ * sample of a task's newest links, which can include a chat that isn't a worker, so a Stop
+ * checks this label before it stops anything.
+ */
+export function isTicketWorkerOf(session: SessionLabels, ticketId: string): boolean {
+  return session.labels?.[TICKET_WORKER_LABEL_KEY] === ticketId;
+}
+
+/**
+ * The tasks a watch's runs filed on the agent's board in the last day. A run that only added to
+ * a task that was already open did not file a new one, so it doesn't count.
  */
 export function tasksFiledByWatches(
   runsByWatch: readonly (readonly ScheduledTaskRun[])[],
   boardId: string,
+  nowMs: number,
 ): Set<string> {
   const filed = new Set<string>();
+  const since = nowMs - JUST_FILED_MS;
   for (const runs of runsByWatch) {
     for (const run of runs) {
       const ticket = run.agentTicket;
-      if (ticket && !ticket.added && ticket.projectId === boardId) filed.add(ticket.id);
+      if (!ticket || ticket.added || ticket.projectId !== boardId) continue;
+      if (run.scheduledAt * 1000 < since) continue;
+      filed.add(ticket.id);
     }
   }
   return filed;

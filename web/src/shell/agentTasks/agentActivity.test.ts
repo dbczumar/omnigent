@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { ScheduledTask } from "@/lib/scheduledTasksApi";
+import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
+  agentBoardOfSession,
   checkedAgeLabel,
+  isTicketWorkerOf,
   isWatchAutomation,
+  JUST_FILED_MS,
+  runningTasksOf,
   startedAgoLabel,
+  tasksFiledByWatches,
   watchesOfAgent,
   watchSourceOf,
+  workerSessionsOf,
 } from "./agentActivity";
 
 const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0);
@@ -21,6 +28,10 @@ function task(overrides: Partial<ScheduledTask>): ScheduledTask {
     sessionMode: "new",
     ...overrides,
   } as ScheduledTask;
+}
+
+function row(overrides: Partial<GlobalTask> & { id: string }): GlobalTask {
+  return { title: overrides.id, state: "in_progress", ...overrides } as GlobalTask;
 }
 
 describe("checkedAgeLabel", () => {
@@ -62,5 +73,97 @@ describe("watches", () => {
   it("finds the source template a watch reads", () => {
     expect(watchSourceOf(task({ prompt: GMAIL }))?.source).toBe("gmail");
     expect(watchSourceOf(task({ prompt: "Plain prompt." }))).toBeNull();
+  });
+});
+
+describe("agentBoardOfSession", () => {
+  it("is the agent's board for an agent's thread", () => {
+    expect(
+      agentBoardOfSession({ projectId: "board-1", labels: { omni_agent_thread: "agent-1" } }),
+    ).toBe("board-1");
+    expect(agentBoardOfSession({ projectId: null, labels: { omni_agent_thread: "agent-1" } })).toBe(
+      "agent-1",
+    );
+  });
+
+  it("is null for a chat that isn't an agent's thread, so it shows no tray", () => {
+    expect(agentBoardOfSession({ projectId: "board-1", labels: {} })).toBeNull();
+    expect(agentBoardOfSession({ projectId: "board-1", labels: null })).toBeNull();
+    expect(agentBoardOfSession(undefined)).toBeNull();
+  });
+});
+
+describe("running tasks", () => {
+  it("counts a task whose own session runs", () => {
+    expect(runningTasksOf([row({ id: "a", running: true })]).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  it("counts a parent with a running sub-task, though the parent itself isn't running", () => {
+    const parent = row({
+      id: "parent",
+      running: false,
+      sub_tasks: [row({ id: "sub", running: true })],
+    });
+    expect(runningTasksOf([parent]).map((t) => t.id)).toEqual(["parent"]);
+  });
+
+  it("ignores a done task, and a sub-task that is done though flagged running", () => {
+    const finished = row({ id: "done", state: "done", running: true });
+    const parent = row({
+      id: "parent",
+      sub_tasks: [row({ id: "sub", running: true, state: "done" })],
+    });
+    expect(runningTasksOf([finished, parent])).toEqual([]);
+  });
+});
+
+describe("worker sessions", () => {
+  it("lists the parent's workers and a running sub-task's, each with the task it's listed under", () => {
+    const parent = row({
+      id: "parent",
+      worker_session_ids: ["p1"],
+      sub_tasks: [
+        row({ id: "idle-sub", worker_session_ids: ["i1"] }),
+        row({ id: "run-sub", running: true, worker_session_ids: ["s1", "p1"] }),
+      ],
+    });
+    expect(workerSessionsOf(parent)).toEqual([
+      { sessionId: "p1", ticketId: "parent" },
+      { sessionId: "s1", ticketId: "run-sub" },
+    ]);
+  });
+
+  it("accepts a session only when the server labels it as that task's worker", () => {
+    const labels = { "omnigent.factory_ticket_worker": "t-1" };
+    expect(isTicketWorkerOf({ labels }, "t-1")).toBe(true);
+    expect(isTicketWorkerOf({ labels }, "t-2")).toBe(false);
+    expect(isTicketWorkerOf({ labels: {} }, "t-1")).toBe(false);
+    expect(isTicketWorkerOf({ labels: null }, "t-1")).toBe(false);
+  });
+});
+
+describe("just-filed tasks", () => {
+  const run = (id: string, agoS: number, added = false, projectId = "b") =>
+    ({
+      scheduledAt: NOW_S - agoS,
+      agentTicket: { id, added, projectId, number: 1, title: id },
+    }) as unknown as ScheduledTaskRun;
+
+  it("counts a task filed within the last day, and not one filed earlier", () => {
+    const filed = tasksFiledByWatches(
+      [[run("recent", 3600), run("old", JUST_FILED_MS / 1000 + 60)]],
+      "b",
+      NOW_MS,
+    );
+    expect([...filed]).toEqual(["recent"]);
+  });
+
+  it("does not count a run that only added to an open task, or one on another board", () => {
+    const filed = tasksFiledByWatches(
+      [[run("added", 60, true), run("elsewhere", 60, false, "other")]],
+      "b",
+      NOW_MS,
+    );
+    expect(filed.size).toBe(0);
   });
 });

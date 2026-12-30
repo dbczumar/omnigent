@@ -48,6 +48,7 @@ export async function openAgentTask(
 export async function openGlobalTask(
   task: GlobalTask,
   navigate: (to: string) => void,
+  from?: string | null,
 ): Promise<void> {
   markTaskOpened(task.id);
   const onItsBoard = () => {
@@ -68,6 +69,7 @@ export async function openGlobalTask(
         title: task.title,
       },
       navigate,
+      from,
     );
   } catch {
     // An agent the viewer can't chat with, such as one shared only through its board, keeps
