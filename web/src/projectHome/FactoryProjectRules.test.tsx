@@ -1181,9 +1181,11 @@ it("lets the owner see and save the commit and PR attribution policy", async () 
     { target: { value: "Example Assistant\n\n  @corp.example.com  " } },
   );
   fireEvent.click(screen.getByRole("button", { name: "Add a repo" }));
+  expect(screen.getByRole("button", { name: "Remove new repo" })).toBeVisible();
   fireEvent.change(screen.getByRole("textbox", { name: "Repo 2" }), {
     target: { value: "example-org/private-repo" },
   });
+  expect(screen.getByRole("button", { name: "Remove example-org/private-repo" })).toBeVisible();
   fireEvent.click(screen.getByRole("checkbox", { name: "example-org/private-repo is public" }));
   expect(screen.getByText("Not saved yet.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
@@ -1223,7 +1225,11 @@ it("removes a repo and saves the shorter list", async () => {
     { repo_attribution: { repos: [attributionPolicy] } },
     true,
   );
-  fireEvent.click(await screen.findByRole("button", { name: `Remove ${attributionPolicy.repo}` }));
+  const removeButton = await screen.findByRole("button", {
+    name: `Remove ${attributionPolicy.repo}`,
+  });
+  expect(removeButton).toHaveTextContent(/^Remove$/);
+  fireEvent.click(removeButton);
   expect(screen.getByText("No repos listed.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
   await waitFor(() => expect(writes).toEqual([{ repo_attribution: { repos: [] } }]));

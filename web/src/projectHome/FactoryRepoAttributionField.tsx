@@ -111,10 +111,9 @@ export function FactoryRepoAttributionField({
   return (
     <div className="flex flex-col gap-3 text-sm">
       <p className="text-muted-foreground">
-        Agents follow this for every commit and pull request without asking. On a public repo, a
-        commit must carry the sign-off, and no other credit line may appear unless it's listed. If
-        an agent's tools add a forbidden line, or a public repo has no sign-off, the agent says so
-        once and holds instead of pushing. It isn't enforced beyond that.
+        Agents follow this on every commit and pull request. On a public repo, each commit carries
+        the sign-off and no other trailer unless it's listed here. If that isn't possible, the agent
+        says so once and holds instead of pushing. It isn't enforced beyond that.
       </p>
       {storedError && (
         <p role="alert" className="text-destructive">
@@ -183,12 +182,13 @@ export function FactoryRepoAttributionField({
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
+                variant="outline"
                 className="self-start"
+                aria-label={`Remove ${draft.repo.trim() || "new repo"}`}
                 disabled={save.isPending}
                 onClick={() => remove(draft.key)}
               >
-                Remove {name}
+                Remove
               </Button>
             </li>
           );
