@@ -1,6 +1,7 @@
 import { type AnyBlock, LIVE_ITEM_PREFIX } from "./blocks";
 import { isFinishedText } from "./factoryReply";
 import type { RenderItem } from "./renderItems";
+import { isSystemUserContent } from "./systemMessage";
 
 /** Why a turn ended before the agent replied. */
 export type TurnStopCause =
@@ -118,6 +119,54 @@ export function turnReplyStillSettling(blocks: readonly AnyBlock[], run: ReplyRu
       !run.interruptedResponseIds.includes(block.ctx.responseId) &&
       block.previewInterrupted !== true &&
       block.interrupted !== true
+    );
+  }
+  return false;
+}
+
+/** A message the user sent that the agent may not have taken yet. */
+interface UnstartedMessage {
+  initialDraft?: unknown;
+  pendingId?: string;
+  tempId: string;
+}
+
+/** The run state a newer message's turn depends on. */
+export interface NewTurnRunState extends ReplyRunState {
+  stopRequested: boolean;
+  pendingUserMessages: readonly UnstartedMessage[];
+  failedInputs: readonly { pendingId: string }[];
+}
+
+/**
+ * Whether the user sent a newer message whose turn hasn't rendered yet. A
+ * message sent instead of answering a question resolves the question and can
+ * leave the session idle for a beat before the new turn runs: the old turn
+ * was replaced, not stopped. A Stop, a failed session or a failed send still
+ * counts as a stop. A queued message that outlived a turn edge still counts:
+ * the edge that ends the replaced turn is what marks it.
+ */
+export function newTurnStillStarting(blocks: readonly AnyBlock[], run: NewTurnRunState): boolean {
+  if (run.sessionStatus === "failed" || run.stopRequested) return false;
+  if (run.activeResponse?.state === "cancelled" || run.activeResponse?.state === "failed") {
+    return false;
+  }
+  const failed = new Set(run.failedInputs.map((input) => input.pendingId));
+  const awaitingSend = run.pendingUserMessages.some(
+    (message) =>
+      message.initialDraft === undefined && !failed.has(message.pendingId ?? message.tempId),
+  );
+  if (awaitingSend) return true;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (AFTER_REPLY_BLOCK_TYPES.has(block.type)) continue;
+    // Only a message this page sent and saw committed: history has no turn
+    // edges, so a reloaded message with nothing after it may have been stopped.
+    // Runner markers (an interrupt, a restart note) aren't the person's message.
+    return (
+      block.type === "user_message" &&
+      block.stableKey !== undefined &&
+      !isSystemUserContent(block.content)
     );
   }
   return false;

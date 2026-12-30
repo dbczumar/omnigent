@@ -220,4 +220,105 @@ describe("useSessionTasks paused label", () => {
     // The question's journal status lands after the turn has already ended idle.
     expect(pausedWith([marker, turnStopped, question])).toBe("Waiting on you");
   });
+
+  const turnEnded = { type: "response_end", ctx, status: "completed" } as unknown as AnyBlock;
+  const unanswered = {
+    ...(question as object),
+    status: "responded",
+    response: { action: "auto_resolved", reason: "unanswered" },
+  } as unknown as AnyBlock;
+  const queued = { tempId: "pend-1", pendingId: "pending-1", content: [], posted: true };
+  // A message this page sent, promoted when the agent took it.
+  const sent = { ...(said as object), stableKey: "pend-1" } as unknown as AnyBlock;
+  const userSaid = (text: string, fields: Record<string, unknown> = {}) =>
+    ({
+      type: "user_message",
+      ctx,
+      content: [{ type: "input_text", text }],
+      ...fields,
+    }) as unknown as AnyBlock;
+
+  it("never reads Stopped while a message sent instead of an answer waits for its turn", () => {
+    vi.mocked(useSessionJournal).mockReturnValue({
+      entries,
+      isLoading: false,
+      error: null,
+      hasOlder: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      retry: vi.fn(),
+    });
+    const state = conversationRegistry.acquire("conv");
+    state.setState({
+      sessionStatus: "idle",
+      backgroundTaskCount: 0,
+      todos: [],
+      blocks: [marker, turnEnded, question],
+    });
+    const { result } = renderHook(() => useSessionTasks("conv", true));
+    const seen: (string | null)[] = [result.current.paused];
+    // The person replies in the composer; the server holds the message.
+    act(() => state.setState({ pendingUserMessages: [queued] }));
+    seen.push(result.current.paused);
+    // The new message resolves the question before its turn runs, and the idle
+    // edge in between marks the queued message as having outlived a turn.
+    act(() =>
+      state.setState({
+        blocks: [marker, turnEnded, unanswered],
+        pendingUserMessages: [{ ...queued, outlivedTurn: true }],
+      }),
+    );
+    seen.push(result.current.paused);
+    // The agent takes the message: it commits before the turn's first block.
+    act(() =>
+      state.setState({ pendingUserMessages: [], blocks: [marker, turnEnded, unanswered, sent] }),
+    );
+    seen.push(result.current.paused);
+    act(() => state.setState({ sessionStatus: "running" }));
+    seen.push(result.current.paused);
+    expect(seen).toEqual(["Waiting on you", null, null, null, null]);
+  });
+
+  it("keeps a Stop with a message still queued at Stopped", () => {
+    const blocks = [marker, turnStopped, unanswered];
+    expect(pausedWith(blocks, { pendingUserMessages: [queued], stopRequested: true })).toBe(
+      "Stopped",
+    );
+    const run = { pendingUserMessages: [queued], activeResponse: { state: "cancelled" } };
+    expect(pausedWith(blocks, run)).toBe("Stopped");
+  });
+
+  it("keeps a turn stopped after the person's message at Stopped", () => {
+    const run = { activeResponse: { state: "cancelled" } };
+    expect(pausedWith([marker, turnEnded, unanswered, sent], run)).toBe("Stopped");
+  });
+
+  it("reads a reloaded transcript ending on the person's message as Stopped", () => {
+    // History carries no turn edges, so the stop after the message isn't visible.
+    expect(pausedWith([marker, unanswered, said], { activeResponse: null })).toBe("Stopped");
+  });
+
+  it("does not take a runner's interrupt marker or host note for a new message", () => {
+    const interrupt = userSaid("[Request interrupted by user]", { stableKey: "k1" });
+    const hostNote = userSaid("[Host note: cut by a restart. A host update ran.]", {
+      stableKey: "k2",
+    });
+    expect(pausedWith([marker, interrupt])).toBe("Stopped");
+    expect(pausedWith([marker, hostNote])).toBe("Stopped");
+  });
+
+  it("keeps a queued message that outlived a turn edge off Stopped until the agent takes it", () => {
+    // That edge is what ends the replaced turn, so dropping these reopens the flash.
+    const run = { pendingUserMessages: [{ ...queued, outlivedTurn: true }] };
+    expect(pausedWith([marker, turnEnded, unanswered], run)).toBeNull();
+  });
+
+  it("reads a failed new turn or a failed send as Stopped, not waiting", () => {
+    const blocks = [marker, turnEnded, unanswered];
+    expect(pausedWith([...blocks, sent], { sessionStatus: "failed" })).toBe("Stopped");
+    const failedEnd = { type: "response_end", ctx, status: "failed" } as unknown as AnyBlock;
+    expect(pausedWith([...blocks, sent, failedEnd])).toBe("Stopped");
+    const run = { pendingUserMessages: [queued], failedInputs: [{ pendingId: "pending-1" }] };
+    expect(pausedWith(blocks, run)).toBe("Stopped");
+  });
 });
