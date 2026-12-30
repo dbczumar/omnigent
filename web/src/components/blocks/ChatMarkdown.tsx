@@ -1425,14 +1425,19 @@ function longestUnbrokenRun(text: string): number {
  * Whether `text` should bypass the markdown pipeline because rendering it
  * there would risk locking the tab. See the constants above for the why.
  * `text` must be exactly what the renderer gets, math delimiters already
- * normalized to `$$`.
+ * normalized to `$$`. `maxLength` replaces the total-size bound for callers
+ * that limit document size themselves.
  */
 export function isPathologicalText(
   text: string,
-  { allowLongTokens = false }: { allowLongTokens?: boolean } = {},
+  {
+    allowLongTokens = false,
+    maxLength = MAX_MARKDOWN_TEXT_LENGTH,
+  }: { allowLongTokens?: boolean; maxLength?: number } = {},
 ): boolean {
-  if (text.length > MAX_MARKDOWN_TEXT_LENGTH) return true;
+  if (text.length > maxLength) return true;
   if (longestUnbrokenRun(text) <= MAX_UNBROKEN_TOKEN_LENGTH) return false;
+  if (text.length > MAX_MARKDOWN_TEXT_LENGTH) return true;
   // Math lays out its whole source unbroken, link syntax included.
   if (text.includes("$$")) return true;
   // Reject known parser-amplification shapes before parsing.
@@ -1753,6 +1758,9 @@ function remarkHtmlAsText() {
  *
  * `inline` flattens blocks (paragraphs, lists, headings, quotes, fenced code) into
  * one run of inline text, for a single-line preview of a Markdown source.
+ *
+ * `maxMarkdownLength` lets a document viewer that caps file size itself render
+ * longer text as Markdown; chat keeps the default bound.
  */
 export function FilePathAwareMessageResponse({
   children,
@@ -1766,6 +1774,7 @@ export function FilePathAwareMessageResponse({
   linkFactoryTicketRefs = false,
   personMentions = NO_PERSON_MENTIONS,
   roleMentions = NO_ROLE_MENTIONS,
+  maxMarkdownLength,
   components: componentOverrides,
   rehypePluginsAfterSanitizing,
   ...props
@@ -1779,6 +1788,7 @@ export function FilePathAwareMessageResponse({
   roleMentions?: readonly RoleMentionForm[];
   leadingCommand?: string;
   inline?: boolean;
+  maxMarkdownLength?: number;
 }) {
   const outputPathMenu = useOutputFilePathMenu();
   const ticketScope = useFactoryTicketLinks();
@@ -1890,8 +1900,10 @@ export function FilePathAwareMessageResponse({
   // It checks the throttled text, the exact string the renderer gets, so its
   // parse runs at most once per throttle window.
   const pathological = useMemo(
-    () => isString && isPathologicalText(throttledText, { allowLongTokens }),
-    [isString, throttledText, allowLongTokens],
+    () =>
+      isString &&
+      isPathologicalText(throttledText, { allowLongTokens, maxLength: maxMarkdownLength }),
+    [isString, throttledText, allowLongTokens, maxMarkdownLength],
   );
   if (pathological) {
     return <PlainTextFallback text={children as string} className={props.className} />;
@@ -1945,6 +1957,7 @@ export function ProseMarkdown({
   personMentions,
   roleMentions,
   linkPullRequestRefs,
+  maxMarkdownLength,
 }: {
   children: string;
   className?: string;
@@ -1954,6 +1967,7 @@ export function ProseMarkdown({
   personMentions?: readonly PersonMentionForm[];
   roleMentions?: readonly RoleMentionForm[];
   linkPullRequestRefs?: boolean | PullRequestRefOptions;
+  maxMarkdownLength?: number;
 }) {
   return (
     <FilePathAwareMessageResponse
@@ -1966,6 +1980,7 @@ export function ProseMarkdown({
       personMentions={personMentions}
       roleMentions={roleMentions}
       linkPullRequestRefs={linkPullRequestRefs}
+      maxMarkdownLength={maxMarkdownLength}
       className={cn(PROSE_MARKDOWN_CLASS, className)}
     >
       {children}
