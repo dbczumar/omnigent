@@ -183,7 +183,8 @@ async def test_a_chats_reply_beside_the_save_card_says_only_what_the_skill_does(
     async def ask(tool: str, **arguments: Any) -> None:
         failed, asked = await _call(client, front_lead, tool, **arguments)
         assert not failed and asked["status"] == "needs_ok", asked
-        assert asked["say"] == CHAT_REPLY_RULE, asked
+        assert asked["how_to_reply"] == CHAT_REPLY_RULE, asked
+        assert "`ask`" in asked["how_to_reply"] and asked["ask"].startswith("```omni-skill-save")
         replies[tool + str(len(replies))] = asked["reply"]
         save = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
         answered = await client.post(save, json={"choice": "everyone"}, headers=_as(ALICE))
