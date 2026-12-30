@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapp
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, cast, override
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, cast, override
 
 import httpx
 
@@ -1065,6 +1065,11 @@ class ServedClaudeModels(Protocol):
         ...
 
 
+#: What one answer probe says about a model: it replied, the provider refused it as
+#: not served, or the probe can't tell (a rate limit, an overload, a timeout, a crash).
+ClaudeModelAnswer = Literal["answered", "unserved", "unknown"]
+
+
 @dataclass(frozen=True)
 class UnservedModel:
     """
@@ -1869,6 +1874,7 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
+                        _cancel_model_check(dedupe)
                         dedupe = _ForwardDedupeState()
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
@@ -1915,6 +1921,7 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
+                        _cancel_model_check(dedupe)
                         dedupe = _ForwardDedupeState()
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
@@ -2087,6 +2094,7 @@ async def forward_claude_transcript_to_session(
                             # The fork is a fresh dedupe context: its first usage, model
                             # and cost observations must post against no baseline.
                             old_release = dedupe.old_session_release
+                            _cancel_model_check(dedupe)
                             dedupe = _ForwardDedupeState()
                             dedupe.old_session_release = old_release
                             cost_cache = {}
@@ -8382,7 +8390,17 @@ async def _forward_pane_signals(
             dedupe=dedupe,
             response_id=response_id,
             unserved_model_check=unserved_model_check,
+            retrying=signals.api_retry is not None
+            or (rate_limit_gate is not None and rate_limit_gate.remaining_s() > 0),
         )
+
+
+def _cancel_model_check(dedupe: _ForwardDedupeState) -> None:
+    """Cancel *dedupe*'s running model check, whose verdict nothing will read."""
+    task = dedupe.model_check_task
+    dedupe.model_check_task = None
+    if task is not None and not task.done():
+        task.cancel()
 
 
 def _turn_is_silent(dedupe: _ForwardDedupeState, cursor: int | None) -> bool:
@@ -8404,6 +8422,7 @@ async def _stop_turn_on_unserved_model(
     dedupe: _ForwardDedupeState,
     response_id: str | None,
     unserved_model_check: UnservedModelCheck,
+    retrying: bool = False,
 ) -> None:
     """
     Fail and interrupt a silent turn whose model the provider has stopped serving.
@@ -8412,7 +8431,9 @@ async def _stop_turn_on_unserved_model(
     has gone :data:`_SILENT_TURN_MODEL_CHECK_S` without a hook, its model is checked
     in the background so the forwarder keeps polling. Each prompt is checked at most
     once, since the check may ask the model itself. The turn fails only if it is still
-    that prompt's and still silent when the check answers.
+    that prompt's and still silent when the check answers. A check still running when
+    its prompt settles or hears a hook is cancelled. While Claude Code shows a retry
+    or the session is rate limited, no check starts and no verdict is acted on.
 
     :param client: Omnigent HTTP client.
     :param session_id: Omnigent session/conversation id.
@@ -8420,6 +8441,8 @@ async def _stop_turn_on_unserved_model(
     :param dedupe: Shared per-session dedupe state; mutated in place.
     :param response_id: Active turn's response id, or ``None`` when unknown.
     :param unserved_model_check: Re-checks the turn's model against the provider.
+    :param retrying: Whether the pane shows an API retry or the session's posts are
+        rate limited.
     """
     cursor = dedupe.prompt_submit_cursor
     pending = dedupe.unserved_model_pending
@@ -8437,7 +8460,7 @@ async def _stop_turn_on_unserved_model(
         return
     task = dedupe.model_check_task
     if task is None:
-        if not _turn_is_silent(dedupe, cursor):
+        if retrying or not _turn_is_silent(dedupe, cursor):
             return
         assert cursor is not None and dedupe.hook_activity_at is not None
         if dedupe.model_check_key is not None and dedupe.model_check_key[0] == cursor:
@@ -8458,6 +8481,13 @@ async def _stop_turn_on_unserved_model(
         dedupe.model_check_task = task
         return
     if not task.done():
+        checked = dedupe.model_check_key
+        if (
+            checked is None
+            or checked != (cursor, dedupe.hook_activity_at)
+            or not (_turn_is_silent(dedupe, cursor))
+        ):
+            _cancel_model_check(dedupe)
         return
     dedupe.model_check_task = None
     if task.cancelled():
@@ -8474,7 +8504,8 @@ async def _stop_turn_on_unserved_model(
         return
     checked = dedupe.model_check_key
     stale = (
-        checked is None
+        retrying
+        or checked is None
         or checked != (cursor, dedupe.hook_activity_at)
         or not _turn_is_silent(dedupe, cursor)
     )

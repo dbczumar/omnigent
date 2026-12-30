@@ -49,7 +49,12 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 if TYPE_CHECKING:
     # Type-only import: the runner keeps codex deps out of its runtime import
     # graph (they are imported lazily inside the codex-native helpers).
-    from omnigent.harnesses.claude_native.forwarder import ServedClaudeModels, UnservedModelCheck
+    from omnigent.harnesses.claude_native.forwarder import (
+        ClaudeModelAnswer,
+        ServedClaudeModels,
+        UnservedModel,
+        UnservedModelCheck,
+    )
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.app_server import (
         CodexAppServerClient,
@@ -10874,15 +10879,13 @@ def _silent_turn_model_check(
     claude_config: ServedClaudeModels | None,
     launch_model: str | None,
     rediscover: Callable[[], Awaitable[ServedClaudeModels | None]],
-    answers: Callable[[str], Awaitable[bool]],
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
 ) -> UnservedModelCheck:
     """
     The forwarder's check of a silent turn's model: still listed, and still answering.
 
-    A model can stay listed while the provider refuses or ignores it, so the check also
-    asks the model, and a served alternative (its own family's first), for a one-word
-    reply. Only the model failing while the alternative answers counts, so a provider
-    that is down for every model leaves the turn alone.
+    A model can stay listed while the provider refuses it, so the check also asks the
+    model, and a served alternative (its own family's first), for a one-word reply.
 
     Without a served list (Claude's own login, or a route Claude Code's managed settings
     own), only the answer probe runs, against another Claude family's alias, which that
@@ -10894,8 +10897,7 @@ def _silent_turn_model_check(
         reports one, e.g. ``"claude-opus-5-6"``.
     :param rediscover: Resolves the provider's config again with a fresh discovery
         of the models it serves.
-    :param answers: Whether a model id answers a one-word prompt in time, through the
-        pane's own auth.
+    :param answer: What one-word probe of a model id says, through the pane's own auth.
     :returns: The check.
     """
     if claude_config is None or not claude_config.routable_models:
@@ -10903,12 +10905,11 @@ def _silent_turn_model_check(
             "Claude silent-turn model check: answer probe only, %s",
             "no provider config" if claude_config is None else "no served model list",
         )
-        return _unlisted_silent_turn_model_check(launch_model, answers)
+        return _unlisted_silent_turn_model_check(launch_model, answer)
     launch_config = claude_config
     from omnigent.harnesses.claude_native.forwarder import UnservedModel
     from omnigent.harnesses.claude_native.main import (
         claude_alternative_model,
-        claude_model_label,
         claude_model_left_service,
         claude_served_model_id,
     )
@@ -10928,26 +10929,7 @@ def _silent_turn_model_check(
         if alternative is None:
             _logger.info("Claude silent-turn model probe skipped: no alternative to %s", model_id)
             return None
-        try:
-            answered, alternative_answered = await asyncio.gather(
-                answers(model_id), answers(alternative)
-            )
-        except Exception:
-            # A probe that can't run says nothing about the model; the listed check stands.
-            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
-            return None
-        _logger.info(
-            "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
-            model_id,
-            answered,
-            alternative,
-            alternative_answered,
-        )
-        if answered or not alternative_answered:
-            return None
-        return UnservedModel(
-            claude_model_label(model_id), claude_model_label(alternative), model_id
-        )
+        return await _probe_model_against_alternative(model_id, alternative, answer)
 
     async def check(observed_model: str | None) -> UnservedModel | None:
         model = observed_model or launch_model
@@ -10963,18 +10945,16 @@ def _silent_turn_model_check(
 
 def _unlisted_silent_turn_model_check(
     launch_model: str | None,
-    answers: Callable[[str], Awaitable[bool]],
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
 ) -> UnservedModelCheck:
     """
     The silent-turn check for a pane with no served list: does only its model fail?
 
     :param launch_model: The model the pane launched on, used until Claude Code
         reports one.
-    :param answers: Whether a model id answers a one-word prompt, through the pane's auth.
-    :returns: The check; it names the model only when it fails and the alternative answers.
+    :param answer: What one-word probe of a model id says, through the pane's auth.
+    :returns: The check.
     """
-    from omnigent.harnesses.claude_native.forwarder import UnservedModel
-    from omnigent.harnesses.claude_native.main import claude_model_label
     from omnigent.models.claude_model_vocabulary import normalized_model_id
 
     async def check(observed_model: str | None) -> UnservedModel | None:
@@ -10984,25 +10964,46 @@ def _unlisted_silent_turn_model_check(
             return None
         # Another family, since this login may point the same family's alias at this model.
         alternative = "sonnet" if "opus" in normalized_model_id(model).split("-") else "opus"
-        try:
-            answered, alternative_answered = await asyncio.gather(
-                answers(model), answers(alternative)
-            )
-        except Exception:
-            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
-            return None
-        _logger.info(
-            "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
-            model,
-            answered,
-            alternative,
-            alternative_answered,
-        )
-        if answered or not alternative_answered:
-            return None
-        return UnservedModel(claude_model_label(model), claude_model_label(alternative), model)
+        return await _probe_model_against_alternative(model, alternative, answer)
 
     return check
+
+
+async def _probe_model_against_alternative(
+    model: str,
+    alternative: str,
+    answer: Callable[[str], Awaitable[ClaudeModelAnswer]],
+) -> UnservedModel | None:
+    """
+    Probe *model* and *alternative* once each; name *model* only if it alone is refused.
+
+    It must be refused as not served while *alternative* answers. A rate limit, an
+    overload or a timeout on either side, a provider down for every model, or an
+    alternative this route can't resolve all leave the turn alone.
+
+    :param model: The turn's model, as the probe should name it.
+    :param alternative: A model to offer instead, e.g. ``"sonnet"``.
+    :param answer: What one-word probe of a model id says, through the pane's auth.
+    :returns: The unserved model with *alternative* as the suggestion, or ``None``.
+    """
+    from omnigent.harnesses.claude_native.forwarder import UnservedModel
+    from omnigent.harnesses.claude_native.main import claude_model_label
+
+    try:
+        verdict, alternative_verdict = await asyncio.gather(answer(model), answer(alternative))
+    except Exception:
+        _logger.warning("Claude silent-turn model probe failed", exc_info=True)
+        return None
+    _logger.info(
+        "Claude silent-turn model probe: model=%s verdict=%s alternative=%s verdict=%s",
+        model,
+        verdict,
+        alternative,
+        alternative_verdict,
+    )
+    if verdict != "unserved" or alternative_verdict != "answered":
+        return None
+    return UnservedModel(claude_model_label(model), claude_model_label(alternative), model)
 
 
 async def _clear_session_model_override(
@@ -11291,8 +11292,8 @@ async def _auto_create_claude_terminal(
         build_native_claude_terminal_env,
         claude_config_with_launch_model_pinned,
         claude_config_with_routed_arms_pinned,
+        claude_model_answer,
         claude_model_answer_args,
-        claude_model_answers,
         claude_model_probe_invocation,
         resolve_claude_native_model_selection,
         resolve_native_claude_config,
@@ -12694,7 +12695,7 @@ async def _auto_create_claude_terminal(
                         else _unwrap_resolved_spec(agent_spec),
                     ),
                     # The pane's own config, so the probe authenticates exactly as it does.
-                    lambda model: claude_model_answers(
+                    lambda model: claude_model_answer(
                         claude_model_probe_invocation(
                             claude_config,
                             claude_model_answer_args(model),

@@ -7,7 +7,11 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
-from omnigent.harnesses.claude_native.forwarder import ServedClaudeModels, UnservedModel
+from omnigent.harnesses.claude_native.forwarder import (
+    ClaudeModelAnswer,
+    ServedClaudeModels,
+    UnservedModel,
+)
 from omnigent.runner.native.orchestration import _silent_turn_model_check
 
 pytestmark = pytest.mark.asyncio
@@ -66,13 +70,20 @@ def _rediscovering(
     return rediscover, calls
 
 
-def _answering(*refused: str) -> tuple[Callable[[str], Awaitable[bool]], list[str]]:
-    """A probe where every model answers except *refused*; records what it asked."""
+def _answering(
+    *refused: str, unknown: tuple[str, ...] = ()
+) -> tuple[Callable[[str], Awaitable[ClaudeModelAnswer]], list[str]]:
+    """
+    A probe where every model answers, except *refused* (not served) and *unknown*
+    (rate limited, overloaded or timed out); records what it asked.
+    """
     asked: list[str] = []
 
-    async def answers(model: str) -> bool:
+    async def answers(model: str) -> ClaudeModelAnswer:
         asked.append(model)
-        return model not in refused
+        if model in refused:
+            return "unserved"
+        return "unknown" if model in unknown else "answered"
 
     return answers, asked
 
@@ -235,6 +246,50 @@ async def test_without_a_served_list_a_turn_is_left_alone_unless_only_its_model_
     assert sorted(asked) == ["claude-sonnet-5-6", "opus"]
 
 
+@pytest.mark.parametrize("launch", _UNLISTED_LAUNCHES)
+@pytest.mark.parametrize(
+    ("refused", "unknown"),
+    [
+        # The alternative may not resolve on this route: nothing to offer, so no verdict.
+        pytest.param(("claude-opus-5-6", "sonnet"), (), id="alternative-refused"),
+        # A 429, a 529 overload or a timeout says nothing about whether it is served.
+        pytest.param((), ("claude-opus-5-6",), id="model-rate-limited"),
+        pytest.param(("claude-opus-5-6",), ("sonnet",), id="alternative-overloaded"),
+    ],
+)
+async def test_without_a_served_list_only_a_clear_refusal_beside_an_answer_fails_a_turn(
+    launch: ServedClaudeModels | None, refused: tuple[str, ...], unknown: tuple[str, ...]
+) -> None:
+    rediscover, _ = _rediscovering()
+    answers, asked = _answering(*refused, unknown=unknown)
+    check = _silent_turn_model_check(launch, None, rediscover, answers)
+
+    assert await check("claude-opus-5-6") is None
+    assert sorted(asked) == ["claude-opus-5-6", "sonnet"]
+
+
+async def test_a_listed_model_that_is_rate_limited_is_left_to_the_listed_check() -> None:
+    rediscover, _ = _rediscovering(_LAUNCH)
+    answers, _ = _answering(unknown=("databricks-claude-opus-5-6",))
+    check = _silent_turn_model_check(_LAUNCH, "opus", rediscover, answers)
+
+    assert await check("databricks-claude-opus-5-6") is None
+
+
+@pytest.mark.parametrize("launch", _UNLISTED_LAUNCHES)
+async def test_without_a_served_list_a_probe_that_cannot_run_leaves_the_turn_alone(
+    launch: ServedClaudeModels | None,
+) -> None:
+    rediscover, _ = _rediscovering()
+
+    async def broken(model: str) -> ClaudeModelAnswer:
+        raise RuntimeError("config unreadable")
+
+    check = _silent_turn_model_check(launch, "claude-opus-5-6", rediscover, broken)
+
+    assert await check(None) is None
+
+
 async def test_without_a_served_list_or_a_known_model_nothing_is_asked() -> None:
     rediscover, _ = _rediscovering()
     answers, asked = _answering()
@@ -248,7 +303,7 @@ async def test_without_a_served_list_or_a_known_model_nothing_is_asked() -> None
 async def test_a_probe_that_cannot_run_keeps_the_listed_verdict() -> None:
     rediscover, _ = _rediscovering(_DROPPED)
 
-    async def broken(model: str) -> bool:
+    async def broken(model: str) -> ClaudeModelAnswer:
         raise RuntimeError("config unreadable")
 
     check = _silent_turn_model_check(_LAUNCH, "opus", rediscover, broken)
