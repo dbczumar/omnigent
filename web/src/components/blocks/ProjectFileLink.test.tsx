@@ -106,6 +106,23 @@ describe("project file links in chat", () => {
     expect(openProjectFile).not.toHaveBeenCalled();
   });
 
+  it("keeps the chat link's streamdown mark", () => {
+    renderChatLink(CONTENT_HREF, { openFile: vi.fn(), openProjectFile: vi.fn() });
+
+    expect(screen.getByRole("link", { name: "Report" })).toHaveAttribute("data-streamdown", "link");
+  });
+
+  it("leaves a content link whose ids are not 32-hex to the browser", () => {
+    const openProjectFile = vi.fn();
+    renderChatLink(`/v1/projects/project/files/file/content`, {
+      openFile: vi.fn(),
+      openProjectFile,
+    });
+
+    expect(fireEvent.click(screen.getByRole("link", { name: "Report" }))).toBe(true);
+    expect(openProjectFile).not.toHaveBeenCalled();
+  });
+
   it("keeps the browser's own link where no panel hosts the file", () => {
     renderChatLink(CONTENT_HREF, { openFile: vi.fn() });
 

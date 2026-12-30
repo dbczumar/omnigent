@@ -923,6 +923,7 @@ function CompactTabCloseButton({ label, onClose }: { label: string; onClose: () 
 
 function FileTabsStrip({
   openFiles,
+  projectFileTitles,
   activeFilePath,
   onFileSelect,
   onCloseFile,
@@ -930,6 +931,8 @@ function FileTabsStrip({
 }: {
   /** Ordered list of open file paths. */
   openFiles: string[];
+  /** The titles of open project files, by their tab path. */
+  projectFileTitles: ReadonlyMap<string, string>;
   /** Currently active file path, or null when a scope/other tab is active. */
   activeFilePath: string | null;
   /** Activate a tab by path. */
@@ -953,12 +956,17 @@ function FileTabsStrip({
   return (
     <div className="contents">
       {openFiles.map((path) => {
-        const name = path.split("/").pop() ?? path;
+        // A project file's tab names it by its title, as the tab's viewer does.
+        const project = parseProjectFileTabPath(path) !== null;
+        const name = project
+          ? (projectFileTitles.get(path) ?? "File")
+          : (path.split("/").pop() ?? path);
+        const fullLabel = project ? name : path;
         const active = path === activeFilePath;
         return (
           <OpenTabMenu
             key={path}
-            label={path}
+            label={fullLabel}
             actions={{ ...closeActionsFor(`file:${path}`), close: () => onCloseFile(path) }}
           >
             <div
@@ -967,7 +975,7 @@ function FileTabsStrip({
               tabIndex={0}
               aria-label={name}
               aria-current={active}
-              title={compact ? undefined : path}
+              title={compact ? undefined : fullLabel}
               onClick={() => onFileSelect(path)}
               onAuxClick={(e) => {
                 // Middle click (button 1) closes the tab, matching browser /
@@ -2809,6 +2817,7 @@ function WorkspacePanelImpl({
                 })}
                 <FileTabsStrip
                   openFiles={openFiles}
+                  projectFileTitles={projectFileTitles}
                   activeFilePath={selectedFilePath}
                   onFileSelect={openFileViewer}
                   onCloseFile={closeFile}

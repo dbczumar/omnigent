@@ -77,7 +77,12 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
-import { FilePathAwareMessageResponse, MarkdownLink, STREAMDOWN_LINK_CLASS } from "./ChatMarkdown";
+import {
+  FilePathAwareMessageResponse,
+  InsideMarkdownLinkContext,
+  MarkdownLink,
+  STREAMDOWN_LINK_CLASS,
+} from "./ChatMarkdown";
 import { ProjectFileLink } from "./ProjectFileLink";
 import { ProjectFileViewer } from "@/projectHome/ProjectFileViewer";
 import { TicketFileLevel } from "@/projectHome/FactoryTicketFileLink";
@@ -1305,17 +1310,24 @@ function TaskNoticeFileLink({
 }) {
   const openInPanel = useProjectFileOpener();
   const openDialog = useContext(AttachedFileDialog);
-  if (openInPanel) return <ProjectFileLink projectId={projectId} fileId={fileId} anchor={anchor} />;
+  // Inline code inside the link is link text, so it must not become a button of its own.
   return (
-    <a
-      {...anchor}
-      onClick={(event) => {
-        anchor.onClick?.(event);
-        if (event.defaultPrevented || !isViewerLinkActivation(event, event.currentTarget)) return;
-        event.preventDefault();
-        openDialog(projectId, fileId);
-      }}
-    />
+    <InsideMarkdownLinkContext.Provider value={true}>
+      {openInPanel ? (
+        <ProjectFileLink projectId={projectId} fileId={fileId} anchor={anchor} />
+      ) : (
+        <a
+          {...anchor}
+          onClick={(event) => {
+            anchor.onClick?.(event);
+            if (event.defaultPrevented || !isViewerLinkActivation(event, event.currentTarget))
+              return;
+            event.preventDefault();
+            openDialog(projectId, fileId);
+          }}
+        />
+      )}
+    </InsideMarkdownLinkContext.Provider>
   );
 }
 

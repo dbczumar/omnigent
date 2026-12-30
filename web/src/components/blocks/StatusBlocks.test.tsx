@@ -2204,6 +2204,17 @@ describe("TaskNotice result files", () => {
     expect(link.querySelector("code")).not.toBeNull();
   });
 
+  it("opens an inline-code file name's link once, with no button nested in it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine("The file is `final-report.md`.", { openProjectFile });
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(within(link).queryByRole("button")).toBeNull();
+    fireEvent.click(link);
+    expect(openProjectFile).toHaveBeenCalledTimes(1);
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+  });
+
   it("finds an attachment on a later page of the task's attachments", async () => {
     vi.mocked(listTicketAttachments).mockImplementation(
       async (_projectId, _ticketId, cursor) =>

@@ -61,7 +61,7 @@ import { isRemoteVideoUrl, isVideoFile } from "@/lib/video";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import { withBasePath } from "@/lib/basePath";
 import {
-  projectFileContentTarget,
+  projectFileContentIds,
   projectFileLinkWithoutSliceKey,
   projectViewerLinkWithoutSliceKey,
   withProjectSliceKey,
@@ -305,7 +305,7 @@ function useWorkspaceFileOpener(text: string, explicitLink = false): WorkspaceFi
  * independent of whether `MessageResponse` re-renders its parent.
  */
 // Inline code that is a link's text leaves the right-click to the link's own menu.
-const InsideMarkdownLinkContext = createContext(false);
+export const InsideMarkdownLinkContext = createContext(false);
 
 function WorkspacePathInlineCode({
   children: codeChildren,
@@ -380,6 +380,9 @@ function WorkspacePathInlineCode({
 export const STREAMDOWN_LINK_CLASS = "wrap-anywhere font-medium text-link underline";
 /** What Streamdown marks its links with, which the chat's link styles select. */
 const STREAMDOWN_LINK_DATA = { "data-streamdown": "link" };
+
+/** The shape of the ids a project file's panel tab is built from. */
+const PANEL_PROJECT_FILE_ID = /^[0-9a-f]{32}$/;
 
 function githubPullRequest(href: string | undefined): string | null {
   if (!href) return null;
@@ -570,27 +573,36 @@ export function WorkspaceFileLink({
   const { root, home } = useChatLinkWorkspacePaths();
 
   if (!path) {
-    // A project file's content link opens in the workspace panel, as its file card does.
-    const projectFile = target ? projectFileContentTarget(target) : null;
-    if (projectFile && !props.download) {
+    // A project file's content link opens in the workspace panel, as its file card does. Only
+    // 32-hex ids reach the panel, the shape its tab token is built from.
+    const projectFile = target ? projectFileContentIds(target) : null;
+    if (
+      projectFile &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.projectId) &&
+      PANEL_PROJECT_FILE_ID.test(projectFile.fileId) &&
+      !props.download
+    ) {
       const projectDestination = withBasePath(projectHref ?? target ?? "");
       return (
-        <ProjectFileLink
-          projectId={projectFile.projectId}
-          fileId={projectFile.fileId}
-          anchor={{
-            ...props,
-            href: projectDestination,
-            className: cn(STREAMDOWN_LINK_CLASS, className),
-            title,
-            children,
-          }}
-          onOtherClick={
-            props.target === "_blank"
-              ? (event) => followLinkWithPopupFallback(event, projectDestination, conversationId)
-              : undefined
-          }
-        />
+        <ChatLinkPin href={projectDestination} conversationId={conversationId} label={children}>
+          <ProjectFileLink
+            projectId={projectFile.projectId}
+            fileId={projectFile.fileId}
+            anchor={{
+              ...props,
+              ...STREAMDOWN_LINK_DATA,
+              href: projectDestination,
+              className: cn(STREAMDOWN_LINK_CLASS, className),
+              title,
+              children,
+            }}
+            onOtherClick={
+              props.target === "_blank"
+                ? (event) => followLinkWithPopupFallback(event, projectDestination, conversationId)
+                : undefined
+            }
+          />
+        </ChatLinkPin>
       );
     }
     const pullRequestRef = parsePullRequestRefHref(href);

@@ -109,7 +109,11 @@ export function FilesPageViewer(props: FilesPageViewerProps) {
   if (projectFile)
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <ProjectFileTabViewer {...projectFile} onClose={props.onClose} />
+        <ProjectFileTabViewer
+          {...projectFile}
+          onClose={props.onClose}
+          toolbarTrailing={props.toolbarTrailing}
+        />
       </div>
     );
   return <WorkspaceFilesPageViewer {...props} />;
