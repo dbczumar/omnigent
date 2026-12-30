@@ -24,6 +24,8 @@ import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
 import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
+import { useAgentWatchRuns } from "@/shell/agentTasks/useAgentWatchRuns";
+import { watchFiledTasksOf, withFiledTaskBubbles } from "@/shell/agentTasks/agentActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
 import { hasCommandModifier } from "@/lib/hotkeys";
@@ -49,7 +51,7 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useOmniAgentBoardId } from "@/hooks/useIsOmniAgentThread";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -377,18 +379,28 @@ function TranscriptImpl({
   // Undelivered startup messages replace their pending bubbles, where they
   // were sent.
   const bubbleCacheRef = useRef<BubbleCache>(createBubbleCache());
+  // An agent's thread shows a line for each task its watches filed on the agent's board.
+  const agentBoardId = useOmniAgentBoardId(conversationId);
+  const watchRuns = useAgentWatchRuns(agentBoardId);
+  const filedTasks = useMemo(
+    () => watchFiledTasksOf(watchRuns.watches, watchRuns.runsByWatch),
+    [watchRuns.watches, watchRuns.runsByWatch],
+  );
   const bubbles = useMemo<Bubble[]>(() => {
-    const committed = stripGatedSubagentRoutingChips(
-      reorderCommittedRequestElicitations(
-        buildBubbles(
-          blocks,
-          activeResponse,
-          bubbleCacheRef.current,
-          interruptedResponseIds,
-          computeIsWorking(sessionStatus),
+    const committed = withFiledTaskBubbles(
+      stripGatedSubagentRoutingChips(
+        reorderCommittedRequestElicitations(
+          buildBubbles(
+            blocks,
+            activeResponse,
+            bubbleCacheRef.current,
+            interruptedResponseIds,
+            computeIsWorking(sessionStatus),
+          ),
         ),
+        subagentRoutingOverride,
       ),
-      subagentRoutingOverride,
+      filedTasks,
     );
     const author = getCurrentAuthorId();
     return [
@@ -412,6 +424,7 @@ function TranscriptImpl({
     loadedItemIds,
     activeResponse,
     interruptedResponseIds,
+    filedTasks,
     pendingUserMessages,
     noteBubble,
     failedUploads,

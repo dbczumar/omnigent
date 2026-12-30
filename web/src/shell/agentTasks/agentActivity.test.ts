@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { Bubble } from "@/lib/renderItems";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
   emptyTriggerFields,
@@ -21,6 +22,8 @@ import {
   watchAccessibleName,
   watchSourceLabel,
   watchSourceOf,
+  watchFiledTasksOf,
+  withFiledTaskBubbles,
   workerSessionIds,
   workerSessionsOf,
   workersToStop,
@@ -415,5 +418,72 @@ describe("watchAccessibleName", () => {
   it("leaves the bare name before the first check, and for an empty age", () => {
     expect(watchAccessibleName("Gmail emails", null, false)).toBe("Gmail emails");
     expect(watchAccessibleName("Gmail emails", "", false)).toBe("Gmail emails");
+  });
+});
+
+describe("watchFiledTasksOf", () => {
+  const watch = task({
+    id: "w",
+    name: "Inbound mail",
+    omniAgentId: "b",
+    sessionMode: "continue",
+    prompt: GMAIL,
+  });
+  const filedRun = (id: string, agoS: number, overrides: Record<string, unknown> = {}) =>
+    ({
+      scheduledAt: NOW_S - agoS,
+      agentTicket: { id, added: false, projectId: "b", number: 1, title: id, ...overrides },
+    }) as unknown as ScheduledTaskRun;
+
+  it("lists each task a watch filed, oldest first, with the watch's source", () => {
+    const lines = watchFiledTasksOf([watch], [[filedRun("new", 60), filedRun("old", 3600)]]);
+    expect(lines).toEqual([
+      { ticketId: "old", projectId: "b", title: "old", source: "Gmail", filedAt: NOW_S - 3600 },
+      { ticketId: "new", projectId: "b", title: "new", source: "Gmail", filedAt: NOW_S - 60 },
+    ]);
+  });
+
+  it("skips a run that added to an open task, a deleted task, and a task on another board", () => {
+    const lines = watchFiledTasksOf(
+      [watch],
+      [
+        [
+          filedRun("added", 60, { added: true }),
+          filedRun("deleted", 60, { title: null }),
+          filedRun("elsewhere", 60, { projectId: "other" }),
+        ],
+      ],
+    );
+    expect(lines).toEqual([]);
+  });
+});
+
+describe("withFiledTaskBubbles", () => {
+  const bubble = (kind: "user" | "assistant", createdAtS: number) =>
+    ({ kind, itemId: `${kind}-${createdAtS}`, createdAtS }) as unknown as Bubble;
+  const filed = (ticketId: string, filedAt: number) => ({
+    ticketId,
+    projectId: "b",
+    title: ticketId,
+    source: "Gmail",
+    filedAt,
+  });
+
+  it("places each line before the first bubble stamped after it, else at the end", () => {
+    const out = withFiledTaskBubbles(
+      [bubble("user", 100), bubble("assistant", 200)],
+      [filed("early", 150), filed("late", 500)],
+    );
+    expect(out.map((item) => ("itemId" in item ? item.itemId : null))).toEqual([
+      "user-100",
+      "filed_task:early",
+      "assistant-200",
+      "filed_task:late",
+    ]);
+  });
+
+  it("returns the same bubbles when no task was filed", () => {
+    const bubbles = [bubble("user", 100)];
+    expect(withFiledTaskBubbles(bubbles, [])).toBe(bubbles);
   });
 });

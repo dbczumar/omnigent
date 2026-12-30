@@ -6,6 +6,7 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import type { Session } from "@/lib/types";
+import { agentBoardOfSession } from "@/shell/agentTasks/agentActivity";
 
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const NO_QUERY_CLIENT = new QueryClient();
@@ -24,6 +25,16 @@ export function useOmniAgentThreadId(conversationId: string | null): string | nu
 /** Whether the chat is an Omni Agent thread, from the cached session snapshot (no fetch). */
 export function useIsOmniAgentThread(conversationId: string | null): boolean {
   return useOmniAgentThreadId(conversationId) !== null;
+}
+
+/** The board of the agent whose thread the chat is, from the cached session snapshot (no fetch); else null. */
+export function useOmniAgentBoardId(conversationId: string | null): string | null {
+  const queryClient = useContext(QueryClientContext) ?? NO_QUERY_CLIENT;
+  const { data } = useQuery<Session>(
+    { queryKey: ["session", conversationId], queryFn: skipToken },
+    queryClient,
+  );
+  return agentBoardOfSession(data);
 }
 
 /**
