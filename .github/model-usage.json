@@ -45,6 +45,10 @@
       "pipeline": "publish-changelog",
       "transport": "run-omnigent-agent -> anthropic/v1/messages"
     },
+    "real-agent-e2e.yml": {
+      "pipeline": "real-agent-e2e",
+      "transport": "Live learning and journeys suites; native Claude Code on the host -> anthropic/v1/messages"
+    },
     "security-triage.yml": {
       "pipeline": "security-triage",
       "transport": "Native Claude -> anthropic/v1/messages"

@@ -1,0 +1,146 @@
+# Real-agent suites: the learning and journeys cases under tests/e2e, which run a real
+# server and host with Claude Code on a real model. They fail rather than skip when the
+# model is missing, so a green run always means the cases ran.
+#
+# Triggers:
+#   pull_request   PRs into omni-agents that touch the agent or factory code, or the suites.
+#   schedule       nightly (the fork's default branch is omni-agents).
+#   workflow_dispatch
+#
+# Needs the LLM_API_KEY and GATEWAY_BASE_URL secrets (the same pair flake-stress-e2e.yml
+# uses). Until both are set, the first step fails with one line saying so.
+name: Real-agent E2E
+
+on:
+  pull_request:
+    branches:
+      - omni-agents
+    paths:
+      - 'omnigent/omni_agents/**'
+      - 'omnigent/factory/**'
+      - 'tests/e2e/learning/**'
+      - 'tests/e2e/journeys/**'
+      - '.github/workflows/real-agent-e2e.yml'
+  schedule:
+    - cron: "30 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-agent-e2e-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  OMNIGENT_CI_PIPELINE: real-agent-e2e
+  # This job never serves the web bundle.
+  OMNIGENT_SKIP_WEB_UI: "true"
+  UV_INDEX_URL: https://pypi.org/simple
+  PIP_INDEX_URL: https://pypi.org/simple
+  # The gateway key reaches the tests only through the profile and --llm-api-key.
+  ANTHROPIC_API_KEY: ""
+  OPENAI_API_KEY: ""
+  CODEX: ""
+  CLAUDE_CODE: ""
+  GATEWAY_PROFILE: ci-gateway
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [learning, journeys]
+
+    steps:
+      - name: Check model gateway secrets
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+        run: |
+          if [ -z "$LLM_API_KEY" ] || [ -z "$GATEWAY_BASE_URL" ]; then
+            echo "::error::The LLM_API_KEY and GATEWAY_BASE_URL repository secrets are missing, so the real-agent suites can't run."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: ./.github/actions/setup-uv
+        with:
+          enable-cache: true
+
+      - name: Cache virtualenv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('.python-version') }}-${{ hashFiles('uv.lock') }}-${{ hashFiles('uv.toml') }}
+
+      - name: Write gateway profile
+        env:
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          # The tests re-append /serving-endpoints to the host.
+          host="${GATEWAY_BASE_URL%/serving-endpoints}"
+          umask 077
+          cat > "$HOME/.databrickscfg" <<CFG
+          [$GATEWAY_PROFILE]
+          host  = $host
+          token = $LLM_API_KEY
+          CFG
+          echo "LLM_API_KEY=$LLM_API_KEY" >> "$GITHUB_ENV"
+          echo "DATABRICKS_BEARER=$LLM_API_KEY" >> "$GITHUB_ENV"
+
+      - name: Install project and test dependencies
+        run: uv sync --locked --extra all --group test
+
+      - name: Set up pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep tmux bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install Claude Code CLI
+        uses: ./.github/actions/setup-harness-cli
+        with:
+          harness: claude
+
+      - name: Run ${{ matrix.suite }} suite
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          MODEL: ${{ vars.OMNIGENT_REAL_AGENT_MODEL }}
+          E2E_TMP_BASE: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}
+        run: |
+          mkdir -p "$E2E_TMP_BASE"
+          model_args=()
+          if [ -n "$MODEL" ]; then model_args=(--model "$MODEL"); fi
+          # No --showlocals: locals hold the key, and the junit artifact isn't masked.
+          uv run --no-sync pytest "tests/e2e/$SUITE" -m live \
+            --llm-api-key "$LLM_API_KEY" --profile "$GATEWAY_PROFILE" "${model_args[@]}" \
+            --timeout=1800 --timeout-method=thread \
+            --basetemp="$E2E_TMP_BASE" \
+            --junitxml="$E2E_TMP_BASE/junit.xml" \
+            -v --tb=long -r a
+
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: real-agent-${{ matrix.suite }}-junit
+          path: /tmp/omnigent-real-agent-${{ github.run_id }}-${{ matrix.suite }}/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
