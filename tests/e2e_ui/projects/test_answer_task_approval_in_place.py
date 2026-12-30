@@ -101,7 +101,7 @@ def _answer_from_the_row(page: Page, base_url: str, button: str, shot: str) -> s
         for name in ("Approve", "Deny"):
             # A full 44px tap height on a phone.
             box = row.get_by_role("button", name=name, exact=True).bounding_box()
-            assert box and box["height"] >= 44, f"{name} is {box}px tall on a phone"
+            assert box and box["height"] >= 44, f"{name} is too short on a phone: {box}"
     if shots := os.environ.get(_SCREENSHOT_DIR_ENV):
         page.screenshot(path=str(Path(shots) / shot))
 

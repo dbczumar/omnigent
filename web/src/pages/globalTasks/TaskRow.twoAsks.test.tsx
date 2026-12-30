@@ -239,7 +239,7 @@ it("shows the question left on the row while Reply is open, and says when it's r
   expect(screen.queryByTestId("task-ask-question-changed-p-agent:t-sign-off")).toBeNull();
 });
 
-it("wraps a long unbroken token in its questions, and gives its buttons the phone tap height", () => {
+it("marks its questions to wrap a long unbroken token, and its buttons for the phone tap height", () => {
   const sha = "0123456789abcdef0123456789abcdef01234567";
   const long = subtask("t-long", "Check the fix", `Has ${sha} reached the app yet?`);
   render(

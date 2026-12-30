@@ -290,6 +290,8 @@ def test_phone_a_long_token_wraps_and_reply_and_send_take_a_full_tap(
         box = locator.bounding_box()
         assert box is not None
         assert box["x"] + box["width"] <= width, box
+        # Clipped text keeps the box on screen, so also check nothing overflows it.
+        assert locator.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
 
     # The SHA wraps instead of running the question past the screen's edge.
     inside_screen(question)
