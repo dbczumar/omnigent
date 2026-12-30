@@ -21,6 +21,7 @@ import httpx
 from cachetools import LRUCache
 from sqlalchemy.exc import SQLAlchemyError
 
+from omnigent.build_commit import running_build_commit
 from omnigent.db.db_models import DEFAULT_WORKSPACE_ID, workspace_scope
 from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeError
 from omnigent.debug_logging import debug_event
@@ -40,6 +41,7 @@ from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
     WAITING_LABEL,
     BranchWait,
+    DeployWait,
     agent_label,
     assignee_person,
     assignee_role,
@@ -58,7 +60,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
 from omnigent.factory.ticket_store import EventActor, PendingNotification, ScanEvent, Ticket
-from omnigent.factory.waits import release_branch_waits, release_waits
+from omnigent.factory.waits import release_branch_waits, release_deploy_waits, release_waits
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -791,7 +793,23 @@ class BoardScan:
         self._tick_branch_checked.add(key)
         noted = self._branch_boards.get(key)
         on_branches: list[tuple[Ticket, BranchWait]] = []
-        await asyncio.to_thread(release_waits, self._runtime, project, stages, on_branches)
+        on_deploys: list[tuple[Ticket, DeployWait]] = []
+        await asyncio.to_thread(
+            release_waits, self._runtime, project, stages, on_branches, on_deploys
+        )
+        if on_deploys:
+            try:
+                self._tick_counts["ended"] += len(
+                    await release_deploy_waits(
+                        self._runtime,
+                        project,
+                        on_deploys,
+                        await asyncio.to_thread(running_build_commit),
+                        lambda pairs: self._comparisons(project.user_id, pairs),
+                    )
+                )
+            except Exception:
+                _logger.warning("Board scan could not check deploy waits", exc_info=True)
         if on_branches:
             self._branch_boards.setdefault(key, next(self._branch_notes))
         elif self._branch_boards.get(key) == noted:

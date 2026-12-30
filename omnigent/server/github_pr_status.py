@@ -94,6 +94,12 @@ def is_github_pull_request(url: str) -> bool:
     return _PR_URL.match(url) is not None
 
 
+def pull_request_parts(url: str) -> tuple[str, str, int] | None:
+    """*url*'s ``(owner, repo, number)``, or ``None`` when it isn't a GitHub pull request."""
+    match = _PR_URL.match(url)
+    return (match["owner"], match["repo"], int(match["number"])) if match else None
+
+
 async def viewer_credential(app_state: Any, user_id: str | None) -> tuple[str, str | None]:
     """The cache scope and token for reads as *user_id*'s connected GitHub account.
 
@@ -303,6 +309,10 @@ async def _read_status(url: str, fetch: Fetch, *, checks: bool = True) -> dict[s
         repo = base.get("repo") if isinstance(base, dict) else None
         status["public"] = isinstance(repo, dict) and repo.get("private") is False
         status["head_sha"] = sha if isinstance(sha, str) and _SHA.match(sha) else None
+        merge = pr.get("merge_commit_sha") if state == "MERGED" else None
+        status["merge_commit_sha"] = (
+            merge if isinstance(merge, str) and _SHA.match(merge) else None
+        )
     return status
 
 
