@@ -1157,6 +1157,9 @@ it("drops a session on its owned folder when a shared folder has the same name",
   const ownedFolder = screen
     .getByRole("button", { name: namesake.name })
     .closest("section")!.parentElement!;
+  const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
+  fireEvent.click(screen.getByRole("button", { name: `Expand shared project ${other.name}` }));
+  await within(sharedFolder).findByText(/No sessions/);
   const measure = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
@@ -1174,18 +1177,6 @@ it("drops a session on its owned folder when a shared folder has the same name",
     fireEvent.mouseMove(document, { clientX: 100, clientY: 75 });
     fireEvent.mouseUp(document);
     await waitFor(() => expect(sharing.moves).toEqual([{ id: mine.id, project_id: namesake.id }]));
-    const sharedFolder = screen.getByTitle(`Shared project: ${other.name}`).closest("section")!;
-    // dnd-kit swallows clicks for 50ms after a drop, so retry until the folder opens.
-    await waitFor(() => {
-      const expand = screen.queryByRole("button", {
-        name: `Expand shared project ${other.name}`,
-      });
-      if (expand) fireEvent.click(expand);
-      expect(
-        screen.getByRole("button", { name: `Collapse shared project ${other.name}` }),
-      ).toHaveAttribute("aria-expanded", "true");
-    });
-    await within(sharedFolder).findByText(/No sessions/);
     expect(await within(ownedFolder).findByText(mine.title)).toBeVisible();
     expect(within(sharedFolder).queryByText(mine.title)).toBeNull();
   } finally {

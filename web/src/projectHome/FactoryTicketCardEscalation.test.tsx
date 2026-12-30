@@ -116,14 +116,15 @@ it("shows the target date quietly instead of as a label chip", () => {
 });
 
 it("marks an Urgent ticket and no other priority", () => {
-  const urgent = renderCard({ ...agentBoardTicket, priority: "urgent" });
-  expect(within(urgent).getByTestId("urgent-mark")).toHaveTextContent("Urgent");
+  const urgent = renderCard({ ...agentBoardTicket, priority: 1 });
+  expect(within(urgent).getByLabelText("Urgent")).toBeInTheDocument();
   expect(within(urgent).getByTestId("factory-ticket-card")).toHaveAccessibleDescription(/Urgent/);
 });
 
-it("leaves a High ticket unmarked", () => {
-  const high = renderCard({ ...agentBoardTicket, priority: "high" });
-  expect(within(high).queryByTestId("urgent-mark")).toBeNull();
+it("leaves a High ticket without the Urgent mark", () => {
+  const high = renderCard({ ...agentBoardTicket, priority: 2 });
+  expect(within(high).queryByLabelText("Urgent")).toBeNull();
+  expect(within(high).getByLabelText("High")).toBeInTheDocument();
 });
 
 it("keeps the owner's avatar on an ordinary project's card", () => {

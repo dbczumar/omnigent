@@ -1643,7 +1643,8 @@ describe("GlobalTasksPage", () => {
         title: "Checkout is down",
         description: "",
         labels: [],
-        priority: "urgent",
+        // Tickets take a priority level; 1 is Urgent.
+        priority: 1,
       });
     });
   });

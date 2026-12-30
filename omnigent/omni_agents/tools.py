@@ -1120,7 +1120,7 @@ class OmniTaskTools:
                 "title": title,
                 "description": details,
                 "labels": labels,
-                **({"priority": record.priority} if record.priority else {}),
+                **({"priority": priority_level(record.priority)} if record.priority else {}),
             },
             actor,
             request=request,
@@ -1341,7 +1341,7 @@ class OmniTaskTools:
         ticket = await to_thread_joined(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None or not hand_off_held(ticket) or await self._at_limit(project):
             return False
-        labels = {label.get("key"): label.get("value") for label in ticket.labels}
+        labels = {label["key"]: label.get("value") for label in ticket.labels}
         chat_id = labels.get(HAND_OFF_CHAT_LABEL)
         if not chat_id:
             return False
@@ -1352,7 +1352,7 @@ class OmniTaskTools:
             ticket = await to_thread_joined(factory.tickets.get_ticket, project.id, ticket_id)
             if ticket is None or not hand_off_held(ticket) or ticket.stage_id not in open_stages:
                 return False
-            labels = {label.get("key"): label.get("value") for label in ticket.labels}
+            labels = {label["key"]: label.get("value") for label in ticket.labels}
             target, refused = await self._held_target(project, ticket, labels, chat_id, request)
             if refused is not None or target is None:
                 _logger.warning("Dropped held hand-off %s unsent: %s", ticket.id, refused)
