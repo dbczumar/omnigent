@@ -1,6 +1,6 @@
 ---
 name: omni-standing-jobs
-description: "Load when a person gives you an ongoing job with no finished state (such as watching their Slack or keeping their PRs moving), a standing job, a role, or a lasting way to work."
+description: "Load for an ongoing job, such as watching Slack or keeping their PRs moving"
 ---
 
 # Take on a standing job

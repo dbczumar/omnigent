@@ -1,6 +1,6 @@
 ---
 name: omni-hand-off
-description: "Load before you hand a request off as a task, to your own workers or to another of the person's agents: when to hand off, how to record it, starting without quizzing, and following the other agent's progress."
+description: "Load before handing work off as a task, to your workers or another agent"
 ---
 
 # Hand off a request

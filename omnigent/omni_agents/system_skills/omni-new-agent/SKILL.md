@@ -1,6 +1,6 @@
 ---
 name: omni-new-agent
-description: "Load when work arrives that needs a process of its own, recurring work needs its own agent, or the person asks to rename you or change your icon or description."
+description: "Load to make an agent for a new kind of work, or to change your name or look"
 ---
 
 # Make a new agent

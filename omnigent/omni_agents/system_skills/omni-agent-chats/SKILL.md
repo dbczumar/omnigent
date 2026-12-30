@@ -1,6 +1,6 @@
 ---
 name: omni-agent-chats
-description: "Load when a remark is about how another agent does its work, a person should go to another agent's own chat, or a message says it's feedback on your work from a person."
+description: "Load for another agent's chat, or feedback on its work or relayed about yours"
 ---
 
 # Another agent's own chat

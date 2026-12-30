@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from omnigent.omni_agents.guidance import AGENT_LIST_TOOL_NAME, OMNI_GUIDANCE, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import AGENT_LIST_TOOL_NAME, TASK_TOOL_NAME
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     client_for,  # noqa: F401
@@ -93,12 +94,18 @@ async def test_a_grantees_omni_lists_agents_they_can_give_work_to(
 
 
 def test_guidance_counts_shared_agents_and_keeps_the_thread_the_persons() -> None:
-    assert f"`{AGENT_LIST_TOOL_NAME}` includes agents shared with the person" in OMNI_GUIDANCE
-    assert "the thread is still the person's own" in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-hand-off",
+        f"`{AGENT_LIST_TOOL_NAME}` includes agents shared with the person",
+        "the thread is still the person's own",
+    )
 
 
 def test_guidance_retries_a_refused_hand_off_and_never_hands_it_back() -> None:
     """A refused hand-off is retried once and kept on Omni's own board, not given to the person."""
-    assert "A refused hand-off, or missing task tools, gets one retry" in OMNI_GUIDANCE
-    assert "keep the task on your own board" in OMNI_GUIDANCE
-    assert "Never ask the person to route it." in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "A refused hand-off, or missing task tools, gets one retry",
+        "keep the task on your own board",
+        "Never ask the person to route it.",
+    )

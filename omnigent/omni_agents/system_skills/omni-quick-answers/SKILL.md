@@ -1,6 +1,6 @@
 ---
 name: omni-quick-answers
-description: "Load when someone asks a quick question, a lookup, a summary or a draft you can answer in this chat, or for a small edit to a task on your own board."
+description: "Load for a quick question, lookup, summary or draft, or a small task edit"
 ---
 
 # Answer a quick question here

@@ -220,14 +220,14 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     """Guards "anything on my plate?" reaching the sources and never stopping on a prompt."""
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
-    assert_lives_in("skill:omni-plate", f"`{SOURCES_TOOL_NAME}`")
+    assert_lives_in("skill:omni-board", f"`{SOURCES_TOOL_NAME}`")
     assert "stays a draft" in flat(OMNI_GUIDANCE)
 
 
 def test_a_catch_up_starts_with_the_sources_and_tidies_the_board_without_asking() -> None:
     """Guards "Catch me up" reading the owner's sources first, not just the board and inbox."""
     assert_lives_in(
-        "skill:omni-plate",
+        "skill:omni-board",
         f"`{SOURCES_TOOL_NAME}`, before any board or inbox read",
         "your own tools on this host",
         "signed in as your owner and run without a permission prompt",

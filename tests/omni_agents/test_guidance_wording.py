@@ -144,9 +144,9 @@ def test_every_session_reproduces_before_closing_a_fix_as_not_needed() -> None:
 
 def test_every_session_attaches_deliverables_to_its_task() -> None:
     assert DELIVERABLES_GUIDANCE in ROLE_OMNI_GUIDANCE
-    assert_skill_copies("omni-files", DELIVERABLES_GUIDANCE)
+    assert_skill_copies("omni-work-habits", DELIVERABLES_GUIDANCE)
     assert_lives_in(
-        "skill:omni-files",
+        "skill:omni-work-habits",
         "Save it under your working folder as Markdown, text, CSV, PDF or an image",
         "attach it to the person's task (the top-level ticket, not a sub-task)",
         "`sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`",
@@ -159,9 +159,9 @@ def test_every_session_attaches_deliverables_to_its_task() -> None:
 
 def test_every_session_keeps_scratch_files_local_and_steps_plain() -> None:
     assert SCRATCH_FILES_GUIDANCE in ROLE_OMNI_GUIDANCE
-    assert_skill_copies("omni-files", SCRATCH_FILES_GUIDANCE)
+    assert_skill_copies("omni-work-habits", SCRATCH_FILES_GUIDANCE)
     assert_lives_in(
-        "skill:omni-files",
+        "skill:omni-work-habits",
         "in a folder under your working folder, for example `./.scratch/`",
         "Overwrite a scratch file instead of deleting it first.",
         "don't delete with a glob or a path held in a variable",

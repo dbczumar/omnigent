@@ -1,6 +1,6 @@
 ---
 name: omni-budget
-description: "Load when someone asks what you've spent, or to set, change or remove your monthly spend limit."
+description: "Load for what you've spent or your monthly spend limit"
 ---
 
 # Your spend limit

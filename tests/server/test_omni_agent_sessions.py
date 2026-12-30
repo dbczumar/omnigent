@@ -193,8 +193,8 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
         # The front desk loads these shared rules from its skills; each copy matches the role's.
         assert "load the `omni-work-habits` skill" in text
         assert_skill_copies("omni-work-habits", KEEP_GOING_GUIDANCE)
-        assert_skill_copies("omni-files", SCRATCH_FILES_GUIDANCE)
-        assert_skill_copies("omni-files", DELIVERABLES_GUIDANCE)
+        assert_skill_copies("omni-work-habits", SCRATCH_FILES_GUIDANCE)
+        assert_skill_copies("omni-work-habits", DELIVERABLES_GUIDANCE)
         # Only the built-in Omni's list carries other agents' tasks.
         assert CENTRAL_LIST_GUIDANCE not in text
 
