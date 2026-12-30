@@ -2266,6 +2266,50 @@ async def test_unset_host_resolves_owner_online_host_and_runs() -> None:
 
 
 @pytest.mark.asyncio
+async def test_unpinned_run_starts_on_a_working_model_when_its_harness_default_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run with no pinned model starts on the host's pick, not the spent default."""
+    from omnigent.omni_agents import launch_defaults
+    from omnigent.server.routes import _host_model_options
+
+    spent_default, working = "spent-default-model", "working-model"
+    rows = [
+        {"id": spent_default, "model": spent_default, "isDefault": True},
+        {"id": working, "model": working},
+    ]
+
+    async def _options(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "ok", "models": rows}
+
+    monkeypatch.setattr(_host_model_options, "request_host_model_options", _options)
+    monkeypatch.setattr(launch_defaults, "_budget_exhausted", {})
+    perm = FakePermissionStore()
+    conv_store = FakeConversationStore()
+    store = FakeScheduledTaskStore(
+        rows={"task_1": _task(user_id="alice@example.com", host_id="host_9", workspace="/repo")}
+    )
+    launch_defaults.note_budget_exhausted("host_9", "claude-native", spent_default)
+
+    on_fire = build_on_fire(
+        _deps(
+            store,
+            permission_store=perm,
+            conversation_store=conv_store,
+            host_store=FakeHostStore({"host_9": _FakeHost("host_9", "alice@example.com")}),
+            host_registry=FakeHostRegistry(online={"host_9"}),
+            agent_store=FakeAgentStore({"ag_1": _FakeAgent("ag_1", bundle_location="ag_1/hash")}),
+            agent_cache=FakeAgentCache(harness="claude-native"),
+        ),
+        launch_dispatch=lambda conv, task: asyncio.sleep(0),
+    )
+    await on_fire(0, "task_1")
+    await _drain()
+
+    assert [u.get("model_override") for u in conv_store.updated] == [working]
+
+
+@pytest.mark.asyncio
 async def test_unset_host_no_online_host_records_failed() -> None:
     """An unset host_id with no live host is an honest failure, not a no-op: it
     records a failed run with the no_online_host code and creates no session."""

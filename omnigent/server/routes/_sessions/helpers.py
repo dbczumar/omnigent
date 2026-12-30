@@ -8277,19 +8277,11 @@ async def _apply_agent_launch_defaults(
 def _agent_model_options(
     host_registry: HostRegistry, host_conn: HostConnection
 ) -> Callable[[str], Awaitable[list[Any]]]:
-    from omnigent.server.routes._host_model_options import request_host_model_options
+    from omnigent.server.routes._host_model_options import host_model_options
 
-    async def model_options(launch_harness: str) -> list[Any]:
-        result = await request_host_model_options(
-            host_registry=host_registry,
-            host_conn=host_conn,
-            harness=launch_harness,
-            timeout_s=_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S,
-        )
-        models = result.get("models") if result.get("status") == "ok" else None
-        return models if isinstance(models, list) else []
-
-    return model_options
+    return host_model_options(
+        host_registry, host_conn, timeout_s=_AGENT_DEFAULT_MODEL_OPTIONS_TIMEOUT_S
+    )
 
 
 async def move_agent_legacy_auto_pick(

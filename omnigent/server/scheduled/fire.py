@@ -2865,6 +2865,33 @@ async def _spec_reasoning_effort(deps: FireDeps, task: ScheduledTask) -> str | N
         return None
 
 
+async def _unpinned_run_model(
+    deps: FireDeps, task: ScheduledTask, *, harness: str | None, project_id: str | None
+) -> str | None:
+    """The model a run with no pinned model starts on: its host's pick for the harness.
+
+    The same pick a new session makes, so a harness default the host recorded as
+    out of budget is skipped. ``None`` leaves the harness's own default in place.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.omni_agents.launch_defaults import answered_model, default_model
+    from omnigent.server.routes._host_model_options import host_model_options
+
+    if harness is None or task.host_id is None or deps.host_registry is None:
+        return None
+    host_conn = deps.host_registry.get(task.host_id)
+    if host_conn is None:
+        return None
+    canonical = canonicalize_harness(harness) or harness
+    options = host_model_options(deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S)
+    return await default_model(
+        canonical,
+        options,
+        host_id=task.host_id,
+        proven=answered_model(project_id),
+    )
+
+
 async def _presentation_labels(
     deps: FireDeps, task: ScheduledTask, *, agent: Agent | None, harness: str | None
 ) -> dict[str, str]:
@@ -3270,11 +3297,19 @@ async def _create_session_resources(
         reasoning_effort = task.reasoning_effort
         if reasoning_effort is None:
             reasoning_effort = await _spec_reasoning_effort(deps, task)
-        if task.model_override is not None or reasoning_effort is not None:
+        model_override = task.model_override
+        if model_override is None:
+            model_override = await _unpinned_run_model(
+                deps,
+                task,
+                harness=harness,
+                project_id=project.id if project else None,
+            )
+        if model_override is not None or reasoning_effort is not None:
             updated: Conversation | None = await asyncio.to_thread(
                 deps.conversation_store.update_conversation,
                 conv.id,
-                model_override=task.model_override,
+                model_override=model_override,
                 reasoning_effort=reasoning_effort,
             )
             if updated is not None:
@@ -4668,6 +4703,8 @@ async def _fail_running_run(
 #: How long a run's session may stream nothing before the run fails. Only time the
 #: session isn't parked on an approval or input card counts toward it. Some
 #: harnesses don't stream thinking, so this leaves room for a long first thought.
+# How long a run waits for its host's model list before starting on the harness default.
+_RUN_MODEL_TIMEOUT_S = 5.0
 FIRST_OUTPUT_TIMEOUT_S = 180.0
 #: How often a first-output watch looks at its session.
 FIRST_OUTPUT_CHECK_INTERVAL_S = 5.0
