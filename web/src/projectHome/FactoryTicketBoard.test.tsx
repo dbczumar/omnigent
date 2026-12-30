@@ -1715,7 +1715,7 @@ describe("Factory project home gate", () => {
       recorded.some(
         (request) =>
           request.method === "GET" &&
-          request.path === `/v1/factory/tasks?show=all&done_days=7&project=${PROJECT_ID}`,
+          request.path === `/v1/factory/tasks?show=all&done_days=365&project=${PROJECT_ID}`,
       ),
     ).toBe(true);
     cleanup();

@@ -192,6 +192,7 @@ from omnigent.host.git_worktree import (
     list_worktrees,
     remove_worktree,
 )
+from omnigent.host.host_load import host_load_to_wire, sample_host_load
 from omnigent.host.identity import HostIdentity, load_or_create_host_identity
 from omnigent.host.maintenance import HostMaintenanceJanitor
 from omnigent.host.runner_zygote import ZygoteManager, ZygoteRunnerProc, ZygoteUnavailable
@@ -7420,6 +7421,7 @@ class HostProcess:
             # First hello only: a reconnect's age says nothing about startup.
             process_age_ms=None if self._hello_sent else _proc.process_age_ms(),
             build_commit=await asyncio.to_thread(running_build_commit),
+            host_load=sample_host_load(len(self._alive_runner_ids())),
         )
         try:
             encoded_hello = self._encode_frame(hello)
@@ -7792,7 +7794,11 @@ class HostProcess:
                 diagnostics = self._diagnostics_for(ws)
                 if diagnostics is not None:
                     diagnostics.app_ping_received()
-                await self._send_text(ws, encode_frame(PongFrame(ts=runner_frame.ts)))
+                # The pong answers the server's keepalive ping, so it is the host's load refresh.
+                load = host_load_to_wire(sample_host_load(len(self._alive_runner_ids())))
+                await self._send_text(
+                    ws, encode_frame(PongFrame(ts=runner_frame.ts, host_load=load))
+                )
                 if diagnostics is not None:
                     diagnostics.app_pong_sent()
             return

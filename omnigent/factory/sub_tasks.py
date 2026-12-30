@@ -453,6 +453,29 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
         "task_id": ticket.id,
         "progress": progress_view(derived),
         "data": [_sub_task_view(sub_task, caller.user_id, readable) for sub_task in sub_tasks],
+        "hand_off_ask": _hand_off_ask(factory, caller, ticket, level_on),
+    }
+
+
+def _hand_off_ask(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket: Ticket,
+    level_on: Callable[[str], int | None],
+) -> dict[str, Any] | None:
+    """The question asked down the task's hand-off that the viewer answers, as the Tasks list
+    reads it, so the task's panel can raise it as it does a sub-task's."""
+    stage = project_stages(factory_settings(caller.project.config)).get(ticket.stage_id)
+    if stage is not None and stage.is_complete:
+        return None
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import hand_off_question
+
+    waiting = hand_off_question(factory, ticket, caller.user_id, level_on)
+    if waiting is None:
+        return None
+    return {
+        key: waiting[key] for key in ("project_id", "ticket_id", "number", "title", "project_name")
     }
 
 

@@ -655,6 +655,7 @@ class FakeHostConn:
         self.owner = host.user_id if host is not None else None
         self.account_generation = host.account_generation if host is not None else None
         self.last_frame_at = 0
+        self.host_load = None
 
 
 class FakeHostRegistry:

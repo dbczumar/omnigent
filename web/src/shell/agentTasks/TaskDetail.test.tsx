@@ -607,6 +607,50 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.queryByText("Work update")).toBeNull();
 });
 
+const ROUTING_LABEL_KEYS = [
+  "stuck-via",
+  "stuck-urgent",
+  "omni-via-task",
+  "omni-hand-off-ref",
+  "cancelled-with",
+];
+
+it("hides the board's routing labels in the agent's chat and keeps the person's", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      ...ROUTING_LABEL_KEYS.map((key) => ({ key, value: "p1:t2" })),
+      { key: "category", value: "Reviews" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const labels = await screen.findByTestId("factory-ticket-labels");
+  expect(labels).toHaveTextContent("category: Reviews");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  for (const key of ROUTING_LABEL_KEYS) expect(panel).not.toHaveTextContent(key);
+});
+
+it.each(["Updated the ticket", "Moved to Some Old Stage"])(
+  "shows no latest update when the only one is the board's bookkeeping (%s)",
+  async (update) => {
+    server.ticket = { ...server.ticket, ask: null, latest_update: update };
+    mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+    expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+    expect(screen.queryByTestId("factory-ticket-latest-update")).toBeNull();
+    expect(screen.queryByText(update)).toBeNull();
+  },
+);
+
+it("clamps a real latest update to two lines and keeps its full text", async () => {
+  server.ticket = { ...server.ticket, ask: null, latest_update: "Opened the retry fix as #42." };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const update = await screen.findByTestId("factory-ticket-latest-update");
+  expect(update).toHaveTextContent("Opened the retry fix as #42.");
+  expect(update).toHaveClass("line-clamp-2");
+  expect(update).toHaveAttribute("title", "Opened the retry fix as #42.");
+});
+
 it("tells the requester of an agent's task how long it stalled, without the board's roles or wording", async () => {
   server.ticket = { ...server.ticket, ask: null };
   const scan =
@@ -1187,6 +1231,88 @@ it("keeps the task's own question over a sub-task's", async () => {
   expect(screen.getAllByTestId("factory-ticket-decision")).toHaveLength(1);
 });
 
+function withAskingHandOff() {
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: null,
+    data: [],
+    hand_off_ask: {
+      project_id: "agent2",
+      ticket_id: "m2",
+      number: 21,
+      title: "Released",
+      project_name: "Deploys",
+    },
+  };
+  server.subtaskTickets = { "/v1/projects/agent2/tickets/m2": askingSubtask() };
+  server.subtaskBoardLevels = { agent2: LEVEL_EDIT };
+}
+
+it("shows the question asked down a task's hand-off, naming its board, and answers it there", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  withAskingHandOff();
+  const onOpenTask = vi.fn();
+  mount(
+    <TaskDetail
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      onBack={() => undefined}
+      onOpenTask={onOpenTask}
+    />,
+  );
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(card).toHaveAccessibleName("Question for you");
+  expect(within(card).getByTestId("factory-ticket-decision-asked-on")).toHaveTextContent(
+    "On T-21 in Deploys: Released",
+  );
+  expect(card).toHaveTextContent(LONG_SUBTASK_QUESTION);
+
+  const user = userEvent.setup();
+  await user.click(within(card).getByRole("button", { name: "Reply" }));
+  expect(onOpenTask).toHaveBeenCalledWith({
+    projectId: "agent2",
+    ticketId: "m2",
+    number: 21,
+    title: "Released",
+  });
+  await user.click(within(card).getByRole("button", { name: "Drop them now" }));
+  await waitFor(() =>
+    expect(server.subtaskComments).toEqual([
+      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Decision: Drop them now" },
+    ]),
+  );
+  expect(server.comments).toEqual([]);
+});
+
+it("keeps a sub-task's question over one asked down the task's hand-off", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  withAskingSubtask();
+  server.subtasks = {
+    ...server.subtasks,
+    hand_off_ask: {
+      project_id: "agent3",
+      ticket_id: "h1",
+      number: 5,
+      title: "Ship it",
+      project_name: "Deploys",
+    },
+  };
+  server.subtaskTickets = {
+    ...server.subtaskTickets,
+    "/v1/projects/agent3/tickets/h1": {
+      ...askingSubtask(),
+      id: "h1",
+      ask: { reason: "question", question: "Which region?", responders: [VIEWER] },
+    },
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(within(card).getByTestId("factory-ticket-decision-asked-on")).toHaveTextContent(
+    "On sub-task T-21 Released",
+  );
+  expect(screen.getAllByTestId("factory-ticket-decision")).toHaveLength(1);
+});
+
 it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
   server.permissionLevel = 1;
   server.subtasks = {
@@ -1301,7 +1427,7 @@ it("says To do when the Tasks list says nobody has picked the task up", async ()
 });
 
 const seedTasksPageRow = (client: QueryClient) =>
-  client.setQueryData(globalTaskKeys.list("mine", 7), {
+  client.setQueryData(globalTaskKeys.list("mine", 365), {
     truncated: false,
     projects: [],
     agents: [],

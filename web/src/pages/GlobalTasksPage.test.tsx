@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -213,6 +214,16 @@ afterEach(() => {
 });
 
 describe("GlobalTasksPage", () => {
+  it("renders the shared page header with its New task button", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    expectSharedPageHeader({
+      title: "Tasks",
+      subtitle: "Work you've handed to agents, and what they need from you.",
+      newButton: "New task",
+    });
+  });
+
   it("puts Needs you on top, In progress next and folds Done with Canceled inside", async () => {
     renderPage();
     const needs = await screen.findByTestId("global-tasks-needs-you");
@@ -239,7 +250,7 @@ describe("GlobalTasksPage", () => {
     // A canceled row's state icon says so; no word on the line does.
     expect(within(done).getByRole("img", { name: "Canceled" })).toBeTruthy();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
-      "/v1/factory/tasks?show=mine&done_days=7",
+      "/v1/factory/tasks?show=mine&done_days=365",
     );
   });
 

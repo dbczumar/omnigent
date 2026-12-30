@@ -452,6 +452,22 @@ def public_event_payload(event: TicketEvent) -> dict[str, Any]:
     }
 
 
+def parent_on_another_project(event: TicketEvent | PendingNotification) -> dict[str, str] | None:
+    """The parent ticket a link change put *event*'s ticket under, when it's on another project.
+
+    Only the child's side of a placement carries it; ``None`` for every other event.
+    """
+    payload = getattr(event, "payload", None) or {}
+    changes = payload.get("changes")
+    parent = changes.get("parent") if isinstance(changes, dict) else None
+    if not isinstance(parent, dict):
+        return None
+    project_id, ticket_id = parent.get("project_id"), parent.get("ticket_id")
+    if not isinstance(project_id, str) or not isinstance(ticket_id, str):
+        return None
+    return parent if project_id != event.project_id else None
+
+
 @dataclass(frozen=True)
 class NotificationHandoffRecovery:
     """The event snapshot and destination committed by handoff recovery."""

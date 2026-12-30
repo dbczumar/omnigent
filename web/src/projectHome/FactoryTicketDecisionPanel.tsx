@@ -14,7 +14,7 @@ import type { LoadedTicketPullRequests } from "./FactoryTicketPullRequests";
 import { TicketMarkdown } from "./FactoryTicketMarkdown";
 import { rolesBySession } from "./FactoryTicketRoles";
 import { askAudience, askAttentionText, decisionComment } from "./factoryTicketDecision";
-import { personLabel } from "./factoryTicketLabels";
+import { personLabel, questionForViewer } from "./factoryTicketLabels";
 
 const QUESTION_REASON = "question";
 const NO_PULL_REQUESTS: LoadedTicketPullRequests = { urls: [], complete: false };
@@ -179,7 +179,9 @@ export function FactoryTicketDecision({
   const [answeredAsk, setAnsweredAsk] = useState<string | null>(null);
   const answered = answeredAsk === askKey;
   const audience = askAudience(ask, viewerId);
-  const question = (ask.question ?? "").trim();
+  // Read as the viewer reads it before folding, so the fold's offsets are into the shown text.
+  const question = questionForViewer((ask.question ?? "").trim(), viewerId);
+  const wholeQuestion = askText === null ? null : questionForViewer(askText, viewerId);
   // Measured on the server's copy as stored, before trimming.
   const cut = codePointLength(ask.question ?? "") >= STORED_QUESTION_LIMIT;
   const isQuestion = ask.reason === QUESTION_REASON;
@@ -224,7 +226,7 @@ export function FactoryTicketDecision({
       <FoldedQuestion
         key={askKey}
         stored={question}
-        whole={askText}
+        whole={wholeQuestion}
         cut={cut}
         render={(text, incompleteAt) =>
           text ? (

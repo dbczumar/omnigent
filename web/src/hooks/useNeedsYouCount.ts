@@ -6,6 +6,7 @@ import {
   type GlobalTaskList,
   globalTaskKeys,
   listTasks,
+  TASKS_DONE_DAYS,
 } from "@/lib/globalTasksApi";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import { useNavigate } from "@/lib/routing";
@@ -29,13 +30,17 @@ function hasActiveUrgent(tasks: readonly GlobalTask[] | undefined): boolean {
 /** The viewer's default Tasks list, read faster while any of its Urgent work is moving. */
 function useMyTaskList(enabled: boolean): GlobalTaskList | undefined {
   const query = useQuery({
-    queryKey: globalTaskKeys.list("mine", 7),
-    queryFn: ({ signal }) => listTasks({ show: "mine", doneDays: 7 }, signal),
+    // The Tasks page's own query, so the two share one read.
+    queryKey: globalTaskKeys.list("mine", TASKS_DONE_DAYS),
+    queryFn: ({ signal }) => listTasks({ show: "mine", doneDays: TASKS_DONE_DAYS }, signal),
     refetchInterval: (current) =>
       hasActiveUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
     enabled,
   });
-  useTaskWorkerUpdates(globalTaskKeys.list("mine", 7), enabled ? query.data?.data : undefined);
+  useTaskWorkerUpdates(
+    globalTaskKeys.list("mine", TASKS_DONE_DAYS),
+    enabled ? query.data?.data : undefined,
+  );
   return enabled ? query.data : undefined;
 }
 

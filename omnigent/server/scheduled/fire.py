@@ -119,6 +119,7 @@ from omnigent.server.auth import (
 )
 from omnigent.server.bundles import agent_for_user
 from omnigent.server.feature_flags import Feature, deployment_gate_enabled
+from omnigent.server.host_placement import placement_candidates, rank_placement_hosts
 from omnigent.server.host_registry import host_owner_scope
 from omnigent.server.managed_hosts import (
     MANAGED_REPO_LABEL_KEYS,
@@ -615,6 +616,7 @@ class _NewRunRecorder:
 def _scheduled_session_title(task: ScheduledTask, fired_at: float | None = None) -> str:
     """Name a run's session, using *fired_at* (now by default) so it matches the run's row."""
     if is_trigger_automation(task):
+        # The automation's page reads this marker; a change here also goes in TaskDetailPage.tsx.
         return f"[automation job] {task.name}"
     if task.session_mode == "continue":
         return task.name
@@ -2629,26 +2631,22 @@ async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> Schedu
 
 
 def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
-    """Snapshot eligible live candidates in activity order on this replica."""
+    """Snapshot eligible live candidates, least busy first, on this replica."""
     registry = deps.host_registry
     if registry is None:
         return []
     owner = task.user_id or RESERVED_USER_LOCAL
-    connections = ((host_id, registry.get(host_id)) for host_id in registry.online_host_ids())
-    eligible = (
+    eligible = [
         (host_id, conn)
-        for host_id, conn in connections
-        if conn is not None
+        for host_id in registry.online_host_ids()
+        if (conn := registry.get(host_id)) is not None
         and (conn.owner == owner or (task.user_id is None and conn.owner is None))
         and (task.user_id is None or conn.account_generation == task.account_generation)
         and not conn.registered_with_managed_token
-    )
-    return [
-        host_id
-        for host_id, _ in sorted(
-            eligible, key=lambda candidate: candidate[1].last_frame_at, reverse=True
-        )
     ]
+    return rank_placement_hosts(
+        placement_candidates(eligible, conversations=deps.conversation_store)
+    )
 
 
 async def _await_host_reconnect(
@@ -2732,7 +2730,7 @@ async def _await_host_reconnect(
 
 
 async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
-    """Pick the owner's most-recently-active online host for an unpinned task.
+    """Pick the owner's least-busy online host for an unpinned task.
 
     Discovery uses this replica's live connections. Each candidate is checked
     once by its unique key, so refusals cannot restart an unbounded search.
@@ -2752,7 +2750,7 @@ async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
     # A connected host the owner can't use is a fault to show, not an offline host. An
     # existing sandbox is never used, so it counts as no host.
     refused_connected_host = False
-    for host_id in _online_owner_hosts(deps, task):
+    for host_id in await asyncio.to_thread(_online_owner_hosts, deps, task):
         try:
             await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
         except _CannotLaunchScheduledFire as exc:

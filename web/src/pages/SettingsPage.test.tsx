@@ -3,6 +3,7 @@
 // Covers the Appearance theme picker, the auth-gated Account section, and the
 // Archived sessions list (which moved here out of the sidebar).
 
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { Fragment, type ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { EmbeddedProvider } from "@/lib/embedded";
@@ -616,6 +617,7 @@ describe("SettingsPage", () => {
   it("groups General settings into titled outlined cards and hides its description on mobile", () => {
     renderPage("/settings/general");
 
+    expectSharedPageHeader({ title: "General", subtitle: "Configure general Omnigent behavior." });
     expect(screen.getByText("Configure general Omnigent behavior.")).toHaveClass("max-md:hidden");
     expect(screen.queryByRole("switch", { name: "Admin view" })).toBeNull();
 

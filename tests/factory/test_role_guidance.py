@@ -186,7 +186,10 @@ def test_setup_asks_about_moving_work_and_plans_an_import_and_new_item_intake() 
 def test_every_role_asks_one_question_per_decision(text: str) -> None:
     """Guards that a worker doesn't re-ask a decision the chat or another worker already asked."""
     flat = _flat(text)
-    assert "Before you add `needs-human`, read the ticket's open `ask` and its recent comments" in flat
+    assert (
+        "Before you add `needs-human`, read the ticket's open `ask` and its recent comments"
+        in flat
+    )
     assert "If someone already asked about the same decision, don't ask it again" in flat
     assert "wait for that answer, or use it if it's already given" in flat
 
@@ -212,6 +215,22 @@ def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
     # The app's sign-off buttons record the approval; a person never types a label or SHA.
     assert "= <sha>" not in flat
     assert "Never ask a person to set a label or give a commit SHA" in flat
+
+
+@ROLE_TEXTS
+def test_every_role_asks_for_the_approval_a_refusal_really_needs(text: str) -> None:
+    """Guards that a refused action's ask names where it's granted, never a ticket reply."""
+    flat = _flat(text)
+    for required in (
+        "A ticket comment never clears a refusal from Auto mode or a permission rule",
+        "nor answers a permission prompt or approval request in a session's own chat",
+        "give the exact command, which check refused it, and what would let it through",
+        "which is the owner's call: narrowing a deny rule, an allow rule for just that command",
+        "or doing that step themselves",
+        "Never present a yes on the ticket as what clears a refusal",
+        "never stop with only a comment",
+    ):
+        assert required in flat
 
 
 def test_lead_messages_a_person_on_slack_directly_by_default() -> None:

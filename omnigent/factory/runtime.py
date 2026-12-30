@@ -2415,12 +2415,15 @@ class FactoryRuntime:
     def task_projects(self, user_id: str | None) -> list[tuple[Project, int]]:
         """The Factory projects *user_id* owns or has been shared, with its level on each.
 
-        Bounded: the first ``MAX_LEVELS_BATCH`` owned projects and the first shared page.
+        Every owned project, read ``MAX_LEVELS_BATCH`` at a time, and the first shared page.
         """
         owned: list[str] = []
         if self._project_store is not None:
             owned = [project.id for project in self._project_store.list(user_id=user_id)]
-        found = dict(self.visible_projects(user_id, owned)) if owned else {}
+        found: dict[str, tuple[Project, int]] = {}
+        # The owner's list runs oldest first, so a cut-off would drop their newest agents.
+        for chunk in batched(owned, MAX_LEVELS_BATCH):
+            found.update(self.visible_projects(user_id, chunk))
         for project, level in self.shared_projects_page(user_id)[0]:
             found.setdefault(project.id, (project, level))
         return [

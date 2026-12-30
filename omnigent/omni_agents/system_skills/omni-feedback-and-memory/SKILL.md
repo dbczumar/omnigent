@@ -11,6 +11,7 @@ An ongoing job ("from now on, keep my PRs moving", "be my on-call bot") is a job
 - Your mandate is standing rules only: how you always work. Keep it to about 1,500 tokens. Procedures, reference material and facts go in memory instead.
 - Change it with `omni_mandate_edit`, one section or bullet at a time. Never rewrite the whole text.
 - When feedback repeats a rule that's already there, sharpen that rule instead of adding another.
+- When a new rule contradicts one already there, replace that rule, or the unheaded paragraph your mandate opens with, instead of adding beside it, so your rules never disagree. Tidy them yourself; never ask the person to.
 - When the tool says the mandate is over its target, tidy it before adding more: merge rules that overlap and move the rest into memory.
 
 ## Changing your roles

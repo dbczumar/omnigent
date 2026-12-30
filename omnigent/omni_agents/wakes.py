@@ -8,7 +8,8 @@ once every ten minutes:
 - **urgent**, delivered at once: a new ticket, even one an agent filed; a question for the
   coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise; a
   final update, because the coordinator is often waiting on that worker to answer the
-  person; and anything on an Urgent ticket (see :func:`is_urgent_ticket`);
+  person; a ticket placed under another project's ticket, which must report to that
+  project's Lead; and anything on an Urgent ticket (see :func:`is_urgent_ticket`);
 - everything else waits for the digest, which also backstops a wake that was missed. That
   includes label and stage moves, one into an end stage too, so several of them on
   different tickets arrive as one turn.
@@ -26,6 +27,7 @@ from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.omni_agents import agent_block
+from omnigent.planes.project_records import parent_on_another_project
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -86,6 +88,8 @@ def coordinator_wake(
         return "urgent" if payload.get("ask") or finished or mentions_coordinator else None
     if event.kind != "updated":
         return None
+    if parent_on_another_project(event) is not None:
+        return "urgent"
     changes = payload.get("changes")
     if not isinstance(changes, dict):
         return None

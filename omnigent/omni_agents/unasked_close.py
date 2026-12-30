@@ -12,13 +12,13 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
+from omnigent.planes.project_records import factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.factory.ticket_store import Ticket
+    from omnigent.planes.project_records import Ticket
 
 _logger = logging.getLogger(__name__)
 

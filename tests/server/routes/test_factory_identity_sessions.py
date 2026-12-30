@@ -7637,6 +7637,111 @@ async def test_first_run_role_start_resolves_an_agent_after_a_host_connects(
     assert ticket.status_code == 200 and ticket.json()["title"] == "Our first task", ticket.text
 
 
+async def _save_host(client: httpx.AsyncClient, pid: str, host_id: str) -> None:
+    project = await client.get(f"/v1/projects/{pid}", headers=HEADERS)
+    assert project.status_code == 200, project.text
+    config = {**project.json()["config"], "host_id": host_id, "workspace": "/work/lead"}
+    saved = await client.patch(f"/v1/projects/{pid}", json={"config": config}, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+
+
+async def test_an_agents_lead_starts_only_once_a_host_is_saved_for_it(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Activation saves no host, so the Lead is refused until one is saved, and then starts on it.
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/omni-agents", json={"name": "Host desk"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = (
+        await client.post(f"/v1/omni-agents/{created.json()['id']}/activate", headers=HEADERS)
+    ).json()["id"]
+    host_id = _online_host(app, monkeypatch)
+    refused = await _start(client, pid, "orchestrator")
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"]["code"] == "factory_role_agent_required", refused.text
+    assert refused.json()["error"]["message"] == "Choose a host for the Lead before starting it"
+    lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+    assert lead is not None and lead.active_session_id is None
+    await _save_host(client, pid, host_id)
+    started = await _start(client, pid, "orchestrator")
+    assert started.status_code == 200, started.text
+    session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
+    assert session is not None and session.host_id == host_id
+    again = await _start(client, pid, "orchestrator")
+    assert again.json() == {**started.json(), "created": False}
+
+
+@pytest.mark.parametrize("form", ["inprocess", "http"])
+@pytest.mark.parametrize(
+    ("failure_writes", "replaced"),
+    [
+        ([{"omnigent.startup": "failed"}], True),
+        (
+            [
+                {"omnigent.startup.settled_by": "move"},
+                {"omnigent.startup": "failed", "omnigent.startup.settled_by": "move"},
+            ],
+            False,
+        ),
+    ],
+    ids=["failed", "settled-by-a-move"],
+)
+async def test_a_failed_role_session_is_replaced_unless_a_move_settled_it(
+    client_for: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    form: str,
+    failure_writes: list[dict[str, str]],
+    replaced: bool,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    _use_role_form(client, form)
+    created = await client.post("/v1/projects", json={"name": "Failed lead"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    conversations = app.state.factory.conversation_store
+    for labels in failure_writes:
+        conversations.set_labels(first.json()["session_id"], labels)
+    await _save_host(client, pid, host_id)
+    again = await _start(client, pid, "orchestrator")
+    assert again.status_code == 200, again.text
+    assert (again.json()["session_id"] != first.json()["session_id"]) is replaced, again.text
+    assert again.json()["created"] is replaced
+
+
+async def test_a_host_less_role_session_is_replaced_once_its_role_has_a_host(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/projects", json={"name": "Host later"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    # With no host saved, the first start is host-less, as a first run is, and is resumed.
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    session_id = first.json()["session_id"]
+    assert app.state.factory.conversation_store.get_conversation(session_id).host_id is None
+    resumed = await _start(client, pid, "orchestrator")
+    assert resumed.json() == {**first.json(), "created": False}
+    await _save_host(client, pid, host_id)
+    started = await _start(client, pid, "orchestrator")
+    assert started.status_code == 200, started.text
+    assert started.json()["created"] is True and started.json()["session_id"] != session_id
+    assert started.json()["previous_session_id"] == session_id
+    session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
+    assert session is not None and session.host_id == host_id
+    lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+    assert lead is not None and lead.active_session_id == session.id
+
+
 @pytest.mark.parametrize(
     ("placement_source", "codex_available"),
     [

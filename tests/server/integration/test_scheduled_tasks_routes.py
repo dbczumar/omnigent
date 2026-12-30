@@ -6197,6 +6197,7 @@ async def test_a_check_is_checking_while_its_session_runs_its_turn(
     """
     import uuid
 
+    from omnigent.db.workspace_cache import WorkspaceScopedCache
     from omnigent.server.routes._sessions import helpers as session_helpers
     from omnigent.server.routes._sessions.helpers import _session_status_cache
     from omnigent.server.scheduled import check_sessions
@@ -6229,7 +6230,7 @@ async def test_a_check_is_checking_while_its_session_runs_its_turn(
     )
     announced: list[str | None] = []
     monkeypatch.setattr(session_helpers, "announce_automations_changed", announced.append)
-    monkeypatch.setattr(check_sessions, "_owners", {})
+    monkeypatch.setattr(check_sessions, "_owners", WorkspaceScopedCache())
     check_sessions.note_check_session(conv_id, "alice@example.com")
 
     async def checking() -> bool:
