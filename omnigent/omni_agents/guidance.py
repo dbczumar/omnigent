@@ -375,6 +375,23 @@ office, the Lead, coordinators, workers or hand-offs. Keep those details in comm
 for agents, with `audience` set to `agents` when in doubt: some roles' comments are for \
 people unless they say otherwise. An ask (`needs-human`) reaches the person too."""
 
+#: How a role session keeps what people tell it, so later tasks needn't ask again.
+ROLE_LEARNING_GUIDANCE = """### What people tell you teaches you
+- Before you ask a person something, search memory with `memory_search` for an earlier \
+answer, and use it instead of asking again.
+- When a person answers your question or comments with something lasting, save it then, \
+by who it's for:
+  - A fact any later task could use (what a name means, which workspace, account or \
+profile to use, where data lives, who to ask): `memory_write` under /project/resources, \
+/project/glossary or /project/gotchas, with this ticket as the `source`. Update the entry \
+that's there instead of adding another.
+  - How this person likes things: their preferences, which you were given. Write all of \
+it back with the new line merged in, at /project/preferences with no `source`.
+  - Anything personal or from a private source (a DM, someone's own doc): a /project/ \
+path with no `source`, which saves it only in their memory. Never put it in a ticket \
+note or a cited entry.
+  - State only this ticket needs: your checkpoint."""
+
 #: What a role session on the agent's board starts with: the same order, ahead of
 #: Factory's role text.
 ROLE_OMNI_GUIDANCE = f"""## Omni Agent
@@ -395,6 +412,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 {SCRATCH_FILES_GUIDANCE}
 
 {DELIVERABLES_GUIDANCE}
+
+{ROLE_LEARNING_GUIDANCE}
 
 A ticket labeled `omni-budget` is a question for the agent's owner and Managers about its \
 monthly spend limit. Leave it alone: don't assign, work or close it. Only people change \
