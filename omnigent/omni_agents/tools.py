@@ -2062,11 +2062,16 @@ class OmniTaskTools:
         refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)
-        if edit.text and mentions_skills(edit.text):
-            from omnigent.omni_agents.skills import read_skills
+        # Only what the edit writes: a new heading, or new text. Removals stay allowed.
+        heading = edit.section if edit.operation == "add_section" else None
+        written_text = "\n".join(part for part in (heading, edit.text) if part)
+        if mentions_skills(written_text):
+            from omnigent.omni_agents.skills import skill_names
 
-            skills = await to_thread_joined(read_skills, self._factory, project_id)
-            if names_a_skill(edit.text, (skill.name for skill in skills)):
+            def _names_a_skill() -> bool:
+                return names_a_skill(written_text, skill_names(self._factory, project_id))
+
+            if await to_thread_joined(_names_a_skill):
                 return _error(SKILL_IN_MANDATE_REFUSAL)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)

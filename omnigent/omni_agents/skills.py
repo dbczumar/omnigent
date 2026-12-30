@@ -494,6 +494,22 @@ def ask_person(
     )
 
 
+#: Most pending saves read for their names when checking a rule for skill names.
+PENDING_NAMES_PAGE = 100
+
+
+def skill_names(factory: FactoryRuntime, project_id: str) -> list[str]:
+    """The agent's saved skills' names, and those of one page of saves still waiting."""
+    names = [skill.name for skill in read_skills(factory, project_id)]
+    page = factory.beta.list_docs(project_id, SAVE_KIND, limit=PENDING_NAMES_PAGE)
+    for doc in page.items:
+        change = doc.payload.get("change")
+        name = change.get("name") if isinstance(change, dict) else None
+        if doc.payload.get("answered") is None and isinstance(name, str):
+            names.append(name)
+    return names
+
+
 def save_block(project_id: str, save_id: str) -> str:
     """The fenced block a chat shows as the ask, naming the agent and the pending save."""
     return f"```{SAVE_BLOCK}\n{json.dumps({'agent': project_id, 'save': save_id})}\n```"

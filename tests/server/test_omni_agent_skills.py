@@ -633,6 +633,17 @@ async def test_the_mandate_never_names_a_skill_so_a_discard_or_delete_leaves_no_
         text="- Follow the `release-notes` skill every time.",
     )
     assert failed and "don't name a skill" in text, text
+    # Written plainly, the waiting skill's name is still known, in a new heading too.
+    failed, text = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_section",
+        section="Release notes skill",
+        text="- Follow it every time.",
+    )
+    assert failed and "don't name a skill" in text, text
     route = f"/v1/omni-agents/{agent_id}/skill-saves/{made['save']}"
     discarded = await client.post(route, json={"choice": "discard"}, headers=HEADERS)
     assert discarded.status_code == 200 and discarded.json()["status"] == "discarded"
