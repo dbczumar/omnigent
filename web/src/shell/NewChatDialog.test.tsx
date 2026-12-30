@@ -5448,8 +5448,8 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
     const summary = screen.getByTestId("new-chat-landing-agent-summary-a2");
     expect(summary).toHaveTextContent("High");
-    expect(summary).toHaveClass("flex-1", "truncate");
-    expect(summary).not.toHaveClass("w-[5.25rem]", "shrink-0");
+    expect(summary).toHaveClass("shrink-0", "whitespace-nowrap");
+    expect(summary).not.toHaveClass("w-[5.25rem]", "truncate");
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
     expect(screen.queryByTestId("new-chat-landing-agent-effort-low")).toBeNull();
