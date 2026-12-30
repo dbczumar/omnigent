@@ -41,6 +41,7 @@ import {
 import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import {
   briefForViewer,
+  latestUpdateMayBeCut,
   plainBrief,
   questionForViewer,
   splitAskContext,
@@ -548,6 +549,7 @@ function rowHover(
           briefForViewer(currentBriefWording(task.latest_update), viewerId, {
             address: task.ask != null,
           }),
+          { cut: latestUpdateMayBeCut(task.latest_update) },
         ));
   return [
     task.paused === "budget" && PAUSED_BUDGET_REASON,

@@ -132,10 +132,11 @@ import {
   WAITING_LABEL,
   assigneeIsRole,
   briefForViewer,
-  plainBrief,
   labelWithKindName,
+  latestUpdateMayBeCut,
   personLabel,
   personName,
+  plainBrief,
   slackSource,
   ticketAssignee,
 } from "./factoryTicketLabels";
@@ -942,6 +943,7 @@ function FactoryTicketPanelBody({
       briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
         address: ticket.ask != null,
       }),
+      { cut: latestUpdateMayBeCut(ticket.latest_update) },
     );
   return (
     <FactoryTicketLayout

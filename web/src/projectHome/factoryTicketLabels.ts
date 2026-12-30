@@ -237,10 +237,17 @@ export function questionForViewer(
         ABBREVIATION_END.test(question.slice(Math.max(0, offset - 4), offset + 1))
       );
     const starts = offset === 0 || endsSentence;
-    // A list item's marker stays, even before a mention that leads the text.
-    const keepBoundary = offset > 0 || (boundary !== undefined && LIST_ITEM_START.test(boundary));
+    // A list item reads as text mid-way does, and its marker stays, even at the text's start.
+    const listed = boundary !== undefined && LIST_ITEM_START.test(boundary);
+    const keepBoundary = offset > 0 || listed;
     const rest = question.slice(offset + whole.length);
-    const tail = address && starts ? (offset === 0 ? leadingAddress : midAddress).exec(rest) : null;
+    const found =
+      address && starts ? (offset === 0 && !listed ? leadingAddress : midAddress).exec(rest) : null;
+    // An address that is all its list item says stays, as its subject, so no bullet is left empty.
+    const emptiesItem =
+      found !== null &&
+      (found[0].includes("\n") || !rest.slice(found[0].length).split("\n", 1)[0]!.trim());
+    const tail = listed && emptiesItem ? null : found;
     emit(question.slice(cursor, offset));
     if (tail) {
       // The address is dropped with its punctuation; the sentence before it keeps its boundary.
@@ -277,10 +284,18 @@ export function briefForViewer(
   return prefix + questionForViewer(brief.slice(prefix.length), viewerId);
 }
 
+/** The server keeps at most this many code points of a task's latest update. */
+export const LATEST_UPDATE_MAX_CHARS = 300;
+
+/** Whether the server may have cut *latestUpdate*, as stored, at its length cap. */
+export function latestUpdateMayBeCut(latestUpdate: string): boolean {
+  return Array.from(latestUpdate).length >= LATEST_UPDATE_MAX_CHARS;
+}
+
 // A link or image the server's length cap cut off: in its label, its address or its title.
 // A label may hold a whole image, as a badge's link does.
 const CUT_OFF_LINK =
-  /(!?)\[((?:!\[[^\]\n]*\]\([^)\s]*\)|[^\]\n])*)(?:\](?:\([^)\s]*(?:[ \t]+"[^"\n]*)?)?)?$/;
+  /(!?)\[((?:!\[[^\]\n]*\]\([^)\s]*\)|[^\]\n])*)(?:\]\([^)\s]*(?:[ \t]+"[^"\n]*)?)?$/;
 // A run of backticks, which opens or closes code.
 const BACKTICKS = /`+/g;
 // What comes before a fence's backticks on its line.
@@ -288,7 +303,11 @@ const FENCE_INDENT = /(?:^|\n) {0,3}$/;
 // A bare URL or path, after a space or the text's start: its characters stay as written, so
 // "https://example.com/_a_/b" and "src/__init__.py" keep their underscores.
 const BARE_ADDRESS =
-  /(^|\s)((?:https?:\/\/|(?:[A-Za-z0-9.~-][\w.~-]*)?\/)[^\s<>[\]()`]*[^\s<>[\]()`.,;:!?'"*_])/g;
+  /(^|\s)((?:https?:\/\/|(?:[A-Za-z0-9.-][\w.-]*)?\/)[^\s<>[\]()`~|]*[^\s<>[\]()`~|.,;:!?'"*_])/g;
+// An autolink, `<https://…>`, shows its address as written.
+const AUTOLINK = /<((?:https?|mailto):[^\s<>]+)>/g;
+// The private-use characters the Markdown reading keeps its places with.
+const MARKS = new RegExp(`[${String.fromCharCode(0xe000)}${String.fromCharCode(0xe001)}]`, "g");
 // A bare address waits behind one while the Markdown is read. A private-use character.
 const ADDRESS_MARK = String.fromCharCode(0xe001);
 const ADDRESS_PLACEHOLDER = new RegExp(`${ADDRESS_MARK}(\\d+)${ADDRESS_MARK}`, "g");
@@ -322,21 +341,23 @@ function closeCutOff(brief: string): string {
  * update line on a task and a Tasks row's hover. An agent writes its updates in Markdown: a
  * link shows as its label, an image is left out, code and emphasis keep their text, and list
  * items and lines join as ``markdownPreviewText`` joins blocks, after " · " when the one before
- * ends without punctuation. A bare URL or path stays as written. A link or code the server's
- * length cap cut off reads as if whole.
+ * ends without punctuation. A bare URL, path or autolink stays as written. With ``cut``, for a
+ * brief the server may have cut at its length cap (see ``latestUpdateMayBeCut``), a link or
+ * code cut off at the end reads as if whole.
  *
  * @example plainBrief("Wrote it. [notes.md](/v1/projects/p/files/f/content)\n- one\n- two")
  *   is "Wrote it. notes.md · one · two".
  */
-export function plainBrief(brief: string): string {
+export function plainBrief(brief: string, { cut = false }: { cut?: boolean } = {}): string {
   const addresses: string[] = [];
-  const marked = closeCutOff(brief.replaceAll(ADDRESS_MARK, "")).replace(
-    BARE_ADDRESS,
-    (_match, before: string, address: string) => {
-      addresses.push(address);
-      return `${before}${ADDRESS_MARK}${addresses.length - 1}${ADDRESS_MARK}`;
-    },
-  );
+  const keep = (address: string) => {
+    addresses.push(address);
+    return `${ADDRESS_MARK}${addresses.length - 1}${ADDRESS_MARK}`;
+  };
+  const unmarked = brief.replace(MARKS, "");
+  const marked = (cut ? closeCutOff(unmarked) : unmarked)
+    .replace(AUTOLINK, (_link, address: string) => keep(address))
+    .replace(BARE_ADDRESS, (_match, before: string, address: string) => before + keep(address));
   return markdownPreviewText(marked, { images: "drop" }).replace(
     ADDRESS_PLACEHOLDER,
     (_placeholder, index: string) => addresses[Number(index)]!,
