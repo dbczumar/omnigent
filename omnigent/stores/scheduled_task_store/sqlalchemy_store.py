@@ -2478,14 +2478,15 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
         finished_at: int,
         error: str | None = None,
         error_code: str | None = None,
+        from_status: str = "running",
     ) -> ScheduledTaskRun | None:
-        """Transition a still-``running`` run to a terminal status.
+        """Transition a run in *from_status* to a terminal status.
 
-        Conditional on the current status being ``running`` so an
+        Conditional on the current status being *from_status* so an
         already-terminal run is never clobbered and concurrent sweeps cannot
         double-transition (see the interface docstring).
         """
-        running_code = encode_scheduled_task_run_status("running")
+        from_code = encode_scheduled_task_run_status(from_status)
 
         def write(session: Session) -> ScheduledTaskRun | None:
             task_id = session.scalar(
@@ -2503,7 +2504,7 @@ class SqlAlchemyScheduledTaskStore(ScheduledTaskStore):
             row = session.get(
                 SqlScheduledTaskRun, (current_workspace_id(), run_id), with_for_update=True
             )
-            if row is None or row.status != running_code:
+            if row is None or row.status != from_code:
                 return None
             row.status = encode_scheduled_task_run_status(status)
             row.finished_at = finished_at

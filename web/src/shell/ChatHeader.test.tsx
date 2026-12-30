@@ -1790,13 +1790,48 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
 
   it("leaves the session tools out of an agent chat's phone menu", () => {
     const items = openPhoneMenu("omni-id");
-    for (const name of ["Files", "Changes", "Pull Requests", "Side chats", "Shells", "Share"]) {
+    for (const name of ["Files", "Changes", "Pull Requests", "Shells", "Share"]) {
       expect(items).not.toContain(name);
     }
     expect(items.some((item) => item.startsWith("Agents"))).toBe(false);
     // The chat is named after its agent, so it has no title of its own to rename.
     expect(items).not.toContain("Rename");
     expect(items.slice(-2)).toEqual(["Archive", "Delete"]);
+  });
+
+  it("opens an agent chat's side chats from its phone menu, with nothing else in the rail", () => {
+    const onOpenSideChats = vi.fn();
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      hasRailContent: false,
+      mobileMenu: { ...mobileMenu, showSideChats: true, onOpenSideChats },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    const item = screen.getByRole("menuitem", { name: "Side chats" });
+    expect(item).toHaveClass("mobile-touch-target");
+    fireEvent.click(item);
+    expect(onOpenSideChats).toHaveBeenCalled();
+  });
+
+  it("leaves Side chats out of an agent chat whose harness has none", () => {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      mobileMenu: { ...mobileMenu, showSideChats: false },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    expect(screen.queryByRole("menuitem", { name: "Side chats" })).toBeNull();
   });
 
   it("heads an agent chat's phone menu with the agent, not the session's title", () => {

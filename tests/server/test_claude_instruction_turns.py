@@ -6,6 +6,7 @@ import gc
 import io
 import json
 import os
+import re
 import sys
 import threading
 import traceback
@@ -23,9 +24,12 @@ from omnigent.runner.resource_registry import SessionResourceRegistry
 from omnigent.runner.session_instructions_refresh import refresh_only
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    HOOK_CONTEXT_CAP_CHARS,
+    HOOK_CONTEXT_CHUNKS,
     PROJECT_INSTRUCTIONS_REMOVED_NOTICE,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
+    SAVED_FULL_TEXT_NOTICE,
     SAVED_OUTPUT_PREVIEW_NOTICE,
     compose_project_instructions_update,
     deliver_claude_instructions_update,
@@ -35,6 +39,11 @@ from omnigent.terminals import TerminalRegistry
 from tests._helpers.native_bridge import isolate_native_bridge_roots
 from tests.runner.conftest import _FakeProcessManager, _ScriptedHarnessClient, _sse
 from tests.runner.helpers import make_test_terminal_instance
+
+#: Opens each piece of an update cut across several hooks.
+_CHUNK_NOTICE = re.compile(
+    r"\AOmnigent: this context arrives in \d+ blocks; this is block \d+\.\n\n"
+)
 
 
 def _where_work_waits() -> str:
@@ -178,12 +187,28 @@ async def test_hidden_update_lifecycle(
             base_url="http://runner.example.com",
         ) as client:
 
-            def context(phase: str) -> str:
+            def one_hook(phase: str, *args: str) -> str:
                 monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
                 capsys.readouterr()
-                assert hook.main([phase, "--bridge-dir", str(bridge_dir)]) == 0
+                assert hook.main([phase, "--bridge-dir", str(bridge_dir), *args]) == 0
                 output = capsys.readouterr().out
                 return output and json.loads(output)["hookSpecificOutput"]["additionalContext"]
+
+            def context(phase: str) -> str:
+                if phase != "instructions-update":
+                    return one_hook(phase)
+                # Every piece hook runs, as Claude Code runs them; each fits the inline cap,
+                # so the model reads the update without a saved file.
+                parts = []
+                for part in ("binding", "rest"):
+                    pieces = [
+                        one_hook(phase, "--part", part, "--chunk", str(index))
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ]
+                    assert all(len(piece) <= HOOK_CONTEXT_CAP_CHARS for piece in pieces)
+                    assert not any(SAVED_FULL_TEXT_NOTICE in piece for piece in pieces)
+                    parts.append("".join(_CHUNK_NOTICE.sub("", piece) for piece in pieces))
+                return "\n\n".join(part for part in parts if part)
 
             async def refresh(text: str) -> None:
                 response = await client.post(
@@ -363,7 +388,9 @@ async def test_hidden_update_lifecycle(
 
                 with monkeypatch.context() as race:
                     race.setattr(Path, "read_text", replace_after_read)
-                    assert expected in context("instructions-update")
+                    # The pieces read after the replacement belong to it, so this prompt may
+                    # carry only the start of the old update; the next carries the replacement.
+                    assert expected[:1000] in context("instructions-update")
                 assert "Replacement guidance." in context("instructions-update")
             else:
                 notice = context("instructions-update")

@@ -4,6 +4,7 @@ import { itemsToBlocks } from "./itemsToBlocks";
 import { buildBubbles } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
+  BUDGET_STOP_NOTICE_EVENT_TYPE,
   readTaskNotice,
   resolveStuckNotices,
   splitTaskReferences,
@@ -28,6 +29,17 @@ const NOTICE_ITEM = {
 describe("readTaskNotice", () => {
   it("reads the text of a notice item", () => {
     expect(readTaskNotice(NOTICE_ITEM)).toEqual({ text: TEXT });
+  });
+
+  it("reads a budget stop notice as a notice", () => {
+    const text = "Daily check stopped: the model's budget (gpt-x) is used up.";
+    expect(
+      readTaskNotice({
+        ...NOTICE_ITEM,
+        event_type: BUDGET_STOP_NOTICE_EVENT_TYPE,
+        resource: { text },
+      }),
+    ).toEqual({ text });
   });
 
   it("ignores other resource events and a blank notice", () => {

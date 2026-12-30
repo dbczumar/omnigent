@@ -548,7 +548,7 @@ function FactoryHeaderBoardActions({
               aria-expanded={open}
               aria-controls={open ? "project-session-panel" : undefined}
               className="w-7 min-w-0 px-0 xl:@3xl/project-header:w-auto xl:@3xl/project-header:max-w-56 xl:@3xl/project-header:px-2.5"
-              aria-label={`Chat with ${lead.name}`}
+              aria-label="Chat"
               onClick={() => {
                 if (open) {
                   closeComposer();
@@ -566,7 +566,7 @@ function FactoryHeaderBoardActions({
               <span className="hidden truncate xl:@3xl/project-header:block">Chat</span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">Chat with {lead.name}</TooltipContent>
+          <TooltipContent side="bottom">Chat</TooltipContent>
         </Tooltip>
       )}
       {canEdit && <FactoryProjectActions projectId={projectId} onNewTicket={closeComposer} />}

@@ -906,6 +906,17 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
   expect(getFocusedTask("conv_1")).toBeNull();
 });
 
+it("calls a canceled sub-task Canceled, as its task's lane does", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "done" },
+    data: [subtask("m1", "Old plan", { status: "dropped" })],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("task-subtask-status-m1")).toHaveTextContent("Canceled");
+});
+
 it("lists the task's sub-tasks, adds one by title with +, and moves, drops and opens them", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.subtasks = {

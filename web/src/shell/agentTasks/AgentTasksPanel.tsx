@@ -357,7 +357,7 @@ function AgentTaskList({
               : null
           }
           onOpen={openTask}
-          context={{ viewerId, requesterOf, extraOf: costOf, listAgentId: projectId }}
+          context={{ viewerId, requesterOf, extraOf: costOf }}
         />
       )}
     </div>

@@ -171,6 +171,8 @@ export interface TaskHandOff {
   agent_icon?: string | null;
   /** `"omni"` when that agent is the built-in Omni. */
   agent_builtin?: string | null;
+  /** That agent's id; omitted by older servers, and null when it can't be read. */
+  agent_id?: string | null;
   since: number;
   stalled: boolean;
 }

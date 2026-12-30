@@ -862,6 +862,15 @@ describe("side chat attach picker", () => {
   });
 });
 
+describe("side chat box's name", () => {
+  it("names the box for screen readers, not by its placeholder alone", () => {
+    renderPane(<SideChatPane childId={childId} />);
+    expect(screen.getByRole("textbox", { name: "Ask a side question" })).toBe(
+      screen.getByTestId("side-chat-input"),
+    );
+  });
+});
+
 describe("typing after a click in a side chat", () => {
   function typeKey(target: Element, character: string) {
     target.dispatchEvent(
