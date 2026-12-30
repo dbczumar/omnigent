@@ -141,6 +141,7 @@ from omnigent.factory.ticket_store import (
     TicketNumberConflictError,
     TicketNumberCorruptionError,
     TicketNumberExhaustedError,
+    TicketParentNotFoundError,
     TicketProjectNotFoundError,
     TicketRef,
     TicketSession,
@@ -242,6 +243,8 @@ def _store_errors(cap_hint: str = "") -> Iterator[None]:
         ) from exc
     except TicketProjectNotFoundError as exc:
         raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND) from exc
+    except TicketParentNotFoundError as exc:
+        raise _ticket_not_found() from exc
     except TicketStoreError as exc:
         raise _invalid(str(exc)) from exc
 
@@ -1162,11 +1165,14 @@ def create_ticket(
     source_ticket_id: str | None = None,
     follow_up_for: str | None = None,
     priority: str | int | None = None,
+    parent_ticket_id: str | None = None,
 ) -> dict[str, Any]:
     """File a ticket, in the project's initial stage unless *stage_id* names another.
 
     Filing needs Editor, as do its labels, related tickets and another stage. Whoever
-    files it may give it any *priority*.
+    files it may give it any *priority*. With *parent_ticket_id* it's filed as that
+    ticket's last child on this board, in the same write, so it's never a top-level row
+    while it waits to be placed.
     """
     require_level(caller, LEVEL_EDIT)
     level = _priority(priority) if priority is not None else 0
@@ -1201,6 +1207,11 @@ def create_ticket(
     if found:
         created["redacted"] = found
     related = _related(None, related_ids)
+    parent_id = None
+    if parent_ticket_id is not None:
+        parent_id = parse_id(parent_ticket_id)
+        if parent_id is None:
+            raise _ticket_not_found()
     if follow_up_for not in (None, "source_owner", "caller"):
         raise _invalid("Choose source_owner or caller for follow-up attribution")
     if follow_up_for is not None and source_ticket_id is None:
@@ -1276,7 +1287,7 @@ def create_ticket(
         return stage.id, {"stage": stage.snapshot()}
 
     with _store_errors():
-        ticket, recorded = factory.tickets.create_ticket_recording(
+        ticket, recorded, family = factory.tickets.create_ticket_recording(
             caller.project.id,
             title=title,
             description=description,
@@ -1292,9 +1303,14 @@ def create_ticket(
             payload=created,
             events=events,
             priority=level,
+            parent=None if parent_id is None else TicketRef(caller.project.id, parent_id),
         )
     # Published as soon as the commit returns, before any read that could still fail.
-    factory.ticket_events_written(ticket, recorded)
+    if family is None:
+        factory.ticket_events_written(ticket, recorded)
+    else:
+        factory.ticket_events_written(ticket, [*recorded, *family.child_events])
+        factory.ticket_events_written(family.parent, family.parent_events)
     factory.queue_usage(
         "ticket.filed",
         project_id=caller.project.id,
