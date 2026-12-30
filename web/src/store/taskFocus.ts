@@ -133,11 +133,37 @@ export function useFocusedTask(conversationId: string | null | undefined): Focus
   );
 }
 
+// Chats with a Tasks panel mounted beside them. The panel shows a focused task's detail itself,
+// so the tray's dialog stays shut while one is mounted, and the detail shows in one place.
+const panelHosts = new Map<string, number>();
+
+/** A Tasks panel beside *conversationId* is mounted; returns the call that unmounts it. */
+export function hostTaskDetailInPanel(conversationId: string): () => void {
+  panelHosts.set(conversationId, (panelHosts.get(conversationId) ?? 0) + 1);
+  notify();
+  return () => {
+    const hosts = (panelHosts.get(conversationId) ?? 0) - 1;
+    if (hosts > 0) panelHosts.set(conversationId, hosts);
+    else panelHosts.delete(conversationId);
+    notify();
+  };
+}
+
+/** Whether a Tasks panel beside *conversationId* is mounted and shows the focused task's detail. */
+export function useTaskDetailHostedByPanel(conversationId: string | null | undefined): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => (conversationId ? (panelHosts.get(conversationId) ?? 0) > 0 : false),
+    () => false,
+  );
+}
+
 /** Forget every chat's focus, for tests. */
 export function resetTaskFocusForTesting(): void {
   focused.clear();
   detailShown.clear();
   pendingAgentFocus.clear();
+  panelHosts.clear();
   try {
     const store = storage();
     if (store) {
@@ -154,6 +180,36 @@ export function resetTaskFocusForTesting(): void {
 /** Focus the viewer's next thread with *agentId* on *task*, once that thread exists. */
 export function focusNextAgentThread(agentId: string, task: FocusedTaskRef): void {
   pendingAgentFocus.set(agentId, { task: { ...task }, at: Date.now() });
+  notify();
+}
+
+function livePendingAgentTask(agentId: string): FocusedTaskRef | null {
+  const pending = pendingAgentFocus.get(agentId);
+  if (!pending || Date.now() - pending.at > PENDING_AGENT_FOCUS_MS) return null;
+  return pending.task;
+}
+
+/**
+ * The task the viewer's next thread with *agentId* will open focused on, without taking it: the
+ * new-chat page shows it and sends it with the first message.
+ */
+export function peekNextAgentThreadFocus(agentId: string): FocusedTaskRef | null {
+  return livePendingAgentTask(agentId);
+}
+
+/** Drop the task the viewer's next thread with *agentId* would open focused on. */
+export function clearNextAgentThreadFocus(agentId: string): void {
+  if (!pendingAgentFocus.delete(agentId)) return;
+  notify();
+}
+
+/** The pending task for *agentId*, shown outside React's render cycle. */
+export function useNextAgentThreadFocus(agentId: string | null | undefined): FocusedTaskRef | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => (agentId ? livePendingAgentTask(agentId) : null),
+    () => null,
+  );
 }
 
 /**
@@ -169,9 +225,11 @@ export function takeNextAgentThreadFocus(
   if (!pending) return null;
   if (Date.now() - pending.at > PENDING_AGENT_FOCUS_MS) {
     pendingAgentFocus.delete(agentId);
+    notify();
     return null;
   }
   if (threadCreatedAtMs < pending.at - CLOCK_SKEW_ALLOWANCE_MS) return null;
   pendingAgentFocus.delete(agentId);
+  notify();
   return pending.task;
 }

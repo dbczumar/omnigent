@@ -3,6 +3,9 @@ import {
   updateNestedSessionDraft,
   removeNestedSessionDraft,
 } from "@/lib/nestedSessionDrafts";
+import { PendingAgentTaskTray } from "./agentTasks/TaskFocusTray";
+import { peekNextAgentThreadFocus } from "@/store/taskFocus";
+import { withTaskFocusHint } from "@/lib/taskFocusHint";
 import {
   canChatWithOmniAgent,
   createOmniAgent,
@@ -7789,7 +7792,11 @@ function NewChatLandingContent({
       // from the marker; no upload happens. Folders carry a trailing "/".
       // Computed BEFORE the create so `smart_routing_message` classifies the
       // prompt the agent actually receives, not the raw textarea value.
-      const initialPrompt = outgoingPrompt();
+      // A task the agent's thread is about to open focused on rides in the first message.
+      const initialPrompt = withTaskFocusHint(
+        outgoingPrompt(),
+        landingAgentId ? peekNextAgentThreadFocus(landingAgentId) : null,
+      );
       // Native terminal agents open terminal-first: `omnigent.ui: terminal`
       // tells the UI to render the terminal wrapper, and `omnigent.wrapper`
       // selects which CLI bridge the runner launches — the values are the
@@ -9350,6 +9357,7 @@ function NewChatLandingContent({
           }
           data-testid="new-chat-landing-composer-surface"
         >
+          {landingAgent !== null && <PendingAgentTaskTray agentId={landingAgent.id} />}
           {!isMobileViewport && workspaceControls}
           <form
             onSubmit={(e) => {

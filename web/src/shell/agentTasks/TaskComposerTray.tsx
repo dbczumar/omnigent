@@ -1,8 +1,6 @@
 // The pink tray above the composer while a chat is focused on a task. The title opens the
 // task's detail; × ends the focus. Same thread, same composer.
 import { useEffect, useMemo } from "react";
-import { ListTodoIcon, XIcon } from "lucide-react";
-import { ComposerTray } from "@/components/composer/ComposerTray";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
 import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
@@ -15,60 +13,43 @@ import {
   openTask,
   showTaskDetail,
   useFocusedTask,
+  useTaskDetailHostedByPanel,
   useTaskDetailShown,
 } from "@/store/taskFocus";
 import { useTabsSidebar } from "../useTabsSidebar";
 import { TaskDetail } from "./TaskDetail";
+import { TaskFocusTray } from "./TaskFocusTray";
 
 /** Query parameter that focuses the chat it opens on a task: `<project id>:<ticket id>`. */
 export const TASK_FOCUS_PARAM = "task";
 
-export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
-  const task = useFocusedTask(conversationId);
+/**
+ * Whether the desktop rail's agent Tasks tab hosts *conversationId*'s task detail. Everywhere
+ * else the detail opens over the chat, from the tray, so exactly one surface shows it.
+ */
+export function useTaskDetailInRail(conversationId: string | null): boolean {
   const agentThread = useIsOmniAgentThread(conversationId);
   const tabsSidebar = useTabsSidebar();
+  return agentThread && !tabsSidebar && isDesktopLayout();
+}
+
+export function TaskComposerTray({ conversationId }: { conversationId: string | null }) {
+  const task = useFocusedTask(conversationId);
+  const railHostsDetail = useTaskDetailInRail(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  const panelHostsDetail = useTaskDetailHostedByPanel(conversationId);
   if (!conversationId || !task) return null;
-  // The desktop rail's agent Tasks tab hosts the detail; anywhere else it opens over the chat.
-  const railHostsDetail = agentThread && !tabsSidebar && isDesktopLayout();
   const openDetail = () => {
     showTaskDetail(conversationId);
     if (railHostsDetail) openTasksTab(conversationId);
   };
   return (
     <>
-      <ComposerTray
-        data-testid="composer-task-tray"
-        icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
-        action={
-          <button
-            type="button"
-            aria-label="Stop chatting about this task"
-            className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
-            onClick={() => clearTaskFocus(conversationId)}
-          >
-            <XIcon className="size-3.5" aria-hidden="true" />
-          </button>
-        }
-      >
-        {/* The label stays whole; only the title gives way to the tray's width. */}
-        <span className="flex min-w-0 items-baseline gap-1">
-          <span className="shrink-0 whitespace-nowrap">Chatting about</span>
-          <button
-            type="button"
-            data-testid="composer-task-tray-open"
-            title={task.title}
-            className="min-w-0 truncate text-left font-semibold hover:underline"
-            onClick={openDetail}
-          >
-            {task.title}
-          </button>
-        </span>
-      </ComposerTray>
+      <TaskFocusTray task={task} onEnd={() => clearTaskFocus(conversationId)} onOpen={openDetail} />
       {/* Where no agent Tasks tab can host it, the detail opens over the chat, however it was
           opened: from a list, a reply's link, or the tray. */}
       <Dialog
-        open={detailShown && !railHostsDetail}
+        open={detailShown && !railHostsDetail && !panelHostsDetail}
         onOpenChange={(open) => {
           if (!open) hideTaskDetail(conversationId);
         }}

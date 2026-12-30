@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   AGENT_TASKS_DONE_DAYS,
@@ -34,6 +34,7 @@ import {
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
+  hostTaskDetailInPanel,
   openTask as focusTask,
   showTaskDetail,
   useFocusedTask,
@@ -115,6 +116,11 @@ export function AgentTasksPanel({
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  // The panel shows the detail itself while it is mounted, so the chat's tray dialog stands down.
+  useEffect(
+    () => (conversationId ? hostTaskDetailInPanel(conversationId) : undefined),
+    [conversationId],
+  );
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");
   const [taskFilters, setTaskFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);

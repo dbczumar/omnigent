@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import {
   getFocusedTask,
+  hostTaskDetailInPanel,
   openTask,
   resetTaskFocusForTesting,
   showTaskDetail,
@@ -60,6 +61,16 @@ describe("TaskComposerTray", () => {
     renderTray({});
     act(() => showTaskDetail("conv_1"));
     expect(screen.getByText("Detail of t-7")).toBeVisible();
+  });
+
+  it("leaves the detail to a Tasks panel mounted beside the chat, so it shows once", () => {
+    openTask("conv_1", TASK);
+    renderTray({});
+    const release = hostTaskDetailInPanel("conv_1");
+    act(() => showTaskDetail("conv_1"));
+    expect(screen.queryByText("Detail of t-7")).toBeNull();
+    act(release);
+    expect(screen.queryByText("Detail of t-7")).toBeVisible();
   });
 
   it("leaves the detail to the desktop rail's agent Tasks tab", () => {
