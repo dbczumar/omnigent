@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type { OmniAgentStandingApproval } from "@/lib/omniAgentsApi";
+import { ApiError } from "@/lib/apiError";
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
@@ -169,5 +170,22 @@ describe("AgentSavedApprovals empty state", () => {
     expect(await screen.findByTestId("agent-settings-saved-approvals-empty")).toHaveTextContent(
       "No saved approvals",
     );
+  });
+
+  it("shows the empty state on a server without Factory, which answers 400", async () => {
+    api.list.mockRejectedValue(
+      new ApiError("Tasks from Slack need Factory on this server", 400, "invalid_input"),
+    );
+    renderSection("manager");
+    expect(await screen.findByText("No saved approvals")).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+  });
+
+  it("says it couldn't load them on any other failure", async () => {
+    api.list.mockRejectedValue(new ApiError("boom", 403, "forbidden"));
+    renderSection("editor");
+    expect(
+      await screen.findByText("Couldn't load the saved approvals. Try again later."),
+    ).toBeInTheDocument();
   });
 });

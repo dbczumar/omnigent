@@ -16,6 +16,7 @@ import {
   type OmniAgent,
   type OmniAgentStandingApproval,
 } from "@/lib/omniAgentsApi";
+import { ApiError } from "@/lib/apiError";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { personName } from "@/projectHome/factoryTicketLabels";
 
@@ -26,7 +27,12 @@ export function AgentSavedApprovals({ agent }: { agent: Pick<OmniAgent, "id" | "
   const viewerId = useViewerId();
   const approvals = useQuery({
     queryKey: omniAgentStandingApprovalsQueryKey(agent.id, owner),
-    queryFn: ({ signal }) => listOmniAgentStandingApprovals(agent.id, owner, signal),
+    // A server without Factory answers 400; no rule can exist there, so it's the empty list.
+    queryFn: ({ signal }) =>
+      listOmniAgentStandingApprovals(agent.id, owner, signal).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 400) return [];
+        throw error;
+      }),
     retry: retryTransientErrors,
   });
 
@@ -38,7 +44,7 @@ export function AgentSavedApprovals({ agent }: { agent: Pick<OmniAgent, "id" | "
 
   return (
     <SettingsGroup title="Saved approvals" testId="agent-settings-saved-approvals">
-      {approvals.isError ? (
+      {approvals.isError && !approvals.data ? (
         <p className="text-ui text-muted-foreground">
           Couldn't load the saved approvals. Try again later.
         </p>
