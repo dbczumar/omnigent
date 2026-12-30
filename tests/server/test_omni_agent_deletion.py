@@ -11,9 +11,9 @@ import pytest
 
 from omnigent.factory.project_settings import factory_enabled
 from omnigent.factory.share_provider import SqlProjectShareProvider
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
-from omnigent.server.omni_agents import RESTORE_WINDOW_S
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests.server.test_omni_agent_automations_routes import (  # noqa: F401
@@ -87,7 +87,7 @@ async def test_delete_archives_the_agent_and_restore_brings_it_back(
 
     deleted = _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
     assert deleted["deleted_at"] is not None
-    assert deleted["restore_until"] == deleted["deleted_at"] + RESTORE_WINDOW_S
+    assert "restore_until" not in deleted
 
     listed = _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
     assert agent["id"] not in listed and child["id"] not in listed
@@ -276,7 +276,7 @@ async def test_a_delete_that_fails_partway_stays_restorable(
     assert task is not None and task.state == "active"
 
 
-async def test_restore_refuses_past_the_window_and_for_a_child(
+async def test_an_archived_agent_stays_restorable_and_a_child_is_refused(
     client: httpx.AsyncClient,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -292,12 +292,13 @@ async def test_restore_refuses_past_the_window_and_for_a_child(
     project = store.get(agent["id"], user_id=ALICE)
     assert project is not None
     block = dict(project.config["omni_agent"])
-    block["deleted"] = {**block["deleted"], "at": int(time.time()) - RESTORE_WINDOW_S - 1}
+    # Like an archived session, an archived agent waits as long as it takes.
+    block["deleted"] = {**block["deleted"], "at": int(time.time()) - 400 * 24 * 3600}
     store.update(agent["id"], user_id=ALICE, config={**project.config, "omni_agent": block})
-    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
-    late = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE)
-    assert late.status_code == 400
-    assert "too long ago" in late.text
+    assert _listed(_ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))) == {
+        agent["id"]
+    }
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE))
 
 
 async def test_unknown_agent_is_not_found(client: httpx.AsyncClient) -> None:  # noqa: F811
@@ -400,3 +401,63 @@ async def test_a_deleted_agents_paused_automation_shows_its_name(
     _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
     task = _ok(await client.get(f"/v1/scheduled-tasks/{task_id}", headers=AS_ALICE))
     assert task["omni_agent"]["name"] == "Release desk"
+
+
+async def test_purge_deletes_the_agent_and_what_archiving_covers_for_good(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    session_id = _session(db_uri, agent["id"])
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, session_id, LEVEL_OWNER)
+    # Another person's thread with the agent, which the owner can't delete as a session,
+    # even with an edit grant on it.
+    bobs_session = _session(db_uri, agent["id"])
+    SqlAlchemyPermissionStore(db_uri).grant(BOB, bobs_session, LEVEL_OWNER)
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, bobs_session, LEVEL_EDIT)
+    child_session = _session(db_uri, child["id"])
+    task_id = await _automation(client, db_uri, agent["id"])
+    ticket = await client.post(
+        f"/v1/projects/{agent['id']}/tickets", json={"title": "Ship it"}, headers=AS_ALICE
+    )
+    assert ticket.status_code in (200, 201), ticket.text
+
+    # A live agent is archived on the way, so its runners stop first.
+    purged = _ok(await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_ALICE))
+    assert purged == {"id": agent["id"], "object": "omni_agent.deleted", "deleted": True}
+
+    projects = SqlAlchemyProjectStore(db_uri)
+    assert projects.get(agent["id"], user_id=ALICE) is None
+    assert projects.get(child["id"], user_id=ALICE) is None
+    conversations = SqlAlchemyConversationStore(db_uri)
+    for gone in (session_id, bobs_session, child_session):
+        assert conversations.get_conversation(gone) is None
+    assert SqlAlchemyScheduledTaskStore(db_uri).get(task_id) is None
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+    restore = await client.post(f"/v1/omni-agents/{agent['id']}/restore", headers=AS_ALICE)
+    assert restore.status_code == 404
+    # Its name is free again, for an agent of the same name.
+    again = await _agent(client, "Release desk")
+    assert again["name"] == "Release desk"
+
+
+async def test_purge_takes_an_archived_agent_and_refuses_a_child_or_a_manager(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent = await _agent(client, "Release desk")
+    child = await _agent(client, "Hotfixes", created_by=agent["id"])
+    _ok(await client.delete(f"/v1/omni-agents/{agent['id']}", headers=AS_ALICE))
+
+    with_parent = await client.post(f"/v1/omni-agents/{child['id']}/purge", headers=AS_ALICE)
+    assert with_parent.status_code == 400
+    assert "Delete that one" in with_parent.text
+    stranger = await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_BOB)
+    assert stranger.status_code == 404
+
+    _ok(await client.post(f"/v1/omni-agents/{agent['id']}/purge", headers=AS_ALICE))
+    assert SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE) is None
+    omni = _ok(await client.get("/v1/omni-agents/omni", headers=AS_ALICE))
+    refused = await client.post(f"/v1/omni-agents/{omni['id']}/purge", headers=AS_ALICE)
+    assert refused.status_code == 400

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type * as ScheduledTasksApi from "@/lib/scheduledTasksApi";
 import { MemoryRouter } from "react-router-dom";
@@ -14,13 +14,21 @@ vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
   ...(await importOriginal<typeof ScheduledTasksApi>()),
   // Undo's request; the chip's own state is the subject here.
   deleteScheduledTask: vi.fn(),
+  // The chip reads the task as it is now.
+  getScheduledTask: vi.fn(),
 }));
 
-import { deleteScheduledTask, ScheduledTaskApiError } from "@/lib/scheduledTasksApi";
+import {
+  deleteScheduledTask,
+  getScheduledTask,
+  ScheduledTaskApiError,
+  type ScheduledTask,
+} from "@/lib/scheduledTasksApi";
 
 afterEach(() => {
   cleanup();
   vi.mocked(deleteScheduledTask).mockReset();
+  vi.mocked(getScheduledTask).mockReset();
 });
 
 function withProviders(children: ReactNode) {
@@ -256,5 +264,88 @@ describe("automation chip undo", () => {
     expect(await screen.findByText("Couldn't undo")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: UNDO })).toBeEnabled();
     expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
+  });
+});
+
+describe("automation chip live state", () => {
+  const CHIP = [tool(1, "sys_scheduled_task_create", JSON.stringify(TASK))];
+  const UPDATED_RRULE = "FREQ=DAILY;BYHOUR=10;BYMINUTE=0";
+
+  /** The task as `getScheduledTask` returns it, camelCase. */
+  function liveTask(rrule: string): ScheduledTask {
+    return {
+      id: "task_1",
+      name: "Find work for me",
+      rrule,
+      timezone: "UTC",
+      prompt: "Find work",
+      sessionMode: "new",
+    } as unknown as ScheduledTask;
+  }
+
+  function renderChip() {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <BlockRenderer items={CHIP} sessionStatus="idle" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows the schedule the task has now after a reload, not the one it was created with", async () => {
+    vi.mocked(getScheduledTask).mockResolvedValue(liveTask(UPDATED_RRULE));
+    renderChip();
+    expect(await screen.findByText(/10:00 AM/)).toBeInTheDocument();
+    expect(screen.getByTestId("automation-chip")).not.toHaveTextContent("9:00 AM");
+    expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
+  });
+
+  it("picks up an update the agent makes while the chat is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(getScheduledTask).mockResolvedValueOnce(
+        liveTask("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"),
+      );
+      vi.mocked(getScheduledTask).mockResolvedValue(liveTask(UPDATED_RRULE));
+      renderChip();
+      expect(await screen.findByText(/9:00 AM/)).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("automation-chip")).toHaveTextContent("10:00 AM"),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads Deleted with no Edit or Undo when the task is gone on reload", async () => {
+    vi.mocked(getScheduledTask).mockRejectedValue(new ScheduledTaskApiError("gone", 404, null));
+    renderChip();
+    expect(await screen.findByText("Deleted")).toBeInTheDocument();
+    expect(screen.getByTestId("automation-chip")).not.toHaveTextContent("9:00 AM");
+    expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+  });
+
+  it("reads Deleted live when the task disappears while the chat is open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(getScheduledTask).mockResolvedValueOnce(liveTask("FREQ=DAILY;BYHOUR=9;BYMINUTE=0"));
+      vi.mocked(getScheduledTask).mockRejectedValue(new ScheduledTaskApiError("gone", 404, null));
+      renderChip();
+      expect(await screen.findByText(/9:00 AM/)).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Deleted"));
+      expect(screen.queryByRole("link", { name: "Edit" })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

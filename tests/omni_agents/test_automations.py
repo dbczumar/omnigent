@@ -33,6 +33,7 @@ from omnigent.omni_agents.automations import (
     task_agent_fields,
     turn_ended_hook,
 )
+from omnigent.server.omni_agents import OmniAgent
 from omnigent.server.routes.scheduled_tasks import UpdateScheduledTaskRequest
 from omnigent.server.scheduled.schedule import event_trigger_key
 from omnigent.server.scheduled.session_triggers import (
@@ -286,6 +287,10 @@ def test_viewer_without_access_sees_no_agent(factory_app: Any, agent_project: An
     assert hidden == {"omni_agent_id": None, "omni_agent": None}
     shown = task_agent_fields(factory, agent_project, ALICE)
     assert shown["omni_agent"]["can_manage"] is True
+    # The sidebar's avatar for the same agent, so an edited automation draws it too.
+    agent = OmniAgent.from_project(agent_project)
+    assert agent is not None
+    assert shown["omni_agent"]["icon"] == agent.icon
 
 
 def _claim_left_at(db_uri: str, conversation_id: str, run_id: str, claimed_at: float) -> None:

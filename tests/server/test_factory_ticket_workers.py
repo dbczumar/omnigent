@@ -33,6 +33,7 @@ from omnigent.factory.ticket_workers import (
     open_ticket_worker,
     review_kickoff_text,
 )
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
@@ -94,6 +95,53 @@ async def _settled(workers: TicketWorkers) -> None:
         if not workers._tasks:
             return
         await asyncio.gather(*list(workers._tasks), return_exceptions=True)
+
+
+async def test_a_worker_names_the_category_its_ticket_was_filed_without(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        task = [*assigned, {"key": TASK_LABEL_KEY, "value": ""}]
+        filed = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[*task, {"key": "category", "value": "Certificates"}],
+        )
+        bare = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Book the room", labels=task
+        )
+        # A worker's own sub-ticket isn't a task: it's never shown with a category.
+        step = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Check the room's size", labels=assigned
+        )
+        await _settled(workers)
+
+        project = factory.project(project_id)
+        kickoffs = dict(turns.sent)
+        for ticket in (filed, bare, step):
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None, ticket
+            ticket["kickoff"] = kickoffs[worker.id]
+        assert "category" not in filed["kickoff"]
+        assert "category" not in step["kickoff"]
+        assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
+        assert "one or two words" in bare["kickoff"]
+        assert "at most 14 characters" in bare["kickoff"]
+        assert "`add_labels` with key `category`" in bare["kickoff"]
+        assert bare["kickoff"].endswith(
+            "Reuse one of the board's when it covers the work: Certificates; never add one "
+            "that overlaps them."
+        )
+    finally:
+        await workers.stop()
 
 
 async def test_each_assigned_ticket_gets_its_own_session_from_the_role(

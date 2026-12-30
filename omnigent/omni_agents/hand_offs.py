@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,16 @@ OWN_WORK_RETRY_SECONDS = 60
 def hand_off_item_id(ticket_id: str, thread_id: str) -> str:
     """The id of the request item a hand-off of *ticket_id* puts in *thread_id*."""
     seed = f"omni-hand-off:{ticket_id}:{thread_id}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+#: The ``event_type`` of the chat item that records which agent task the person named.
+HAND_OFF_NAMED_EVENT = "omni.hand_off.named"
+
+
+def hand_off_named_item_id(ticket_id: str, receiver_id: str) -> str:
+    """The id of the chat item that records the person naming *receiver_id* for *ticket_id*."""
+    seed = f"omni-hand-off-named:{ticket_id}:{receiver_id}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -240,6 +251,53 @@ def _chat_messages(store: ConversationStore, chat_id: str) -> Iterator[Any]:
         older_than = page.data[-1].id
 
 
+#: How soon after a chat records a task its request reaches the agent's thread, at most.
+_REQUEST_SENT_WITHIN_SECONDS = 10 * 60
+#: Settled answers, by (thread, chat, number, since): once the window has passed, the
+#: thread's messages from then don't change, so each pass needn't read them again.
+_requested_settled: dict[tuple[str, str, int, int], bool] = {}
+_REQUESTED_SETTLED_MAX = 4096
+
+
+def hand_off_requested(
+    store: ConversationStore, thread_id: str, chat_id: str, number: int | None, since: int
+) -> bool:
+    """Whether *chat_id* sent the thread the request for its task *number*, recorded at *since*.
+
+    The proof for a hand-off sent before the server kept a record of each delivery: the
+    server-written message from that chat that hands this task over, soon after it was
+    recorded. ``False`` when none is found or the thread can't be read.
+    """
+    if number is None:
+        return False
+    key = (thread_id, chat_id, number, since)
+    if key in _requested_settled:
+        return _requested_settled[key]
+    header = f"{_PEER_MESSAGE_PREFIX}{chat_id}]"
+    found = False
+    try:
+        for item in _chat_messages(store, thread_id):
+            if item.created_at < since:
+                break
+            if item.created_at > since + _REQUEST_SENT_WITHIN_SECONDS:
+                continue
+            text = _message_text(item)
+            if getattr(item.data, "role", None) != "user" or not text.startswith(header):
+                continue
+            match = _REQUEST_NUMBER.search(text[len(header) :])
+            if match is not None and int(match.group(1)) == number:
+                found = True
+                break
+    except Exception:
+        _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
+        return False
+    if time.time() > since + _REQUEST_SENT_WITHIN_SECONDS:
+        if len(_requested_settled) >= _REQUESTED_SETTLED_MAX:
+            _requested_settled.clear()
+        _requested_settled[key] = found
+    return found
+
+
 def hand_off_acknowledgement(
     store: ConversationStore,
     chat_id: str,
@@ -343,32 +401,59 @@ def hand_off_progress(store: ConversationStore, ticket: Ticket) -> tuple[bool | 
 
 
 def hand_off_view(
-    ticket: Ticket, store: ConversationStore | None, now: int
+    ticket: Ticket,
+    store: ConversationStore | None,
+    now: int,
+    receiver: Ticket | None = None,
+    asking: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Who a handed-off task went to and whether they've started; ``None`` for other tasks."""
+    """Who a handed-off task went to and whether they've started; ``None`` for other tasks.
+
+    *receiver* is the agent's own ticket the task is linked to, when there is one: its
+    number is the agent's task, and a linked task has been acknowledged, so it has started.
+    *asking* refers to that ticket while it waits on a person, so the row folds its ask in
+    rather than repeat the question.
+    """
     agent = _label(ticket, HANDED_OFF_LABEL)
     if agent is None:
         return None
     started, acknowledged = hand_off_progress(store, ticket) if store is not None else (None, None)
+    if receiver is not None:
+        started = True
+        acknowledged = f"T-{receiver.number}" if receiver.number else acknowledged
     return {
         "agent": agent,
         "session_id": _label(ticket, HAND_OFF_THREAD_LABEL),
         # None when the thread can't be read, which never reads as stalled.
         "started": started,
         "acknowledged": acknowledged is not None,
-        # The receiving agent's own task number, from its acknowledgement.
+        # The receiving agent's own task number, from its acknowledgement or its link.
         "their_task": acknowledged or None,
+        "asking": asking if receiver is not None else None,
         "since": ticket.created_at,
         "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
     }
 
 
-def _hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
+def hand_off_delivered(factory: Any, ticket_id: str, thread_id: str) -> bool:
     store = factory.conversation_store
     item_id = hand_off_item_id(ticket_id, thread_id)
     return store is not None and (
         store.get_item(thread_id, item_id) is not None
         or hand_off_echo(store, ticket_id, thread_id) is not None
+    )
+
+
+def hand_off_sent(factory: Any, ticket: Ticket, chat_id: str, thread_id: str) -> bool:
+    """Whether the server sent *chat_id*'s request for *ticket* into the agent's *thread_id*.
+
+    Its delivery record is the proof; a request sent before those records were kept is
+    proved by its message instead.
+    """
+    store = factory.conversation_store
+    return hand_off_delivered(factory, ticket.id, thread_id) or (
+        store is not None
+        and hand_off_requested(store, thread_id, chat_id, ticket.number, ticket.created_at)
     )
 
 
@@ -388,6 +473,17 @@ def open_hand_off(factory: Any, chat: Any, agent_project_id: str) -> Ticket | No
 
 def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
     """Each open task *chat* handed to the agent whose board is *agent_project_id*."""
+    return _hand_offs(factory, chat, agent_project_id, open_only=True)
+
+
+def sent_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[Ticket]:
+    """Each task *chat* handed to the agent whose board is *agent_project_id*, open or closed."""
+    return _hand_offs(factory, chat, agent_project_id, open_only=False)
+
+
+def _hand_offs(
+    factory: Any, chat: Any, agent_project_id: str, *, open_only: bool
+) -> Iterator[Ticket]:
     from omnigent.factory.stages import project_stages
     from omnigent.planes.project_records import factory_settings
 
@@ -396,17 +492,15 @@ def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[T
     project = factory.project(chat.project_id, refresh_gate=False)
     if project is None:
         return
-    open_stages = [
-        stage.id
-        for stage in project_stages(factory_settings(project.config)).stages
-        if not stage.is_complete
-    ]
-    if not open_stages:
+    stages = project_stages(factory_settings(project.config)).stages
+    open_stages = [stage.id for stage in stages if not stage.is_complete]
+    scanned = open_stages if open_only else [stage.id for stage in stages]
+    if not scanned:
         return
     threads: dict[str, bool] = {}
     after: str | None = None
     for _ in range(_HAND_OFF_PAGES):
-        page = factory.tickets.scan_ticket_page(project.id, open_stages, after=after)
+        page = factory.tickets.scan_ticket_page(project.id, scanned, after=after)
         for ticket in page.items:
             thread_id = _label(ticket, HAND_OFF_THREAD_LABEL)
             if thread_id is None or _label(ticket, HAND_OFF_CHAT_LABEL) != chat.id:
@@ -416,7 +510,7 @@ def open_hand_offs(factory: Any, chat: Any, agent_project_id: str) -> Iterator[T
                 threads[thread_id] = thread is not None and thread.project_id == agent_project_id
             # Labels are writable from the board; the request the server put in the agent's
             # thread is what proves this chat handed the task to that agent.
-            if threads[thread_id] and _hand_off_delivered(factory, ticket.id, thread_id):
+            if threads[thread_id] and hand_off_sent(factory, ticket, chat.id, thread_id):
                 yield ticket
         after = page.next_cursor
         if after is None:

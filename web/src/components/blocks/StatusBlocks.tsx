@@ -25,6 +25,7 @@ import {
   ShieldEllipsisIcon,
   ShieldXIcon,
   ShrinkIcon,
+  SlidersHorizontalIcon,
   SplitIcon,
   XIcon,
   type LucideIcon,
@@ -43,8 +44,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { requestModelPicker, useModelPickerAvailable } from "@/hooks/useModelPickerHotkey";
 import { sessionQueryOptions } from "@/hooks/useSession";
-import { agentOfChat } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
 import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
@@ -168,9 +170,23 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
-  // The server moves a session off a model out of budget, so a retry runs on the new one.
+  // The server moves a session off a model out of budget once, so a retry runs on the new
+  // one; when no move is left the card offers the model picker instead (needsModelChoice).
   "budget_exhausted",
 ]);
+
+// The server's budget line when no automatic move is left (see budget_exhausted_message);
+// a retry would resend on the spent model, so the card opens the model picker instead.
+const BUDGET_PICK_MODEL_TEXT = "Pick another model to keep going.";
+
+const CARD_ACTION_CLASS =
+  "mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]";
+
+/** True when the latest budget refusal among `errors` left no model to move to. */
+function needsModelChoice(errors: { code: string; message: string }[]): boolean {
+  const latest = errors.findLast((error) => error.code === "budget_exhausted");
+  return latest !== undefined && latest.message.includes(BUDGET_PICK_MODEL_TEXT);
+}
 
 // Failed turns the runner itself survived: the session is healthy, so retry
 // continues the turn in place (posts a continuation) instead of resuming the
@@ -442,7 +458,19 @@ export function ErrorBanner({
   // A lost runner beside a spent budget needs its resume first; the message then runs.
   const actionableError =
     retryableErrors.find((error) => error.code !== "budget_exhausted") ?? retryableErrors[0];
-  const retryable = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  const pickerConversationId = useScopedConversationId();
+  const pickerAvailable = useModelPickerAvailable(pickerConversationId);
+  const canAct = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  // Only where this chat's own composer can open its picker; elsewhere Retry stays.
+  // Once the person has opened the picker from here, Retry continues the turn on their pick.
+  const [pickerOpened, setPickerOpened] = useState(false);
+  const choosesModel =
+    canAct &&
+    !pickerOpened &&
+    pickerAvailable &&
+    actionableError.code === "budget_exhausted" &&
+    needsModelChoice(retryableErrors);
+  const retryable = canAct && !choosesModel;
   const retryLabel =
     actionableError && CONTINUE_TURN_ERROR_CODES.has(actionableError.code)
       ? "Retry"
@@ -626,10 +654,25 @@ export function ErrorBanner({
                 void retry();
               }}
               style={{ fontSize: "var(--text-13, 13px)" }}
-              className="mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
+              className={CARD_ACTION_CLASS}
             >
               <RotateCwIcon className="size-3.5" aria-hidden="true" />
               {retryLabel}
+            </Button>
+          ) : choosesModel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (requestModelPicker(pickerConversationId)) setPickerOpened(true);
+              }}
+              style={{ fontSize: "var(--text-13, 13px)" }}
+              className={CARD_ACTION_CLASS}
+            >
+              <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+              Choose model
             </Button>
           ) : null}
           <Button
@@ -1118,8 +1161,8 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
   const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
   // Only an agent's chat shows its Tasks panel, so only there can a task open in it.
-  const projectId = agentOfChat(session.data?.labels, session.data?.projectId)
-    ? (session.data?.projectId ?? null)
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
+    ? (session.data.projectId ?? null)
     : null;
   const link = (reference: string, at: number) => {
     if (scope?.agentSessionId || !conversationId || !projectId)

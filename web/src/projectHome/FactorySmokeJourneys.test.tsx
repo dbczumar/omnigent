@@ -2050,7 +2050,7 @@ it.each(["missing", "cached", "refused"])(
         expect(row.querySelector('[data-harness-icon="codex"]')).toHaveClass("size-5");
       } else expect(row.querySelector(".lucide-bot")).not.toBeNull();
     }
-    expect(screen.getByText("System")).toBeVisible();
+    expect(screen.getByText("Omnigent")).toBeVisible();
     expect(server.requests.some((request) => request.includes("/v1/sessions/"))).toBe(false);
     expect(screen.getAllByRole("img", { name: "Agent" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Hide 1 agent note" })).toHaveAttribute(
@@ -2986,7 +2986,7 @@ it.each(["note", "edit"])(
   },
 );
 
-it("shows an automatic board check as System, not as the project owner who authorizes it", async () => {
+it("shows an automatic board check as Omnigent, not as the project owner who authorizes it", async () => {
   // The entry keeps the owner's user id for authorization; the feed only changes its display.
   const server = serve();
   server.events.push(
@@ -3008,7 +3008,7 @@ it("shows an automatic board check as System, not as the project owner who autho
     screen
       .getAllByTestId("factory-ticket-event")
       .find((item) => item.dataset.ticketEventPosition === position)!;
-  expect(within(entry("1")).getByText("System")).toBeVisible();
+  expect(within(entry("1")).getByText("Omnigent")).toBeVisible();
   expect(within(entry("1")).queryByTestId("factory-avatar")).toBeNull();
   expect(within(entry("2")).getByTestId("factory-avatar")).toBeVisible();
 });
@@ -3609,6 +3609,22 @@ it.each<{ levels?: FactoryShareLevel[]; owner: boolean; checkLayout?: boolean }>
     expect(server.shares).toEqual(otherShares);
   },
 );
+
+it("keeps the project share copy and User ID label outside an agent", async () => {
+  serve();
+  await resolveIdentity();
+  mount(<SettingsView />);
+  fireEvent.click(screen.getByRole("button", { name: "Share" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share Payments" });
+  expect(
+    within(dialog).getByText(/Viewers can read the board\. Editors can also file, edit/),
+  ).toBeVisible();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).toBeVisible();
+  expect(within(dialog).queryByRole("combobox", { name: "Email" })).toBeNull();
+  expect(within(dialog).getByRole("combobox", { name: "User ID" })).not.toHaveClass(
+    "mobile-touch-target",
+  );
+});
 
 it("warns, without blocking, when Manager is chosen on an agent that runs as its owner", async () => {
   const server = serve();

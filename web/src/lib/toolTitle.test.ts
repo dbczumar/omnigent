@@ -3,6 +3,7 @@ import {
   formatToolRunLabel,
   formatToolTitle,
   humanizeToolName,
+  isPlumbingToolName,
   shellCommandPreview,
   shellToolCall,
   splitEnvPrefix,
@@ -524,6 +525,55 @@ describe("splitToolName", () => {
   });
 });
 
+describe("automation titles", () => {
+  it("reads the schedule in words, not as a rule", () => {
+    const create = formatToolTitle("mcp__omnigent__sys_scheduled_task_create", {
+      name: "Morning check",
+      prompt: "Check my tasks.",
+      rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0",
+      timezone: "America/Los_Angeles",
+    });
+    expect(create).toEqual({
+      verb: "Create automation",
+      body: "Morning check · Every day at 8:00 AM",
+    });
+    expect(create.body).not.toContain("FREQ");
+  });
+
+  it("names only what an update changes", () => {
+    expect(
+      formatToolTitle("sys_scheduled_task_update", {
+        scheduled_task_id: "abc",
+        rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0",
+      }).body,
+    ).not.toMatch(/FREQ|abc/);
+    expect(
+      formatToolTitle("sys_scheduled_task_update", { scheduled_task_id: "abc", name: "Digest" }),
+    ).toEqual({ verb: "Update automation", body: "Digest" });
+  });
+
+  it("keeps a delete's internal id out of the row", () => {
+    expect(formatToolTitle("sys_scheduled_task_delete", { scheduled_task_id: "abc" })).toEqual({
+      verb: "Delete automation",
+      body: "",
+    });
+  });
+
+  it("leaves out a schedule it can't put in words", () => {
+    for (const rrule of ["FREQ=DAILY;BYHOUR=9,17;BYMINUTE=0", "FREQ=NOPE"]) {
+      expect(formatToolTitle("sys_scheduled_task_create", { name: "Check", rrule }).body).toBe(
+        "Check",
+      );
+    }
+  });
+
+  it("leaves out the schedule of an automation with no rule", () => {
+    expect(formatToolTitle("sys_scheduled_task_create", { name: "PagerDuty watch" }).body).toBe(
+      "PagerDuty watch",
+    );
+  });
+});
+
 describe("humanizeToolName", () => {
   it.each([
     ["manage_todo_list", undefined, "Manage todo list"],
@@ -719,5 +769,41 @@ describe("Antigravity native tool formatting", () => {
         { name: "grep_search", args: { query: "foo" } },
       ]),
     ).toBe("Ran 1 shell command, listed 2 directories, read 1 file, edited 1 file, ran 1 search");
+  });
+});
+
+describe("isPlumbingToolName", () => {
+  it("marks tool lookups and skill loads, bare or Omnigent-prefixed", () => {
+    for (const name of [
+      "ToolSearch",
+      "tool_search",
+      "Skill",
+      "load_skill",
+      "mcp__omnigent__load_skill",
+    ]) {
+      expect(isPlumbingToolName(name)).toBe(true);
+    }
+  });
+
+  it("leaves real work and other MCP tools alone", () => {
+    for (const name of [
+      "Bash",
+      "sys_scheduled_task_delete",
+      "mcp__omnigent__sys_scheduled_task_delete",
+      "mcp__linear__get_issue",
+      "ToolSearchResults",
+    ]) {
+      expect(isPlumbingToolName(name)).toBe(false);
+    }
+  });
+});
+
+describe("summarizeArgs MCP names", () => {
+  it("shows a tool-search query's MCP tool names as bare names", () => {
+    expect(summarizeArgs({ query: "select:mcp__omnigent__sys_scheduled_task_delete" })).toBe(
+      "select:sys_scheduled_task_delete",
+    );
+    expect(summarizeArgs({ tools: ["mcp__linear__get_issue", "Read"] })).toBe("get_issue, Read");
+    expect(summarizeArgs({ tools: ["mcp__claude_ai_Slack__send_message"] })).toBe("send_message");
   });
 });

@@ -77,15 +77,18 @@ from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.omni_agents.scope import (
     agent_project_id,
     front_lead_scope_in,
+    is_task,
     worker_create_fields,
     worker_refusal,
     worker_scope_in,
 )
 from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import refusal as scope_refusal
+from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.api import (
     SessionPromptAnswer,
     TicketCommentRequest,
@@ -465,14 +468,48 @@ def _receipted(
 
         remote = await dispatch_ticket_write(call.factory, prepare)
         if remote is not None:
-            return remote
+            # A remote receipt has no project_id; the write went to the caller's own board.
+            return await _asking_for_a_category(call, remote, remote)
         local = await run(call, arguments)
         written = _write_receipt(local)
         if include_ask:
             written["ask"] = _ask_receipt(local)
-        return written
+        return await _asking_for_a_category(call, written, local)
 
     return receipt
+
+
+async def _asking_for_a_category(call: _Call, result: Any, shown: Any) -> Any:
+    """*result*, with ``category_needed`` when *shown*, the full ticket it reports on, is a
+    task on the caller's own agent board with no category: whichever agent touches the
+    task first names one, however it got there."""
+    ticket = shown.get("ticket", shown) if isinstance(shown, dict) else None
+    project = call.caller.project
+    if (
+        not isinstance(result, dict)
+        or not isinstance(ticket, dict)
+        or ticket.get("project_id", project.id) != project.id
+        or not is_agent_board(project)
+        or not is_task(ticket)
+        or ticket_category(ticket.get("labels") or []) is not None
+    ):
+        return result
+    try:
+        categories = await to_thread_joined(board_categories, call.factory.tickets, project.id)
+    except Exception:
+        _logger.warning("Couldn't read the categories in use", exc_info=True)
+        categories = []
+    return {**result, "category_needed": category_ask(ticket.get("number"), categories)}
+
+
+def _get_ticket() -> _Run:
+    read = _in_thread(tickets.get_ticket, "ticket_id")
+
+    async def run(call: _Call, arguments: BaseModel) -> Any:
+        ticket = await read(call, arguments)
+        return await _asking_for_a_category(call, ticket, ticket)
+
+    return run
 
 
 async def _update_identity(call: _Call, arguments: BaseModel) -> Any:
@@ -1016,7 +1053,7 @@ TOOLS: tuple[_Tool, ...] = (
         "Read one ticket, with its open ask and completed_at: when it entered the end "
         "stages it's in now, or null." + _SCOPE,
         _TicketRef,
-        _in_thread(tickets.get_ticket, "ticket_id"),
+        _get_ticket(),
     ),
     _Tool(
         "ticket_events",

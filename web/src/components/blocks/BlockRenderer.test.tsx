@@ -898,6 +898,72 @@ describe("BlockRenderer dispatch", () => {
       expect(screen.getByText("Worked for 1m 46s")).toBeDefined();
     });
 
+    it("hides tool lookups and skill loads from the steps and their count", () => {
+      const lookup = (id: string, name: string, args: Record<string, unknown>): RenderItem => ({
+        kind: "tool",
+        itemId: id,
+        execution: {
+          name,
+          arguments: args,
+          argsSummary: "",
+          callId: `c_${id}`,
+          agentName: "nessie",
+          executedBy: "server",
+          output: "ok",
+        },
+        output: "ok",
+        state: "output-available",
+        startedAt: null,
+        duration: undefined,
+      });
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Deleting it.", final: true },
+        lookup("t1", "ToolSearch", { query: "select:mcp__omnigent__sys_scheduled_task_delete" }),
+        lookup("s1", "Skill", { skill: "omni-automations" }),
+        lookup("d1", "mcp__omnigent__sys_scheduled_task_delete", { id: "task_1" }),
+        { kind: "text", itemId: "m1", text: "Removed.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Worked" }));
+      expect(screen.getByText("Called 1 tool")).toBeDefined();
+      expect(screen.queryByText("Called 3 tools")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Called 1 tool" }));
+      expect(screen.getByText("Delete automation")).toBeDefined();
+      expect(screen.queryByText(/Tool search/)).toBeNull();
+      expect(screen.queryByText(/omni-automations/)).toBeNull();
+      expect(document.body.textContent).not.toContain("mcp__");
+    });
+
+    it("draws no fold for a turn that only looked up tools before answering", () => {
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Checking.", final: true },
+        {
+          kind: "tool",
+          itemId: "t1",
+          execution: {
+            name: "ToolSearch",
+            arguments: { query: "select:mcp__omnigent__sys_session_list" },
+            argsSummary: "",
+            callId: "c_t1",
+            agentName: "nessie",
+            executedBy: "server",
+            output: "ok",
+          },
+          output: "ok",
+          state: "output-available",
+          startedAt: null,
+          duration: undefined,
+        },
+        { kind: "text", itemId: "m1", text: "Here it is.", final: true },
+      ];
+      const { container } = render(<BlockRenderer items={items} sessionStatus="idle" />);
+      expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Worked" })).toBeNull();
+      expect(screen.getByText("Here it is.")).toBeDefined();
+      expect(container.textContent).not.toContain("mcp__");
+    });
+
     it("uses a compact accessible trigger and pins expanded work to a vertical line", () => {
       const items: RenderItem[] = [
         tool(1),

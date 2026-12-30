@@ -109,7 +109,7 @@ import { useSessionShared } from "@/hooks/useSessionShared";
 import type { NativeModelOption, Session, SessionStatus, SkillSummary } from "@/lib/types";
 import { usePromptHistory } from "@/hooks/usePromptHistory";
 import { useReplyDraft } from "@/hooks/useReplyDraft";
-import { useModelPickerHotkey } from "@/hooks/useModelPickerHotkey";
+import { useModelPickerHotkey, useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { useFocusComposerHotkey } from "@/hooks/useFocusComposerHotkey";
 import { useTypeToComposer } from "@/hooks/useTypeToComposer";
 import { useAutoGrowTextarea } from "@/hooks/useAutoGrowTextarea";
@@ -132,6 +132,7 @@ import {
   hasServerQueuedInputs,
   holdsInitialDraft,
   isRateLimitHeld,
+  isServerOutageNotice,
   isStaleTempConvId,
   onPendingInitialPrompt,
   returnPendingInitialPrompt,
@@ -846,16 +847,21 @@ export function ChatPage() {
   // copy. A normal terminal runner launch keeps the standard Working shimmer
   // so startup does not introduce a second, special chat state.
   const spinUpInFlight = sandboxLaunching;
-  const showsWorking = computeShowsWorking(sessionStatus, {
-    hasPendingElicitation,
-    runnerOnline,
-    backgroundTaskCount,
-    // Optimistic: light up the moment this client dispatches, without waiting
-    // for the server's ``running``. The sidebar row already reads this same
-    // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
-    // server confirmed; now they agree immediately.
-    localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
-  });
+  // A send held for a server outage shows only its waiting line: no Working row, even while
+  // its resend is in flight, until the server accepts it.
+  const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
+  const showsWorking =
+    !outageWaiting &&
+    computeShowsWorking(sessionStatus, {
+      hasPendingElicitation,
+      runnerOnline,
+      backgroundTaskCount,
+      // Optimistic: light up the moment this client dispatches, without waiting
+      // for the server's ``running``. The sidebar row already reads this same
+      // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
+      // server confirmed; now they agree immediately.
+      localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
+    });
 
   // A fork of a coding session carries the source id in this label (set by
   // fork_conversation). It is provenance — it persists after the clone is
@@ -3089,6 +3095,7 @@ function ComposerImpl(
   const modelPickerHotkeyEnabled =
     showModels && codexModelOptions.length > 0 && !isReadOnly && !unreachable && !configBusy;
   useModelPickerHotkey(() => openPicker("harness"), modelPickerHotkeyEnabled);
+  useModelPickerRequests(composerSessionId, () => openPicker("harness"), modelPickerHotkeyEnabled);
   const hydratedComposerContext = useMemo(
     () => composerContextFromLabels(composerSession?.labels),
     [composerSession?.labels],
@@ -4757,10 +4764,14 @@ function ComposerImpl(
     if (
       (!trimmed && files.length === 0 && !hasMentions && localReviewComments.length === 0) ||
       isReadOnly ||
-      sendDisabledReason !== null ||
-      hasPendingElicitation
+      sendDisabledReason !== null
     )
       return;
+    // A message sent now would sit unread behind the card, so the draft stays and Enter says why.
+    if (hasPendingElicitation) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
     if (sendBlockedReason !== null) {
       toast.error(sendBlockedReason);
@@ -5943,9 +5954,10 @@ function ComposerImpl(
                 popoverSlot={composerSessionId === null ? undefined : "harness"}
                 inPlace={!controlsElsewhere}
               >
-                <div className="flex min-w-0 items-center rounded-lg">
+                <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                   <SessionHarnessPicker
                     appearance={isMobile ? "header" : "composer"}
+                    offerHeaderEntry={isMobile}
                     busy={configBusy}
                     busyRef={configBusyRef}
                     setBusy={setConfigBusy}
@@ -6126,6 +6138,10 @@ export function useWorkingSignals({
       status === "streaming" || awaitingNativePickup || hasPendingInitialMessage || launchNoteShown,
   };
 }
+
+/** Why Enter keeps a draft while the chat waits on an answer to a card above. */
+export const PENDING_REQUEST_SEND_REASON =
+  "Answer the request above first. Your message stays here and you can send it after.";
 
 /**
  * Whether the main chat's display-only "Working…" indicator should light up.

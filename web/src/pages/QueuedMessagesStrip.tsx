@@ -243,7 +243,11 @@ function QueuedRow({
       )}
       {message.waitingForHost && !message.requiresRetry && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          {message.sandboxStartDeadline !== undefined ? "Waiting for sandbox" : "Waiting for host"}
+          {message.serverOutage === true
+            ? "Waiting for server"
+            : message.sandboxStartDeadline !== undefined
+              ? "Waiting for sandbox"
+              : "Waiting for host"}
         </span>
       )}
       {/* Always visible (not hover-gated) so the actions are discoverable;

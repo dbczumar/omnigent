@@ -104,7 +104,9 @@ import {
 } from "@/pages/settings/search/settingsControl";
 import {
   ARCHIVED_RETENTION_OPTIONS,
+  ARCHIVED_AGENTS_ENTRY,
   ARCHIVED_SESSIONS_ENTRY,
+  ARCHIVED_VIEW_ENTRY,
 } from "@/pages/settings/search/catalog/archived";
 import {
   SETTINGS_NO_TOOLTIP,
@@ -233,7 +235,9 @@ import {
 } from "@/hooks/useConversations";
 import { conversationDisplayLabel } from "@/shell/sidebarNav";
 import { absoluteTime } from "@/lib/relativeTime";
-import { useLocation, useNavigate } from "@/lib/routing";
+import { useLocation, useNavigate, useSearchParams } from "@/lib/routing";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ArchivedAgentsList } from "@/pages/settings/ArchivedAgentsList";
 import { settingsSectionTitle, useSettingsRoute } from "@/shell/settingsNav";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { ImportSessionsPanel } from "@/shell/ImportSessionsPanel";
@@ -652,12 +656,12 @@ export function SettingsPage() {
       {section === "shortcuts" && <ShortcutsSection />}
       {section === "import" && <ImportSection />}
       {section === "managed-memory" && info !== "loading" && info.memory === true && (
-        <Section title="Manage memory">
+        <Section title="Manage memory" className="settings-touch">
           <ManagedMemorySettingsGroup />
         </Section>
       )}
       {section === "account" && hasAuthSession && <AccountSection />}
-      {section === "archived" && <ArchivedSection />}
+      {section === "archived" && <ArchivedPage />}
       {section === "cli" && isElectronShell() && <LocalCliSection />}
       {section === "updates" && isElectronShell() && <UpdatesSection />}
     </PageScroll>
@@ -668,14 +672,16 @@ export function SettingsPage() {
 function Section({
   title,
   description,
+  className,
   children,
 }: {
   title: string;
   description?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section>
+    <section className={className}>
       <h1 className="text-2xl font-medium">{title}</h1>
       {description && (
         <p className="mt-1 text-sm text-muted-foreground max-md:hidden">{description}</p>
@@ -2608,7 +2614,11 @@ function GeneralSection() {
   const pullRequestsV2 = usePullRequestsV2();
   const githubReadBudget = isFeatureEnabled(info, "github_read_budget");
   return (
-    <Section title="General" description="Configure general Omnigent behavior.">
+    <Section
+      title="General"
+      description="Configure general Omnigent behavior."
+      className="settings-touch"
+    >
       <div className="flex flex-col gap-6">
         <SettingsGroup title="Composer" testId="settings-group-composer">
           <ComposerSendShortcutControl />
@@ -3762,7 +3772,48 @@ function useLocationCheckpoint(): () => () => boolean {
   }, []);
 }
 
-function ArchivedSection() {
+/** Settings › Archived: archived sessions, or archived agents on `?tab=agents`. */
+function ArchivedPage() {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "agents" ? "agents" : "sessions";
+  const tabs = (
+    <SettingsItem entry={ARCHIVED_VIEW_ENTRY}>
+      <span id={settingsLabelId(ARCHIVED_VIEW_ENTRY)} className="sr-only">
+        {ARCHIVED_VIEW_ENTRY.label}
+      </span>
+      <span id={settingsDescriptionId(ARCHIVED_VIEW_ENTRY)} className="sr-only">
+        {ARCHIVED_VIEW_ENTRY.description}
+      </span>
+      <Tabs
+        value={tab}
+        onValueChange={(value) =>
+          setParams(value === "agents" ? { tab: "agents" } : {}, { replace: true })
+        }
+        className="mb-4"
+      >
+        <TabsList {...settingsControlProps(ARCHIVED_VIEW_ENTRY)}>
+          <TabsTrigger value="sessions" data-testid="archived-tab-sessions">
+            Sessions
+          </TabsTrigger>
+          <TabsTrigger value="agents" data-testid="archived-tab-agents">
+            Agents
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </SettingsItem>
+  );
+  if (tab === "sessions") return <ArchivedSection tabs={tabs} />;
+  return (
+    <Section title={ARCHIVED_AGENTS_ENTRY.label} description={ARCHIVED_AGENTS_ENTRY.description}>
+      {tabs}
+      <SettingsItem entry={ARCHIVED_AGENTS_ENTRY}>
+        <ArchivedAgentsList />
+      </SettingsItem>
+    </Section>
+  );
+}
+
+function ArchivedSection({ tabs }: { tabs?: ReactNode }) {
   // `undefined` = all projects; a name scopes the list to that project.
   const [project, setProject] = useState<string | undefined>(undefined);
   // Matches titles and message text server-side, as the sidebar and ⌘K search do.
@@ -3933,6 +3984,7 @@ function ArchivedSection() {
         title={ARCHIVED_SESSIONS_ENTRY.label}
         description={ARCHIVED_SESSIONS_ENTRY.description}
       >
+        {tabs}
         <div className="mb-3 flex h-8 max-w-md items-center gap-2 rounded-lg border border-border px-2.5">
           <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <input
