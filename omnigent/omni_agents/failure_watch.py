@@ -148,6 +148,9 @@ _HOT_PROJECTS_MAX = 256
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
+#: The oldest open tasks whose lines are read for a board role's revives: its lines go on the
+#: oldest task not already flagged.
+_REVIVE_TICKETS_READ = 5
 #: Newest session items read for the worker's own activity; a run of a person's or this
 #: watch's messages longer than this reads as no activity, which errs toward a stall.
 _SESSION_ITEMS_READ = 20
@@ -309,6 +312,25 @@ def lasting_failure(session: Conversation | None, *, now: float) -> str | None:
     return _LASTING_FAILURES.get(classify_native_turn_error(code, message))
 
 
+#: The start of the error a runner fails to start with when no host of the person's can run
+#: the role's harness; the Stuck line says so plainly instead of reviving it on a timer.
+_NO_HARNESS_HOST_PREFIX = "No online host of yours has "
+_RUNNER_FAILED_TO_START = "runner_failed_to_start"
+
+
+def runner_start_failure(session: Conversation | None) -> str | None:
+    """The error *session*'s runner failed to start with, or ``None`` when it didn't fail so.
+
+    A brief sent to such a session fails at once, so it's started afresh, not prompted.
+    """
+    if session is None or session.labels.get(_LAST_TASK_ERROR_CODE_LABEL_KEY) != (
+        _RUNNER_FAILED_TO_START
+    ):
+        return None
+    message = (session.labels.get(_LAST_TASK_ERROR_MESSAGE_LABEL_KEY) or "").strip()
+    return message or "its runner didn't start"
+
+
 def _lower_first(text: str) -> str:
     return text[:1].lower() + text[1:]
 
@@ -452,6 +474,8 @@ class FailureWatch:
         self._revive_times: dict[tuple[str, str], list[float]] = {}
         # Board roles that keep stopping: flagged once, and not revived until seen live.
         self._gave_up: set[tuple[str, str]] = set()
+        # Board roles whose revives and flag were read back from their tickets since start.
+        self._revives_loaded: set[tuple[str, str]] = set()
         self._owner_scope = owner_scope
         self._owned_projects = owned_projects
         self._clock = clock
@@ -1704,17 +1728,34 @@ class FailureWatch:
                 self._gave_up.discard(key)
                 await self._clear_board_flag(project, identity_id, label, page.items)
                 continue
+            await self._load_revives(project, identity_id, session_id, page.items)
             if key in self._gave_up or self._cooling(*key):
                 continue
             try:
+                runner_error = runner_start_failure(session)
+                if runner_error is not None and runner_error.startswith(_NO_HARNESS_HOST_PREFIX):
+                    # No host can run it, so another start only fails the same way.
+                    await self._give_up(
+                        project,
+                        anchor,
+                        label,
+                        identity_id,
+                        f"can't start: no host can run this harness. {runner_error}",
+                    )
+                    continue
                 if self._revives_used(key, now) >= BOARD_REVIVES_PER_WINDOW:
+                    how = (
+                        f"and its runner never started: {runner_error}"
+                        if runner_error is not None
+                        else "and keeps stopping"
+                    )
                     await self._give_up(
                         project,
                         anchor,
                         label,
                         identity_id,
                         f"has been started again {BOARD_REVIVES_PER_WINDOW} times in an hour "
-                        "and keeps stopping",
+                        + how,
                     )
                     continue
                 cause = lasting_failure(session, now=now)
@@ -1722,10 +1763,12 @@ class FailureWatch:
                     # A restart would meet the same error again, so a person decides.
                     await self._give_up(project, anchor, label, identity_id, f"stopped: {cause}")
                     continue
-                # An idle session that stopped on one turn's error is prompted, not replaced.
+                # An idle session that stopped on one turn's error is prompted, not replaced;
+                # one whose runner never started can't take a prompt, so it's started afresh.
                 errored = (
                     session is not None
                     and not session.archived
+                    and runner_error is None
                     and _agent_state(session, int(now)) in ("error", "failed")
                 )
                 started = await self._revive(
@@ -1751,6 +1794,62 @@ class FailureWatch:
         revived_at, _ = self._revived.get((project_id, identity_id), (-math.inf, None))
         return self._clock() - revived_at < RESTART_COOLDOWN_S
 
+    async def _load_revives(
+        self,
+        project: Project,
+        identity_id: str,
+        session_id: str | None,
+        tickets: Sequence[Ticket],
+    ) -> None:
+        """Read a board role's revives in the window, and a flag it still has, off its tickets.
+
+        Counts live in memory, so without this each server restart would start the cap over and
+        flag another task. Done once per role; a revive line without a role is matched by session.
+        """
+        key = (project.id, identity_id)
+        if key in self._revives_loaded:
+            return
+        self._revives_loaded.add(key)
+        now = self._clock()
+        seen: list[float] = []
+        for ticket in sorted(tickets, key=lambda ticket: ticket.created_at)[:_REVIVE_TICKETS_READ]:
+            try:
+                events = await asyncio.to_thread(
+                    self._factory.tickets.list_events,
+                    project.id,
+                    ticket.id,
+                    newest_first=True,
+                    limit=_EVENTS_READ,
+                )
+            except Exception:
+                _logger.warning("Failure watch couldn't read a board role's lines", exc_info=True)
+                continue
+            newest_stuck = True
+            for event in events.items:
+                marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+                if not isinstance(marker, dict):
+                    continue
+                kind = marker.get("kind")
+                board = marker.get("cycle") == "board"
+                if kind == "stuck":
+                    # The newest flag on a still-Stuck task is the one standing.
+                    if newest_stuck and board and marker.get("identity") == identity_id:
+                        if has_label(ticket, STUCK_LABEL):
+                            self._gave_up.add(key)
+                    newest_stuck = False
+                    continue
+                role = marker.get("identity")
+                mine = role == identity_id or (
+                    role is None
+                    and session_id is not None
+                    and marker.get("session_id") == session_id
+                )
+                if kind == "revive" and board and mine:
+                    if now - event.created_at < BOARD_REVIVE_WINDOW_S:
+                        seen.append(float(event.created_at))
+        # Read before this watch revives the role, so nothing here is counted twice.
+        self._revive_times[key] = sorted([*seen, *self._revive_times.get(key, [])])
+
     def _revives_used(self, key: tuple[str, str], now: float) -> int:
         """How many times *key* was revived in the window, pruning older tries."""
         times = [at for at in self._revive_times.get(key, []) if now - at < BOARD_REVIVE_WINDOW_S]
@@ -1765,6 +1864,7 @@ class FailureWatch:
             await self._flag_role_down(project, ticket, "coordinator", None)
             return None
         key = (project.id, roles.router)
+        await self._load_revives(project, roles.router, roles.sessions.get(roles.router), [ticket])
         if self._cooling(*key):
             # Revived a moment ago, possibly by this pass: that session is the coordinator.
             _, started = self._revived[key]
@@ -1839,7 +1939,12 @@ class FailureWatch:
             f"revive:{started}:{attempt}",
             f"The {label} wasn't running, so it was started again.",
             actor,
-            session_id=started,
+            marker={
+                "kind": "revive",
+                "cycle": "board",
+                "session_id": started,
+                "identity": identity_id,
+            },
         )
         return started
 
