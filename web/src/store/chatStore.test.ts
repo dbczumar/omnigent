@@ -2523,6 +2523,88 @@ describe("chatStore — handleSessionEvent (session.* events)", () => {
       expect(state.llmModel).toBe("claude-sonnet-5");
     });
 
+    it("rolls the chip back to the running model when a refused switch is answered", async () => {
+      // The server restores the row before it answers the refused PATCH, so the
+      // rejection is what settles the chip; the notice only reports the refusal.
+      seedSession("conv_refused", []);
+      await useChatStore.getState().switchTo("conv_refused");
+      useChatStore.setState({
+        sessionModelOverride: "claude-opus-4-6",
+        llmModel: "claude-opus-4-6",
+      });
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = (typeof input === "string" ? input : input.toString()).split("?")[0];
+        if (path === "/v1/sessions/conv_refused" && init?.method === "PATCH") {
+          return mockResponse(
+            { error: { code: "runner_unavailable", message: "not applied" } },
+            { ok: false, status: 503 },
+          );
+        }
+        if (path === "/v1/sessions/conv_refused") {
+          return mockResponse({ id: "conv_refused", model_override: "claude-opus-4-6" });
+        }
+        return defaultFetchHandler(input, init);
+      });
+
+      const ask = useChatStore.getState().setModel("claude-opus-4-7", { expectConfirmation: true });
+      await expect(ask).rejects.toMatchObject({ status: 503 });
+
+      const state = useChatStore.getState();
+      expect(state.sessionModelOverride).toBe("claude-opus-4-6");
+      expect(state.llmModel).toBe("claude-opus-4-6");
+      expect(state.pendingModelChange).toBeNull();
+    });
+
+    it("rolls the chip back when the refusal is a waiting-on-person notice", async () => {
+      // A pane waiting on a question refuses the switch and persists an info notice
+      // rather than a live error. The chip still rolls back on the PATCH rejection.
+      seedSession("conv_waiting", []);
+      await useChatStore.getState().switchTo("conv_waiting");
+      useChatStore.setState({
+        sessionModelOverride: "claude-opus-4-6",
+        llmModel: "claude-opus-4-6",
+      });
+      let finish!: (response: Response) => void;
+      fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = (typeof input === "string" ? input : input.toString()).split("?")[0];
+        if (path === "/v1/sessions/conv_waiting" && init?.method === "PATCH") {
+          return new Promise<Response>((resolve) => {
+            finish = resolve;
+          });
+        }
+        if (path === "/v1/sessions/conv_waiting") {
+          return mockResponse({ id: "conv_waiting", model_override: "claude-opus-4-6" });
+        }
+        return defaultFetchHandler(input, init);
+      });
+
+      const ask = useChatStore
+        .getState()
+        .setModel("claude-opus-4-7", { expectConfirmation: true })
+        .catch((err: unknown) => err);
+      expect(useChatStore.getState().sessionModelOverride).toBe("claude-opus-4-7");
+      handleSessionEvent({
+        type: "error",
+        source: "execution",
+        toolName: null,
+        itemId: "item_waiting",
+        responseId: "task_waiting",
+        error: {
+          code: "model_change_not_applied",
+          message: "Answer the question first, then switch models.",
+          level: "info",
+        },
+      });
+      expect(useChatStore.getState().pendingModelChange).toBeNull();
+
+      finish(mockResponse({ error: { code: "runner_unavailable" } }, { ok: false, status: 503 }));
+      await ask;
+
+      const state = useChatStore.getState();
+      expect(state.sessionModelOverride).toBe("claude-opus-4-6");
+      expect(state.llmModel).toBe("claude-opus-4-6");
+    });
+
     it("leaves pending state alone for unrelated errors", () => {
       useChatStore.setState({
         conversationId: "conv_abc",

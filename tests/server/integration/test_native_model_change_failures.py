@@ -199,8 +199,10 @@ class _NativeSession:
         assert self.runner_replies[0].status_code == runner_status
         assert len(self.errors) == 1
         assert self.errors[0]["code"] == "model_change_not_applied"
-        assert self.requested_model in self.errors[0]["message"]
-        assert f"status {runner_status}" in self.errors[0]["message"]
+        # The visible notice is plain words; the model id and status stay in the server log.
+        assert self.errors[0]["message"] == (
+            "The model wasn't switched. It's still running on its previous model."
+        )
         self.assert_model(self.previous_model)
 
 
@@ -415,7 +417,9 @@ async def test_claude_model_confirmation_controls_public_patch_and_rollback(
         refused = session.runner_replies[0].json()
         assert refused["error"] == "claude_native_model_unconfirmed"
         assert "did not confirm" in refused["detail"]
-        assert "did not confirm" in session.errors[0]["message"]
+        assert session.errors[0]["message"] == (
+            "The model wasn't switched. It's still running on its previous model."
+        )
 
 
 @pytest.mark.parametrize(
@@ -581,8 +585,7 @@ async def test_claude_pending_prompt_blocks_model_pick_without_answering_it(
     assert session.errors == []
     [notice] = session.notices
     assert notice["code"] == "model_change_not_applied"
-    assert "Answer it, then switch models again" in notice["message"]
-    assert session.requested_model in notice["message"]
+    assert notice["message"] == "Answer the question first, then switch models."
     persisted = [
         item for item in session.store.list_items(session.session_id).data if item.type == "error"
     ]
@@ -595,6 +598,33 @@ async def test_claude_pending_prompt_blocks_model_pick_without_answering_it(
         for record in caplog.records
     )
     assert sent == []
+    assert session.tunnel.dispatch_errors == []
+
+
+async def test_repeated_blocked_switches_leave_one_notice(
+    client: httpx.AsyncClient,
+    native_session: _NativeSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each blocked attempt keeps the running model and adds no second notice."""
+    session = native_session
+    assert session.claude is not None
+    monkeypatch.setattr(claude_bridge, "_capture_pane", lambda *_args: _QUESTION)
+    monkeypatch.setattr(claude_bridge, "_run_tmux", lambda *_args: None)
+
+    for _attempt in range(3):
+        response = await _pick_model(client, session)
+        assert response.status_code == 503, response.text
+        session.assert_model(session.previous_model)
+
+    assert session.errors == []
+    assert len(session.notices) == 1
+    persisted = [
+        item for item in session.store.list_items(session.session_id).data if item.type == "error"
+    ]
+    assert [(item.data.code, item.data.message) for item in persisted] == [
+        ("model_change_not_applied", "Answer the question first, then switch models.")
+    ]
     assert session.tunnel.dispatch_errors == []
 
 
