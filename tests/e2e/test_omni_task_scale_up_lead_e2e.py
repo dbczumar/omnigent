@@ -151,7 +151,11 @@ def _lead_turn(client: httpx.Client, db_uri: str, project_id: str, needle: str) 
     """The project's session whose turns mention *needle*, and that turn, within a minute."""
     deadline = time.monotonic() + 60.0
     while True:
-        sessions = _ok(client.get("/v1/sessions", params={"project_id": project_id, "limit": 50}))
+        sessions = _ok(
+            client.get(
+                "/v1/sessions", params={"project_id": project_id, "limit": 50, "visibility": "all"}
+            )
+        )
         for session in sessions["data"]:
             role = (session.get("labels") or {}).get(PROJECT_IDENTITY_LABEL_KEY)
             if session.get("project_id") != project_id or identity_key(role) != LEAD_IDENTITY_UUID:

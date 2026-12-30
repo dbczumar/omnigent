@@ -840,6 +840,16 @@ def note_budget_refusal(
             conversation_store.set_labels(conv.id, {BUDGET_SPENT_MODEL_LABEL_KEY: blamed})
         elif conversation_store is not None and BUDGET_SPENT_MODEL_LABEL_KEY in conv.labels:
             conversation_store.delete_label(conv.id, BUDGET_SPENT_MODEL_LABEL_KEY)
+        pending = conv.labels.get(BUDGET_MOVED_MODEL_LABEL_KEY)
+        if (
+            conversation_store is not None
+            and not certain
+            and BUDGET_MOVED_FROM_LABEL_KEY in conv.labels
+            and not (pending and pending == failed)
+        ):
+            # Its pane runs the model it moved to, so this refusal came from there: the
+            # model it moved off no longer explains the error, and a restart must move it.
+            conversation_store.delete_label(conv.id, BUDGET_MOVED_FROM_LABEL_KEY)
     except Exception:
         _logger.warning("Couldn't record session %s's budget refusal", conv.id, exc_info=True)
     return not certain or blamed == failed

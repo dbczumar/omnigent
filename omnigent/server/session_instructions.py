@@ -139,6 +139,10 @@ class SessionInstructionsProvider(Protocol):
     Agent's own skills, ``[{"name": ..., "files": {path: text}}]``, which the runner writes
     into the harness's skill folders; ``None`` when the session has none to offer.
 
+    An optional ``current_instruction_texts(conversation) -> tuple[str | None, str | None]``
+    replaces ``current_instructions`` and returns launch and update text in one read.
+    Without it, update text is the launch text.
+
     An optional ``on_read_failure(conversation)`` reserves and returns a notice writer.
     Successful initialization runs that writer and broadcasts the saved items.
 
@@ -255,6 +259,7 @@ class _ProviderTexts(NamedTuple):
     """
 
     text: str | None
+    update_text: str | None
     sdk_text: str | None
     failed: bool
     skills: frozenset[str] | None
@@ -274,6 +279,7 @@ def _read_providers(
     A provider that can't list its skills still counts its text.
     """
     texts: list[str] = []
+    update_texts: list[str] = []
     sdk_texts: list[str] = []
     skills: set[str] | None = set()
     agent_skills: list[dict[str, object]] | None = None
@@ -283,7 +289,7 @@ def _read_providers(
     cancelled = cancelled or threading.Event()
     for provider in providers:
         if cancelled.is_set():
-            return _ProviderTexts(None, None, True, None)
+            return _ProviderTexts(None, None, None, True, None)
         agent_offer = getattr(provider, "current_agent_skills", None)
         if agent_offer is not None and not agent_skills_failed:
             try:
@@ -305,11 +311,23 @@ def _read_providers(
                 if isinstance(offered_skills, list):
                     agent_skills = [*(agent_skills or []), *offered_skills]
         try:
-            text = (
-                _read_provider(provider.current_instructions, conversation, deadline, cancelled)
-                if retry_transient
-                else provider.current_instructions(conversation)
-            )
+            paired: Callable[[Conversation], tuple[str | None, str | None]] | None
+            paired = getattr(provider, "current_instruction_texts", None)
+            if paired is not None:
+                text, update_text = (
+                    _read_provider(paired, conversation, deadline, cancelled)
+                    if retry_transient
+                    else paired(conversation)
+                )
+            else:
+                text = (
+                    _read_provider(
+                        provider.current_instructions, conversation, deadline, cancelled
+                    )
+                    if retry_transient
+                    else provider.current_instructions(conversation)
+                )
+                update_text = text
         except Exception:
             notify = getattr(provider, "on_read_failure", None)
             if read is not None and notify is not None:
@@ -327,6 +345,8 @@ def _read_providers(
             texts.append(text.strip())
             if getattr(provider, "for_sdk_harnesses", False) is True:
                 sdk_texts.append(text.strip())
+        if update_text and update_text.strip():
+            update_texts.append(update_text.strip())
         offered = getattr(provider, "current_skills", None)
         if offered is None or skills is None:
             continue
@@ -349,6 +369,7 @@ def _read_providers(
             skills = None
     return _ProviderTexts(
         "\n\n".join(texts) or None,
+        "\n\n".join(update_texts) or None,
         "\n\n".join(sdk_texts) or None,
         failed,
         None if skills is None else frozenset(skills),
@@ -432,7 +453,8 @@ async def with_session_instructions(
         Factory session launches with. Not touched when no provider applies.
     :returns: *payload*, or a copy whose envelope carries ``session_instructions`` and
         ``session_skills``, the providers' offered skills, kept and cleared alike. It also
-        carries ``sdk_session_instructions`` when providers for SDK harnesses have text, and
+        carries ``sdk_session_instructions`` when providers for SDK harnesses have text,
+        ``session_update_instructions`` when update text differs from launch text, and
         ``agent_skills`` when a provider offers the session an Omni Agent's skills.
     """
     envelope = payload.get(SESSION_INIT_PAYLOAD_KEY)
@@ -443,6 +465,7 @@ async def with_session_instructions(
         # No provider reads this session, so the Factory window is off for it.
         launch.state = LaunchWindowState.DISABLED
     text: str | None = None
+    update_text: str | None = None
     sdk_text: str | None = None
     skills: frozenset[str] | None = frozenset()
     agent_skills: list[dict[str, object]] | None = None
@@ -451,7 +474,14 @@ async def with_session_instructions(
             cancelled = threading.Event()
             token = _init_launch.set(launch)
             try:
-                text, sdk_text, failed, skills, agent_skills = await asyncio.to_thread(
+                (
+                    text,
+                    update_text,
+                    sdk_text,
+                    failed,
+                    skills,
+                    agent_skills,
+                ) = await asyncio.to_thread(
                     _read_providers,
                     conversation,
                     applying,
@@ -473,6 +503,9 @@ async def with_session_instructions(
     updated = {**envelope, "session_instructions": instructions, **offered}
     if agent_skills is not None:
         updated["agent_skills"] = agent_skills
+    updated.pop("session_update_instructions", None)
+    if (update_text or "") != instructions:
+        updated["session_update_instructions"] = update_text or ""
     # Left out when empty, so an init with no such text is what it was before the field.
     updated.pop("sdk_session_instructions", None)
     if sdk_text:

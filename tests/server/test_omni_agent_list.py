@@ -18,7 +18,7 @@ from omnigent.omni_agents.guidance import (
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
-from omnigent.omni_agents.tools import AGENT_INTAKE, NOT_A_PERSONS_CHAT, UNKNOWN_AGENT
+from omnigent.omni_agents.tools import AGENT_INTAKE, UNKNOWN_AGENT
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
@@ -175,10 +175,14 @@ async def test_agent_list_reaches_only_the_persons_own_agents_from_their_chat(
             assert failed and UNKNOWN_AGENT in refused
         assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
 
-        # A role session on the agent's board isn't a person's chat.
+        # A role session on the agent's board isn't a person's chat: it lists the owner's
+        # agents for filing on, with no thread, and Bob's agent stays out.
         role = _session(db_uri, omni_id, ALICE, role=True)
-        failed, refused = await _call(client, role, AGENT_LIST_TOOL_NAME)
-        assert failed and NOT_A_PERSONS_CHAT in refused
+        failed, listed = await _call(client, role, AGENT_LIST_TOOL_NAME)
+        assert not failed, listed
+        assert listed["data"] and bobs.id not in {row["id"] for row in listed["data"]}
+        assert all(row["session_id"] is None and "can_file" in row for row in listed["data"])
+        assert _project_sessions(db_uri, bobs.id) == [by_name["Bob's notes"]]
     finally:
         for undo in unregister:
             undo()

@@ -66,7 +66,7 @@ NO_ONES_TASK = (
     "PR everyone can see. Nothing was saved."
 )
 #: Sources only a task's requester and Managers can see.
-_TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
+TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
 SAVE_NOT_FOUND = "Memory save not found"
 
 
@@ -221,7 +221,7 @@ def agent_memory_change(
             raise BetaStoreError(NO_SOURCE)
         return _save_for(call, requester, path, options.text, "No source cited")
     # A Manager's answer on their own task is shared at once; anyone else's stays theirs.
-    if options.source.kind in _TASK_SOURCE_KINDS and not _manages(requester_level):
+    if options.source.kind in TASK_SOURCE_KINDS and not _manages(requester_level):
         if requester is None:
             raise BetaStoreError(NO_ONES_TASK)
         return _save_for(

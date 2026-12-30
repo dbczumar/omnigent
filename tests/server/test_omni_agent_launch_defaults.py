@@ -1415,6 +1415,62 @@ async def test_a_session_out_of_budget_on_the_model_it_fell_back_to_moves_again(
         assert moved.model_override == DEFAULT_OPUS
 
 
+@pytest.mark.parametrize("pane_switched", [True, False], ids=["pane-on-new-model", "move-pending"])
+async def test_a_moved_session_refused_again_on_its_new_model_moves_on_its_restart(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    pane_switched: bool,
+) -> None:
+    """A refusal that doesn't say which model ran out still ends the old move's record.
+
+    Once the pane runs the model the session moved to, a refusal came from there, so the
+    restart moves it on instead of reading the error as the model it left. While the
+    pane still runs the old model, the error is that model's, and the session stays.
+    """
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        store.update_conversation_with_changes(
+            conv.id,
+            model_override=NEWER_OPUS,
+            label_updates={
+                **_BUDGET_ERROR,
+                BUDGET_MOVED_FROM_LABEL_KEY: DEFAULT_OPUS,
+                **({} if pane_switched else {BUDGET_MOVED_MODEL_LABEL_KEY: NEWER_OPUS}),
+            },
+        )
+        refused = store.get_conversation(conv.id)
+        assert refused is not None
+        # A refusal that names no model may be about the session's own.
+        assert await asyncio.to_thread(
+            launch_defaults.note_budget_refusal, refused, store, "claude-native", None
+        )
+        fresh = store.get_conversation(conv.id)
+        assert fresh is not None
+        moved_to = await repin_budget_exhausted_session(fresh, store, app.state.host_registry)
+        after = store.get_conversation(conv.id)
+        assert after is not None
+        if pane_switched:
+            assert BUDGET_MOVED_FROM_LABEL_KEY not in fresh.labels
+            assert (moved_to, after.model_override) == (DEFAULT_OPUS, DEFAULT_OPUS)
+        else:
+            assert fresh.labels[BUDGET_MOVED_FROM_LABEL_KEY] == DEFAULT_OPUS
+            assert (moved_to, after.model_override) == (None, NEWER_OPUS)
+
+
 def _on(model: str | None, **labels: str) -> _Conv:
     return _Conv(model_override=model, labels=dict(labels))
 

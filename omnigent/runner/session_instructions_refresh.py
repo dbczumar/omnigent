@@ -70,7 +70,10 @@ def refresh_only(app: ASGIApp) -> ASGIApp:
         if not isinstance(body, dict) or not isinstance(text, str):
             await _respond(send, 400, {"error": "invalid_request"})
             return
-        remember_session_instructions(session_id, text)
+        update_text = body.get("session_update_instructions")
+        remember_session_instructions(
+            session_id, text, update_text if isinstance(update_text, str) else None
+        )
         if isinstance(body.get("agent_skills"), list):
             await asyncio.to_thread(remember_agent_skills, session_id, body["agent_skills"])
         await _respond(send, 200, {"session_id": session_id, "saved": True})
