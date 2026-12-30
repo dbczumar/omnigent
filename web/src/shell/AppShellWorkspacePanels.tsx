@@ -108,16 +108,22 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
   // However the phone Tasks sheet closes (its ×, a link inside it, another drawer, leaving the
   // chat), it closes the task detail it showed, so the chat's tray dialog doesn't reopen it.
   const tasksSheetChat = useRef<string | null>(null);
+  const sheetShowsAgentTasks = sheetBoardId !== null;
   useEffect(() => {
+    if (!mobileViewport) {
+      // The desktop rail hosts the detail from here on; no sheet showed it.
+      tasksSheetChat.current = null;
+      return;
+    }
     if (tasksPanelOpen) {
-      if (mobileViewport) tasksSheetChat.current = conversationId ?? null;
+      if (sheetShowsAgentTasks) tasksSheetChat.current = conversationId ?? null;
       return;
     }
     if (tasksSheetChat.current !== null) {
       hideTaskDetail(tasksSheetChat.current);
       tasksSheetChat.current = null;
     }
-  }, [tasksPanelOpen, mobileViewport, conversationId]);
+  }, [tasksPanelOpen, mobileViewport, sheetShowsAgentTasks, conversationId]);
   return (
     <>
       {/* Push panels — flex siblings to main, animate width. Only one is open at a time.
