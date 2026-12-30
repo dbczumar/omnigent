@@ -119,10 +119,10 @@ describe("boot watchdog (index.html)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("treats a boot that is still pending after 10 seconds as a failure", async () => {
+  it("treats a boot that is still pending after 15 seconds as a failure", async () => {
     const { reload, fetchMock } = runWatchdog();
 
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(14_999);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(bootEl().textContent).toBe(BOOT_TEXT);
 
