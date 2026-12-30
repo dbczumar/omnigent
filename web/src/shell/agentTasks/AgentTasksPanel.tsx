@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   AGENT_TASKS_DONE_DAYS,
@@ -19,12 +19,22 @@ import {
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
-import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { openAgentTask, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { groupTasks } from "@/pages/globalTasks/taskGrouping";
+import { TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
+import {
+  applyTaskFilters,
+  EMPTY_TASK_FILTERS,
+  type FilterKey,
+  filterOptions,
+  groupTasks,
+  needsYouItemCount,
+  type TaskFilters,
+} from "@/pages/globalTasks/taskGrouping";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import {
   hideTaskDetail,
+  hostTaskDetailInPanel,
   openTask as focusTask,
   showTaskDetail,
   useFocusedTask,
@@ -34,6 +44,9 @@ import { TaskDetail } from "./TaskDetail";
 import { AgentSessionApprovalCards, useAgentSessionApprovals } from "./AgentSessionApprovals";
 import { useBoardAgent } from "./useBoardAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
+
+/** The Filter menu's facets here: the list is already one agent's, under Mine or All. */
+const AGENT_PANEL_FILTER_KEYS: FilterKey[] = ["category", "label"];
 
 /** Refetched with the tasks so a task cost catches up after its snapshot is rebuilt. */
 const AGENT_SPEND_REFETCH_MS = 30_000;
@@ -80,10 +93,8 @@ export function agentTaskFilters(agent: OmniAgent | null): AgentTaskFilter[] {
 export function useAgentTasksWaitingCount(projectId: string | null): number {
   const { data } = useAgentTasks(projectId);
   const approvals = useAgentSessionApprovals(projectId, data?.data);
-  const questions = useMemo(
-    () => (data?.data ?? []).filter((task) => task.needs_you).length,
-    [data],
-  );
+  // Stalled tasks are Needs you rows too, as the panel lists them.
+  const questions = useMemo(() => needsYouItemCount(data?.data ?? [], data?.recovery_asks), [data]);
   return questions + approvals.count;
 }
 
@@ -95,6 +106,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
 export function AgentTasksPanel({
   projectId,
   conversationId,
+  shown = true,
 }: {
   projectId: string;
   /**
@@ -102,11 +114,25 @@ export function AgentTasksPanel({
    * its agent, as from the Tasks page; a task on a board with no agent opens on that board.
    */
   conversationId: string | null;
+  /** False while the panel is mounted but out of sight, as in a collapsed or phone-hidden rail. */
+  shown?: boolean;
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
+  // The panel shows the detail itself while it is on screen, so the chat's tray dialog stands down.
+  useEffect(
+    () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
+    [conversationId, shown],
+  );
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");
+  const [taskFilters, setTaskFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
+  // Categories and labels are one board's, so another agent starts unfiltered.
+  const [filtersBoard, setFiltersBoard] = useState(projectId);
+  if (filtersBoard !== projectId) {
+    setFiltersBoard(projectId);
+    setTaskFilters(EMPTY_TASK_FILTERS);
+  }
   if (conversationId && focused && detailShown) {
     return (
       <div
@@ -129,6 +155,8 @@ export function AgentTasksPanel({
       conversationId={conversationId}
       picked={picked}
       onPick={setPicked}
+      taskFilters={taskFilters}
+      onTaskFilters={setTaskFilters}
     />
   );
 }
@@ -138,11 +166,15 @@ function AgentTaskList({
   conversationId,
   picked,
   onPick,
+  taskFilters,
+  onTaskFilters,
 }: {
   projectId: string;
   conversationId: string | null;
   picked: AgentTaskFilter;
   onPick: (filter: AgentTaskFilter) => void;
+  taskFilters: TaskFilters;
+  onTaskFilters: (filters: TaskFilters) => void;
 }) {
   const navigate = useNavigate();
   const agent = useBoardAgent(projectId) ?? null;
@@ -160,7 +192,14 @@ function AgentTaskList({
     return task.requested_by === viewerId ? "you" : personName(task.requested_by);
   };
   const rows = useMemo(() => data?.data ?? [], [data]);
-  const groups = useMemo(() => groupTasks(rows, "state"), [rows]);
+  // Held here so the menu counts Done only while the list shows it, as the Tasks page does.
+  const [doneOpen, setDoneOpen] = useState(false);
+  const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
+  const filtered = useMemo(() => applyTaskFilters(rows, taskFilters), [rows, taskFilters]);
+  const groups = useMemo(
+    () => groupTasks(filtered, "state", data?.recovery_asks),
+    [filtered, data?.recovery_asks],
+  );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
   // Only the agent's own tasks have a cost here; a task from another agent's board is its own,
@@ -177,6 +216,23 @@ function AgentTaskList({
     if (task.via) {
       // Another agent owns it, so it opens in the viewer's thread with that agent.
       void openGlobalTask(task, navigate);
+    } else if (agent && task.project_id === projectId) {
+      // The agent's task opens in the viewer's thread with it, as from the Tasks page. Where
+      // that thread can't be read, it opens beside this chat, or on the board with no chat.
+      const ref = {
+        projectId: task.project_id,
+        ticketId: task.id,
+        number: task.number ?? null,
+        title: task.title,
+      };
+      openAgentTask({ id: agent.id, name: agentName }, ref, navigate, conversationId).catch(() => {
+        if (conversationId) {
+          focusTask(conversationId, ref);
+          showTaskDetail(conversationId);
+        } else if (task.number != null) {
+          navigate(`/projects/${task.project_id}/T-${task.number}`);
+        }
+      });
     } else if (conversationId) {
       focusTask(conversationId, {
         projectId: task.project_id,
@@ -185,21 +241,17 @@ function AgentTaskList({
         title: task.title,
       });
       showTaskDetail(conversationId);
-    } else if (agent && task.project_id === projectId) {
-      // Before the viewer's thread with the agent exists, its board stays internal: the new
-      // chat with the agent starts focused on the task, as from the Tasks page.
-      void openGlobalTask({ ...task, agent_id: task.agent_id ?? agent.id }, navigate);
     } else if (task.number != null) {
       navigate(`/projects/${task.project_id}/T-${task.number}`);
     }
   };
 
-  const filterBar =
+  const showBar =
     filters.length > 0 ? (
       <div
         role="group"
         aria-label="Show tasks"
-        className="mb-3 flex gap-1"
+        className="flex gap-1"
         data-testid="agent-task-filters"
       >
         {filters.map((option) => (
@@ -222,6 +274,22 @@ function AgentTaskList({
         ))}
       </div>
     ) : null;
+  const showTaskFilters =
+    rows.length > 0 || AGENT_PANEL_FILTER_KEYS.some((key) => taskFilters[key].length > 0);
+  const filterBar = (showBar || showTaskFilters) && (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      {showBar}
+      {showTaskFilters && (
+        <TaskFilterControls
+          keys={AGENT_PANEL_FILTER_KEYS}
+          filters={taskFilters}
+          options={options}
+          onChange={onTaskFilters}
+          idPrefix="agent-tasks"
+        />
+      )}
+    </div>
+  );
 
   if (isLoading) {
     return (
@@ -270,11 +338,16 @@ function AgentTaskList({
             </p>
           )}
         </div>
+      ) : filtered.length === 0 && approvals.count === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="agent-tasks-none-match">
+          No tasks match these filters
+        </p>
       ) : (
         <TaskList
           groups={groups}
           grouping="state"
           doneDays={AGENT_TASKS_DONE_DAYS}
+          doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
           needsYouLead={
             approvals.count > 0
               ? {
@@ -284,7 +357,7 @@ function AgentTaskList({
               : null
           }
           onOpen={openTask}
-          context={{ viewerId, requesterOf, extraOf: costOf, listAgentId: projectId }}
+          context={{ viewerId, requesterOf, extraOf: costOf }}
         />
       )}
     </div>

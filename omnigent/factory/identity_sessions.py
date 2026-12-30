@@ -191,6 +191,9 @@ class TicketWorker:
     #: server has nowhere to run the worker.
     chat_host_id: str | None = None
     chat_workspace: str | None = None
+    #: The mode of the session that asked for the work, which the worker never exceeds:
+    #: a chat that asks before changes doesn't hand them to a worker that doesn't.
+    permission_ceiling: str | None = None
 
 
 #: How long a worker's start waits to learn whether its host folder is a git repo.
@@ -667,6 +670,39 @@ async def _authorized_start_identity_session(
                 ticket=ticket,
                 chat_placement=chat_placement,
             )
+
+
+async def _hold_coordinator_to_its_tools(
+    factory: FactoryRuntime,
+    project: Project,
+    identity_id: str,
+    session_id: str,
+) -> None:
+    """Give an agent board's coordinator, the router's own session, only coordination tools.
+
+    On every start or resume, so a coordinator started before this existed gets it too, and
+    a role's session that stopped coordinating (its board changed router) gets its tools back.
+    """
+    from omnigent.factory.coordinator_tools import (
+        ensure_coordinator_tools,
+        release_coordinator_tools,
+    )
+    from omnigent.omni_agents.wakes import is_agent_board
+    from omnigent.runtime import get_policy_store
+
+    # The store the policy hooks read, so the change holds on the next tool call.
+    policy_store = get_policy_store()
+    coordinates = is_agent_board(project) and identity_id == router_identity(factory, project)
+    try:
+        if not coordinates:
+            await asyncio.to_thread(release_coordinator_tools, policy_store, session_id)
+        elif not await asyncio.to_thread(ensure_coordinator_tools, policy_store, session_id):
+            _logger.warning("Coordinator session %s runs without its tool allowlist", session_id)
+    except Exception:
+        # The session is already running: a store error leaves it as it was, not unstarted.
+        _logger.warning(
+            "Couldn't set coordinator session %s's tool allowlist", session_id, exc_info=True
+        )
 
 
 async def replace_identity_session(
@@ -1471,7 +1507,11 @@ async def _start_identity_session(
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
                     **(
-                        {"ticket_worker": ticket.ticket_id, "ticket_review": ticket.review}
+                        {
+                            "ticket_worker": ticket.ticket_id,
+                            "ticket_review": ticket.review,
+                            "permission_ceiling": ticket.permission_ceiling,
+                        }
                         if ticket is not None
                         else {}
                     ),
@@ -1482,6 +1522,7 @@ async def _start_identity_session(
             title=identity.name if ticket is None else f"{identity.name} · {ticket.title}",
             fields=fields,
             ticket_id=ticket.ticket_id if ticket is not None else None,
+            permission_ceiling=ticket.permission_ceiling if ticket is not None else None,
             identity_source=caller.source_session_id,
             stopped_session_id=expected
             if fields.get("host_type") == "managed"
@@ -1658,6 +1699,8 @@ async def _start_identity_session(
         "session_id": started.session_id,
         "created": not started.joined,
     }
+    if ticket is None:
+        await _hold_coordinator_to_its_tools(factory, project, snapshot.id, started.session_id)
     if (
         ticket is None
         and snapshot.active_session_id
@@ -1667,6 +1710,15 @@ async def _start_identity_session(
         result["session_notice"] = (
             "Started a new session because the previous session is no longer resumable."
         )
+    if (
+        ticket is not None
+        and ticket.branch_name is not None
+        and worktree_branch is None
+        and validated is not None
+        and validated.start.fields.get("host_type") != "managed"
+    ):
+        # A worker meant to get its own branch starts in its host's folder instead.
+        result["shared_folder"] = True
     return result
 
 

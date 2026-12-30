@@ -302,6 +302,20 @@ describe("ChatHeader — workspace pane alignment", () => {
     ).toBe(!mobile);
   });
 
+  it.each([false, true])("frosts an agent's chat header on every width (mobile=%s)", (mobile) => {
+    isMobileMock.mockReturnValue(mobile);
+    const { container } = renderHeader({
+      sidebarOpen: true,
+      conversationId: "conv-1",
+      agentThreadId: "omni-id",
+    });
+    const header = container.querySelector("header");
+    expect(header).toHaveClass("session-header-glass");
+    // index.css keys the phone's solid bar on this, not on the portrait, which isn't there
+    // until the agent loads.
+    expect(header).toHaveAttribute("data-agent-chat", "");
+  });
+
   it("lets a page's content take clicks under the header, away from its controls", () => {
     // A page scrolls under the header without a backdrop, e.g. its Back link.
     const page = renderHeader({ sidebarOpen: true });
@@ -1713,7 +1727,8 @@ describe("ChatHeader — agent chat Tasks on a phone", () => {
       rightPanelWaiting: 0,
       onOpenAgentTasks: () => {},
     });
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveTextContent("Tasks");
+    // The icon alone: the word would take the agent's name's room.
+    expect(screen.getByRole("button", { name: "Tasks" })).not.toHaveTextContent("Tasks");
     expect(screen.queryByTestId("mobile-agent-tasks-waiting")).toBeNull();
   });
 
@@ -1775,13 +1790,48 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
 
   it("leaves the session tools out of an agent chat's phone menu", () => {
     const items = openPhoneMenu("omni-id");
-    for (const name of ["Files", "Changes", "Pull Requests", "Side chats", "Shells", "Share"]) {
+    for (const name of ["Files", "Changes", "Pull Requests", "Shells", "Share"]) {
       expect(items).not.toContain(name);
     }
     expect(items.some((item) => item.startsWith("Agents"))).toBe(false);
     // The chat is named after its agent, so it has no title of its own to rename.
     expect(items).not.toContain("Rename");
     expect(items.slice(-2)).toEqual(["Archive", "Delete"]);
+  });
+
+  it("opens an agent chat's side chats from its phone menu, with nothing else in the rail", () => {
+    const onOpenSideChats = vi.fn();
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      hasRailContent: false,
+      mobileMenu: { ...mobileMenu, showSideChats: true, onOpenSideChats },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    const item = screen.getByRole("menuitem", { name: "Side chats" });
+    expect(item).toHaveClass("mobile-touch-target");
+    fireEvent.click(item);
+    expect(onOpenSideChats).toHaveBeenCalled();
+  });
+
+  it("leaves Side chats out of an agent chat whose harness has none", () => {
+    isMobileMock.mockReturnValue(true);
+    renderHeader({
+      sidebarOpen: false,
+      conversationId: thread.id,
+      actionConversation: thread,
+      agentThreadId: "omni-id",
+      mobileMenu: { ...mobileMenu, showSideChats: false },
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    expect(screen.queryByRole("menuitem", { name: "Side chats" })).toBeNull();
   });
 
   it("heads an agent chat's phone menu with the agent, not the session's title", () => {
@@ -1814,14 +1864,19 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(items.some((item) => item.startsWith("Agents"))).toBe(true);
   });
 
-  function renderAgentChat(agent: OmniAgent, phone = false, boardOn = true) {
+  function renderAgentChat(
+    agent: OmniAgent,
+    phone = false,
+    boardOn = true,
+    shares: { user_id: string; level: string }[] = [],
+  ) {
     // The share form reads the agent's board and its shares from the server.
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const path = new URL(String(input), "http://localhost").pathname;
       const body = path.endsWith("/factory")
         ? { enabled: boardOn }
         : path.endsWith("/factory/shares")
-          ? { data: [], next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] }
+          ? { data: shares, next_cursor: null, grantable_levels: ["viewer", "editor", "manager"] }
           : {};
       return new Response(JSON.stringify(body), {
         headers: { "Content-Type": "application/json" },
@@ -1860,6 +1915,43 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     // New shares start at Editor.
     fireEvent.click(await within(form).findByRole("combobox", { name: "Level for the new share" }));
     expect(screen.getByRole("option", { name: "Editor" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("words the agent's share form in terms of the agent, with an Email field", async () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    expect(form).not.toHaveTextContent(/board|ticket/i);
+    expect(within(form).getByText(/Editors can chat with it and hand it work\./)).toBeVisible();
+    expect(within(form).getByTestId("factory-share-warning")).toHaveClass("text-warning");
+    expect(within(form).queryByRole("combobox", { name: "User ID" })).toBeNull();
+    // Phone controls get the 44px tap floor.
+    expect(within(form).getByRole("combobox", { name: "Email" })).toHaveClass(
+      "mobile-touch-target",
+    );
+    expect(within(form).getByRole("combobox", { name: "Level for the new share" })).toHaveClass(
+      "mobile-touch-target",
+    );
+    expect(within(form).getByRole("button", { name: "Share" })).toHaveClass("mobile-touch-target");
+  });
+
+  it("asks before a Manager gives up their own access in terms of the agent", async () => {
+    renderAgentChat(
+      omniAgent({ id: "deploys", name: "Deploys", owner: "bob@example.com", access: "manager" }),
+      false,
+      true,
+      [{ user_id: "alice@example.com", level: "manager" }],
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));
+    const form = await screen.findByTestId("factory-share-dialog");
+    fireEvent.pointerDown(
+      await within(form).findByRole("combobox", { name: "Level for alice@example.com" }),
+      { button: 0, pointerType: "mouse" },
+    );
+    fireEvent.click(await screen.findByRole("option", { name: "Viewer" }));
+    const alert = await within(form).findByRole("alertdialog", { name: "Change your own access" });
+    expect(alert).toHaveTextContent("this agent’s settings");
+    expect(alert).not.toHaveTextContent(/project|team/i);
   });
 
   it("opens the same form from an agent chat's phone menu", async () => {

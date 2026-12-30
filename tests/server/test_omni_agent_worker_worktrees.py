@@ -194,20 +194,42 @@ async def test_two_workers_on_one_board_each_get_their_own_worktree_and_branch(
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 
-async def test_workers_in_a_folder_that_isnt_a_git_repo_start_there(
+async def test_workers_in_a_folder_that_isnt_a_git_repo_start_there_and_say_so(
     client_for: Any,  # noqa: F811
     db_uri: str,
     tmp_path: Path,
 ) -> None:
     folder = tmp_path / "notes"
     folder.mkdir()
-    _filed, sessions, kickoffs = await _two_workers(client_for("factory"), db_uri, folder)
+    client = client_for("factory")
+    filed, sessions, kickoffs = await _two_workers(client, db_uri, folder)
 
+    factory = client._transport.app.state.factory
     assert len({session.id for session in sessions}) == 2
-    for session in sessions:
+    for ticket, session in zip(filed, sessions, strict=True):
         assert session.git_branch is None
         assert session.workspace == str(folder)
-        assert "worktree" not in kickoffs[session.id]
+        # It's told it has no worktree of its own, and not to commit in the shared folder.
+        assert "You have no git worktree of your own" in kickoffs[session.id]
+        assert "Don't commit, rebase or switch branches here" in kickoffs[session.id]
+        # Its ticket says so once, in the worker's own name, for the person to read.
+        events = factory.tickets.list_events(ticket["project_id"], ticket["id"]).items
+        notes = [
+            event
+            for event in events
+            if event.kind == "comment" and "no git worktree" in event.payload.get("text", "")
+        ]
+        assert len(notes) == 1
+        assert notes[0].actor.session_id == session.id
+        assert notes[0].payload["audience"] == "human"
+        # A retried start that joins this worker doesn't say it again.
+        workers = TicketWorkers(client._transport.app, factory)
+        project = factory.project(ticket["project_id"])
+        workers._say_no_worktree(
+            project, factory.tickets.get_ticket(ticket["project_id"], ticket["id"]), session.id
+        )
+        events = factory.tickets.list_events(ticket["project_id"], ticket["id"]).items
+        assert sum(event.payload.get("text") == notes[0].payload["text"] for event in events) == 1
 
 
 async def test_a_host_slow_to_answer_the_check_still_gives_each_worker_its_own_worktree(

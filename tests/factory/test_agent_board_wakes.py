@@ -1,8 +1,8 @@
 """On an Omni Agent's board, ticket events wake the session they're for at once.
 
-A new ticket, a question for the coordinator (the router) and anything on an Urgent
-ticket wake it at once; another session's comment wakes the ticket's worker. Routine
-news, such as a finished ticket, reaches the coordinator in one digest at most every ten
+A new ticket, a question for the coordinator (the router), a finished ticket and anything
+on an Urgent ticket wake it at once; another session's comment wakes the ticket's worker.
+Routine news, such as a hand-off, reaches the coordinator in one digest at most every ten
 minutes. On other boards an agent's events still wait for the router's background digest.
 """
 
@@ -23,6 +23,7 @@ from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_NONE, PRIORITY_URG
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ASSIGNEE
 from omnigent.factory.stages import project_stages
+from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.ticket_store import (
     NOTIFICATION_DIGEST_PENDING,
     NOTIFICATION_PENDING,
@@ -31,6 +32,7 @@ from omnigent.factory.ticket_store import (
     TicketEvent,
 )
 from omnigent.omni_agents.wakes import coordinator_wake, is_urgent_ticket, wakes_now
+from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory.test_notifications import OWNER, _Board, _written
 
@@ -238,21 +240,60 @@ async def test_comment_wakes_share_the_tickets_relay_budget(
     assert "Third scope change" not in "".join(texts)
 
 
-async def test_a_finished_ticket_reaches_the_coordinator_in_its_digest(
+#: A final update long enough to pass the final-update check.
+_FINAL_UPDATE = (
+    "Shipped the retry for failed uploads. Uploads that fail now retry three times with "
+    "backoff before showing an error, so short outages no longer lose work. One caveat: very "
+    "large files still fail on the first timeout. The tests are in the linked pull request."
+)
+
+
+async def test_a_finished_ticket_wakes_the_coordinator_at_once_with_its_final_update(
     board: _Board, clock: list[int]
 ) -> None:
     project = _agent_board(board)
     ticket, worker, router = _assigned(board, project)
     changes = _written(
         lambda: tickets.update_ticket(
-            board.factory, board.agent(project, worker), ticket, stage_id=_end_stage(project)
+            board.factory,
+            board.agent(project, worker),
+            ticket,
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
         )
     )
     await board.worker.after_write(changes)
-    assert board.sent.to() == []
+    assert board.sent.to() == [router]
+    [turn] = board.sent.turns
+    assert "→ Done" in turn.text and "Shipped the retry" in turn.text
+    board.sent.turns.clear()
     clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
     await board.worker.run_pass()
+    await board.worker.run_pass()
+    assert board.sent.to() == []
+
+
+async def test_a_finish_the_outbox_pass_picks_up_wakes_the_coordinator_in_that_pass(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    # No push: the outbox pass reads the events first, as when it wins the race to them.
+    _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, worker),
+            ticket,
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
+        )
+    )
+    await board.worker.run_pass()
     assert board.sent.to() == [router]
+    [turn] = board.sent.turns
+    assert "→ Done" in turn.text and "Shipped the retry" in turn.text
 
 
 async def test_routine_events_within_ten_minutes_arrive_as_one_digest_turn(
@@ -261,23 +302,26 @@ async def test_routine_events_within_ten_minutes_arrive_as_one_digest_turn(
     project = _agent_board(board)
     first, worker, router = _assigned(board, project)
     second, third = board.ticket(project), board.ticket(project)
+    reviewer = board.role(project, "Reviewer")
     agent = board.agent(project, worker)
     for step, ticket in zip((0, 120, 240), (first, second, third), strict=True):
         clock[0] += step
         await board.worker.after_write(
             _written(
                 lambda ticket=ticket: tickets.update_ticket(
-                    board.factory, agent, ticket, stage_id=_end_stage(project)
+                    board.factory,
+                    agent,
+                    ticket,
+                    add_labels=[{"key": ASSIGNEE_LABEL, "value": identity_assignee(reviewer.id)}],
                 )
             )
         )
         await board.worker.run_pass()
-    assert board.sent.to() == []
+    assert router not in board.sent.to()
     clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
     await board.worker.run_pass()
     await board.worker.run_pass()
-    assert board.sent.to() == [router]
-    [digest] = board.sent.turns
+    [digest] = [turn for turn in board.sent.turns if turn.session_id == router]
     assert all(ticket in digest.text for ticket in (first, second, third))
 
 
@@ -423,7 +467,7 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
     def move(stage_id: str) -> TicketEvent:
         return replace(created, kind="updated", payload={"changes": {"stage_id": stage_id}})
 
-    assert coordinator_wake(agents, move(_end_stage(agents)), settings) == "routine"
+    assert coordinator_wake(agents, move(_end_stage(agents)), settings) == "urgent"
     assert coordinator_wake(agents, move(active), settings) is None
     urgent = [{"key": "priority", "value": "urgent"}]
     assert coordinator_wake(agents, move(active), settings, ticket_labels=urgent) == "urgent"
@@ -438,6 +482,7 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
 
     assert coordinator_wake(agents, comment(), settings) is None
     assert coordinator_wake(agents, comment(ask=True), settings) == "urgent"
+    assert coordinator_wake(agents, comment(final=True), settings) == "urgent"
     assert coordinator_wake(agents, comment(), settings, mentions_coordinator=True) == "urgent"
     raised = replace(
         created,
@@ -447,3 +492,146 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
     assert coordinator_wake(agents, raised, settings) == "urgent"
     assert coordinator_wake(other, raised, factory_settings(other.config)) is None
     assert wakes_now("urgent") and not wakes_now("routine") and not wakes_now(None)
+
+
+async def test_a_wait_on_a_ticket_clears_when_that_ticket_is_done(board: _Board) -> None:
+    project = _agent_board(board)
+    blocker, blocker_worker, _ = _assigned(board, project)
+    reviewer = board.role(project, "Reviewer")
+    assert reviewer.active_session_id is not None
+    waiting = board.ticket(project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": ASSIGNEE_LABEL, "value": identity_assignee(reviewer.id)}],
+    )
+    number = board.factory.tickets.get_ticket(project.id, blocker)
+    assert number is not None and number.number is not None
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": WAITING_LABEL, "value": f"on T-{number.number}"}],
+    )
+    board.sent.turns.clear()
+
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, blocker_worker),
+            blocker,
+            stage_id=_end_stage(project),
+        )
+    )
+    await board.worker.after_write(changes)
+
+    stored = board.factory.tickets.get_ticket(project.id, waiting)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    texts = [
+        event.payload.get("text")
+        for event in board.factory.tickets.list_events(project.id, waiting, limit=100).items
+    ]
+    assert f"No longer waiting: T-{number.number} is done" in texts
+    # The waiting ticket's worker hears about it at once, without a digest.
+    assert reviewer.active_session_id in board.sent.to()
+    assert any(
+        "is no longer waiting" in turn.text
+        for turn in board.sent.turns
+        if turn.session_id == reviewer.active_session_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_ends_on_a_down_worker_restarts_it_without_a_separate_turn(
+    board: _Board,
+) -> None:
+    project = _agent_board(board)
+    blocker, blocker_worker, _ = _assigned(board, project)
+    reviewer = board.role(project, "Reviewer")
+    assert reviewer.active_session_id is not None
+    waiting = board.ticket(project)
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": ASSIGNEE_LABEL, "value": identity_assignee(reviewer.id)}],
+    )
+    number = board.factory.tickets.get_ticket(project.id, blocker)
+    assert number is not None and number.number is not None
+    tickets.update_ticket(
+        board.factory,
+        board.person(project),
+        waiting,
+        add_labels=[{"key": WAITING_LABEL, "value": f"on T-{number.number}"}],
+    )
+    # The waiting ticket's worker is down: the failure watch restarts it with the reason.
+    board.conversations.set_labels(
+        reviewer.active_session_id, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"}
+    )
+    board.sent.turns.clear()
+
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, blocker_worker),
+            blocker,
+            stage_id=_end_stage(project),
+        )
+    )
+    await board.worker.after_write(changes)
+
+    stored = board.factory.tickets.get_ticket(project.id, waiting)
+    assert stored is not None
+    assert WAITING_LABEL not in [label["key"] for label in stored.labels]
+    assert not [turn for turn in board.sent.turns if turn.session_id == reviewer.active_session_id]
+
+
+async def test_the_coordinator_closing_a_ticket_itself_does_not_wake_it(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    ticket, _worker, router = _assigned(board, project)
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory, board.agent(project, router), ticket, stage_id=_end_stage(project)
+        )
+    )
+    await board.worker.after_write(changes)
+    assert router not in board.sent.to()
+
+
+async def test_a_wake_whose_first_delivery_fails_retries_on_its_backoff(
+    board: _Board, clock: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed wake retries after its own backoff; the digest window doesn't hold it back."""
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    reserve_batch = board.factory.tickets.reserve_notification_batch
+    refused = [True]
+
+    def refuse_first(events, **options):
+        if refused[0]:
+            refused[0] = False
+            raise ticket_store.TicketStoreError("batch cannot be reserved")
+        return reserve_batch(events, **options)
+
+    monkeypatch.setattr(board.factory.tickets, "reserve_notification_batch", refuse_first)
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, worker),
+            ticket,
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
+        )
+    )
+    await board.worker.after_write(changes)
+    assert board.sent.to() == []
+    clock[0] += notifications.RETRY_SECONDS
+    await board.worker.run_pass()
+    await board.worker.run_pass()
+    assert board.sent.to() == [router]
+    assert "→ Done" in board.sent.turns[0].text

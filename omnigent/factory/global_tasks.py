@@ -2,12 +2,14 @@
 
 A task is a ticket. Its state is read from the board it's on: Done in an end stage
 (cancelled ones are labeled so), In progress in any active stage, though one still in
-the board's first stage with no session on it and no milestones hasn't started. An open ask the
+the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its milestones
-(:mod:`omnigent.factory.milestones`): they show in it rather than as tasks, its
-progress counts them, and a question on one the caller answers is the task's.
+limit is paused for the budget. An agent's unstarted tasks whose router has no session are
+stalled, asked about as recovery questions (:mod:`omnigent.factory.recovery_asks`). A task's
+child tickets are its sub-tasks (:mod:`omnigent.factory.sub_tasks`): they show in it rather
+than as tasks, its progress counts them, and a question on one the caller answers is the
+task's.
 Nothing new is stored.
 """
 
@@ -32,22 +34,27 @@ from omnigent.factory.assignees import (
     assigned_identity,
     names_a_role,
     project_roles,
-)
-from omnigent.factory.milestones import (
-    STUCK_LABEL,
-    TARGET_DATE_LABEL,
-    Milestone,
-    TaskProgress,
-    milestone_needs,
-    milestone_progress,
-    progress_view,
+    shown_labels,
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
-from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
-from omnigent.omni_agents import agent_block
+from omnigent.factory.sub_tasks import (
+    STUCK_LABEL,
+    TARGET_DATE_LABEL,
+    SubTask,
+    TaskProgress,
+    progress_view,
+    sub_task_needs,
+    sub_task_progress,
+    task_ask,
+)
+from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
+from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
+from omnigent.omni_agents import agent_block, agent_name
+from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 
@@ -95,6 +102,13 @@ def _shown_assignee(ticket: Ticket, roles: Roles | None) -> str | None:
     return roles.names.get(identity_id, REMOVED_ROLE)
 
 
+def _shown_labels(ticket: Ticket, roles: Roles | None) -> list[dict[str, Any]]:
+    """The labels as the ticket view shows them; without roles, no assignee to misname."""
+    if roles is not None:
+        return shown_labels(ticket.labels, roles)
+    return [dict(label) for label in ticket.labels if label.get("key") != ASSIGNEE_LABEL]
+
+
 def _stage_view(stages: Stages, stage_id: str) -> dict[str, Any]:
     stage = stages.get(stage_id)
     if stage is None:
@@ -121,13 +135,19 @@ def _task_row(
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
-    ask = open_ask(
-        ticket.labels,
-        ask_event,
-        requested_by=ticket.requested_by,
-        owner=project.user_id,
-        stage_id=ticket.stage_id,
-        settings=settings,
+    # A finished task asks nothing: a flag raised before it finished, such as a role that
+    # was down, can outlive the work it was about.
+    ask = (
+        None
+        if done
+        else open_ask(
+            ticket.labels,
+            ask_event,
+            requested_by=ticket.requested_by,
+            owner=project.user_id,
+            stage_id=ticket.stage_id,
+            settings=settings,
+        )
     )
     caller = FactoryCaller(user_id, project, level)
     needs_you = ask is not None and answers(caller, ask)
@@ -161,16 +181,61 @@ def _task_row(
         "agent_icon": _icon(project, block),
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
+        "category": _label(ticket, CATEGORY_LABEL),
+        "labels": _shown_labels(ticket, roles),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
         "ask": ask.view(owner=project.user_id) if ask is not None else None,
         "needs_you": needs_you,
-        "needs_human": needs_human(ticket.labels),
+        # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
+        # makes the row need them (``needs_you``), but its question isn't this one.
+        "ask_needs_you": needs_you,
+        "needs_human": None if done else needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
         "stuck": not done
         and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
         "stuck_reason": None if done else stuck_reason,
+        # A session working the task right now and what it says it's doing; set for an
+        # open task the list read, from the sessions linked to it that the viewer can read.
+        "running": False,
+        "step": None,
+        "worker_session_ids": [],
+    }
+
+
+def _hand_off_waiting(
+    factory: FactoryRuntime,
+    asking: dict[str, str],
+    user_id: str | None,
+    levels: dict[str, int],
+) -> dict[str, Any] | None:
+    """The ticket asking down a hand-off, as a waiting entry of the person's task.
+
+    Only when the viewer answers its question: answering writes to that ticket's board, so
+    a board they can't reach routes nothing to them, as for a sub-task.
+    """
+    level = levels.get(asking["project_id"])
+    if level is None:
+        return None
+    try:
+        board = factory.project(asking["project_id"], refresh_gate=False)
+        ticket = factory.tickets.get_ticket(asking["project_id"], asking["ticket_id"])
+        if board is None or ticket is None:
+            return None
+        ask = task_ask(factory, board, ticket)
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # One unreadable ticket down a hand-off leaves its row as it was, not the list broken.
+        _logger.warning("Could not read a hand-off's asking ticket (%s)", type(exc).__name__)
+        return None
+    if ask is None or not answers(FactoryCaller(user_id, board, level), ask):
+        return None
+    return {
+        **asking,
+        "number": ticket.number,
+        "title": ticket.title,
+        "ask": ask.view(owner=board.user_id),
+        "needs_human": needs_human(ticket.labels),
     }
 
 
@@ -183,16 +248,16 @@ def _task_progress(
     asks: dict[tuple[str, str], Any],
 ) -> tuple[
     dict[tuple[str, str], TaskProgress | None],
-    dict[tuple[str, str], list[Milestone]],
+    dict[tuple[str, str], list[SubTask]],
     set[tuple[str, str]],
 ]:
-    """Each listed task's milestone progress, and the listed tickets that are milestones
+    """Each listed task's sub-task progress, and the listed tickets that are sub-tasks
     of a task on a board in the list."""
     by_project: dict[str, list[Ticket]] = {}
     for ticket in tickets:
         by_project.setdefault(ticket.project_id, []).append(ticket)
     progress: dict[tuple[str, str], TaskProgress | None] = {}
-    milestones: dict[tuple[str, str], list[Milestone]] = {}
+    sub_tasks: dict[tuple[str, str], list[SubTask]] = {}
     children: set[tuple[str, str]] = set()
     for project_id, listed in by_project.items():
         project = projects[project_id][0]
@@ -214,7 +279,7 @@ def _task_progress(
             for ticket in listed
             if ticket.id in families and families[ticket.id].children
         }
-        found, rows = milestone_progress(
+        found, rows = sub_task_progress(
             factory,
             project,
             [ticket for ticket in listed if ticket.id in task_asks],
@@ -224,8 +289,8 @@ def _task_progress(
         for ticket_id, value in found.items():
             progress[(project_id, ticket_id)] = value
         for ticket_id, value in rows.items():
-            milestones[(project_id, ticket_id)] = value
-    return progress, milestones, children
+            sub_tasks[(project_id, ticket_id)] = value
+    return progress, sub_tasks, children
 
 
 def _staffed_tickets(
@@ -251,44 +316,84 @@ def _staffed_tickets(
     return staffed
 
 
+def _task_workers(
+    factory: FactoryRuntime,
+    projects: dict[str, tuple[Project, int]],
+    tickets: list[Ticket],
+    stages: dict[str, Stages],
+    user_id: str | None,
+) -> dict[tuple[str, str], TicketWorkers]:
+    """The workers of each open task, read as the board's cards read theirs: per board, a
+    fixed number of batched reads for each page of its tickets."""
+    store = factory.conversation_store
+    if store is None:
+        return {}
+    access = FactoryAccess(
+        auth_provider=None, conversation_store=store, permission_store=factory.permission_store
+    )
+    by_project: dict[str, list[str]] = {}
+    for ticket in tickets:
+        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]:
+            by_project.setdefault(ticket.project_id, []).append(ticket.id)
+    found: dict[tuple[str, str], TicketWorkers] = {}
+    for project_id, ticket_ids in by_project.items():
+        project, level = projects[project_id]
+        caller = FactoryCaller(user_id, project, level)
+        try:
+            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
+                links = factory.tickets.card_session_ids(
+                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                )
+                for ticket_id, workers in ticket_workers(caller, access, links).items():
+                    found[(project_id, ticket_id)] = workers
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # A board whose sessions can't be read shows its tasks as not running.
+            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    return found
+
+
 def _with_progress(
     row: dict[str, Any],
     progress: TaskProgress | None,
-    milestones: list[Milestone],
+    sub_tasks: list[SubTask],
     user_id: str | None,
     levels: dict[str, int],
 ) -> None:
-    """Fold a task's milestones into its row: its progress, and a milestone's question
+    """Fold a task's sub-tasks into its row: its progress, and a sub-task's question
     or stall counts as the task's."""
     row["progress"] = progress_view(progress)
     row["waiting_on"] = None
+    row["waiting_on_all"] = []
     if progress is None:
         return
-    # Its milestones are planned work, so the task is under way.
+    # Its sub-tasks are planned work, so the task is under way.
     row["started"] = True
     if row["state"] != "done":
-        waiting = next(
-            (milestone for milestone in milestones if milestone_needs(milestone, user_id, levels)),
-            None,
-        )
-        if waiting is not None and waiting.ticket is not None:
+        # Every waiting sub-task, in the task's own order, so each question keeps its place.
+        waiting = [
+            {
+                **sub_task.ref.view(),
+                "number": sub_task.ticket.number,
+                "title": sub_task.ticket.title,
+                "ask": sub_task.ask.view(owner=sub_task.project.user_id)
+                if sub_task.ask is not None and sub_task.project is not None
+                else None,
+                "needs_human": needs_human(sub_task.ticket.labels),
+            }
+            for sub_task in sub_tasks
+            if sub_task.ticket is not None and sub_task_needs(sub_task, user_id, levels)
+        ]
+        if waiting:
             row["needs_you"] = True
             row["mine"] = True
-            row["waiting_on"] = {
-                **waiting.ref.view(),
-                "number": waiting.ticket.number,
-                "title": waiting.ticket.title,
-                "ask": waiting.ask.view(owner=waiting.project.user_id)
-                if waiting.ask is not None and waiting.project is not None
-                else None,
-                "needs_human": needs_human(waiting.ticket.labels),
-            }
+            row["waiting_on"] = waiting[0]
+            row["waiting_on_all"] = waiting
         if progress.state == "stuck":
             row["stuck"] = True
 
 
 def _sub_task_rows(
-    milestones: list[Milestone],
+    sub_tasks: list[SubTask],
     built: dict[tuple[str, str], dict[str, Any]],
     levels: dict[str, int],
     user_id: str | None,
@@ -300,13 +405,13 @@ def _sub_task_rows(
     """A task's sub-tasks as rows of the list, in the task's order, from what's read.
 
     One level deep: a sub-task's own sub-tasks show in it, not here. A sub-task the list
-    read is its own row; another is built from the milestone read, without its sessions,
+    read is its own row; another is built from the sub-task read, without its sessions,
     prompts or budget.
     """
     rows: list[dict[str, Any]] = []
-    for milestone in milestones:
-        ticket, project = milestone.ticket, milestone.project
-        # The milestones were read without a visibility check, so this gate is what keeps
+    for sub_task in sub_tasks:
+        ticket, project = sub_task.ticket, sub_task.project
+        # The sub-tasks were read without a visibility check, so this gate is what keeps
         # a board the viewer can't read out; its sub-tasks still count in the progress.
         if ticket is None or project is None or project.id not in levels:
             continue
@@ -331,12 +436,13 @@ def _sub_task_rows(
             roles.get(project.id),
             False,
         )
-        ask = milestone.ask
+        ask = sub_task.ask if row["state"] != "done" else None
         row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
         # The same test as a listed row's: the ask is one the viewer answers.
         row["needs_you"] = ask is not None and answers(
             FactoryCaller(user_id, project, levels[project.id]), ask
         )
+        row["ask_needs_you"] = row["needs_you"]
         row["mine"] = row["mine"] or row["needs_you"]
         if project.id not in roles and names_a_role(ticket.labels):
             # Its board's roles weren't read, so a raw role id isn't shown as its agent.
@@ -354,6 +460,44 @@ def _sub_task_rows(
     return rows
 
 
+def _receiver_sub_task(
+    receiver: Ticket,
+    waiting: dict[str, Any] | None,
+    visible: dict[str, Project],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+    now: int,
+    settings: dict[str, dict[str, Any]],
+    stages: dict[str, Stages],
+    roles: dict[str, Roles],
+) -> list[dict[str, Any]]:
+    """A hand-off's receiving ticket as its row's one sub-task, from the ticket already read.
+
+    Its question is the one the row's waiting entry already read, only when that asks on the
+    receiver itself and the viewer answers it.
+    """
+    ref = TicketRef(receiver.project_id, receiver.id)
+    sub_task = SubTask(
+        ref=ref,
+        ticket=receiver,
+        stage=None,
+        first_stage=False,
+        ask=None,
+        editable=False,
+        project=visible.get(receiver.project_id),
+    )
+    rows = _sub_task_rows([sub_task], built, levels, user_id, now, settings, stages, roles)
+    if (
+        rows
+        and (ref.project_id, ref.ticket_id) not in built
+        and waiting is not None
+        and (waiting["project_id"], waiting["ticket_id"]) == (ref.project_id, ref.ticket_id)
+    ):
+        rows[0].update(ask=copy.deepcopy(waiting["ask"]), needs_you=True, mine=True)
+    return rows
+
+
 def _builtin(block: dict[str, Any] | None) -> str | None:
     builtin = block.get("builtin") if block is not None else None
     return builtin if isinstance(builtin, str) and builtin else None
@@ -365,6 +509,54 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
     return (
         agent_icon(project.id, _builtin(block), block.get("icon")) if block is not None else None
     )
+
+
+def _receiving_agent(
+    factory: FactoryRuntime,
+    ticket: Ticket,
+    hand_off: dict[str, Any],
+    receiver: Ticket | None,
+    agents_by_name: dict[str, list[Project]],
+) -> dict[str, str | None]:
+    """The agent a task was handed to, so its row can show who has it and open its chat."""
+    from omnigent.omni_agents.hand_offs import hand_off_delivered
+
+    store = factory.conversation_store
+    thread_id = hand_off["session_id"]
+    board_id = receiver.project_id if receiver is not None else None
+    if board_id is None and thread_id is not None and store is not None:
+        thread = store.get_conversation(thread_id)
+        board_id = thread.project_id if thread is not None else None
+    if board_id is None:
+        # An undelivered hand-off has neither. Its name is the only clue, so it counts only
+        # when one visible agent has exactly that name: then the row names the same agent.
+        named = agents_by_name.get(hand_off["agent"], [])
+        if len(named) != 1:
+            return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+        block = agent_block(named[0].config)
+        return {
+            "agent_id": named[0].id,
+            "agent_icon": _icon(named[0], block),
+            "agent_builtin": _builtin(block),
+        }
+    board = factory.project(board_id, refresh_gate=False) if board_id else None
+    block = agent_block(board.config) if board is not None else None
+    if board is None or block is None:
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+    # The thread label is writable from the board: the request the server sent there proves
+    # it, and before that its board is only taken when it's the agent the row names.
+    trusted = (
+        receiver is not None
+        or agent_name(board.name, board.config) == hand_off["agent"]
+        or hand_off_delivered(factory, ticket.id, thread_id)
+    )
+    if not trusted:
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+    return {
+        "agent_id": board.id,
+        "agent_icon": _icon(board, block),
+        "agent_builtin": _builtin(block),
+    }
 
 
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
@@ -434,12 +626,13 @@ def list_tasks(
     done_days: int = 7,
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
+    category: str | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
     a board the caller can't see reads as empty. A project that realizes an agent's
-    task also lists that task, which its own milestones fold into, as the board shows
+    task also lists that task, which its own sub-tasks fold into, as the board shows
     it at the top. An agent's board also carries the
     tasks of the agents it made that the caller can see, each marked ``via`` that
     agent's name: the creator handed that work over but still answers for it. The
@@ -448,8 +641,11 @@ def list_tasks(
     question for them is in its Waiting on you too.
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
-    ``mine`` is the tasks the caller requested; ``projects`` is milestones whose task
+    ``mine`` is the tasks the caller requested; ``projects`` is sub-tasks whose task
     is on another board the caller can see; ``all`` is every task, for Managers only.
+
+    *category* keeps only the listed tasks in that category, matched ignoring case and
+    spacing; a milestone's own category doesn't list it.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
         ``FORBIDDEN`` for ``all`` below Manager.
@@ -530,11 +726,15 @@ def list_tasks(
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
     staffed = _staffed_tickets(factory, tickets, stages)
-    progress, milestones, children = _task_progress(
+    progress, sub_tasks, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
+    agents_by_name: dict[str, list[Project]] = {}
+    for project, _level in visible:
+        if agent_block(project.config) is not None:
+            agents_by_name.setdefault(agent_name(project.name, project.config), []).append(project)
     built: dict[tuple[str, str], dict[str, Any]] = {}
     from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
 
@@ -546,6 +746,7 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
+    from omnigent.omni_agents.hand_off_link import asking_of, linked_receiver
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
@@ -569,6 +770,11 @@ def list_tasks(
             if agent_block(projects[ticket.project_id][0].config) is not None
         },
     )
+    receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
+    receivers: dict[tuple[str, str], Ticket] = {}
+    # The viewer-answerable question down each hand-off, as its waiting entry shows it.
+    hand_off_waits: dict[tuple[str, str], dict[str, Any]] = {}
+    asked_down_hand_off: set[tuple[str, str]] = set()
     for ticket in tickets:
         project, level = projects[ticket.project_id]
         row = _task_row(
@@ -584,7 +790,19 @@ def list_tasks(
             (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
-        hand_off = None if row["state"] == "done" else hand_off_view(ticket, sessions, now)
+        receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
+        asking = asking_of(factory, receiver) if receiver is not None else None
+        hand_off = (
+            None
+            if row["state"] == "done"
+            else hand_off_view(ticket, sessions, now, receiver=receiver, asking=asking)
+        )
+        if receiver is not None:
+            # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
+            receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
+            receivers[(ticket.project_id, ticket.id)] = receiver
+        if hand_off is not None:
+            hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver, agents_by_name))
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -597,15 +815,39 @@ def list_tasks(
         _with_progress(
             row,
             progress.get((ticket.project_id, ticket.id)),
-            milestones.get((ticket.project_id, ticket.id), []),
+            sub_tasks.get((ticket.project_id, ticket.id), []),
             user_id,
             levels,
         )
+        waiting = (
+            _hand_off_waiting(factory, hand_off["asking"], user_id, levels)
+            if hand_off is not None and hand_off["asking"] is not None
+            else None
+        )
+        if waiting is not None:
+            hand_off_waits[(ticket.project_id, ticket.id)] = waiting
+            # The agent it was handed to asks the person, so their own task waits on them.
+            if not row["needs_you"]:
+                # Not the row's own state: repeats of one request still show as one row.
+                asked_down_hand_off.add((ticket.project_id, ticket.id))
+            ref = (waiting["project_id"], waiting["ticket_id"])
+            if all(
+                (entry["project_id"], entry["ticket_id"]) != ref for entry in row["waiting_on_all"]
+            ):
+                row["waiting_on_all"] = [*row["waiting_on_all"], waiting]
+            row["waiting_on"] = row["waiting_on"] or waiting
+            row["needs_you"] = True
+            row["mine"] = True
         # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
-        approval = approvals.get((ticket.project_id, ticket.id)) if row["ask"] is None else None
+        approval = (
+            approvals.get((ticket.project_id, ticket.id))
+            if row["ask"] is None and row["state"] != "done"
+            else None
+        )
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True
+            row["ask_needs_you"] = True
             row["mine"] = True
         row["paused"] = paused_reason(
             ticket,
@@ -614,7 +856,7 @@ def list_tasks(
             budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
-    # A milestone that's the viewer's makes its task theirs too.
+    # A sub-task that's the viewer's makes its task theirs too.
     for key in children:
         parent = families[key].parent
         assert parent is not None
@@ -631,9 +873,12 @@ def list_tasks(
             and task_row["ask"] is None
             and task_row["waiting_on"] is None
         ):
-            # A milestone's worker stopped on a prompt stops its task too.
+            # A sub-task's worker stopped on a prompt stops its task too.
             task_row["approval"] = approval
             task_row["needs_you"] = True
+            task_row["ask_needs_you"] = True
+    # Read over every row, shown or not, so each answer covers what the viewer may act on.
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -671,21 +916,84 @@ def list_tasks(
         if (ticket.project_id, ticket.id) not in children and shown(ticket)
     }
     rows = []
+    claimed: set[tuple[str, str]] = set()
+
+    def own_state(key: tuple[str, str]) -> bool:
+        row = built[key]
+        return bool(
+            row["ask"] is not None
+            or row["approval"] is not None
+            or (row["needs_you"] and key not in asked_down_hand_off)
+            or row["stuck"]
+        )
+
+    own_targets = {
+        target for key, target in receiver_of.items() if key in emitted and own_state(key)
+    }
+    # The agent's own ticket for a handed-off task is part of that task's row, the way a
+    # sub-task is, so the person sees one row per thing they asked for.
+    folded = {
+        target
+        for key, target in receiver_of.items()
+        if key in emitted and target in emitted and target not in receiver_of
+    }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
+        if key in folded:
+            continue
         if key in children:
             parent = families[key].parent
             assert parent is not None
-            # A milestone shows in its task, or on its own when its task isn't listed.
+            # A sub-task shows in its task, or on its own when its task isn't listed.
             if (parent.project_id, parent.ticket_id) in emitted or not shown(ticket):
                 continue
         elif key not in emitted:
             continue
+        # One row per request: hand-offs whose receiving ticket another row shows are one task.
+        target = receiver_of.get(key)
+        if target is not None and not own_state(key):
+            # A row with its own ask, approval or stuck flag is never dropped; a plain one is,
+            # when another row of the same request is kept.
+            if target in own_targets or target in claimed:
+                continue
+            claimed.add(target)
         rows.append(built[key])
+    if category is not None:
+        wanted = category_key(category)
+        rows = [row for row in rows if category_key(row["category"] or "") == wanted]
+    # Only for the rows shown: the worker reads cost a few queries per board.
+    listed_keys = {(row["project_id"], row["id"]) for row in rows}
+    for key in list(listed_keys):
+        listed_keys.update(
+            (sub_task.project.id, sub_task.ticket.id)
+            for sub_task in sub_tasks.get(key, [])
+            if sub_task.ticket is not None and sub_task.project is not None
+        )
+        target = receiver_of.get(key)
+        if target is not None and target in folded:
+            listed_keys.add(target)
+    workers_of = _task_workers(
+        factory,
+        projects,
+        [ticket for ticket in tickets if (ticket.project_id, ticket.id) in listed_keys],
+        stages,
+        user_id,
+    )
+    for key, workers in workers_of.items():
+        built[key]["running"] = workers.running
+        built[key]["step"] = workers.step
+        built[key]["worker_session_ids"] = workers.session_ids
     # After every row is final, so a sub-task reads as it would listed on its own.
+    attached: set[tuple[str, str]] = set()
+    # A receiver already shown as a sub-task of its own parent is never shown twice.
+    listed_sub_task_refs = {
+        (entry.ref.project_id, entry.ref.ticket_id)
+        for row in rows
+        for entry in sub_tasks.get((row["project_id"], row["id"]), [])
+    }
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
-            milestones.get((row["project_id"], row["id"]), []),
+            sub_tasks.get((row["project_id"], row["id"]), []),
             built,
             levels,
             user_id,
@@ -694,6 +1002,36 @@ def list_tasks(
             stages,
             roles,
         )
+        target = receiver_of.get((row["project_id"], row["id"]))
+        if target is not None and target in folded and target not in attached:
+            attached.add(target)
+            receiver_row = {
+                key: value for key, value in built[target].items() if key != "sub_tasks"
+            }
+            row["sub_tasks"].append(copy.deepcopy(receiver_row))
+        elif (
+            target is not None
+            and target not in attached
+            and target not in emitted
+            and target not in children
+            and target not in listed_sub_task_refs
+            and not row["sub_tasks"]
+        ):
+            # The receiving agent's ticket is the work the hand-off waits on, so a row with no
+            # sub-tasks of its own shows it as its one, even when it isn't the viewer's to list.
+            attached.add(target)
+            row["sub_tasks"] = _receiver_sub_task(
+                receivers[(row["project_id"], row["id"])],
+                hand_off_waits.get((row["project_id"], row["id"])),
+                visible_by_id,
+                built,
+                levels,
+                user_id,
+                now,
+                settings,
+                stages,
+                roles,
+            )
     listed = [
         (project, level)
         for project, level in projects.values()
@@ -719,6 +1057,7 @@ def list_tasks(
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": truncated,
+        "recovery_asks": recovery_asks,
     }
 
 
@@ -732,6 +1071,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         done_days: int = Query(default=7, ge=0, le=365),
         project: str | None = Query(default=None, min_length=1, max_length=64),
         task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
+        category: str | None = Query(default=None, min_length=1, max_length=CATEGORY_MAX_CHARS),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
@@ -744,6 +1084,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             done_days=done_days,
             project_id=project,
             agent_filter=task_filter,
+            category=category,
         )
 
     return router

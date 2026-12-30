@@ -15,6 +15,7 @@ from omnigent.factory.instructions import FactoryInstructionsProvider
 from omnigent.omni_agents import skill_delivery as agent_skills_module
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
 from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
+from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
 from omnigent.runner.session_init_protocol import SESSION_INIT_PAYLOAD_KEY
 from omnigent.server.project_text_refresh import _push_text
 from omnigent.server.session_instructions import (
@@ -44,8 +45,13 @@ async def _put_skill(client: Any, project_id: str) -> None:
     assert saved.status_code == 200, saved.text
 
 
+def _own(skills: Any) -> list[Any]:
+    """The agent's own skills in the wire list, without Omnigent's system skills."""
+    return [skill for skill in skills if skill["name"] not in SYSTEM_SKILL_NAMES]
+
+
 def _deploy_wire(skills: Any) -> None:
-    [skill] = skills
+    [skill] = _own(skills)
     assert skill["name"] == "deploy"
     assert set(skill["files"]) == {"SKILL.md"}
     assert "Ship a release." in skill["files"]["SKILL.md"]
@@ -89,17 +95,20 @@ async def test_every_session_on_an_active_agent_gets_its_current_skills(
         assert activated.status_code == 200, activated.text
 
         role = _session(db_uri, project_id, {PROJECT_IDENTITY_LABEL_KEY: "lead"})
-        assert (await _init(thread))["agent_skills"] == []
+        assert _own((await _init(thread))["agent_skills"]) == []
         await _put_skill(client, project_id)
         for conversation in (thread, role):
             _deploy_wire((await _init(conversation))["agent_skills"])
+        # Omnigent's system skills go to the person's chat, not to role sessions.
+        assert {s["name"] for s in (await _init(thread))["agent_skills"]} >= SYSTEM_SKILL_NAMES
+        assert _own((await _init(role))["agent_skills"]) == (await _init(role))["agent_skills"]
 
         # A new session after a delete starts without the deleted skill.
         deleted = await client.delete(
             f"/v1/omni-agents/{project_id}/skills/deploy", headers=HEADERS
         )
         assert deleted.status_code == 200, deleted.text
-        assert (await _init(_session(db_uri, project_id)))["agent_skills"] == []
+        assert _own((await _init(_session(db_uri, project_id)))["agent_skills"]) == []
 
         # Sessions elsewhere get no field, so the runner leaves their folders alone.
         other = SqlAlchemyProjectStore(db_uri).create(

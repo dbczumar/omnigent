@@ -357,6 +357,76 @@ describe("QueuedMessagesStrip", () => {
     );
   });
 
+  it("labels a send held for a server outage as waiting for the server", () => {
+    render(
+      <TooltipProvider>
+        <QueuedMessagesStrip
+          messages={[
+            { ...msg("q_1", "outage"), waitingForHost: true, serverOutage: true },
+            { ...msg("q_2", "host"), waitingForHost: true },
+          ]}
+          onDelete={vi.fn()}
+          onEdit={vi.fn()}
+          onSteer={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getAllByText(/^Waiting for (server|host)$/).map((el) => el.textContent)).toEqual([
+      "Waiting for server",
+      "Waiting for host",
+    ]);
+  });
+
+  it("puts a waiting status on its own line under the message on phones, inline on desktop", () => {
+    render(
+      <TooltipProvider>
+        <QueuedMessagesStrip
+          messages={[
+            { ...msg("q_1", "Ship the deploy notes"), waitingForHost: true, serverOutage: true },
+          ]}
+          onDelete={vi.fn()}
+          onEdit={vi.fn()}
+          onSteer={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    const text = screen.getByText("Ship the deploy notes");
+    const status = screen.getByText("Waiting for server");
+    // The message and its status share one column. Phones stack that column,
+    // so the status drops to a second line below the text; desktop keeps it a row.
+    const column = text.parentElement!;
+    expect(status.parentElement).toBe(column);
+    expect(column).toHaveClass("max-md:flex-col", "max-md:items-start", "items-center");
+    expect(column).not.toHaveClass("flex-col");
+    expect(text.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The text keeps the row's width, so the status never truncates it.
+    expect(text).toHaveClass("min-w-0", "max-w-full", "truncate");
+    expect(status).toHaveClass("shrink-0");
+  });
+
+  it("stacks a held-for-host or failed-send status under the message on phones too", () => {
+    render(
+      <TooltipProvider>
+        <QueuedMessagesStrip
+          messages={[
+            { ...msg("q_1", "host held"), waitingForHost: true },
+            { ...msg("q_2", "retry me"), requiresRetry: true },
+          ]}
+          onDelete={vi.fn()}
+          onEdit={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    for (const [text, label] of [
+      ["host held", "Waiting for host"],
+      ["retry me", "Send failed"],
+    ] as const) {
+      const column = screen.getByText(text).parentElement!;
+      expect(screen.getByText(label).parentElement, label).toBe(column);
+      expect(column, label).toHaveClass("max-md:flex-col");
+    }
+  });
+
   it("leaves a rate-limited send to the transcript and holds the queue behind it", () => {
     render(
       <TooltipProvider>

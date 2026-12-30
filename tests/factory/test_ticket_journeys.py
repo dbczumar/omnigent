@@ -1756,7 +1756,7 @@ async def test_list_card_stall_clock_follows_the_scanner(
     if scenario == "waiting":
         labels.append({"key": "waiting", "value": "2030-01-01T10:00Z Later"})
     if scenario == "untimed-wait":
-        labels.append({"key": "waiting", "value": "tomorrow Check the schema"})
+        labels.append({"key": "waiting", "value": "budget"})
     ticket = board.factory.tickets.create_ticket(
         board.project,
         title="Stuck work",
@@ -1820,8 +1820,8 @@ async def test_list_card_stall_clock_follows_the_scanner(
     elif scenario in ("waiting", "subagents", "failed-background"):
         assert stall is None
     elif scenario == "untimed-wait":
-        # An untimed wait's clock runs from the last activity, and shows the day it waits.
-        assert stall == {"idle_since": long_ago, "after_s": 24 * 3600}
+        # An untimed wait's clock runs from the last activity, like an idle card's.
+        assert stall == {"idle_since": long_ago, "after_s": 1800}
     elif scenario == "quiet" or scenario == "reminded":
         assert stall == {"idle_since": long_ago, "after_s": 1800}
     else:
@@ -3641,3 +3641,33 @@ async def test_old_ask_events_have_no_options(board: Any) -> None:
     detail = await board.request("GET", "/" + ticket.id)
     assert detail["ask"]["options"] == []
     assert (await board.request("GET"))["data"][0]["ask"]["options"] == []
+
+
+async def test_a_related_ticket_on_another_board_is_listed_for_whoever_can_read_it(
+    board: Any, db_uri: str
+) -> None:
+    other_board = await _project(board.client, db_uri)
+    elsewhere = await board.client.post(
+        f"/v1/projects/{other_board}/tickets",
+        headers=AS_ALICE,
+        json={"title": "On my other board"},
+    )
+    assert elsewhere.status_code == 200, elsewhere.text
+    here = await board.request("POST", title="Here")
+    ticket = await board.request("POST", title="Linked from both")
+    gone = uuid.uuid4().hex
+    await board.request(
+        "PATCH", f"/{ticket['id']}", related_ids=[here["id"], elsewhere.json()["id"], gone]
+    )
+
+    listed = await board.request("GET", f"/{ticket['id']}/related")
+    by_id = {item["id"]: item for item in listed["data"]}
+    assert set(by_id) == {here["id"], elsewhere.json()["id"]}
+    assert by_id[elsewhere.json()["id"]]["project_id"] == other_board
+    assert by_id[elsewhere.json()["id"]]["title"] == "On my other board"
+    assert by_id[here["id"]]["project_id"] == board.project
+
+    # Someone who reads only this board sees its own related ticket, not the other board's.
+    _share(db_uri, board.project, LEVEL_READ)
+    shared = await board.request("GET", f"/{ticket['id']}/related", user=AS_BOB)
+    assert [item["id"] for item in shared["data"]] == [here["id"]]

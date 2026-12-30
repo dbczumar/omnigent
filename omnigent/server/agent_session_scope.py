@@ -710,10 +710,10 @@ class AgentSessionScope:
     ) -> bool:
         """Scoped agents may schedule only a session whose scope can be checked.
 
-        *editing* marks an update's checks, made on the task both before and after the
-        change: a person's own chat with an Omni Agent may change one that runs as that
-        Omni Agent, as it may create one, since the chat is where people manage them.
-        Deleting one still needs the owner.
+        *editing* marks the checks of an update or delete, made on the task as stored (and,
+        for an update, as changed): a person's own chat with an Omni Agent may change or
+        delete one that runs as that Omni Agent, as it may create one, since the chat is
+        where people manage them.
         """
         if cache is None:
             cache = connection.scope.get(_EVENT_ANCESTRY_KEY)

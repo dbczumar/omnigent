@@ -110,8 +110,9 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
 
     page.add_init_script(_RECORD_NOTICES)
     page.goto(f"{base_url}/inbox")
-    not_started = page.get_by_test_id("global-tasks-group-not-started")
-    expect(not_started.get_by_text("Tidy the runbook")).to_be_visible(timeout=60_000)
+    # New tasks nobody has picked up yet wait under To do.
+    to_do = page.get_by_test_id("global-tasks-group-to-do")
+    expect(to_do.get_by_text("Tidy the runbook")).to_be_visible(timeout=60_000)
 
     page.get_by_test_id("global-tasks-new").click()
     dialog = page.get_by_test_id("new-task-dialog")
@@ -127,7 +128,7 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     dialog.get_by_role("button", name="Create task").click()
     expect(dialog).to_be_hidden(timeout=30_000)
 
-    rows = not_started.locator('[data-testid^="global-task-"]')
+    rows = to_do.locator('[data-testid^="global-task-"]')
     expect(rows).to_have_count(2, timeout=30_000)
     expect(rows.first).to_contain_text("Checkout is down")
     expect(rows.first.get_by_test_id("urgent-mark")).to_be_visible()

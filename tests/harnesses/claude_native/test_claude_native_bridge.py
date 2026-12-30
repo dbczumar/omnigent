@@ -4591,7 +4591,8 @@ def test_augment_claude_args_injects_mcp_and_hooks(tmp_path: Path) -> None:
     mcp_config = json.loads(args[args.index("--mcp-config") + 1])
     server = mcp_config["mcpServers"]["omnigent"]
     assert server["command"] == "/venv/bin/python"
-    assert server["args"][-2:] == ["--bridge-dir", str(tmp_path)]
+    assert server["args"][-3:] == ["--bridge-dir", str(tmp_path), "--always-load"]
+    assert server["alwaysLoad"] is True
     # Web-UI input does not flow through Claude Channels — that
     # capability is blocked at the org level. The wrapper must not
     # pass the development-channels flag.
@@ -4663,8 +4664,11 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    # Session start and each prompt's instruction update carry a binding hook and a rest hook.
-    assert len(python_commands) == 25
+    # Session start and each prompt's instruction update carry one hook per piece of their
+    # binding and rest parts.
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    assert len(python_commands) == 21 + 4 * HOOK_CONTEXT_CHUNKS
     elicitation_command = settings["hooks"]["Elicitation"][0]["hooks"][0]["command"]
     assert elicitation_command in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"

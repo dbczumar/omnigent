@@ -153,7 +153,7 @@ from omnigent.server.routes._sessions.helpers import (
     _resolve_harness,
     _session_status_from_cache,
 )
-from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.scheduled.dispatch_scheduler import (
     TRIGGER_POLL_SECONDS,
     FireIdentity,
@@ -197,6 +197,7 @@ from omnigent.server.scheduled.schedule import (
     task_timezone,
     timer_interval,
     timer_origin,
+    trigger_service_name,
 )
 from omnigent.server.scheduled.source_session import (
     MANAGER_RECOVERY,
@@ -413,6 +414,9 @@ class FireDeps:
     single_user_owner: str | None = RESERVED_USER_LOCAL
     # Embedders may retain immediate failure; the app supplies the configured grace.
     host_reconnect_grace_s: float = 0.0
+    # When this server process started, as a Unix time. Within the grace of it, hosts
+    # are still reconnecting, so a run waits for its host even without serving capacity.
+    server_started_at: float | None = None
 
 
 @dataclass
@@ -1191,7 +1195,12 @@ async def _run_fire_for_task_body(
     if task.continues_session:
         if not managed:
             try:
-                await _await_host_reconnect(deps, task)
+                conv = await asyncio.to_thread(
+                    deps.conversation_store.get_conversation, task.session_id
+                )
+                await _await_host_reconnect(
+                    deps, task, session_host_id=getattr(conv, "host_id", None)
+                )
             except _CannotLaunchScheduledFire as exc:
                 await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
                 return
@@ -1815,6 +1824,10 @@ async def _continue_session(
     )
     # A run as an agent ends with the outcome line its run history shows.
     omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
+    if is_trigger_automation(task):
+        # The prompt starts the check; the session's turn is what keeps the automation
+        # "checking" until it ends, so the session is registered before the prompt goes in.
+        check_sessions.note_check_session(session_id, task.user_id)
     progress = _PromptSendProgress(recorder.dispatching)
     progress_token = _PROMPT_SEND_PROGRESS.set(progress)
     # Stamped before the prompt goes in, so the journal entries the session records
@@ -2614,17 +2627,33 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
     ]
 
 
-async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | None:
-    """Wait briefly for an eligible host and return its reusable selection."""
-    flags = getattr(deps.app_state, "feature_flags", None)
-    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
-        return None
+async def _await_host_reconnect(
+    deps: FireDeps, task: ScheduledTask, *, session_host_id: str | None = None
+) -> str | None:
+    """Wait briefly for an eligible host and return its reusable selection.
+
+    :param session_host_id: The host of the session a continuing run joins, which
+        is the one host that run can use, e.g. ``"host_1"``.
+    """
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
     if registry is None or store is None or grace_s <= 0:
         return None
+    flags = getattr(deps.app_state, "feature_flags", None)
+    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
+        # A deploy restarts the server before its hosts reconnect, so a run due then
+        # would fail host_offline for every host. Wait only for what is left of that window.
+        if deps.server_started_at is None or (
+            flags is not None and not flags.enabled(Feature.AUTOMATION_RESTART_GRACE)
+        ):
+            return None
+        grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
+        if grace_s <= 0:
+            return None
 
     async def available_host() -> str | None:
+        if session_host_id is not None:
+            return session_host_id if registry.get(session_host_id) is not None else None
         if task.host_id is not None:
             return task.host_id if registry.get(task.host_id) is not None else None
         try:
@@ -2838,6 +2867,78 @@ async def _spec_reasoning_effort(deps: FireDeps, task: ScheduledTask) -> str | N
             task.id,
         )
         return None
+
+
+async def _unpinned_run_model(
+    deps: FireDeps,
+    task: ScheduledTask,
+    *,
+    harness: str | None,
+    agent_model: str | None,
+    project: Project | None,
+) -> str | None:
+    """The model to pin an unpinned run to, or ``None`` to leave it unpinned.
+
+    A run starts on the model a new session would, so it is pinned only when that
+    model is known out of budget or unresponsive on its host. Nothing recorded for
+    the host means no host round-trip.
+
+    :param agent_model: The agent spec's ``executor.model``, which an unpinned run
+        starts on unless the conversation pins another.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.omni_agents.launch_defaults import (
+        answered_model,
+        default_model,
+        is_model_spent,
+        saved_launch_defaults,
+        skipped_models,
+    )
+    from omnigent.server.routes._host_model_options import host_model_options
+
+    if harness is None or task.host_id is None or deps.host_registry is None:
+        return None
+    host_conn = deps.host_registry.get(task.host_id)
+    if host_conn is None:
+        return None
+    canonical = canonicalize_harness(harness) or harness
+    skip = skipped_models(task.host_id, canonical)
+    if not skip:
+        return None
+    base_options = host_model_options(
+        deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S
+    )
+    rows_by_harness: dict[str, Any] = {}
+
+    async def options(launch_harness: str) -> list[Any]:
+        # The picks below may ask the same host for one harness twice.
+        if launch_harness not in rows_by_harness:
+            rows_by_harness[launch_harness] = await base_options(launch_harness)
+        return rows_by_harness[launch_harness]
+
+    saved_model, _ = saved_launch_defaults(project)
+    proven = answered_model(project.id if project else None)
+    would_use = (
+        agent_model or saved_model or await default_model(canonical, options, proven=proven)
+    )
+    if would_use is None:
+        return None
+    try:
+        rows = await options(canonical)
+    except Exception:
+        # The host didn't list its models in time; the run starts on the harness default.
+        _logger.warning(
+            "Couldn't read host %s's models for a scheduled run", task.host_id, exc_info=True
+        )
+        return None
+    if not is_model_spent(rows, would_use, skip):
+        return None
+    working_saved = (
+        saved_model if saved_model and not is_model_spent(rows, saved_model, skip) else None
+    )
+    return await default_model(
+        canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
+    )
 
 
 async def _presentation_labels(
@@ -3245,11 +3346,20 @@ async def _create_session_resources(
         reasoning_effort = task.reasoning_effort
         if reasoning_effort is None:
             reasoning_effort = await _spec_reasoning_effort(deps, task)
-        if task.model_override is not None or reasoning_effort is not None:
+        model_override = task.model_override
+        if model_override is None:
+            model_override = await _unpinned_run_model(
+                deps,
+                task,
+                harness=harness,
+                agent_model=getattr(executor, "model", None),
+                project=project,
+            )
+        if model_override is not None or reasoning_effort is not None:
             updated: Conversation | None = await asyncio.to_thread(
                 deps.conversation_store.update_conversation,
                 conv.id,
-                model_override=task.model_override,
+                model_override=model_override,
                 reasoning_effort=reasoning_effort,
             )
             if updated is not None:
@@ -4196,6 +4306,8 @@ async def _send_prompt(
         await _ensure_runner_session_initialized(
             conv.id, conv, runner_client, deps.conversation_store
         )
+    with fire_stage("mcp_reconnect", session_id=conv.id):
+        await _reconnect_failed_mcp_servers(deps, conv, task)
     with fire_stage("prompt_prepare", session_id=conv.id):
         agent_revision = await _agent_revision(deps, conv)
     with fire_stage("prompt_send", session_id=conv.id):
@@ -4235,6 +4347,100 @@ async def _send_prompt(
             if task.kind == "timer":
                 # The timer's run must say its wake never went in; nothing resends it.
                 raise RuntimeError(f"session {conv.id} did not accept the timer's wake")
+
+
+# A busy host can take a while to answer, and a reconnect can take most of a minute.
+_MCP_STATUS_TIMEOUT_S = 20.0
+_MCP_RECONNECT_TIMEOUT_S = 70.0
+_MCP_RECONNECT_MAX = 3
+# Bounds the whole stage, so a slow host costs the run this much at most.
+_MCP_RECONNECT_STAGE_TIMEOUT_S = 90.0
+
+
+def _plain_server_name(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+async def _reconnect_failed_mcp_servers(
+    deps: FireDeps, conv: Conversation, task: ScheduledTask
+) -> None:
+    """Reconnect the MCP servers a continued session's harness gave up on.
+
+    A harness that times out connecting a server, as on a loaded host, keeps it failed for
+    the rest of its life, so every later run would go without it. Some harnesses never
+    report a connection's state, so a watch's own service is reconnected too unless it's
+    known to be connected, connecting, turned off or waiting on a sign-in. Never fails the
+    run.
+    """
+    try:
+        async with asyncio.timeout(_MCP_RECONNECT_STAGE_TIMEOUT_S):
+            await _reconnect_mcp_servers(deps, conv, task)
+    except TimeoutError:
+        _logger.info("gave up reconnecting session %s's MCP servers before its run", conv.id)
+
+
+async def _reconnect_mcp_servers(deps: FireDeps, conv: Conversation, task: ScheduledTask) -> None:
+    from omnigent.server.routes.session_mcp_servers import (
+        _live_mcp_runner_request,
+        _live_mcp_servers_from_runner,
+    )
+
+    try:
+        response = await _live_mcp_runner_request(
+            deps.runner_router,
+            conv.id,
+            "GET",
+            "live-mcp-servers",
+            timeout=_MCP_STATUS_TIMEOUT_S,
+            conversation=conv,
+        )
+        if response is None or response.is_error:
+            return
+        live = _live_mcp_servers_from_runner(response)
+    except Exception:
+        _logger.info(
+            "couldn't read session %s's MCP servers before its run", conv.id, exc_info=True
+        )
+        return
+    if not live.live:
+        return
+    names = [server.name for server in live.servers if server.status == "failed"]
+    service = trigger_service_name(task.prompt)
+    wanted = _plain_server_name(service) if service else ""
+    if wanted:
+        # The harness may know it by a longer name, such as "pagerduty-mcp".
+        match = next((s for s in live.servers if wanted in _plain_server_name(s.name)), None)
+        # Connected, connecting, turned off by the person, or waiting on their sign-in.
+        settled = match is not None and match.status in (
+            "connected",
+            "pending",
+            "disabled",
+            "needs-auth",
+        )
+        if not settled:
+            name = match.name if match is not None else wanted
+            # The run's own service goes first, so other failures can't crowd it out.
+            names = [name, *(other for other in names if other != name)]
+    for name in names[:_MCP_RECONNECT_MAX]:
+        try:
+            reconnected = await _live_mcp_runner_request(
+                deps.runner_router,
+                conv.id,
+                "POST",
+                "live-mcp-servers/reconnect",
+                json={"name": name},
+                timeout=_MCP_RECONNECT_TIMEOUT_S,
+                conversation=conv,
+            )
+        except Exception:
+            _logger.info(
+                "couldn't reconnect MCP server %r for session %s", name, conv.id, exc_info=True
+            )
+            continue
+        status = None if reconnected is None else reconnected.status_code
+        _logger.info(
+            "reconnect of MCP server %r before session %s's run answered %s", name, conv.id, status
+        )
 
 
 def _make_managed_sandbox_dispatch(deps: FireDeps) -> LaunchDispatch:
@@ -4544,6 +4750,8 @@ async def _fail_running_run(
         )
 
 
+# How long a run waits for its host's model list before starting on the harness default.
+_RUN_MODEL_TIMEOUT_S = 5.0
 #: How long a run's session may stream nothing before the run fails. Only time the
 #: session isn't parked on an approval or input card counts toward it. Some
 #: harnesses don't stream thinking, so this leaves room for a long first thought.
@@ -4872,6 +5080,8 @@ class _ClaimedRunRecorder:
             await _give_up_first_start(self._deps, task)
             return
         await self.finish("running", conversation_id=conv.id)
+        # Watched like a connected-host run, so a sandbox whose model never answers fails visibly.
+        _start_first_output_watch(self._deps, self.run_id, conv.id)
         # The runner launch after binding can fail before this write commits,
         # while the launch's own check still found no running run to fail.
         error = _managed_launch_failure(launch, launch_task)

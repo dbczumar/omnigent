@@ -25,3 +25,7 @@ PROJECT_MEMORY_ENTRY_CONVENTIONS = (
     "not a copy. Use memory_list or memory_search first; update an existing entry instead "
     "of adding a near-duplicate. Use kebab-case slugs, no .md."
 )
+
+#: Where a person's answer to a rule-conflict ask is kept as a project decision. Only the
+#: server writes here, from the answer's stored words, so no agent can add or change one.
+PROJECT_DECISIONS_PREFIX = "/project/decisions/rule-conflicts"

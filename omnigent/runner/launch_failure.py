@@ -647,10 +647,17 @@ def turn_error_display_message(code: str, message: str) -> str:
     return message
 
 
-def _short_model_name(model: str) -> str:
+#: A gateway route's "catalog.schema." prefix; the model's own name may hold dots ("gpt-5.4").
+_GATEWAY_ROUTE_PREFIX = re.compile(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*\.(?=\S)")
+
+
+def short_model_name(model: str) -> str:
+    """*model* as a person reads it, without the gateway route it was named by."""
     # A gateway route such as "catalog.schema.claude-opus-5-6" reads as its last part.
     tail = model.rsplit(".", 1)[-1]
-    return tail if tail.startswith("claude-") else model
+    if tail.startswith("claude-"):
+        return tail
+    return _GATEWAY_ROUTE_PREFIX.sub("", model, count=1)
 
 
 def plain_budget_api_error(text: str, model: str | None = None) -> str | None:
@@ -671,22 +678,31 @@ def plain_budget_api_error(text: str, model: str | None = None) -> str | None:
 
 
 def _budget_subject(model: str | None) -> str:
-    return f"{_short_model_name(model)}'s budget" if model else "This model's budget"
+    return f"{short_model_name(model)}'s budget" if model else "This model's budget"
 
 
 def budget_exhausted_message(model: str | None, fallback_model: str | None) -> str:
     """The one line a chat shows when the gateway refused a turn for budget.
 
     :param model: The model that ran out, e.g. ``"claude-opus-5-6"``, if known.
-    :param fallback_model: The model the chat moved to and continues on, if any.
+    :param fallback_model: The model the chat moved to, if any; the person's Retry
+        continues the turn on it.
     """
     subject = _budget_subject(model)
     if fallback_model:
         return (
             f"{subject} is used up, so this chat switched to "
-            f"{_short_model_name(fallback_model)} and is continuing."
+            f"{short_model_name(fallback_model)}. Retry to keep going on it."
         )
     return f"{subject} is used up. Pick another model to keep going."
+
+
+def is_budget_exhausted_reply(text: str | None) -> bool:
+    """Whether a turn's final reply is the plain line a budget refusal leaves in the transcript.
+
+    :param text: The reply's text, or ``None`` when the turn left none.
+    """
+    return text is not None and _PLAIN_BUDGET_LINE.match(text) is not None
 
 
 def model_unavailable_message(model: str, suggestion: str | None) -> str:

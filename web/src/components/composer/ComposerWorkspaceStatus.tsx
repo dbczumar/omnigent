@@ -96,7 +96,7 @@ function WorkspaceStatusItem({
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            className="relative inline-flex h-6 min-w-0 max-w-[calc(50%-0.25rem)] items-center gap-1 px-1 text-xs leading-4 font-normal text-muted-foreground"
+            className="relative inline-flex h-6 min-w-0 max-w-[calc(50%-0.25rem)] items-center gap-1 px-1 text-xs leading-4 font-normal text-foreground"
             aria-label={ariaLabel}
             aria-describedby={describedBy}
             data-testid={testId}

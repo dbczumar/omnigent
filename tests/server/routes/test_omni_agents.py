@@ -137,6 +137,33 @@ async def test_create_list_update_and_hidden_from_projects(client: httpx.AsyncCl
     ] == ["Omni"]
 
 
+async def test_model_and_effort_are_saved_read_and_cleared(client: httpx.AsyncClient) -> None:
+    created = await client.post("/v1/omni-agents", json={"name": "Picky"}, headers=_as(ALICE))
+    agent = created.json()
+    assert (agent["model"], agent["effort"]) == (None, None)
+    url = f"/v1/omni-agents/{agent['id']}"
+
+    saved = await client.patch(url, json={"model": "sonnet", "effort": "low"}, headers=_as(ALICE))
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["model"], saved.json()["effort"]) == ("sonnet", "low")
+    read = (await client.get(url, headers=_as(ALICE))).json()
+    assert (read["model"], read["effort"]) == ("sonnet", "low")
+
+    # A null clears only the field it names; one left out is untouched.
+    effort_only = await client.patch(url, json={"effort": None}, headers=_as(ALICE))
+    assert (effort_only.json()["model"], effort_only.json()["effort"]) == ("sonnet", None)
+    cleared = await client.patch(url, json={"model": None}, headers=_as(ALICE))
+    assert (cleared.json()["model"], cleared.json()["effort"]) == (None, None)
+
+    # A value the launch can't take is refused and nothing is saved.
+    refused = await client.patch(url, json={"model": "bad model; rm"}, headers=_as(ALICE))
+    assert refused.status_code == 400
+    assert (await client.get(url, headers=_as(ALICE))).json()["model"] is None
+
+    # Bob can't set Alice's agent's model.
+    assert (await client.patch(url, json={"model": "sonnet"}, headers=_as(BOB))).status_code == 404
+
+
 async def test_thread_claim_keeps_one_per_person(
     stores: Stores, client: httpx.AsyncClient
 ) -> None:

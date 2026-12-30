@@ -343,7 +343,12 @@ vi.mock("@/lib/goalApi", async (importOriginal) => ({
 import type { ElicitationBlock, ErrorBlock, UserMessageBlock } from "@/lib/blocks";
 import { getGoal } from "@/lib/goalApi";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Composer, computeIsWorking, takeSpaceComposerQuote } from "./ChatPage";
+import {
+  Composer,
+  computeIsWorking,
+  PENDING_REQUEST_SEND_REASON,
+  takeSpaceComposerQuote,
+} from "./ChatPage";
 import {
   queueSpaceComposerQuote,
   resetSpaceComposerQuotes,
@@ -7801,8 +7806,12 @@ describe("Composer pending elicitation", () => {
 
     // But Enter must not send — the submit() guard parks the draft until
     // the prompt is answered (a message sent now would sit queued unread).
+    const info = vi.spyOn(toast, "info");
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(onSend).not.toHaveBeenCalled();
+    expect(ta.value).toBe("typed while pending");
+    // Enter says why, rather than silently doing nothing.
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
 
     // Send button stays off despite the draft — without the elicitation
     // gate, a non-empty draft would enable it.
@@ -11871,7 +11880,7 @@ describe("Composer config gear", () => {
     expect(textarea()).toHaveFocus();
   });
 
-  it("opens mobile model and effort settings on one page with Back navigation", async () => {
+  it("lists mobile model and effort settings on the menu's first page", async () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       ...originalMatchMedia(query),
@@ -11889,15 +11898,12 @@ describe("Composer config gear", () => {
         />,
       );
       fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
-      fireEvent.click(screen.getByTestId("composer-agent-edit"));
       const menu = await screen.findByTestId("composer-agent-menu");
       expect(within(menu).getByTestId("composer-agent-models")).toBeVisible();
       expect(within(menu).getByTestId("composer-agent-efforts")).toBeVisible();
       expect(screen.getAllByRole("menu")).toHaveLength(1);
-      fireEvent.click(screen.getByTestId("composer-agent-config-back"));
-      expect(screen.queryByTestId("composer-agent-models")).toBeNull();
-      expect(screen.queryByTestId("composer-agent-efforts")).toBeNull();
-      expect(screen.getByTestId("composer-agent-edit")).toBeVisible();
+      expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
+      expect(screen.queryByTestId("composer-agent-config-back")).toBeNull();
     } finally {
       window.matchMedia = originalMatchMedia;
     }

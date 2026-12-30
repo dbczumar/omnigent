@@ -20,11 +20,13 @@ export const TARGET_DATE_LABEL = "target-date";
 /** The agent a task was handed to; its value is the agent's name. */
 export const HANDED_TO_LABEL = "omni-via";
 export const WAITING_LABEL = "waiting";
+/** The agent's spend-limit notice: a system item for its owner and Managers, never a person's. */
+export const BUDGET_LABEL = "omni-budget";
 /** Set on a task filed by tagging its agent in Slack. */
 export const VIA_SLACK_LABEL = "omni-via-slack";
 /** The Slack thread a tagged task came from, as its permalink. */
 export const SLACK_THREAD_LABEL = "omni-slack-thread";
-/** Set while a task is flagged Stuck; its value is why. */
+/** Set by older servers while a task was stalled; its value is why. Cards hide it. */
 export const STUCK_LABEL = "stuck";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
@@ -39,6 +41,8 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-asked-by",
   VIA_SLACK_LABEL,
   SLACK_THREAD_LABEL,
+  STUCK_LABEL,
+  BUDGET_LABEL,
 ]);
 
 /** Whether the task was filed from Slack, and its thread's link when that's a safe web link. */

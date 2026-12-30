@@ -10,7 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { FactoryStage, Ticket, TicketEvent, TicketSession } from "@/lib/factoryApi";
-import type { Milestone, TaskMilestones } from "@/lib/globalTasksApi";
+import { globalTaskKeys, type Subtask, type TaskSubtasks } from "@/lib/globalTasksApi";
 import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
@@ -47,11 +47,15 @@ const PULL_REQUESTS = [
 
 interface FakeServer {
   ticket: Ticket;
+  /** The board's own task list never answers, as a big board's can take seconds. */
+  boardListHangs?: boolean;
+  /** The board's own task list answers without this task. */
+  boardListOmits?: boolean;
   events: TicketEvent[];
   permissionLevel: number;
   comments: string[];
-  milestones: TaskMilestones;
-  milestoneWrites: { method: string; path: string; body: Record<string, unknown> }[];
+  subtasks: TaskSubtasks;
+  subtaskWrites: { method: string; path: string; body: Record<string, unknown> }[];
   stageWrites: Record<string, unknown>[];
   ownerHandoffs?: boolean;
   /** Why the server refuses a stage move, if it does. */
@@ -72,6 +76,8 @@ interface FakeServer {
   fileReads: string[];
   /** Files attached to the task, which its agent made. */
   madeFiles: Record<string, unknown>[];
+  /** How many times the agent's spend was read for the task's cost row. */
+  spendReads: number;
 }
 
 const OMNI = {
@@ -87,7 +93,7 @@ const OMNI = {
   worker_harness: null,
 };
 
-function milestone(id: string, title: string, overrides: Partial<Milestone> = {}): Milestone {
+function subtask(id: string, title: string, overrides: Partial<Subtask> = {}): Subtask {
   return {
     project_id: PROJECT_ID,
     ticket_id: id,
@@ -155,14 +161,15 @@ beforeEach(() => {
     events: [event(1, "Opened both pull requests.")],
     permissionLevel: LEVEL_MANAGE,
     comments: [],
-    milestones: { task_id: TICKET_ID, progress: null, data: [] },
-    milestoneWrites: [],
+    subtasks: { task_id: TICKET_ID, progress: null, data: [] },
+    subtaskWrites: [],
     stageWrites: [],
     onAgentBoard: true,
     settingsFail: false,
     sessions: [{ session_id: "conv_builder" }],
     fileReads: [],
     madeFiles: [],
+    spendReads: 0,
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -170,6 +177,10 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === "/v1/factory/tasks" && server.boardListHangs && url.searchParams.has("project"))
+      return new Promise<Response>(() => {});
+    if (path === "/v1/factory/tasks" && server.boardListOmits && url.searchParams.has("project"))
+      return json({ truncated: false, projects: [], agents: [], data: [] });
     if (path === "/v1/factory/tasks")
       return json({
         truncated: false,
@@ -260,6 +271,15 @@ beforeEach(() => {
           : [{ path: "tests/test_retry.py", status: "added", additions: 40, deletions: 0 }],
       });
     }
+    if (path === `/v1/omni-agents/${PROJECT_ID}/spend`) {
+      server.spendReads += 1;
+      return json({
+        tracked: true,
+        spent_micros: 0,
+        limit_micros: null,
+        tasks: { status: "ready", days: 29, by_task: {}, via: {} },
+      });
+    }
     if (path === `${TICKET}/attachments`)
       return json({
         data: server.madeFiles.map((file, index) => ({
@@ -270,9 +290,9 @@ beforeEach(() => {
         })),
         next_cursor: null,
       });
-    if (path.startsWith(`${TICKET}/milestones`)) {
-      if (method !== "GET") server.milestoneWrites.push({ method, path, body });
-      return json(server.milestones);
+    if (path.startsWith(`${TICKET}/sub-tasks`)) {
+      if (method !== "GET") server.subtaskWrites.push({ method, path, body });
+      return json(server.subtasks);
     }
     if (path === `${TICKET}/events`)
       return json({ data: server.events.filter((entry) => entry.position > 0), next_cursor: null });
@@ -336,7 +356,7 @@ it("opens the task as its ticket panel, with Omni as its assignee and the actor 
   expect(within(row).queryByRole("img", { name: "Agent" })).toBeNull();
   expect(panel).not.toHaveTextContent("Builder");
   expect(panel).not.toHaveTextContent("Roles and sessions");
-  // The panel's own words: a description, never a brief or milestones.
+  // The panel's own words: a description, never a brief or sub-tasks.
   expect(within(panel).getByText("retries are idempotent.", { exact: false })).toBeInTheDocument();
   expect(panel).not.toHaveTextContent(/brief|milestone/i);
   expect(screen.getByTestId("factory-ticket-latest-update")).toHaveTextContent(
@@ -590,11 +610,56 @@ it("tells the requester of an agent's task how long it stalled, without the boar
   expect(panel).toHaveTextContent("Work update");
 });
 
+it("shows a spend-limit notice as a system note: no label, no cost, named for the system", async () => {
+  server.ticket = {
+    ...server.ticket,
+    title: "This agent is near its monthly spend limit",
+    labels: [
+      { key: "omni-task", value: "" },
+      { key: "omni-budget", value: "2026-12:400000" },
+    ],
+    ask: {
+      reason: "question",
+      question: "Raise the limit, or let new work wait until next month?",
+      responders: [VIEWER],
+    },
+  };
+  server.events = [
+    {
+      id: "event-created",
+      position: 1,
+      kind: "created",
+      user_id: null,
+      session_id: null,
+      system: true,
+      payload: {},
+      created_at: FILED_AT,
+    },
+  ];
+  server.ticket = { ...server.ticket, last_position: 1 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const created = await within(panel).findByText(/created the task/);
+  expect(created.closest("[data-testid=factory-ticket-event]")).toHaveTextContent(
+    /^Omnigent created the task/,
+  );
+  expect(panel).not.toHaveTextContent("You created");
+  expect(panel).not.toHaveTextContent("omni-budget");
+  // A notice spends nothing, so its cost row is never read, let alone shown as $0.
+  await act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  });
+  expect(server.spendReads).toBe(0);
+  expect(within(panel).queryByTestId("factory-ticket-task-cost")).toBeNull();
+});
+
 it("rewords a progress brief stored before sub-tasks had their name", async () => {
   server.ticket = {
     ...server.ticket,
     ask: null,
-    latest_update: "0 of 2 milestones done. Next: “Fix merged”.",
+    latest_update: "0 of 2 sub-tasks done. Next: “Fix merged”.",
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("factory-ticket-latest-update")).toHaveTextContent(
@@ -712,7 +777,8 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
     }),
   );
   const tray = screen.getByTestId("composer-task-tray");
-  expect(tray).toHaveTextContent("Chatting about T-17 ·");
+  expect(tray).toHaveTextContent("Chatting about");
+  expect(tray).not.toHaveTextContent(/Chatting about T-/);
   expect(tray).toHaveTextContent("Ship the payments retry");
   await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
@@ -728,7 +794,7 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   expect(getFocusedTask("conv_1")).toBeNull();
 });
 
-it("keeps the task number whole and leaves the full title on hover when the tray is narrow", () => {
+it("keeps the label whole and leaves the full title on hover when the tray is narrow", () => {
   mount(<TaskComposerTray conversationId="conv_1" />);
   act(() =>
     openTask("conv_1", {
@@ -744,7 +810,7 @@ it("keeps the task number whole and leaves the full title on hover when the tray
   // The title is the one part that gives way; the number and its label never truncate.
   expect(open).toHaveClass("min-w-0", "truncate");
   const label = open.previousElementSibling;
-  expect(label).toHaveTextContent("Chatting about T-13 ·");
+  expect(label).toHaveTextContent("Chatting about");
   expect(label).toHaveClass("shrink-0", "whitespace-nowrap");
   expect(label).not.toHaveClass("truncate");
 });
@@ -813,7 +879,7 @@ it("on a phone, the tray opens an agent chat's task over the chat", async () => 
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
     "Omni",
   );
-  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("true");
 });
 
 function LinkedChat() {
@@ -840,21 +906,32 @@ it("drops a link to a task the viewer can't read without focusing", async () => 
   expect(getFocusedTask("conv_1")).toBeNull();
 });
 
+it("calls a canceled sub-task Canceled, as its task's lane does", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 1, state: "done" },
+    data: [subtask("m1", "Old plan", { status: "dropped" })],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByTestId("task-subtask-status-m1")).toHaveTextContent("Canceled");
+});
+
 it("lists the task's sub-tasks, adds one by title with +, and moves, drops and opens them", async () => {
   server.ticket = { ...server.ticket, ask: null };
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 1, total: 3, state: "waiting" },
     data: [
-      milestone("m1", "Fix merged", { status: "done" }),
-      milestone("m2", "Released", {
+      subtask("m1", "Fix merged", { status: "done" }),
+      subtask("m2", "Released", {
         status: "waiting",
         needs_you: true,
         question: "Ship on Friday?",
         project_id: "agent2",
         number: 21,
       }),
-      milestone("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
+      subtask("m3", "Outcome confirmed", { target_date: "2027-01-20" }),
     ],
   };
   const onOpenTask = vi.fn();
@@ -884,9 +961,9 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
   await user.type(screen.getByRole("textbox", { name: "Why drop it?" }), "Shipped elsewhere");
   await user.click(screen.getByRole("button", { name: "Drop" }));
 
-  await waitFor(() => expect(server.milestoneWrites).toHaveLength(3));
-  const base = `${TICKET}/milestones`;
-  expect(server.milestoneWrites).toEqual([
+  await waitFor(() => expect(server.subtaskWrites).toHaveLength(3));
+  const base = `${TICKET}/sub-tasks`;
+  expect(server.subtaskWrites).toEqual([
     { method: "POST", path: base, body: { title: "Docs updated" } },
     {
       method: "POST",
@@ -911,15 +988,16 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
 
 it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
   server.permissionLevel = 1;
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 0, total: 1, state: "stuck" },
-    data: [milestone("m1", "Fix merged", { status: "stuck" })],
+    data: [subtask("m1", "Fix merged", { status: "stuck" })],
   };
   server.ticket = { ...server.ticket, ask: null };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   expect(await screen.findByTestId("task-subtask-m1")).toBeInTheDocument();
-  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("Stuck");
+  // A stalled sub-task is a question for its requester, not a Stuck state.
+  expect(screen.getByTestId("task-subtask-status-m1")).toHaveTextContent("In progress");
   expect(screen.queryByRole("button", { name: "Add sub-task" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Move “Fix merged” up" })).toBeNull();
   expect(screen.getByRole("button", { name: "Fix merged" })).toBeEnabled();
@@ -1012,16 +1090,62 @@ it("reads the task's state as the Tasks page does, never its board stage", async
   expect(panel).not.toHaveTextContent("Build");
 });
 
-it("says Not started when the Tasks list says nobody has picked the task up", async () => {
+it("says To do when the Tasks list says nobody has picked the task up", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.started = false;
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await waitFor(() =>
-    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do"),
   );
 });
 
-it("names who a handed-off task went to, not its raw labels, and says Stuck when flagged", async () => {
+const seedTasksPageRow = (client: QueryClient) =>
+  client.setQueryData(globalTaskKeys.list("mine", 7), {
+    truncated: false,
+    projects: [],
+    agents: [],
+    data: [
+      {
+        id: TICKET_ID,
+        project_id: PROJECT_ID,
+        stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+        needs_you: false,
+        started: false,
+        stuck: false,
+        hand_off: { agent: "Builder", session_id: "conv_thread", started: false, since: 0 },
+      },
+    ],
+  });
+
+it("says To do from the Tasks page's row while the board's own list is still loading", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.onAgentBoard = true;
+  server.boardListHangs = true;
+  mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+    undefined,
+    seedTasksPageRow,
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do"),
+  );
+});
+
+it("trusts the ticket over a cached Tasks page row once the board's own list answers", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.onAgentBoard = true;
+  server.boardListOmits = true;
+  mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+    undefined,
+    seedTasksPageRow,
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress"),
+  );
+});
+
+it("names who a handed-off task went to, not its raw labels, and never says Stuck", async () => {
   server.ticket = {
     ...server.ticket,
     ask: null,
@@ -1049,7 +1173,7 @@ it("names who a handed-off task went to, not its raw labels, and says Stuck when
       "Builder · not started yet",
     ),
   );
-  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Stuck");
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
     expect(panel).not.toHaveTextContent(raw);
@@ -1077,6 +1201,28 @@ it("names the task the receiving agent filed it as, once it acknowledged", async
     ),
   );
   expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
+});
+
+it("names only the agent when its acknowledgement names no task of its own", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [...server.ticket.labels, { key: "omni-via", value: "Builder" }],
+  };
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: true,
+    acknowledged: true,
+    their_task: null,
+    since: 0,
+    stalled: false,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(/^Builder$/),
+  );
+  expect(screen.getByTestId("factory-ticket-panel")).not.toHaveTextContent("acknowledged");
 });
 
 it("still shows what a handed-off task waits on once that's more than the hand-off", async () => {
@@ -1153,10 +1299,10 @@ it("on a phone's Tasks sheet, the way back takes the sheet's own header", async 
 it("on a phone, makes every control a tap target and lets sub-task titles wrap", async () => {
   setDesktopLayout(false);
   server.ticket = { ...server.ticket, ask: null };
-  server.milestones = {
+  server.subtasks = {
     task_id: TICKET_ID,
     progress: { done: 0, total: 1, state: "in_progress" },
-    data: [milestone("m1", "Move the nightly export onto the new scheduler")],
+    data: [subtask("m1", "Move the nightly export onto the new scheduler")],
   };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   const panel = await screen.findByTestId("factory-ticket-panel");

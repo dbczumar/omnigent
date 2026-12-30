@@ -21,7 +21,6 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
-    UNTIMED_WAIT_QUIET_SECONDS,
     genuine_activity,
     stall_rules,
     stall_watched,
@@ -200,10 +199,10 @@ class _NamedSessions:
     roles: dict[str, str] = field(default_factory=dict)
 
 
-def _named_sessions(
-    factory: FactoryRuntime, caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
-) -> _NamedSessions:
-    """Read the sessions, which of them the caller can read, and those ones' names."""
+def _linked_sessions(
+    caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
+) -> tuple[dict[str, Conversation], set[str]]:
+    """Read the sessions and which of them the caller can read: top-level ones on the board."""
     sessions = access.conversation_store.get_conversations(
         session_ids, label_keys=(LATEST_ACTIVITY_ERROR_LABEL_KEY, PROJECT_IDENTITY_LABEL_KEY)
     )
@@ -213,7 +212,14 @@ def _named_sessions(
         if session.parent_conversation_id is None
         and parse_id(session.project_id) == parse_id(caller.project.id)
     ]
-    readable = _readable(access, caller.principal_id, eligible)
+    return sessions, _readable(access, caller.principal_id, eligible)
+
+
+def _named_sessions(
+    factory: FactoryRuntime, caller: FactoryCaller, access: FactoryAccess, session_ids: list[str]
+) -> _NamedSessions:
+    """Read the sessions, which of them the caller can read, and those ones' names."""
+    sessions, readable = _linked_sessions(caller, access, session_ids)
     if not readable:
         return _NamedSessions(sessions, readable)
     names: dict[str, str] = {}
@@ -246,6 +252,53 @@ def _named_sessions(
         if (identity_id := sessions[session_id].labels.get(PROJECT_IDENTITY_LABEL_KEY))
     }
     return _NamedSessions(sessions, readable, names, roles)
+
+
+@dataclass(frozen=True)
+class TicketWorkers:
+    """The sessions linked to a ticket that the caller can read, and whether one runs now."""
+
+    #: Newest link first, at most ``CARD_SESSIONS_MAX``.
+    session_ids: list[str]
+    running: bool
+    #: What a running one reports doing in its own task list, the newest that says.
+    step: str | None
+
+
+def session_step(session: Conversation) -> str | None:
+    """The item of the session's own task list that's in progress, as the agent words it."""
+    for todo in session.session_todos:
+        if todo.get("status") == "in_progress":
+            return todo.get("activeForm") or todo.get("content") or None
+    return None
+
+
+def ticket_workers(
+    caller: FactoryCaller,
+    access: FactoryAccess,
+    links: Mapping[str, list[str]],
+) -> dict[str, TicketWorkers]:
+    """Each open ticket's readable linked sessions, judged as the cards' agent rows are:
+    a turn or background work on a live runner is running.
+
+    :param links: The newest links per ticket, as ``card_session_ids`` returns them.
+    """
+    sessions, readable = _linked_sessions(caller, access, _candidates(dict(links)))
+    now = now_epoch()
+    found: dict[str, TicketWorkers] = {}
+    for ticket_id, session_ids in links.items():
+        shown = [session_id for session_id in session_ids if session_id in readable]
+        running = [
+            sessions[session_id]
+            for session_id in shown
+            if _agent_state(sessions[session_id], now) == "running"
+        ]
+        found[ticket_id] = TicketWorkers(
+            session_ids=shown,
+            running=bool(running),
+            step=next((step for session in running if (step := session_step(session))), None),
+        )
+    return found
 
 
 def name_linked_sessions(
@@ -338,18 +391,13 @@ def _stall_clocks(
         for label in row["labels"]
         if label.get("key") == "assignee" and label.get("identity_id") and not label.get("removed")
     }
-    # A role's untimed wait is watched only after a day of silence, which the clock shows.
-    quiet = {
-        row["id"]
+    # A role's untimed wait past the first stage is judged like an idle card, as the scanner does.
+    candidates = [
+        row
         for row in watched
         if untimed_wait_watched(
             labels_of[row["id"]], row["stage_id"], first_stage, rules.watched, roles
         )
-    }
-    candidates = [
-        row
-        for row in watched
-        if row["id"] in quiet
         or stall_watched(
             labels_of[row["id"]],
             row["stage_id"],
@@ -368,8 +416,6 @@ def _stall_clocks(
         genuine = genuine_activity(activity.get(row["id"], []))
         if genuine is not None:
             after = rules.minutes_for(row["stage_id"]) * 60
-            if row["id"] in quiet:
-                after = max(after, UNTIMED_WAIT_QUIET_SECONDS)
             clocks[row["id"]] = {"idle_since": genuine.created_at, "after_s": int(after)}
     return clocks
 

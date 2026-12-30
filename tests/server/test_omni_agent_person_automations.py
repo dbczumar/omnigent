@@ -17,6 +17,7 @@ import pytest
 
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server import session_live_state
+from omnigent.server.omni_agents import THREAD_LABEL_KEY
 from omnigent.server.routes._sessions.common import _TURN_PERSON_STARTED_LABEL
 from omnigent.server.routes._sessions.helpers import _publish_status
 from omnigent.server.routes._sessions.orchestration import _forward_event_to_runner
@@ -96,6 +97,15 @@ async def _verdict(client: Any, session: dict[str, str], tool: str, arguments: d
     return str(response.json()["result"]).removeprefix("POLICY_ACTION_")
 
 
+def _agent_chat(db_uri: str, project_id: str, owner: str) -> dict[str, str]:
+    """*owner*'s chat with the agent on *project_id*, labelled as the agent's chats are."""
+    chat = _session(db_uri, project_id, owner)
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        chat[ORCHESTRATION_SOURCE_HEADER], {THREAD_LABEL_KEY: project_id}
+    )
+    return chat
+
+
 def _mark(store: SqlAlchemyConversationStore, session_id: str) -> str | None:
     return store.get_labels(session_id, (_TURN_PERSON_STARTED_LABEL,)).get(
         _TURN_PERSON_STARTED_LABEL
@@ -124,7 +134,7 @@ async def test_a_persons_request_in_their_agent_chat_skips_the_automation_card(
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
-        chat = _session(db_uri, project_id, ALICE)
+        chat = _agent_chat(db_uri, project_id, ALICE)
         chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
         _native(db_uri, chat_id)
         store = SqlAlchemyConversationStore(db_uri)
@@ -175,7 +185,7 @@ async def test_a_persons_message_cannot_claim_a_turn_something_else_started(
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
-        chat = _session(db_uri, project_id, ALICE)
+        chat = _agent_chat(db_uri, project_id, ALICE)
         chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
         _native(db_uri, chat_id)
         store = SqlAlchemyConversationStore(db_uri)
@@ -203,6 +213,29 @@ async def test_a_persons_message_cannot_claim_a_turn_something_else_started(
             undo()
 
 
+@pytest.mark.parametrize("thread", [None, "another-agent"])
+async def test_a_session_that_isnt_the_agents_chat_keeps_the_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    thread: str | None,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        session = _session(db_uri, project_id, ALICE)
+        session_id = session[ORCHESTRATION_SOURCE_HEADER]
+        if thread is not None:
+            SqlAlchemyConversationStore(db_uri).set_labels(session_id, {THREAD_LABEL_KEY: thread})
+        _native(db_uri, session_id)
+        await _forward(client, db_uri, session_id, person=True)
+        assert _mark(SqlAlchemyConversationStore(db_uri), session_id) is None
+        assert await _verdict(client, session, "sys_scheduled_task_create", _CREATE) == "ASK"
+    finally:
+        for undo in unregister:
+            undo()
+
+
 @pytest.mark.parametrize("kind", ["role", "helper"])
 async def test_a_role_or_helper_session_on_the_agent_keeps_the_card(
     client_for: Any,  # noqa: F811
@@ -213,7 +246,7 @@ async def test_a_role_or_helper_session_on_the_agent_keeps_the_card(
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
-        chat = _session(db_uri, project_id, ALICE)
+        chat = _agent_chat(db_uri, project_id, ALICE)
         session = (
             _session(db_uri, project_id, ALICE, role=True)
             if kind == "role"
@@ -242,7 +275,7 @@ async def test_a_client_cannot_mark_its_own_turn_as_a_persons(
     unregister = _register(client)
     try:
         project_id = await _shared_agent(client, db_uri)
-        chat = _session(db_uri, project_id, ALICE)
+        chat = _agent_chat(db_uri, project_id, ALICE)
         response = await client.patch(
             f"/v1/sessions/{chat[ORCHESTRATION_SOURCE_HEADER]}",
             json={"labels": {_TURN_PERSON_STARTED_LABEL: "person"}},

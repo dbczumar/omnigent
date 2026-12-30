@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -12,6 +13,8 @@ from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+from omnigent.omni_agents import offered_factory_tools, unoffered_tool_error
+from omnigent.omni_agents.guidance import preloaded_factory_tools
 from omnigent.server.auth import LEVEL_EDIT, AuthProvider
 from omnigent.server.mcp_gateway import gateway_backend
 from omnigent.server.mcp_identity import mcp_policy_actor, runner_authorized
@@ -35,6 +38,8 @@ from omnigent.server.routes.connections_base import ConnectionError
 from omnigent.spec.types import MCPServerConfig
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.permission_store import PermissionStore
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -240,7 +245,24 @@ class McpPolicyAdapter:
         self, request: Request, context: McpPolicyContext
     ) -> list[dict[str, Any]]:
         if context.service is None:
-            return request.app.state.factory.tool_schemas()
+            factory = request.app.state.factory
+            project = context.factory_project
+            if project is None and context.conversation.project_id:
+                # Authorize leaves the project unset when it refused the call. A failed
+                # lookup keeps the full list rather than failing the listing.
+                try:
+                    project = await asyncio.to_thread(
+                        factory.project, context.conversation.project_id, refresh_gate=False
+                    )
+                except Exception:
+                    _logger.warning("Listing Factory tools without the project", exc_info=True)
+                    # An unknown board isn't a plain one: filtering by board here would
+                    # hide tools the session's real board offers.
+                    return preloaded_factory_tools(factory.tool_schemas(), None)
+            config = project.config if project is not None else None
+            return preloaded_factory_tools(
+                offered_factory_tools(factory.tool_schemas(), config), config
+            )
         backend = gateway_backend(request.app.state.mcp_registry, request.app.state)
         tools = await backend.list_tools(context.service, context.credential_user)
         allowed = context.service.allowed_tool_names(context.config.tools)
@@ -256,6 +278,8 @@ class McpPolicyAdapter:
         required_policies: tuple[str, ...] = (),
     ) -> Response:
         tool_error = context.tool_error
+        if tool_error is None and context.service is None and context.factory_project is not None:
+            tool_error = unoffered_tool_error(params["name"], context.factory_project.config)
         if (
             tool_error is None
             and context.service is None

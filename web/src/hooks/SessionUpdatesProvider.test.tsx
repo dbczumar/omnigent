@@ -72,6 +72,11 @@ import * as identity from "@/lib/identity";
 import * as projectsApi from "@/lib/projectsApi";
 import { modalHostId } from "@/lib/sessionHost";
 import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
+import {
+  SCHEDULED_TASK_KEY,
+  SCHEDULED_TASKS_KEY,
+  SHARED_SCHEDULED_TASKS_KEY,
+} from "@/hooks/useScheduledTasks";
 
 type SidebarDataValue = NonNullable<ContextType<typeof SidebarDataContext>>;
 const identityPendingSidebarData = {
@@ -2113,6 +2118,20 @@ describe("SessionUpdatesProvider projects_changed frames", () => {
     const frameListener = subscribe.mock.calls.at(-1)?.[0] as unknown as (frame: unknown) => void;
     act(() => frameListener({ type: "projects_changed" }));
     expect(invalidate).toHaveBeenCalledWith({ queryKey: OMNI_AGENTS_QUERY_KEY });
+  });
+
+  it("refetches the automation lists when a watched source's check changes elsewhere", () => {
+    // A check starting or finishing changes the watched source's state on the automation
+    // list, which has no other push; the frame refetches both own and shared lists.
+    const client = new QueryClient();
+    seedConversations(client, ["conv_a"]);
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    renderProvider(client, ["/"]);
+    const frameListener = subscribe.mock.calls.at(-1)?.[0] as unknown as (frame: unknown) => void;
+    act(() => frameListener({ type: "automations_changed" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SCHEDULED_TASKS_KEY });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SHARED_SCHEDULED_TASKS_KEY });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: SCHEDULED_TASK_KEY });
   });
 
   it("refreshes both caches when a change arrives during the save's settlement refetch", async () => {

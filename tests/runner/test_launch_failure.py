@@ -20,6 +20,7 @@ from omnigent.runner.launch_failure import (
     diagnose_content_policy_refusal,
     diagnose_model_unavailable,
     plain_budget_api_error,
+    short_model_name,
     turn_error_display_message,
 )
 
@@ -1332,8 +1333,8 @@ def test_a_budget_refusal_shows_one_plain_line_not_the_gateway_text() -> None:
 
 def test_the_budget_line_names_the_models_by_their_short_names() -> None:
     assert budget_exhausted_message("cat.default.claude-opus-5-6", "claude-opus-5-5") == (
-        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5 "
-        "and is continuing."
+        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5. "
+        "Retry to keep going on it."
     )
     assert budget_exhausted_message("opus", None) == (
         "opus's budget is used up. Pick another model to keep going."
@@ -1355,3 +1356,19 @@ def test_the_budget_line_names_the_models_by_their_short_names() -> None:
 )
 def test_only_claudes_own_budget_api_error_is_rewritten(text: str, plain: str | None) -> None:
     assert plain_budget_api_error(text, "claude-opus-5-6") == plain
+
+
+@pytest.mark.parametrize(
+    ("model", "short"),
+    [
+        ("main_catalog.models.gpt-6-2-astra", "gpt-6-2-astra"),
+        ("us.anthropic.claude-opus-5-6", "claude-opus-5-6"),
+        ("main_catalog.models.claude-opus-4.5", "claude-opus-4.5"),
+        ("openai/gpt-5.4", "openai/gpt-5.4"),
+        ("gpt-5.4", "gpt-5.4"),
+        ("system.ai.gpt-6-1-sol", "gpt-6-1-sol"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
+    ],
+)
+def test_a_model_reads_without_its_gateway_route(model: str, short: str) -> None:
+    assert short_model_name(model) == short
