@@ -66,6 +66,7 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.intake import FileTicket, PreparedIntake, file_ticket, prepare_intake
 from omnigent.factory.notifications import OPENER_PROOF_ACTOR_KEY, tool_turn
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.review_requests import hold_for_findings
 from omnigent.factory.router_source import require_router_source
 from omnigent.factory.runtime import COORDINATION_LABEL_KEYS, collect_ticket_writes
 from omnigent.factory.session_control import interrupt_session
@@ -482,6 +483,15 @@ def _receipted(
     async def written(call: _Call, arguments: BaseModel) -> Any:
         held = None
         if request_model is TicketUpdateRequest:
+            values, held = await to_thread_joined(
+                hold_for_findings,
+                call.factory,
+                call.caller.project,
+                arguments.model_dump(exclude_unset=True),
+            )
+            if held is not None or values != arguments.model_dump(exclude_unset=True):
+                arguments = type(arguments).model_validate(values)
+        if request_model is TicketUpdateRequest and held is None:
             values, held = await hold_for_deploy(
                 call.factory,
                 call.caller.project,
@@ -1056,7 +1066,9 @@ TOOLS: tuple[_Tool, ...] = (
         "project_ticket_file",
         "As the active Lead or an agent's back office, file a request on another Factory "
         "board for the turn's person. Needs Editor on both projects, and the target owner "
-        "must list this project in board_readers. Only title and description may be set. "
+        "must list this project in board_readers. Only title, description, priority and "
+        "kind may be set; kind `review` makes the ticket done only with findings and a "
+        "review link. "
         "Returns a receipt, without opening that board or its sessions. "
         "Up to 10 requests per source and target pair in a rolling hour.",
         FileTicket,
