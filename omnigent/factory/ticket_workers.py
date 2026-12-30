@@ -386,6 +386,17 @@ def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> 
     return saved_worker_harness(project.config)
 
 
+def _role_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
+    """The harness a board role's start runs: its own harness override, else its worker's."""
+    from omnigent.harness_aliases import canonicalize_harness
+
+    identity = factory.identities.get_identity(project.id, role_id)
+    override = identity.session_overrides.get("harness") if identity is not None else None
+    if isinstance(override, str) and override:
+        return canonicalize_harness(override) or override
+    return _worker_harness(factory, project, role_id)
+
+
 def _task_placement(
     app: Any,
     factory: FactoryRuntime,
@@ -598,6 +609,99 @@ def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> s
     return (
         f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
         "Set it up on a host, then restart the task."
+    )
+
+
+#: The start of the Stuck reason for a task no owned host can run the worker's harness on.
+NO_HARNESS_HOST_REASON_PREFIX = "No online host of yours has "
+
+
+def _is_placement_stuck_reason(value: object) -> bool:
+    """Whether a Stuck flag's value is one a task's placement sets, so placement may clear it."""
+    from omnigent.omni_agents.hand_offs import OWN_WORK_NO_HOST_REASON
+
+    return value == OWN_WORK_NO_HOST_REASON or (
+        isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
+    )
+
+
+def _runs_on_owned_hosts(project: Project) -> bool:
+    """Whether a project's workers are placed on the owner's own hosts."""
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE
+    from omnigent.omni_agents import agent_block
+
+    config = project.config
+    return (
+        agent_block(config) is not None
+        and config.get("host_type") != "managed"
+        and config.get("host_id") != SANDBOX_HOST_CHOICE
+    )
+
+
+def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> str | None:
+    """Why no owned host can run *harness*, in the person's words, or ``None`` when one can.
+
+    ``None`` too when the owner has no live host at all: that case keeps the usual start path.
+    """
+    from omnigent.native.native_coding_agents import native_coding_agent_for_harness
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None or harness is None or not project.user_id:
+        return None
+    live = [
+        host
+        for host in hosts.list_hosts(project.user_id)
+        if host.sandbox_provider is None and host_is_live(host)
+    ]
+    if not live or any(_host_runs_harness(host, harness) for host in live):
+        return None
+    native = native_coding_agent_for_harness(harness)
+    name = native.display_name if native is not None else harness
+    return (
+        f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
+        "Set it up on a host, then restart the task."
+    )
+
+
+class NoConnectedHostForRole(RuntimeError):
+    """A board role's start was refused: no connected host can run its harness.
+
+    Nothing started, so the caller raises the question rather than counting a start.
+    """
+
+
+def _no_connected_host_for_role(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
+) -> bool:
+    """Whether no connected host the role starts on can run *harness*.
+
+    A role naming a host is checked on that host alone; otherwise any of the owner's
+    connected hosts counts. Nothing is ruled out when the harness isn't known, or when the
+    role runs in a sandbox or on a managed host.
+    """
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE, uses_sandbox_placement
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None or harness is None or not project.user_id:
+        return False
+    if not _runs_on_owned_hosts(project):
+        return False
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    if uses_sandbox_placement(overrides, project.config):
+        return False
+    named = overrides.get("host_id") or project.config.get("host_id")
+    if named == SANDBOX_HOST_CHOICE:
+        return False
+    live = [
+        host
+        for host in hosts.list_hosts(project.user_id)
+        if host.sandbox_provider is None and host_is_live(host)
+    ]
+    return not any(
+        _host_runs_harness(host, harness) and (not named or host.host_id == named) for host in live
     )
 
 
@@ -1137,6 +1241,11 @@ class TicketWorkers:
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.server.auth import LEVEL_MANAGE
 
+        harness = await asyncio.to_thread(_role_harness, self._factory, project, identity_id)
+        if await asyncio.to_thread(
+            _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
+        ):
+            raise NoConnectedHostForRole(identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
