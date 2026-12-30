@@ -48,6 +48,11 @@ export interface Host {
    */
   configured_harnesses?: Record<string, boolean | string> | null;
   workspace_file_mentions?: Record<string, boolean> | null;
+  /**
+   * The host's latest load sample, as `/v1/hosts` reports it; null/absent when it hasn't
+   * reported recently. Advisory: each field is null when the host didn't send it.
+   */
+  load?: HostLoadSample | null;
   /** Full git commit the host runs; null/absent when unknown (older host, or another replica holds its tunnel). */
   build_commit?: string | null;
   /** Whether the host runs the server's commit; null/absent when either commit is unknown. */
@@ -71,6 +76,15 @@ export interface Host {
    * or server — and must not gate anything away; only an explicit `false` does.
    */
   gateway_inference?: Record<string, boolean> | null;
+}
+
+export interface HostLoadSample {
+  load1?: number | null;
+  cpu_count?: number | null;
+  mem_total_bytes?: number | null;
+  mem_available_bytes?: number | null;
+  runner_count?: number | null;
+  checked_at?: number | null;
 }
 
 export interface HarnessAccountProvider {

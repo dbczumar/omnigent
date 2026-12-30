@@ -365,7 +365,7 @@ export function useSessionStart(scope: string) {
       (lastChoice === SANDBOX_HOST_CHOICE ? sandbox : null) ??
       hostChoices.find((h) => h.host_id === lastChoice)?.host_id ??
       sandbox ??
-      defaultOnlineHost(hostChoices)?.host_id ??
+      defaultOnlineHost(hostChoices, harness)?.host_id ??
       null;
     if (next === null) return;
     setTarget(next);
