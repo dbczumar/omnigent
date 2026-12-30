@@ -347,7 +347,8 @@ def _task(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> Ticke
     return ticket
 
 
-def _task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask | None:
+def task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask | None:
+    """The task's own open ask, read now, or ``None`` without one."""
     if needs_human(ticket.labels) is None:
         return None
     return open_ask(
@@ -420,7 +421,7 @@ def task_progress(
         factory, project, {ticket.id: TicketFamily(None, children)}, readable
     )[ticket.id]
     stages = project_stages(factory_settings(project.config))
-    derived = progress(stages.get(ticket.stage_id), _task_ask(factory, project, ticket), sub_tasks)
+    derived = progress(stages.get(ticket.stage_id), task_ask(factory, project, ticket), sub_tasks)
     return derived, sub_tasks
 
 

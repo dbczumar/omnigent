@@ -1343,7 +1343,11 @@ class FactoryNotifications:
                 again = True
             else:
                 observed, state = result
-                await self._settle_all([observed], state, decision, project)
+                settled = await self._settle_all([observed], state, decision, project)
+                # As a push does: an event that wakes an agent board's coordinator goes out
+                # now; a later pass would judge it without its payload and wait the window.
+                if settled and state == NOTIFICATION_DIGEST_PENDING and is_agent_board(project):
+                    digests.append(replace(observed, notification_state=state))
         digest_key = (digests[0].workspace_id, digests[0].project_id, "") if digests else None
         if digest_key is not None and self._principal_backoff_active(digest_key):
             again = True

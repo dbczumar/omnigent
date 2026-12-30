@@ -1,14 +1,9 @@
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  FilterIcon,
-  FolderIcon,
   PlusIcon,
   SearchIcon,
   SlidersHorizontalIcon,
-  XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -17,47 +12,34 @@ import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
-import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
-  type FilterKey,
+  FILTER_KEYS,
   filterOptions,
   type GroupBy,
   groupTasks,
   hasProject,
-  NO_PROJECT,
   type TaskFilters,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-
-const FILTER_NAMES: Record<FilterKey, string> = {
-  project: "Project",
-  agent: "Agent",
-  state: "State",
-  requestedBy: "Requested by",
-};
 
 const DONE_WINDOWS = [
   { days: 1, label: "Today" },
@@ -65,14 +47,10 @@ const DONE_WINDOWS = [
   { days: 30, label: "Past 30 days" },
 ] as const;
 
-/** Phone controls are full 44px tap targets; desktop keeps its compact toolbar. */
-const PHONE_TAP_HEIGHT = "max-md:h-11";
-
 /** The global Tasks list: every task you can see, one list with filters, Needs you on top. */
 export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
-  const isMobile = useIsMobileViewport();
   const [show, setShow] = useState<TaskShow>("mine");
   const [doneDays, setDoneDays] = useState(7);
   const [doneOpen, setDoneOpen] = useState(false);
@@ -80,13 +58,6 @@ export function GlobalTasksPage() {
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
-  // On a phone, the Filter menu shows one filter's choices in its place, as the ⋯ menu's Move does.
-  const [filterPage, setFilterPage] = useState<FilterKey | null>(null);
-  // Choices toggled while the Filter menu is open stay listed until it closes, so a mis-tap
-  // can be undone in place.
-  const [toggledChoices, setToggledChoices] = useState<ReadonlySet<string>>(new Set());
-  // A picked value's name, for when no task in the list carries it any more.
-  const pickedLabels = useRef(new Map<string, string>());
   // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
   const [fresh, setFresh] = useState<CreatedTask | null>(null);
   const [lit, setLit] = useState<string | null>(null);
@@ -130,15 +101,6 @@ export function GlobalTasksPage() {
     return () => window.clearTimeout(timer);
   }, [fresh, freshListed]);
 
-  const toggle = (key: FilterKey, value: string) =>
-    setFilters((current) => {
-      const values = current[key];
-      return {
-        ...current,
-        [key]: values.includes(value) ? values.filter((v) => v !== value) : [...values, value],
-      };
-    });
-
   const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
 
   const created = (task: CreatedTask) => {
@@ -163,62 +125,6 @@ export function GlobalTasksPage() {
         },
       },
     });
-  };
-
-  const choiceLabel = (key: FilterKey, value: string) =>
-    options[key].find((option) => option.value === value)?.label ??
-    pickedLabels.current.get(`${key}:${value}`) ??
-    value;
-
-  // A value with no tasks in this view would only empty the list, so it's offered once picked.
-  const filterChoices = (key: FilterKey) => {
-    const listed = new Set(options[key].map((option) => option.value));
-    const choices = [
-      ...options[key].filter(
-        (option) =>
-          option.count > 0 ||
-          filters[key].includes(option.value) ||
-          toggledChoices.has(`${key}:${option.value}`),
-      ),
-      ...filters[key]
-        .filter((value) => !listed.has(value))
-        .map((value) => ({ value, label: choiceLabel(key, value), count: 0 })),
-    ];
-    return (
-      <>
-        <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
-        {choices.length === 0 && (
-          <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
-        )}
-        {choices.map((option) => (
-          <DropdownMenuCheckboxItem
-            key={option.value}
-            checked={filters[key].includes(option.value)}
-            onSelect={(event) => event.preventDefault()}
-            onCheckedChange={() => {
-              pickedLabels.current.set(`${key}:${option.value}`, option.label);
-              setToggledChoices((current) => new Set(current).add(`${key}:${option.value}`));
-              toggle(key, option.value);
-            }}
-            className="mobile-touch-target items-start"
-          >
-            {key === "project" && option.value !== NO_PROJECT && (
-              <FolderIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            )}
-            {/* A long name takes two lines at most, so its count stays in the column. */}
-            <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere whitespace-normal">
-              {option.label}
-            </span>
-            <span
-              className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
-              data-testid={`global-tasks-filter-count-${key}-${option.value}`}
-            >
-              {option.count}
-            </span>
-          </DropdownMenuCheckboxItem>
-        ))}
-      </>
-    );
   };
 
   return (
@@ -297,95 +203,12 @@ export function GlobalTasksPage() {
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {(Object.keys(FILTER_NAMES) as FilterKey[])
-          .filter((key) => filters[key].length > 0)
-          .map((key) => (
-            <span
-              key={key}
-              data-testid={`global-tasks-chip-${key}`}
-              className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-sm",
-                PHONE_TAP_HEIGHT,
-              )}
-            >
-              <span className="text-muted-foreground">{FILTER_NAMES[key]} is</span>
-              {filters[key].map((value) => choiceLabel(key, value)).join(", ")}
-              <button
-                type="button"
-                aria-label={`Clear ${FILTER_NAMES[key]} filter`}
-                className="text-muted-foreground hover:text-foreground max-md:-mr-2 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center"
-                onClick={() => setFilters((current) => ({ ...current, [key]: [] }))}
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            </span>
-          ))}
-
-        <DropdownMenu
-          onOpenChange={(menuOpen) => {
-            if (menuOpen) return;
-            setFilterPage(null);
-            setToggledChoices(new Set());
-          }}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              componentId="global-tasks.filter"
-              data-testid="global-tasks-filter"
-              className={PHONE_TAP_HEIGHT}
-            >
-              <FilterIcon className="size-3.5" />
-              Filter
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}>
-            {isMobile && filterPage !== null ? (
-              <>
-                <DropdownMenuItem
-                  data-testid="global-tasks-filter-back"
-                  className="mobile-touch-target"
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    setFilterPage(null);
-                  }}
-                >
-                  <ChevronLeftIcon className="size-3.5" />
-                  Back
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {filterChoices(filterPage)}
-              </>
-            ) : isMobile ? (
-              (Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
-                <DropdownMenuItem
-                  key={key}
-                  data-testid={`global-tasks-filter-${key}`}
-                  className="mobile-touch-target"
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    setFilterPage(key);
-                  }}
-                >
-                  <span className="flex-1">{FILTER_NAMES[key]}</span>
-                  <ChevronRightIcon className="size-3.5 text-muted-foreground" />
-                </DropdownMenuItem>
-              ))
-            ) : (
-              (Object.keys(FILTER_NAMES) as FilterKey[]).map((key) => (
-                <DropdownMenuSub key={key}>
-                  <DropdownMenuSubTrigger data-testid={`global-tasks-filter-${key}`}>
-                    {FILTER_NAMES[key]}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="max-w-(--radix-dropdown-menu-content-available-width)">
-                    {filterChoices(key)}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              ))
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TaskFilterControls
+          keys={FILTER_KEYS}
+          filters={filters}
+          options={options}
+          onChange={setFilters}
+        />
 
         <div className="ml-auto">
           <DropdownMenu>

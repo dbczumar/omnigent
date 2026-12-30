@@ -232,7 +232,7 @@ describe("one task list everywhere", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/stuck/i);
     // The hand-off leads the hover, which holds the row's text that isn't on the line.
     expect(screen.getByTestId("global-task-t-stuck").getAttribute("title")).toMatch(
-      /^Handed to Tester · started · /,
+      /^Handed to Tester, working on it · /,
     );
     expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
     // The row's line holds no progress count, and the via is in its hover.

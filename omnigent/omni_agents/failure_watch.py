@@ -62,6 +62,7 @@ from omnigent.factory.stall import (
     genuine_activity,
     parse_wait,
     stall_rules,
+    wait_branch,
     wait_ticket_number,
 )
 from omnigent.factory.ticket_card_status import _agent_state
@@ -2038,7 +2039,9 @@ def _ends_by_itself(ticket: Ticket) -> bool:
     """A ``waiting`` label on another ticket or a timestamp, which ends without a person."""
     raw = label_value(ticket, WAITING_LABEL)
     return raw is not None and (
-        parse_wait(ticket.labels) is not None or wait_ticket_number(raw) is not None
+        parse_wait(ticket.labels) is not None
+        or wait_ticket_number(raw) is not None
+        or wait_branch(raw) is not None
     )
 
 
