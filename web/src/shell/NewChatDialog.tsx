@@ -2225,18 +2225,14 @@ export function AgentHarnessPicker({
           )}
         </div>
       ) : allEntriesHidden ? (
-        <>
-          <div
-            data-testid="new-chat-landing-all-hidden"
-            role="status"
-            className="px-2 py-3 text-ui whitespace-normal text-muted-foreground"
-          >
-            Every entry is hidden.
-            <div className="text-xs leading-4">
-              Turn some back on in Settings, under Appearance.
-            </div>
-          </div>
-        </>
+        <div
+          data-testid="new-chat-landing-all-hidden"
+          role="status"
+          className="px-2 py-3 text-ui whitespace-normal text-muted-foreground"
+        >
+          Every entry is hidden.
+          <div className="text-xs leading-4">Turn some back on in Settings, under Appearance.</div>
+        </div>
       ) : (
         <>
           {/* Smart Routing sits in its own unlabeled group above the

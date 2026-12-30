@@ -149,7 +149,9 @@ describe("BudgetAskSpend", () => {
   it("shows no amounts to a viewer the spend read refuses, and doesn't ask again", async () => {
     renderBudget(new Response(JSON.stringify({ detail: "forbidden" }), { status: 403 }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1_500);
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("factory-ticket-budget-spend")).toBeNull();
   });
