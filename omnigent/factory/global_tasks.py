@@ -684,6 +684,28 @@ class ListPhases:
         )
 
 
+def _read_linked_items(
+    reads: _ListReads, tickets: list[Ticket], stages: dict[str, Stages]
+) -> None:
+    """Read the chat items every open hand-off row's receiver lookup reads, in one batch."""
+    from omnigent.omni_agents.hand_off_link import linked_item_refs
+
+    store = reads.conversation_store
+    if store is None:
+        return
+    refs = [
+        ref
+        for ticket in tickets
+        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]
+        for ref in linked_item_refs(ticket)
+    ]
+    if not refs:
+        return
+    found = store.get_items(refs)
+    for ref in refs:
+        store.seed("get_item", ref, found.get(ref))
+
+
 #: The agent chat's task filters, for one agent's board.
 AgentTaskFilter = Literal["mine", "projects", "all"]
 
@@ -787,6 +809,7 @@ def list_tasks(
     now = now_epoch()
     settings = {key: factory_settings(project.config) for key, (project, _) in projects.items()}
     stages = {key: project_stages(value) for key, value in settings.items()}
+    _read_linked_items(reads, tickets, stages)
     asked: dict[str, list[str]] = {}
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
