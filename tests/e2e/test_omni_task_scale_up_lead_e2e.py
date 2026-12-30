@@ -275,6 +275,7 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         # The Lead reads the task it took over and its sub-tasks on the agent's board, by
         # the ids its brief gives, though the board doesn't list the project as a reader.
         assert f"ticket_id {task['id']}" in brief and f"project_id {board}" in brief
+        assert all(f"ticket_id {sub_task}" in brief for sub_task in sub_task_ids)
         other = await _call(rpc, chat, "omni_task_record", title="Unrelated chore")
         assert not other[0], other
         lead_chat = _rebind(env.db_uri, lead)
@@ -315,11 +316,20 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             action="get",
             ticket_id=other[1]["id"],
         )
-        assert failed and "Unrelated chore" not in str(refused), refused
+        assert failed and refused == "Project not found", refused
+        failed, refused = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="comments",
+            ticket_id=other[1]["id"],
+        )
+        assert failed and refused == "Project not found", refused
         failed, refused = await _call(
             rpc, lead_chat, "project_board_read", project_id=board, action="list"
         )
-        assert failed and "Unrelated chore" not in str(refused), refused
+        assert failed and refused == "Project not found", refused
 
         # A later ask about the task goes to the same Lead.
         failed, again = await _call(

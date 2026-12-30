@@ -93,7 +93,7 @@ def require_reader(own: Project, target: Project, *, explain: bool = False) -> N
 def linked_ticket(
     factory: FactoryRuntime, own: Project, target: Project, ticket_id: str | None
 ) -> bool:
-    """Whether *ticket_id* on *target* is the task *own* was made from, or one of its sub-tasks.
+    """Whether *ticket_id* on *target* is the task *own* was made from, or a sub-task beside it.
 
     A task project's Lead takes over that task, so it may read it and its sub-tasks without
     the agent's whole board being shared. Both ends must agree: the project names the task,
@@ -108,11 +108,14 @@ def linked_ticket(
     task = factory.tickets.get_ticket(board_id, task_id)
     if task is None or task_project_id(task) != own.id:
         return False
-    if target.id == board_id and ticket_id == task.id:
+    if target.id != board_id:
+        return False
+    if ticket_id == task.id:
         return True
+    # Only sub-tasks on the agent's own board: another board's tickets need its owner's consent.
     family = factory.tickets.get_family(board_id, task.id)
     return family is not None and any(
-        ref.project_id == target.id and ref.ticket_id == ticket_id for ref in family.children
+        ref.project_id == board_id and ref.ticket_id == ticket_id for ref in family.children
     )
 
 
