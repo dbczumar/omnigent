@@ -430,6 +430,7 @@ def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_
         flat = _flat(worker)
         assert "its own git worktree, on a branch made for that ticket" in flat
         assert "you're in a shared folder: don't commit" in flat
+        assert "or say on the ticket that you can't" in flat
         assert "rebase onto the current base branch" in flat
         assert "re-run your tests" in flat
         # A broken base tip in untouched files never stops a reviewed, tested merge.
@@ -558,6 +559,21 @@ def test_every_role_coordinates_independent_tickets_through_child_workers(role: 
         "keep approvals and sign-offs in your main session",
     ):
         assert required in text
+
+
+@pytest.mark.parametrize("role", ["lead", "router", "worker"])
+def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> None:
+    """Assignment starts a ticket's worker there, so no role starts one per ticket itself."""
+    identity = SimpleNamespace(id=role, is_lead=role == "lead")
+    text = _flat(for_session(identity, router_id="router", agent_board=True))
+    assert "one worker per ticket as a child session" not in text
+    assert "default `sys_session_create` placement" not in text
+    assert "assigning a ticket to a role starts a fresh session from that role for it" in text
+    assert "Don't start a worker for a ticket yourself: assign the ticket" in text
+    assert "assign the ticket and follow up on it" in text
+    assert "keep approvals and sign-offs in your main session" in text.lower()
+    # The helper limit itself still applies.
+    assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
 
 
 def test_lead_reuses_roles_for_parallel_tickets() -> None:

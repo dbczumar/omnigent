@@ -405,7 +405,7 @@ function AskItem({
       {changed && <QuestionChanged testId={`task-ask-question-changed-${askKey(asked)}`} />}
       {showQuestion && (
         <span
-          className="min-w-0 text-sm break-words text-foreground/80"
+          className="min-w-0 text-ui break-words text-foreground"
           data-testid={`task-ask-question-${askKey(asked)}`}
         >
           {question}
@@ -491,13 +491,13 @@ export function TaskRow({
   if (!needsYou && open) setOpen(false);
   const replyOpen = open && needsYou;
   // Always the live question: what's shown is what an answer goes to.
+  // The row always says what's asked: the first question, then how many more.
   const question = recovery
     ? recovery.question
-    : asks.length > 1
-      ? `${asks.length} questions`
-      : asks.length === 1
-        ? askQuestion(asks[0], viewerId)
-        : null;
+    : asks.length
+      ? askQuestion(asks[0], viewerId)
+      : null;
+  const moreQuestions = recovery ? 0 : Math.max(asks.length - 1, 0);
   const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
@@ -625,18 +625,28 @@ export function TaskRow({
           className="ml-[25px] flex min-w-0 items-start gap-2 @max-[640px]:flex-col"
           data-testid={`task-row-subtitle-${task.id}`}
         >
-          <span
-            className={cn(
-              // The question is why the row needs you, so it reads like the title.
-              "min-w-0 text-ui text-foreground",
-              replyOpen
-                ? "break-words whitespace-normal"
-                : "truncate @max-[640px]:whitespace-normal",
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span
+              className={cn(
+                // The question is why the row needs you, so it reads like the title.
+                "min-w-0 text-ui text-foreground",
+                replyOpen
+                  ? "break-words whitespace-normal"
+                  : "truncate @max-[640px]:whitespace-normal",
+              )}
+              title={question}
+              data-testid={`task-row-question-${task.id}`}
+            >
+              {question}
+            </span>
+            {moreQuestions > 0 && !replyOpen && (
+              <span
+                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+                data-testid={`task-row-more-questions-${task.id}`}
+              >
+                +{moreQuestions} more
+              </span>
             )}
-            title={question}
-            data-testid={`task-row-question-${task.id}`}
-          >
-            {question}
           </span>
           <Button
             size="xs"
@@ -671,12 +681,13 @@ export function TaskRow({
           {recovery ? (
             <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
           ) : (
-            asks.map((asked) => (
+            asks.map((asked, index) => (
               <AskItem
                 key={askKey(asked)}
                 asked={asked}
                 viewerId={viewerId}
-                showQuestion={asks.length > 1}
+                // The first question is the row's own line; the rest are listed above their answers.
+                showQuestion={index > 0}
                 open={replyOpen}
               />
             ))

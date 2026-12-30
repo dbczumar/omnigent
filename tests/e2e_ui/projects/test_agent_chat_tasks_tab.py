@@ -313,13 +313,17 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     assert row_box is not None and title_box is not None
     # The title has the row's text column, since nothing sits beside it.
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
-    # At most two lines, at the title's own line height.
-    line = float(
-        row.locator("[data-testid^='task-row-title-text-']").evaluate(
-            "el => parseFloat(getComputedStyle(el).lineHeight)"
-        )
+    # The whole title shows, however many lines it wraps to: none of it is clipped.
+    overflow = row.locator("[data-testid^='task-row-title-text-']").evaluate(
+        """el => ({
+            height: el.scrollHeight - el.clientHeight,
+            width: el.scrollWidth - el.clientWidth,
+            outer: el.getBoundingClientRect().bottom
+              - el.parentElement.getBoundingClientRect().bottom,
+        })"""
     )
-    assert title_box["height"] <= 2 * line + 1, (title_box, line)
+    assert overflow["height"] <= 1 and overflow["width"] <= 1, overflow
+    assert overflow["outer"] <= 1, overflow
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))

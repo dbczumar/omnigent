@@ -124,6 +124,30 @@ describe("SkillSaveCard", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["save", "saved", "Saved for everyone"],
+    ["delete", "deleted", "Deleted for everyone"],
+    ["save", "discarded", "Discarded"],
+  ])("still shows a %s answered %s after a reload", async (action, status, label) => {
+    fetchMock.mockResolvedValueOnce(
+      response({
+        id: SAVE,
+        name: "release-checklist",
+        action,
+        description: null,
+        instructions: null,
+        files: [],
+        removed_files: [],
+        status,
+      }),
+    );
+    renderBlock();
+    expect((await screen.findByRole("status")).textContent).toBe(label);
+    expect(screen.getByText("release-checklist")).toBeTruthy();
+    expect(screen.queryByText("No longer waiting.")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("offers no choice once the save isn't waiting, or isn't the viewer's", async () => {
     fetchMock.mockResolvedValueOnce(
       response({ error: { code: "not_found", message: "Save not found" } }, 404),
