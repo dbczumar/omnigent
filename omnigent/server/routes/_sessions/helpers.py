@@ -14951,9 +14951,24 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
 #: the person's decision, so the agent doesn't take it for a settings or hook block and
 #: ask for the same call again.
 USER_DECLINED_TOOL_CALL_MESSAGE = (
-    "The user declined this tool call. It's their decision, not a setting or a hook: "
-    "say you won't do it and move on, without retrying it or offering it again."
+    "The user declined this tool call. This was their decision, not a settings or hook "
+    "block. Acknowledge it briefly, and don't retry it, offer it again, or suggest a "
+    "workaround this turn."
 )
+
+
+def user_declined_reason(content: Any = None) -> str:
+    """
+    Return the denial text for a person's Reject, with the note they typed, if any.
+
+    :param content: The decline's ``content``, e.g. ``{"feedback": "use the other folder"}``;
+        ``None`` or a note-less dict when they typed nothing.
+    :returns: :data:`USER_DECLINED_TOOL_CALL_MESSAGE`, plus their note when given.
+    """
+    note = content.get("feedback") if isinstance(content, dict) else None
+    if isinstance(note, str) and note.strip():
+        return f"{USER_DECLINED_TOOL_CALL_MESSAGE} The user's note: {note.strip()}"
+    return USER_DECLINED_TOOL_CALL_MESSAGE
 
 
 def _mcp_error_response(

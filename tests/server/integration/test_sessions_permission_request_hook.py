@@ -52,6 +52,7 @@ from omnigent.server._elicitation_registry import (
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.server.routes import sessions as sessions_route
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from tests.budgets import budget
 from tests.server.helpers import create_session_for_agent as _create_session
 from tests.server.helpers import create_test_agent, start_session_stream_collector
@@ -725,7 +726,10 @@ async def test_permission_request_hook_deny_round_trip(
     resp = await hook_task
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    assert body["hookSpecificOutput"]["decision"] == {
+        "behavior": "deny",
+        "message": USER_DECLINED_TOOL_CALL_MESSAGE,
+    }
 
 
 @pytest.mark.parametrize(
@@ -825,7 +829,8 @@ async def test_permission_request_hook_directory_grant_requires_explicit_accept(
     response = await hook_task
     assert response.status_code == 200, response.text
     assert response.json()["hookSpecificOutput"]["decision"] == {
-        "behavior": "allow" if action == "accept" else "deny"
+        "behavior": "allow" if action == "accept" else "deny",
+        **({"message": USER_DECLINED_TOOL_CALL_MESSAGE} if action == "decline" else {}),
     }
 
 

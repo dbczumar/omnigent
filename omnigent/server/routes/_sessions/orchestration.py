@@ -4517,6 +4517,7 @@ async def _hold_native_ask_gate_impl(
         raise ElicitationDeclinedError(
             result.reason or "",
             policy_name=result.deciding_policy,
+            content=verdict.content,
         )
     approved = verdict is not None and verdict.action == "accept"
     if approved:
