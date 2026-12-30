@@ -2029,6 +2029,8 @@ describe("TaskNotice result files", () => {
   }
 
   beforeEach(() => {
+    vi.mocked(getTicketByNumber).mockClear();
+    vi.mocked(listTicketAttachments).mockClear();
     vi.mocked(getTicketByNumber).mockResolvedValue({
       id: "ticket-1",
       project_id: PROJECT_ID,
@@ -2044,20 +2046,27 @@ describe("TaskNotice result files", () => {
     return { openFile: () => undefined, openProjectFile, openGithubTab: () => undefined } as never;
   }
 
-  function renderDoneLine(detail: string, openProjectFile?: () => void) {
-    const viewer = openProjectFile ? panelViewer(openProjectFile) : null;
+  function renderDoneLine(
+    detail: string,
+    options: { openProjectFile?: () => void; agentChat?: boolean; ticketId?: string } = {},
+  ) {
+    const viewer = options.openProjectFile ? panelViewer(options.openProjectFile) : null;
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["session", "chat-1"], {
       id: "chat-1",
       projectId: PROJECT_ID,
-      labels: { omni_agent_thread: "agent-1" },
+      labels: options.agentChat === false ? {} : { omni_agent_thread: "agent-1" },
     });
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           <ConversationScopeContext.Provider value="chat-1">
             <FileViewerContext.Provider value={viewer}>
-              <TaskNotice text="T-1 is done: shipped the report." detail={detail} />
+              <TaskNotice
+                text="T-1 is done: shipped the report."
+                detail={detail}
+                ticketId={options.ticketId}
+              />
             </FileViewerContext.Provider>
           </ConversationScopeContext.Provider>
         </MemoryRouter>
@@ -2082,10 +2091,9 @@ describe("TaskNotice result files", () => {
 
   it("opens an attached file in the workspace panel when one hosts it", async () => {
     const openProjectFile = vi.fn();
-    renderDoneLine(
-      "The final report is attached and ready for you to read: final-report.md.",
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.", {
       openProjectFile,
-    );
+    });
 
     fireEvent.click(await screen.findByRole("link", { name: "final-report.md" }));
 
@@ -2104,5 +2112,113 @@ describe("TaskNotice result files", () => {
     expect(detail).toHaveTextContent("other-report.md is not attached.");
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
+  });
+
+  it("does not load the task's attachments before the result is shown", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-1 is done: shipped the report." detail="final-report.md" />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).not.toHaveBeenCalled();
+  });
+
+  it("links a result's file in a chat that has no agent label", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { agentChat: false });
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
+  });
+
+  it("uses the ticket the notice names instead of looking it up", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { ticketId: "ticket-9" });
+
+    await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).toHaveBeenCalledWith(PROJECT_ID, "ticket-9", null);
+  });
+
+  it("links names with regex characters and overlapping names to their own files", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [
+        attachment("final-report.md", "c".repeat(32)),
+        attachment("report (v2).md", "d".repeat(32)),
+        attachment("report.md", "e".repeat(32)),
+      ],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("Done: report.md, final-report.md and report (v2).md are all attached.");
+
+    expect(await screen.findByRole("link", { name: "report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"e".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "report (v2).md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"d".repeat(32)}/content`,
+    );
+  });
+
+  it("links a name that was attached again to its newest file", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", "c".repeat(32)), attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+  });
+
+  it("leaves names inside fenced code and existing links untouched", async () => {
+    renderDoneLine(
+      "```\nfinal-report.md\n```\n\nSee [final-report.md](https://example.com/report) for more.",
+    );
+
+    const detail = await screen.findByTestId("task-notice-detail");
+    const links = screen.getAllByRole("link", { name: "final-report.md" });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://example.com/report");
+    expect(detail.querySelector("pre")).toHaveTextContent("final-report.md");
+  });
+
+  it("links inline code that is exactly an attached file's name", async () => {
+    renderDoneLine("The file is `final-report.md`.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(link).toHaveAttribute("href", `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`);
+    expect(link.querySelector("code")).not.toBeNull();
+  });
+
+  it("finds an attachment on a later page of the task's attachments", async () => {
+    vi.mocked(listTicketAttachments).mockImplementation(
+      async (_projectId, _ticketId, cursor) =>
+        (cursor
+          ? { data: [attachment("final-report.md", FILE_ID)], next_cursor: null }
+          : {
+              data: [attachment("other-output.md", "f".repeat(32))],
+              next_cursor: "page-2",
+            }) as unknown as Awaited<ReturnType<typeof listTicketAttachments>>,
+    );
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
   });
 });
