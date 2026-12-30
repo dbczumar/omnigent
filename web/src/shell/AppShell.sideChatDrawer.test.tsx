@@ -11,6 +11,7 @@ import type * as UseSessionModule from "@/hooks/useSession";
 import type * as UseConversationsModule from "@/hooks/useConversations";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseIsMobileViewportModule from "@/hooks/useIsMobileViewport";
+import type * as IdentityModule from "@/lib/identity";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -62,6 +63,10 @@ vi.mock("@/hooks/useAgents", () => ({
   useUpdateMcpServer: () => ({ mutate: vi.fn(), isPending: false, error: null }),
   useDeleteMcpServer: () => ({ mutate: vi.fn(), isPending: false, error: null }),
 }));
+vi.mock("@/lib/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof IdentityModule>()),
+  getCurrentUserId: vi.fn(() => null),
+}));
 vi.mock("@/hooks/useIsMobileViewport", async (importOriginal) => ({
   ...(await importOriginal<typeof UseIsMobileViewportModule>()),
   useIsMobileViewport: () => true,
@@ -101,6 +106,7 @@ import { isMobileViewport } from "./Sidebar";
 import { usePullRequestInfo } from "@/hooks/usePullRequests";
 import { useConversations } from "@/hooks/useConversations";
 import { useSession } from "@/hooks/useSession";
+import { getCurrentUserId } from "@/lib/identity";
 import type { Session } from "@/lib/types";
 import { useChatStore } from "@/store/chatStore";
 import { writeSessionWorkspaceState } from "@/lib/sessionWorkspaceState";
@@ -190,7 +196,10 @@ describe("mobile side-chats drawer", () => {
       selectedSideChatId: "conv_side_a",
     });
   });
-  afterEach(() => useChatStore.setState(initialStoreState));
+  afterEach(() => {
+    useChatStore.setState(initialStoreState);
+    vi.mocked(getCurrentUserId).mockReturnValue(null);
+  });
 
   /** The desktop rail. Queried by DOM, not role: a collapsed rail sets
    *  `aria-hidden`, so it is absent from the accessibility tree. */
@@ -213,6 +222,22 @@ describe("mobile side-chats drawer", () => {
     expect(within(drawer).getByTestId("side-chat-pane-stub")).toHaveTextContent("conv_side_a");
     // The same signal reveals the rail, which is what desktop shows it in.
     expect(rail()).toHaveAttribute("data-state", "open");
+  });
+
+  it("gives its tab strip a phone's touch floor", () => {
+    // A signed-in viewer, so the tab offers Rename too.
+    vi.mocked(getCurrentUserId).mockReturnValue("alice@example.com");
+    renderShell();
+    act(() => signal("conv_ws"));
+
+    const drawer = screen.getByTestId("side-chats-panel-drawer");
+    const controls = [
+      within(drawer).getByRole("tab"),
+      within(drawer).getByRole("button", { name: /^Close / }),
+      within(drawer).getByRole("button", { name: /^Rename / }),
+      within(drawer).getByRole("button", { name: "New side chat" }),
+    ];
+    for (const control of controls) expect(control).toHaveClass("mobile-touch-target");
   });
 
   it("stays shut for a side chat belonging to another conversation", () => {

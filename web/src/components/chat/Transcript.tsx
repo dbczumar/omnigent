@@ -22,6 +22,7 @@ import {
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
+import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
@@ -30,6 +31,7 @@ import {
   FAILURE_WATCH_ORIGIN,
   isInterruptMarkerContent,
   isSystemUserContent,
+  PEER_MESSAGE_WAKE_TEXT,
   parseSystemMessage,
 } from "@/lib/systemMessage";
 import { continueFailedTurn } from "@/lib/sessionsApi";
@@ -47,6 +49,7 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -57,13 +60,13 @@ import { showsUncommittedBelowReply } from "@/lib/factoryCardPins";
 import { useSearchParams } from "@/lib/routing";
 import { MESSAGE_QUERY_PARAM } from "@/lib/messageDeepLink";
 import { onFindOpened } from "@/lib/nativeBridge";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { useMessageDeepLink } from "@/hooks/useMessageDeepLink";
 import { useMessageNavHotkeys } from "@/hooks/useMessageNavHotkeys";
 import { useUserMessageNav } from "@/hooks/useUserMessageNav";
 import { useQuickPickPaletteEnabled } from "@/shell/screenCommands/useQuickPickPaletteCommands";
 import { ChatTasksPreview, hasTaskPreview } from "@/shell/ChatTasksPreview";
 import { setChatPaneTasksShown, useChatPaneTasksHost } from "@/shell/chatPaneToolbarHost";
+import { useTranscriptBanners } from "@/shell/extensionSlots";
 import {
   RunnerStartingIndicator,
   McpStartupIndicator,
@@ -233,21 +236,50 @@ export function buildTranscriptTurns(
   }
 }
 
+// In an agent chat, a peer wake and a sub-agent's finished return add no answer: the agent's
+// reply already says what happened, so a standalone marker for either only repeats it. A
+// failed or stopped return stays, since the agent may never get to say so.
+function isAgentChatNoiseBubble(bubble: Bubble): boolean {
+  if (bubble.kind === "subagent_activity") {
+    const activity = readSubagentActivity(bubble.data);
+    return (
+      activity?.phase === "returned" &&
+      (activity.status === null || activity.status === "completed")
+    );
+  }
+  // Only what renders as a system line: another session's message or one with attachments
+  // renders as a message, so it stays.
+  if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
+  if (userMessageOrigin(bubble.content) !== null) return false;
+  const text = extractUserText(bubble.content);
+  if (text === PEER_MESSAGE_WAKE_TEXT) return true;
+  // A finished background task wakes the agent, and its reply reports the result. A failed
+  // or stopped one stays, since the agent may not get to say so.
+  return parseSystemMessage(text)?.label === "Background task completed";
+}
+
 /**
  * Keep model-facing sub-agent wakes, and notices a task line already covers, out of the
  * visible row geometry.
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
+ * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
+ *     returns, in an agent's chat only.
  */
-export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages = false): Bubble[] {
+export function visibleTranscriptBubbles(
+  bubbles: Bubble[],
+  hideSessionMessages = false,
+  hideAgentChatNoise = false,
+): Bubble[] {
   let visible: Bubble[] | null = null;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
     if (
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
-      (hideSessionMessages && isSessionMessageBubble(bubble))
+      (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
     } else {
@@ -404,6 +436,7 @@ function TranscriptImpl({
     return visibleTranscriptBubbles(
       agentThread ? joinTurnsSplitByApprovals(inline) : inline,
       hideSessionMessages,
+      agentThread,
     );
   }, [bubbles, pendingElicitations.length, hideSessionMessages, agentThread]);
   const committedUserIds = useMemo(() => {
@@ -591,6 +624,8 @@ function TranscriptImpl({
     showWorkingIndicator,
   ]);
   const hasPinnedBanner = display.hasTasks;
+  // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
+  const extensionBanners = useTranscriptBanners({ conversationId });
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
@@ -772,6 +807,7 @@ function TranscriptImpl({
         <FloatingBannerStack>
           <StreamBudgetBanner />
           <SandboxActionBanner />
+          {extensionBanners.floating}
         </FloatingBannerStack>
         {/* Left-edge minimap: one tick per turn. Desktop-only. */}
         {!isMobileViewport && (
@@ -995,7 +1031,7 @@ function rememberTranscriptView(convId: string, snap: TranscriptViewSnapshot): v
 /** Physical "is this scroll element at (or within a hair of) its bottom". */
 const BOTTOM_EPSILON_PX = 8;
 /** Space between virtualized rows, shared by the virtualizer's offsets and the list's layout. */
-const ROW_GAP_PX = 16;
+const ROW_GAP_PX = 24;
 const RESTORE_CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 function bubbleIndexForItem(bubbles: readonly Bubble[], itemId: string): number {
   const index = bubbles.findIndex(
@@ -1576,6 +1612,9 @@ export function VirtualBubbleList({
         void c.scrollToBottom("instant");
       };
       pinBottom();
+      // A measurement render before the scroll event can otherwise unmount the latest reply.
+      if (virtualizerRef.current.scrollElement === scrollEl && !prependCommitRef.current)
+        virtualizerRef.current.scrollOffset = scrollEl.scrollTop;
       // Runs after sibling layout effects (notably LatestTurnSpacer) but before
       // the browser's next paint.
       queueMicrotask(() => {

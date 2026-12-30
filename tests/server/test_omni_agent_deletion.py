@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any
@@ -9,9 +10,12 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_enabled
 from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER
+from omnigent.server.omni_agents import OmniAgentService
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -461,3 +465,171 @@ async def test_purge_takes_an_archived_agent_and_refuses_a_child_or_a_manager(
     omni = _ok(await client.get("/v1/omni-agents/omni", headers=AS_ALICE))
     refused = await client.post(f"/v1/omni-agents/{omni['id']}/purge", headers=AS_ALICE)
     assert refused.status_code == 400
+
+
+def _say(db_uri: str, session_id: str, role: str = "user") -> None:
+    content = [{"type": "input_text" if role == "user" else "output_text", "text": "hi"}]
+    data = MessageData(role=role, content=content, **({} if role == "user" else {"agent": "a"}))
+    SqlAlchemyConversationStore(db_uri).append(
+        session_id, [NewConversationItem(response_id="turn-1", type="message", data=data)]
+    )
+
+
+async def _warm_agent(http: httpx.AsyncClient, db_uri: str) -> tuple[str, str]:
+    agent = _ok(await http.post("/v1/omni-agents", json={"warm": True}, headers=AS_ALICE))
+    assert agent["unnamed"] is True and agent["warm"] is True
+    return agent["id"], _session(db_uri, agent["id"])
+
+
+async def test_discard_warm_purges_an_agent_nobody_has_messaged(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    # The agent's own replies don't count as use.
+    _say(db_uri, session_id, role="assistant")
+
+    discarded = _ok(
+        await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE)
+    )
+
+    assert discarded == {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": True}
+    assert SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE) is None
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is None
+    # Nothing is left in the person's deleted agents.
+    assert _ok(await client.get("/v1/omni-agents/deleted", headers=AS_ALICE))["data"] == []
+
+
+@pytest.mark.parametrize("used_by", ["message", "name", "claim", "not_warm"])
+async def test_discard_warm_keeps_an_agent_once_it_is_used(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    used_by: str,
+) -> None:
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    if used_by == "not_warm":
+        # A new agent sent the ordinary way, before its first turn names it.
+        agent = _ok(await client.post("/v1/omni-agents", json={}, headers=AS_ALICE))
+        agent_id, session_id = agent["id"], _session(db_uri, agent["id"])
+    elif used_by == "claim":
+        claimed = _ok(
+            await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+        )
+        assert claimed["warm"] is False and claimed["unnamed"] is True
+    elif used_by == "message":
+        _say(db_uri, session_id)
+    else:
+        OmniAgentService(SqlAlchemyProjectStore(db_uri)).introduce(
+            ALICE, agent_id, name="Release desk", icon="quill", description="Drafts notes"
+        )
+
+    kept = _ok(await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE))
+
+    assert kept["discarded"] is False
+    listed = _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+    assert agent_id in _listed(listed)
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
+
+
+async def test_discard_warm_restores_an_agent_messaged_while_it_was_archived(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A send that lands between the first check and the archive keeps the agent."""
+    agent_id, session_id = await _warm_agent(client, db_uri)
+    archive = AgentDeletion.delete
+
+    def archive_while_a_message_lands(self: AgentDeletion, *args: Any, **kwargs: Any) -> Any:
+        _say(db_uri, session_id)
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentDeletion, "delete", archive_while_a_message_lands)
+
+    kept = _ok(await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE))
+
+    assert kept["discarded"] is False
+    assert agent_id in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+    assert SqlAlchemyConversationStore(db_uri).get_conversation(session_id) is not None
+
+
+async def test_a_claim_racing_a_discard_is_refused_so_the_send_starts_over(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a discard has begun, the page's claim fails, so no message goes into the agent."""
+    agent_id, _ = await _warm_agent(client, db_uri)
+    archive = AgentDeletion.delete
+
+    def slow_archive(self: AgentDeletion, *args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.3)  # long enough for the claim below to arrive mid-discard
+        return archive(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentDeletion, "delete", slow_archive)
+
+    async def claim_shortly() -> httpx.Response:
+        await asyncio.sleep(0.1)
+        return await client.post(f"/v1/omni-agents/{agent_id}/claim-warm", headers=AS_ALICE)
+
+    discard, claim = await asyncio.gather(
+        client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_ALICE),
+        claim_shortly(),
+    )
+
+    assert _ok(discard)["discarded"] is True
+    assert claim.status_code in (404, 409), claim.text
+    assert agent_id not in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+
+
+async def test_discard_warm_is_only_for_the_owner(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    agent_id, _ = await _warm_agent(client, db_uri)
+    stranger = await client.post(f"/v1/omni-agents/{agent_id}/discard-warm", headers=AS_BOB)
+    assert stranger.status_code in (403, 404), stranger.text
+    assert agent_id in _listed(_ok(await client.get("/v1/omni-agents", headers=AS_ALICE)))
+
+
+def _age_warm_start(db_uri: str, agent_id: str, seconds: int) -> None:
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(agent_id, user_id=ALICE)
+    assert project is not None
+    block = dict(project.config["omni_agent"])
+    block["warm_at"] = int(time.time()) - seconds
+    projects.update(agent_id, user_id=ALICE, config={**project.config, "omni_agent": block})
+
+
+async def test_listing_agents_cleans_up_warm_starts_a_page_left_behind(
+    client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    abandoned, _ = await _warm_agent(client, db_uri)
+    sent, sent_session = await _warm_agent(client, db_uri)
+    fresh, _ = await _warm_agent(client, db_uri)
+    _say(db_uri, sent_session)
+    for agent_id in (abandoned, sent):
+        _age_warm_start(db_uri, agent_id, 7 * 60)
+
+    _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))
+
+    listed = {
+        agent["id"]: agent
+        for agent in _ok(await client.get("/v1/omni-agents", headers=AS_ALICE))["data"]
+    }
+    assert abandoned not in listed
+    assert SqlAlchemyProjectStore(db_uri).get(abandoned, user_id=ALICE) is None
+    # One that got its message is kept and listed as an ordinary agent.
+    assert listed[sent]["warm"] is False
+    # A page still open keeps its warm start.
+    assert listed[fresh]["warm"] is True
+
+
+async def test_only_a_new_unnamed_agent_starts_warm(
+    client: httpx.AsyncClient,  # noqa: F811
+) -> None:
+    named = await client.post(
+        "/v1/omni-agents", json={"name": "Release desk", "warm": True}, headers=AS_ALICE
+    )
+    assert named.status_code in (400, 422), named.text

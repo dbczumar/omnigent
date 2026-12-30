@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -192,7 +192,11 @@ import {
 // Re-exported below so existing `@/store/chatStore` importers keep working; the
 // pure helpers live in a leaf module so low-level session hooks can gate on temp
 // ids without an import cycle back to the store.
-import { isTempConvId, newTempConversation } from "@/lib/tempConversationId";
+import {
+  isTempConvId,
+  newTempConversation,
+  recordTempConvHydrated,
+} from "@/lib/tempConversationId";
 import { useTerminalActivityStore } from "./terminalActivity";
 import {
   isClosedDuringLaunch,
@@ -625,6 +629,7 @@ export function hydrateLocalConversation(
   // id, so no send is ever keyed under it — the hydrating `send` below enters
   // the chain under the real id directly.
   conversationRegistry.rekey(tempConvId, realId);
+  recordTempConvHydrated(tempConvId, realId);
   rekeyConvRow(tempConvId, realId, text, project);
   if (restoredDraft) {
     setterFor(realId)({ failedSendDraft: { ...restoredDraft, conversationId: realId } });
@@ -1185,6 +1190,12 @@ export interface ConversationState {
    * turn-end snapshot may settle the latch.
    */
   sendLatchSeenRunning: number | null;
+  /**
+   * The stable id of the send that set the send latch, or null when the latch
+   * has no message of its own (a slash command): its committed item, then a
+   * committed reply, prove that send was answered.
+   */
+  sendLatchStableId: string | null;
   /**
    * LLM model identifier from the bound agent's spec for the active
    * session, e.g. ``"anthropic/claude-sonnet-4-6"``. Populated from
@@ -2857,6 +2868,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   restoredSendDraft: null,
   sendLatchedAt: null,
   sendLatchSeenRunning: null,
+  sendLatchStableId: null,
   llmModel: null,
   pendingModelChange: null,
   sessionHarness: null,
@@ -3576,6 +3588,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         activeResponse: null,
         sendLatchedAt: Date.now(),
         sendLatchSeenRunning: null,
+        sendLatchStableId: stableId,
         ...(startsTurn ? { stopRequested: false } : {}),
       });
     }
@@ -3832,6 +3845,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           status: "streaming",
           sendLatchedAt: Date.now(),
           sendLatchSeenRunning: null,
+          sendLatchStableId: stableId,
         }));
         initialDispatched = true;
       }
@@ -3984,7 +3998,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       const serverOutage =
         !opts?.external &&
         posting &&
-        isServerOutage(err) &&
+        (isServerOutage(err) || isRunnerReattaching(err)) &&
         holdTarget !== null &&
         !opensSideChat &&
         !compacts &&
@@ -4383,6 +4397,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         activeResponse: null,
         sendLatchedAt: Date.now(),
         sendLatchSeenRunning: null,
+        sendLatchStableId: null,
       });
     }
     // Optimistic echo of the typed command, mirroring `send`. Without it
@@ -7824,7 +7839,11 @@ function reconnectStatusPatch(
       completedAt: Date.now(),
     };
     patch.status = "idle";
-  } else if (snapshotEnded && latchedTurnSeenBefore(latchBeforeFetch, s)) {
+  } else if (
+    snapshotEnded &&
+    (latchedTurnSeenBefore(latchBeforeFetch, s) ||
+      (latchBeforeFetch.sendLatchedAt === s.sendLatchedAt && latchedSendAnswered(s, s)))
+  ) {
     patch.status = "idle";
     patch.sendLatchedAt = null;
     patch.sendLatchSeenRunning = null;
@@ -7859,6 +7878,40 @@ function reconnectStatusPatch(
 }
 
 type SendLatchEvidence = Pick<ChatState, "status" | "sendLatchedAt" | "sendLatchSeenRunning">;
+
+type LatchedSendTranscript = Pick<ChatState, "blocks" | "pendingUserMessages">;
+
+/**
+ * Whether the transcript shows the latched send already answered: the send's
+ * own committed item, then a committed reply. A send whose turn started and
+ * ended while the stream was away never shows a `running` edge, so this is the
+ * only proof a turn-end snapshot can settle it with. Matching the send's own
+ * stable id keeps another device's answered message from freeing this latch.
+ */
+function latchedSendAnswered(
+  s: Pick<ChatState, "status" | "sendLatchedAt" | "sendLatchStableId" | "activeResponse">,
+  transcript: LatchedSendTranscript,
+): boolean {
+  if (s.status !== "streaming" || s.sendLatchedAt === null || s.sendLatchStableId === null) {
+    return false;
+  }
+  if (s.activeResponse?.state === "streaming" || transcript.pendingUserMessages.length > 0) {
+    return false;
+  }
+  const { blocks } = transcript;
+  const sent = blocks.findIndex(
+    (block) => block.type === "user_message" && block.ctx.itemId === s.sendLatchStableId,
+  );
+  return (
+    sent !== -1 &&
+    blocks
+      .slice(sent + 1)
+      .some(
+        (block) =>
+          block.type === "text_done" && Boolean(block.ctx.itemId) && !isLiveProvisionalBlock(block),
+      )
+  );
+}
 
 /**
  * Whether the send latch held when a snapshot read began had already seen its
@@ -8490,6 +8543,10 @@ async function reconcileOnReconnect(
   }
   if (stale()) return "skipped";
   // A live turn edge or send latch change during these reads owns the turn lifecycle.
+  const turnUnchangedSinceFetch = (s: ChatState): boolean =>
+    (streamTurnEdgeRevisions.get(id) ?? 0) === turnEdgesBeforeFetch &&
+    s.sendLatchedAt === stateBeforeFetch.sendLatchedAt &&
+    s.sendLatchSeenRunning === stateBeforeFetch.sendLatchSeenRunning;
   const statusPatchFor = (s: ChatState): Partial<ChatState> =>
     settleStatus
       ? reconnectStatusPatch(
@@ -8497,9 +8554,7 @@ async function reconcileOnReconnect(
           s,
           launchBeforeFetch,
           stateBeforeFetch,
-          (streamTurnEdgeRevisions.get(id) ?? 0) === turnEdgesBeforeFetch &&
-            s.sendLatchedAt === stateBeforeFetch.sendLatchedAt &&
-            s.sendLatchSeenRunning === stateBeforeFetch.sendLatchSeenRunning,
+          turnUnchangedSinceFetch(s),
         )
       : {};
 
@@ -8659,6 +8714,18 @@ async function reconcileOnReconnect(
     nextBlocks =
       snapshotCompactionSpinners(nextBlocks, s.activeResponse, patch.activeResponse) ?? nextBlocks;
     if (nextBlocks !== s.blocks) patch.blocks = nextBlocks;
+    // The backfill itself can be the only sign that a latched send was answered.
+    if (
+      settleStatus &&
+      patch.status === undefined &&
+      (session.status === "idle" || session.status === "failed") &&
+      turnUnchangedSinceFetch(s) &&
+      latchedSendAnswered(s, { blocks: nextBlocks, pendingUserMessages: pending })
+    ) {
+      patch.status = "idle";
+      patch.sendLatchedAt = null;
+      patch.sendLatchSeenRunning = null;
+    }
     return patch;
   });
   if (session.usageIncluded === false) void hydrateSessionUsage(id);
@@ -11246,8 +11313,15 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         sessionModelSeeded: false,
         pendingModelChange: null,
         // A re-report of the spent model (a relaunch) leaves the move pending, as on
-        // the server until a message hands the pane the new model.
+        // the server until a message hands the pane the new model. A switch to any
+        // other model is the person's pick, which the server's request follows.
         ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+        ...(s.budgetMovedModel !== null &&
+        event.model !== s.budgetMovedModel &&
+        s.llmModel !== null &&
+        event.model !== s.llmModel
+          ? { budgetMovedModel: null, sessionModelOverride: event.model }
+          : {}),
       }));
       return;
     case "error":

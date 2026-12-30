@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_URGENT
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.statements import recorded_statements
@@ -148,7 +149,7 @@ async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str
     project = await _project(client, db_uri)
     urgent = await client.post(
         f"/v1/projects/{project}/tickets",
-        json={"title": "Checkout is down", "priority": "urgent"},
+        json={"title": "Checkout is down", "priority": PRIORITY_URGENT},
         headers=AS_ALICE,
     )
     assert urgent.status_code == 200, urgent.text
@@ -214,7 +215,7 @@ async def test_a_task_nobody_has_picked_up_reads_as_not_started(server: Any, db_
     finished = await _file(client, project, "Finished", AS_ALICE)
     tickets = f"/v1/projects/{project}/tickets"
     for ticket, change in (
-        (edited, {"priority": "high"}),
+        (edited, {"priority": PRIORITY_HIGH}),
         (moved, {"stage_id": "in_progress"}),
         (finished, {"stage_id": "done"}),
     ):
@@ -407,7 +408,8 @@ async def _place(client: Any, task_board: str, task: str, board: str, child: str
 @pytest.mark.asyncio
 async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: str) -> None:  # noqa: F811
     """Mine is what the caller requested, From my projects is sub-tasks of tasks on
-    boards they're on, and All is every task, for Managers only."""
+    boards they're on, and All is every task the caller can see: the whole board for a
+    Manager, and only the other two filters' tasks for an Editor."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
     shared_project = await _project(client, db_uri)
@@ -444,9 +446,8 @@ async def test_agent_task_filters_scope_rows_to_the_caller(server: Any, db_uri: 
     assert raised.status_code == 200, raised.text
     assert await ids("projects", AS_BOB) == {shared_step, bobs}
 
-    # All is the Managers': an Editor is refused, and others' requests stay hidden.
-    refused = await _agent_tasks(client, board, "all", AS_BOB)
-    assert refused.status_code == 403, refused.text
+    # An Editor's All is their own and their projects' tasks; others' requests stay hidden.
+    assert await ids("all", AS_BOB) == {bobs, shared_step}
     _share(db_uri, board, LEVEL_MANAGE)
     everything = await _agent_tasks(client, board, "all", AS_BOB)
     assert everything.status_code == 200, everything.text

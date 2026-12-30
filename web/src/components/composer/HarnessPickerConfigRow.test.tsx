@@ -139,26 +139,81 @@ describe("HarnessPickerConfigRow hover", () => {
   });
 
   it.each([
+    ["opens up and left inside the pane", true, 716, 600, "left", "translate(68px, 491px)"],
+    ["opens up and right in a wide window", false, 716, 600, "right", "translate(592px, 491px)"],
+    [
+      "aligns the top edges when the parent flips below the trigger",
+      false,
+      12,
+      60,
+      "right",
+      "translate(592px, 51px)",
+    ],
+  ] as const)("%s", async (_name, inPane, triggerY, rowY, side, transform) => {
+    // The pane bounds flyouts only in the desktop app.
+    shell.nativeBrowser = true;
+    render(
+      <div data-flyout-boundary={inPane ? "" : undefined} data-testid="pane">
+        <ConfigPicker />
+      </div>,
+    );
+    // A 1200px window whose chat pane ends at 600px, beside a Workspace rail.
+    vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(800);
+    const pane = screen.getByTestId("pane");
+    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 800));
+    vi.spyOn(pane, "clientWidth", "get").mockReturnValue(600);
+    vi.spyOn(pane, "clientHeight", "get").mockReturnValue(800);
+    const popperSize = (size: number) =>
+      function (this: HTMLElement) {
+        return this.hasAttribute("data-radix-popper-content-wrapper") ? size : 0;
+      };
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(popperSize(220));
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(popperSize(150));
+    const trigger = screen.getByRole("button", { name: "Configure session" });
+    const triggerBounds = vi.spyOn(trigger, "getBoundingClientRect");
+    triggerBounds.mockReturnValue(new DOMRect(300, triggerY, 80, 32));
+    openPicker();
+    const row = screen.getByTestId("model-row");
+    const rowBounds = vi.spyOn(row, "getBoundingClientRect");
+    rowBounds.mockReturnValue(new DOMRect(300, rowY, 280, 32));
+    fireEvent.click(row);
+    const menu = screen.getByTestId("model-menu");
+    await waitFor(() => expect(menu.parentElement?.style.transform).toBe(transform));
+    expect(menu).toHaveAttribute("data-side", side);
+    if (triggerY === 12) {
+      // Moving the open parent toward the bottom flips it above its trigger.
+      triggerBounds.mockReturnValue(new DOMRect(300, 716, 80, 32));
+      rowBounds.mockReturnValue(new DOMRect(300, 600, 280, 32));
+      fireEvent(window, new Event("resize"));
+      await waitFor(() => expect(screen.getByTestId("picker")).toHaveAttribute("data-side", "top"));
+      await waitFor(() =>
+        expect(menu.parentElement?.style.transform).toBe("translate(592px, 491px)"),
+      );
+    }
+  });
+
+  it.each([
     [
       "flips left to stay inside its pane in the desktop app",
       true,
       true,
       "left",
-      "translate(84px, 600px)",
+      "translate(68px, 591px)",
     ],
     [
       "opens right across the pane edge in a web browser",
       true,
       false,
       "right",
-      "translate(576px, 600px)",
+      "translate(592px, 591px)",
     ],
     [
       "opens right within the window outside a pane",
       false,
       true,
       "right",
-      "translate(576px, 600px)",
+      "translate(592px, 591px)",
     ],
   ])("%s when the right side is covered", async (_name, inPane, nativeBrowser, side, transform) => {
     shell.nativeBrowser = nativeBrowser;

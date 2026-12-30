@@ -123,6 +123,9 @@ def test_guidance_keeps_the_mandate_to_standing_rules() -> None:
         f"`{MANDATE_TOOL_NAME}`, one section or bullet at a time",
         "Never rewrite the whole text",
         "sharpen that rule instead of adding another",
+        "When a new rule contradicts one already there, replace that rule",
+        "the unheaded paragraph your mandate opens with",
+        "never ask the person to",
         "tidy it before adding more",
     )
 
@@ -281,3 +284,107 @@ async def test_an_edit_that_keeps_losing_the_race_reports_it() -> None:
     )
     assert failed and "changed since it was read" in output
     assert "Tag every release." not in factory.mandate
+
+
+def test_the_unheaded_opening_paragraph_is_replaced_or_removed_alone() -> None:
+    after = _edit(operation="replace_opening", text="Keep releases moving, weekly.")
+    assert after == MANDATE.replace("Keep releases moving.", "Keep releases moving, weekly.")
+    assert _edit(operation="remove_opening") == MANDATE.split("\n\n", 1)[1]
+    # Only that paragraph, not the whole text: a paragraph after it stays.
+    two = "First rule.\nStill the first.\n\nSecond paragraph."
+    assert apply_mandate_edit(two, MandateEdit(operation="replace_opening", text="New.")) == (
+        "New.\n\nSecond paragraph."
+    )
+
+
+def test_an_opening_edit_needs_an_unheaded_paragraph_first() -> None:
+    with pytest.raises(OmnigentError, match="unheaded paragraph"):
+        _edit(mandate="## Rules\n- Ship weekly.", operation="replace_opening", text="x")
+    with pytest.raises(OmnigentError, match="change its bullets"):
+        _edit(mandate="- Ship weekly.\n- Keep PRs small.", operation="remove_opening")
+    with pytest.raises(OmnigentError, match="needs `text`"):
+        _edit(operation="replace_opening")
+
+
+def test_seeded_instructions_go_under_a_heading_as_bullets() -> None:
+    from omnigent.omni_agents.mandate_edits import seeded_mandate
+
+    assert seeded_mandate("  Ship weekly.\n\nKeep PRs small.\n") == (
+        "## Instructions\n- Ship weekly.\n- Keep PRs small."
+    )
+    assert seeded_mandate("- Ship weekly.\n  Even on Fridays.") == (
+        "## Instructions\n- Ship weekly.\n  Even on Fridays."
+    )
+    # Headings of the agent's own are kept as written.
+    assert seeded_mandate(MANDATE) == MANDATE
+    assert seeded_mandate("   ") == ""
+
+
+def test_an_opening_edit_never_reaches_past_its_paragraph() -> None:
+    # A list right under the paragraph stays, for the bullet edits.
+    listed = "Be kind.\n- Never deploy on Fridays.\n- Run tests.\n\n## Other\n- x"
+    assert apply_mandate_edit(
+        listed, MandateEdit(operation="replace_opening", text="Be very kind.")
+    ) == listed.replace("Be kind.", "Be very kind.\n")
+    assert apply_mandate_edit(listed, MandateEdit(operation="remove_opening")) == listed[9:]
+    # A code block isn't split at its blank line.
+    fenced = "```\ncode\n\nmore\n```\n\n## Rules\n- a"
+    with pytest.raises(OmnigentError, match="code block"):
+        apply_mandate_edit(fenced, MandateEdit(operation="replace_opening", text="Intro"))
+    # Nor does a replacement add a second section under a heading already there.
+    with pytest.raises(OmnigentError, match="already headed"):
+        apply_mandate_edit(
+            "Be terse.\n\n## Instructions\n- x",
+            MandateEdit(operation="replace_opening", text="## Instructions\n- Be terse."),
+        )
+
+
+def test_seeding_bullets_only_plain_prose_lines() -> None:
+    from omnigent.omni_agents.mandate_edits import seeded_mandate
+
+    assert seeded_mandate("Run this before merging:\n```\nmake test\n```") == (
+        "## Instructions\n- Run this before merging:\n```\nmake test\n```"
+    )
+    assert seeded_mandate("Review PRs.\r\nNever merge.\r\n- Run tests\r\n  even small ones") == (
+        "## Instructions\n- Review PRs.\n- Never merge.\n- Run tests\n  even small ones"
+    )
+    assert seeded_mandate("> Quoted.\n| a | b |") == "## Instructions\n> Quoted.\n| a | b |"
+    # A code block keeps its blank lines.
+    assert seeded_mandate("Example:\n```\n- a\n\n- b\n```") == (
+        "## Instructions\n- Example:\n```\n- a\n\n- b\n```"
+    )
+
+
+def test_a_rule_naming_a_skill_is_spotted() -> None:
+    import time
+
+    from omnigent.omni_agents.mandate_edits import names_a_skill
+
+    # Any name set off as a skill's.
+    for text in (
+        "Use the `notes` skill.",
+        'Follow the "release-notes" skill.',
+        "Follow the **release-notes** skill.",
+        "See skill `notes` first.",
+        "Follow the 'release-notes' skill.",
+    ):
+        assert names_a_skill(text), text
+    # A skill the agent has, or is waiting to save, in any case or with spaces.
+    for text in (
+        "Follow the release-notes skill every time.",
+        "Follow the Release Notes skill.",
+        "Run release-notes first; that skill has the steps.",
+        "Use the release_notes skill.",
+    ):
+        assert names_a_skill(text, ["release-notes"]), text
+    # Ordinary prose isn't a skill's name.
+    for text in (
+        "Offer a follow-up skill check.",
+        "Write release notes for each release.",
+        "Hire for Python skills.",
+    ):
+        assert not names_a_skill(text, ["release-notes"]), text
+    # A long run stays fast: the search is linear in the text.
+    started = time.monotonic()
+    assert not names_a_skill("a-" * 16_000 + " x skill", ["release-notes"])
+    assert time.monotonic() - started < 1

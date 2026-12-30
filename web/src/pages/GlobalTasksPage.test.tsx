@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -213,6 +214,16 @@ afterEach(() => {
 });
 
 describe("GlobalTasksPage", () => {
+  it("renders the shared page header with its New task button", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    expectSharedPageHeader({
+      title: "Tasks",
+      subtitle: "Work you've handed to agents, and what they need from you.",
+      newButton: "New task",
+    });
+  });
+
   it("puts Needs you on top, In progress next and folds Done with Canceled inside", async () => {
     renderPage();
     const needs = await screen.findByTestId("global-tasks-needs-you");
@@ -239,7 +250,7 @@ describe("GlobalTasksPage", () => {
     // A canceled row's state icon says so; no word on the line does.
     expect(within(done).getByRole("img", { name: "Canceled" })).toBeTruthy();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
-      "/v1/factory/tasks?show=mine&done_days=7",
+      "/v1/factory/tasks?show=mine&done_days=365",
     );
   });
 
@@ -273,9 +284,7 @@ describe("GlobalTasksPage", () => {
     expect(working).not.toHaveTextContent("In progress");
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
-    expect(within(paused).getByTestId("task-row-paused-t-paused")).toHaveTextContent(
-      "Paused · budget",
-    );
+    expect(paused).not.toHaveTextContent("Paused");
     expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
   });
 
@@ -722,6 +731,20 @@ describe("GlobalTasksPage", () => {
     });
   }
 
+  it("keeps a row's time and Reply at 4.5:1: the link pink, and the title's color when shaded", async () => {
+    renderPage({ list: () => ({ ...listing, data: [gatedTask()] }) });
+    const row = await screen.findByTestId("global-task-t-gated");
+    expect(row).toHaveClass("group/task-row", "hover:bg-muted");
+    expect(screen.getByTestId("task-row-when-t-gated")).toHaveClass(
+      "text-muted-foreground",
+      "group-hover/task-row:text-foreground",
+      "group-data-open/task-row:text-foreground",
+    );
+    const reply = screen.getByTestId("task-row-reply-t-gated");
+    expect(reply).toHaveClass("bg-link", "text-primary-foreground");
+    expect(reply).not.toHaveClass("bg-primary");
+  });
+
   it("approves a task's permission prompt from its row, and the row leaves Needs you", async () => {
     vi.mocked(sessionsApi.getSession)
       .mockResolvedValueOnce(snapshot([gitCheckoutPrompt()]))
@@ -959,7 +982,7 @@ describe("GlobalTasksPage", () => {
     expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
   });
 
-  it("flags a task held back by its agent's monthly limit", async () => {
+  it("says why a task its agent's monthly limit holds back is paused in its hover, not on the row", async () => {
     renderPage({
       list: {
         ...listing,
@@ -970,12 +993,14 @@ describe("GlobalTasksPage", () => {
       },
     });
     const paused = await screen.findByTestId("global-task-t-paused");
-    expect(within(paused).getByText("Paused · budget")).toBeTruthy();
-    // The flag sits beside a long title; it keeps its place rather than shrinking.
-    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass("shrink-0", "truncate");
-    expect(
-      within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
-    ).toBeNull();
+    // Rows carry no state pills; the reason is the hover's first part.
+    expect(paused).not.toHaveTextContent("Paused");
+    expect(paused.getAttribute("title")).toMatch(
+      /^Paused: its agent reached its monthly spend limit/,
+    );
+    expect(screen.getByTestId("global-task-t-going").getAttribute("title") ?? "").not.toContain(
+      "Paused",
+    );
   });
 
   it("puts the answer inside the row's Reply panel, under its question", async () => {
@@ -1066,8 +1091,8 @@ describe("GlobalTasksPage", () => {
       "Send",
     ]);
     const red = two.getByRole("button", { name: "Red" });
-    // The choices are the row's primary color, never the pink of a waiting approval.
-    expect(red).toHaveClass("text-primary");
+    // The choices use the readable link colour, never the pink of a waiting approval.
+    expect(red).toHaveClass("text-link");
     expect(red).not.toHaveClass("bg-pink-600");
     // A choice still wraps rather than running past the list.
     expect(red).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
@@ -1618,7 +1643,8 @@ describe("GlobalTasksPage", () => {
         title: "Checkout is down",
         description: "",
         labels: [],
-        priority: "urgent",
+        // Tickets take a priority level; 1 is Urgent.
+        priority: 1,
       });
     });
   });

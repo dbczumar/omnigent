@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
 from omnigent._wrapper_labels import WRAPPER_LABEL_KEY
@@ -6180,6 +6181,20 @@ CODEX_NEVER_ASK_EDITS: list[dict[str, Any]] = [
 ]
 
 
+# Owner-only label edits that skip approval, canonical key first, then spellings the key
+# column folds onto it: ASCII case, accents, trailing space, zero-width space.
+OWNER_LABEL_SPELLING_EDITS: list[dict[str, Any]] = [
+    {"labels": {"omnigent.claude_native.permission_mode": "bypassPermissions"}},
+    {"labels": {"Omnigent.Claude_Native.Permission_Mode": "bypassPermissions"}},
+    {"labels": {"omnigent.claudé_native.permission_mode": "bypassPermissions"}},
+    {"labels": {"omnigent.claude_native.permission_mode ": "bypassPermissions"}},
+    {"labels": {"omnigent.claude_native.permission_mode\u200b": "bypassPermissions"}},
+    {"labels": {CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY: "1"}},
+    {"labels": {"OMNIGENT.CODEX_NATIVE.BYPASS_SANDBOX": "1"}},
+    {"labels": {"omnigent.codéx_native.bypass_sandbox ": "1"}},
+]
+
+
 # An agent's skip-mode edits are refused outside role sessions too.
 @pytest.mark.parametrize(
     ("actor", "operation"),
@@ -6290,6 +6305,30 @@ async def test_an_agent_in_factory_never_sets_a_mode_that_skips_approval(
         # The controls still save a raw skip flag, as they do today.
         saved = SqlAlchemyConversationStore(db_uri).get_conversation(target.id)
         assert saved is not None and saved.labels.get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1"
+
+
+async def test_an_agent_cannot_skip_approval_through_a_spelling_of_an_owner_label(
+    client_for: Any, db_uri: str
+) -> None:
+    """An agent's owner-label edit that skips approval is refused under any key spelling the
+    database folds onto the canonical key, as the canonical key itself is."""
+    client = client_for("factory")
+    project_id, _ = await _project_with_identity(client, db_uri, factory_on=True)
+    target = SqlAlchemyConversationStore(db_uri).create_conversation(
+        title="Ordinary",
+        agent_id=IDENTITY_AGENT_ID,
+        project_id=project_id,
+        harness_override="codex-native",
+    )
+    SqlAlchemyPermissionStore(db_uri).grant(ALICE, target.id, LEVEL_OWNER)
+    headers = _agent_in(db_uri, project_id)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    before = conversations.get_conversation(target.id)
+    for edit in OWNER_LABEL_SPELLING_EDITS:
+        refused = await client.patch(f"/v1/sessions/{target.id}", json=edit, headers=headers)
+        assert refused.status_code == 400, (edit, refused.text)
+        assert "skips approval" in refused.text, (edit, refused.text)
+    assert conversations.get_conversation(target.id) == before
 
 
 @pytest.mark.parametrize(
@@ -7011,7 +7050,7 @@ async def test_a_role_session_never_switches_to_a_mode_that_skips_approval(
     sa.event.listen(engine, "before_cursor_execute", record_loop_agent_read)
     # Refused for the owner too: a role's session runs with the owner's credentials.
     try:
-        for edit in APPROVAL_SKIPPING_EDITS:
+        for edit in [*APPROVAL_SKIPPING_EDITS, *OWNER_LABEL_SPELLING_EDITS]:
             refused = await client.patch(role, json=edit, headers=HEADERS)
             assert refused.status_code == 400, (edit, refused.text)
             assert "skips approval" in refused.text, (edit, refused.text)
@@ -7596,6 +7635,160 @@ async def test_first_run_role_start_resolves_an_agent_after_a_host_connects(
         f"/v1/projects/{pid}/tickets", json={"title": "Our first task"}, headers=HEADERS
     )
     assert ticket.status_code == 200 and ticket.json()["title"] == "Our first task", ticket.text
+
+
+async def _save_host(client: httpx.AsyncClient, pid: str, host_id: str) -> None:
+    project = await client.get(f"/v1/projects/{pid}", headers=HEADERS)
+    assert project.status_code == 200, project.text
+    config = {**project.json()["config"], "host_id": host_id, "workspace": "/work/lead"}
+    saved = await client.patch(f"/v1/projects/{pid}", json={"config": config}, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+
+
+async def test_an_agents_lead_starts_only_once_a_host_is_saved_for_it(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Activation saves no host, so the Lead is refused until one is saved, and then starts on it.
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/omni-agents", json={"name": "Host desk"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = (
+        await client.post(f"/v1/omni-agents/{created.json()['id']}/activate", headers=HEADERS)
+    ).json()["id"]
+    host_id = _online_host(app, monkeypatch)
+    refused = await _start(client, pid, "orchestrator")
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"]["code"] == "factory_role_agent_required", refused.text
+    assert refused.json()["error"]["message"] == "Choose a host for the Lead before starting it"
+    lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+    assert lead is not None and lead.active_session_id is None
+    await _save_host(client, pid, host_id)
+    started = await _start(client, pid, "orchestrator")
+    assert started.status_code == 200, started.text
+    session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
+    assert session is not None and session.host_id == host_id
+    again = await _start(client, pid, "orchestrator")
+    assert again.json() == {**started.json(), "created": False}
+
+
+@pytest.mark.parametrize("form", ["inprocess", "http"])
+@pytest.mark.parametrize(
+    ("failure_writes", "replaced"),
+    [
+        ([{"omnigent.startup": "failed"}], True),
+        (
+            [
+                {"omnigent.startup.settled_by": "move"},
+                {"omnigent.startup": "failed", "omnigent.startup.settled_by": "move"},
+            ],
+            False,
+        ),
+    ],
+    ids=["failed", "settled-by-a-move"],
+)
+async def test_a_failed_role_session_is_replaced_unless_a_move_settled_it(
+    client_for: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    form: str,
+    failure_writes: list[dict[str, str]],
+    replaced: bool,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    _use_role_form(client, form)
+    created = await client.post("/v1/projects", json={"name": "Failed lead"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    conversations = app.state.factory.conversation_store
+    for labels in failure_writes:
+        conversations.set_labels(first.json()["session_id"], labels)
+    await _save_host(client, pid, host_id)
+    again = await _start(client, pid, "orchestrator")
+    assert again.status_code == 200, again.text
+    assert (again.json()["session_id"] != first.json()["session_id"]) is replaced, again.text
+    assert again.json()["created"] is replaced
+
+
+async def test_a_host_less_role_session_is_replaced_once_its_role_has_a_host(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/projects", json={"name": "Host later"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    # With no host saved, the first start is host-less, as a first run is, and is resumed.
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    session_id = first.json()["session_id"]
+    assert app.state.factory.conversation_store.get_conversation(session_id).host_id is None
+    resumed = await _start(client, pid, "orchestrator")
+    assert resumed.json() == {**first.json(), "created": False}
+    await _save_host(client, pid, host_id)
+    started = await _start(client, pid, "orchestrator")
+    assert started.status_code == 200, started.text
+    assert started.json()["created"] is True and started.json()["session_id"] != session_id
+    assert started.json()["previous_session_id"] == session_id
+    session = app.state.factory.conversation_store.get_conversation(started.json()["session_id"])
+    assert session is not None and session.host_id == host_id
+    lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+    assert lead is not None and lead.active_session_id == session.id
+
+
+@pytest.mark.parametrize(("unbound", "replaced"), [(True, True), (False, False)])
+async def test_a_role_session_whose_failed_bind_cleared_its_host_starts_fresh(
+    client_for: Any, monkeypatch: pytest.MonkeyPatch, unbound: bool, replaced: bool
+) -> None:
+    from omnigent.entities import NewConversationItem
+
+    client = client_for("factory")
+    app = client._transport.app
+    created = await client.post("/v1/projects", json={"name": "Lost host"}, headers=HEADERS)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
+    host_id = _online_host(app, monkeypatch)
+    await _save_host(client, pid, host_id)
+    first = await _start(client, pid, "orchestrator")
+    assert first.status_code == 200, first.text
+    session_id = first.json()["session_id"]
+    conversations = app.state.factory.conversation_store
+    assert conversations.get_conversation(session_id).host_id == host_id
+    conversations.append(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="resp_worked",
+                data=MessageData(
+                    role="assistant",
+                    content=[{"type": "output_text", "text": "Worked a while"}],
+                    agent="assistant",
+                ),
+            )
+        ],
+    )
+    conversations.set_session_live_status(session_id, "failed")
+    if unbound:
+        # A relaunch whose bind failed rolls the session back to no host and no runner.
+        conversations.clear_host_binding(session_id)
+    again = await _start(client, pid, "orchestrator")
+    assert again.status_code == 200, again.text
+    assert again.json()["created"] is replaced, again.text
+    assert (again.json()["session_id"] != session_id) is replaced
+    if replaced:
+        assert again.json()["previous_session_id"] == session_id
+        new = conversations.get_conversation(again.json()["session_id"])
+        assert new is not None and new.host_id == host_id
+        lead = app.state.factory.identities.get_identity(pid, LEAD_IDENTITY_UUID)
+        assert lead is not None and lead.active_session_id == new.id
 
 
 @pytest.mark.parametrize(
@@ -8862,6 +9055,63 @@ async def _filed_session(client: httpx.AsyncClient, project_id: str, **fields: A
     )
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+async def test_list_and_watch_keep_factory_root_sharing_metadata_stable(
+    client_for: Any, db_uri: str
+) -> None:
+    client = client_for("factory")
+    active_project_id, _ = await _project_with_identity(client, db_uri, factory_on=True)
+    root_id = await _filed_session(client, active_project_id, agent_id=PROJECT_AGENT_ID)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(BOB)
+    permissions.grant(BOB, root_id, LEVEL_READ)
+
+    def watched_rows(session_ids: list[str]) -> dict[str, dict[str, Any]]:
+        with TestClient(client._transport.app).websocket_connect(
+            "/v1/sessions/updates", headers=HEADERS
+        ) as socket:
+            socket.send_json({"type": "watch", "session_ids": session_ids})
+            snapshot = socket.receive_json()
+        assert snapshot["type"] == "snapshot"
+        return {row["id"]: row for row in snapshot["items"]}
+
+    async def listed_rows(kind: str) -> dict[str, dict[str, Any]]:
+        response = await client.get(f"/v1/sessions?kind={kind}&limit=1000", headers=HEADERS)
+        assert response.status_code == 200, response.text
+        return {row["id"]: row for row in response.json()["data"]}
+
+    # An owned root with a historical direct grant is filtered even when it is
+    # the only row in the authorization batch.
+    assert (await listed_rows("default"))[root_id]["shared_with_others"] is False
+    assert watched_rows([root_id])[root_id]["shared_with_others"] is False
+
+    child = conversations.create_conversation(
+        kind="sub_agent",
+        title="child",
+        parent_conversation_id=root_id,
+        project_id=active_project_id,
+        agent_id=IDENTITY_AGENT_ID,
+    )
+    permissions.grant(ALICE, child.id, LEVEL_OWNER)
+    all_rows = await listed_rows("any")
+    assert {root_id, child.id} <= all_rows.keys()
+    assert all_rows[root_id]["shared_with_others"] is False
+    assert watched_rows([root_id, child.id])[root_id]["shared_with_others"] is False
+
+    # Projects opted out of Factory keep their stored session grants.
+    inactive_project = await client.post(
+        "/v1/projects",
+        json={"name": "Opt out", "config": {"agent_id": PROJECT_AGENT_ID}},
+        headers=HEADERS,
+    )
+    assert inactive_project.status_code == 200, inactive_project.text
+    inactive_project_id = inactive_project.json()["id"]
+    inactive_root_id = await _filed_session(client, inactive_project_id, agent_id=PROJECT_AGENT_ID)
+    permissions.grant(BOB, inactive_root_id, LEVEL_READ)
+    assert (await listed_rows("default"))[inactive_root_id]["shared_with_others"] is True
+    assert watched_rows([inactive_root_id])[inactive_root_id]["shared_with_others"] is True
 
 
 # A role session stays in its Factory project on every move path, which the UI's row gate

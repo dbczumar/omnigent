@@ -150,6 +150,7 @@ from omnigent.factory.ticket_store import (
     TicketValueTooLargeError,
     notification_batch,
     notification_singleton_recipient,
+    parent_on_another_project,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -422,6 +423,35 @@ def _saved_notice_entries(event: TicketEvent | PendingNotification) -> Sequence[
     return event.payload.get(BATCH_PAYLOAD_KEY, {}).get(NOTICE_KEY, ())
 
 
+class _WaitingNames(NamedTuple):
+    """Who an expired event may have named, before settings or roles are read: its text's
+    @mentions, or the stage a move went to, which names the first Reviewer if it's review."""
+
+    mentions: str | None
+    stage_id: str | None
+    # Agents' mentions parse strictly, as their mention lane does, so an email isn't one.
+    strict: bool = False
+
+
+def _waiting_names(event: TicketEvent) -> _WaitingNames | None:
+    """Who *event* may have named, or ``None`` when it named no one, from the event alone.
+
+    Who else it waited on depends on planning reads that expiry skips.
+    """
+    payload = event.payload
+    text = str(payload.get("text") or "") if event.kind == "comment" else ""
+    # The mention lane already delivered, or saved a miss for, each mentioned role.
+    if "@" in text and AGENT_MENTIONS_KEY not in payload.get(BATCH_PAYLOAD_KEY, {}):
+        return _WaitingNames(text, None, strict=_agent_authored(event))
+    changes = payload.get("changes")
+    if event.kind != "updated" or not isinstance(changes, dict):
+        return None
+    # Which stage is review lives in the settings, which may cost a key call to open, so
+    # that waits until a line could post.
+    stage_id = changes.get("stage_id")
+    return _WaitingNames(None, stage_id) if isinstance(stage_id, str) else None
+
+
 def _commenters(comments: Sequence[TicketEvent]) -> list[str]:
     """The agent sessions that wrote *comments*, in their order."""
     return [comment.actor.session_id for comment in comments if comment.actor.session_id]
@@ -681,6 +711,7 @@ class FactoryNotifications:
         )
         # Each project's roles, loaded once per delivery pass.
         self._pass_roles: dict[tuple[int, str], _HopRoles] = {}
+        self._expiry_roles: dict[tuple[int, str], dict[str, ProjectIdentity]] = {}
         # The deployment's session lookup, and what it reported this pass by workspace and
         # project (None: read sessions as usual).
         self._resolve_sessions = resolve_sessions
@@ -857,12 +888,13 @@ class FactoryNotifications:
                 return
             # A pass may have read the project's roles before one moved to another session.
             self._pass_roles.pop((workspace_id, project.id), None)
+            self._drop_expiry_roles((workspace_id, project.id))
             owner_scope = await asyncio.to_thread(self._owner_scope, project.user_id)
             with owner_scope:
                 if not await asyncio.to_thread(self._runtime.project_active, project):
                     return
                 try:
-                    due: list[TicketEvent] = []
+                    waiting: list[TicketEvent] = []
                     for change in group:
                         for written in change.events:
                             try:
@@ -882,16 +914,17 @@ class FactoryNotifications:
                                     if state != NOTIFICATION_DIGEST_PENDING:
                                         continue
                                     event = replace(event, notification_state=state)
-                                if event.notification_state == NOTIFICATION_DIGEST_PENDING and (
-                                    self._digest_due(
-                                        event,
-                                        project,
-                                        urgent=await self._wakes_now(project, event),
-                                    )
-                                ):
-                                    due.append(event)
+                                if event.notification_state == NOTIFICATION_DIGEST_PENDING:
+                                    waiting.append(event)
                             except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
                                 _log_push_failure(change.ticket_id, error, event_id=written.id)
+                    # Judged together, so a write's other news rides with its urgent event.
+                    urgent = await self._urgent_ids(project, waiting)
+                    due = [
+                        event
+                        for event in waiting
+                        if self._digest_due(event, project, urgent=event.id in urgent)
+                    ]
                     if due:
                         await self._digest_events(project, due)
                     released = await self._release_waits(project, group)
@@ -901,6 +934,7 @@ class FactoryNotifications:
                     _log_push_failure(project_id, error)
                 finally:
                     self._pass_roles.pop((workspace_id, project.id), None)
+                    self._drop_expiry_roles((workspace_id, project.id))
 
     async def _release_waits(
         self, project: Project, group: Sequence[TicketActivityChange]
@@ -1136,6 +1170,7 @@ class FactoryNotifications:
         again = False
         exhausted: set[int] = set()
         self._pass_roles.clear()
+        self._drop_expiry_roles()
         self._end_pass_sessions()
         self._attempted_batches.clear()
         self._board_deliveries = 0
@@ -1214,7 +1249,9 @@ class FactoryNotifications:
         self, workspace_id: int, project_id: str, events: Sequence[PendingNotification]
     ) -> bool:
         if all(
-            event.notification_state == NOTIFICATION_DIGEST_PENDING and not self._digest_due(event)
+            event.notification_state == NOTIFICATION_DIGEST_PENDING
+            and not self._digest_due(event)
+            and not self._delivery_retry_ready(event)
             for event in events
         ):
             return True
@@ -1417,6 +1454,14 @@ class FactoryNotifications:
                 self._retry_at.pop(key, None)
         return result
 
+    def _delivery_retry_ready(self, event: PendingNotification) -> bool:
+        """Whether a digest event whose delivery failed has finished its backoff.
+
+        Such an event is judged now, so a wake on an agent's board isn't held for its window.
+        """
+        retry = self._retry_at.get(self._singleton_retry_key(event))
+        return retry is not None and self._clock() >= retry[1]
+
     def _unread_backoff_active(self, retry_key: tuple[int, str, str]) -> bool:
         """Whether a session the lookup couldn't read still waits out its delivery backoff."""
         return (
@@ -1457,7 +1502,13 @@ class FactoryNotifications:
                 return False
             decision.record(event, state)
             if state != event.notification_state and project is not None:
-                self._publish_notices(project, event, decision)
+                expired = (
+                    state == NOTIFICATION_SKIPPED
+                    and decision.reason == "expired"
+                    and event.notification_state == NOTIFICATION_PENDING
+                    and isinstance(event, TicketEvent)
+                )
+                self._publish_notices(project, event, decision, expired=expired)
             return True
 
         settled_all = True
@@ -1475,19 +1526,24 @@ class FactoryNotifications:
         decision: Decision | None = None,
         *,
         writes_enabled: bool | None = None,
+        expired: bool = False,
     ) -> None:
-        """Restore one event's saved misses and append only after its settlement commits."""
+        """Restore one event's saved misses and append only after its settlement commits.
+
+        An *expired* event also names the roles it waited on, after the saved misses.
+        """
         try:
             if event.actor.agent_id == SYSTEM_ACTOR:
                 return
             decision = decision or Decision()
             entries = _saved_notice_entries(event)
+            waiting = _waiting_names(event) if expired and isinstance(event, TicketEvent) else None
             # Most settles have nothing to post; skip the flag read for them.
-            if not entries and not decision.notices:
+            if not entries and not decision.notices and waiting is None:
                 return
             if not self._undelivered_notices_enabled():
                 return
-            if entries:
+            if entries or waiting is not None:
                 decision = replace(
                     decision,
                     missed=list(decision.missed),
@@ -1506,11 +1562,34 @@ class FactoryNotifications:
                         ):
                             decision.notices.setdefault(role, reason)
                             decision.role_names.setdefault(role, name)
-            if (
-                decision.notices
-                and (self._batch_writes_enabled() if writes_enabled is None else writes_enabled)
-                and self._runtime.enabled_for(project.user_id)
-            ):
+            writable: bool | None = None
+
+            def can_write() -> bool:
+                nonlocal writable
+                if writable is None:
+                    writable = bool(
+                        (
+                            self._batch_writes_enabled()
+                            if writes_enabled is None
+                            else writes_enabled
+                        )
+                        and self._runtime.enabled_for(project.user_id)
+                    )
+                return writable
+
+            eligible = sum(reason in _NOTICE_REASONS for reason in decision.notices.values())
+            # Saved misses that already fill every slot leave no room to name a role, and a
+            # closed write gate posts nothing, so neither reads the roles.
+            if waiting is not None and eligible < AGENT_MENTION_LIMIT and can_write():
+                try:
+                    waited = self._waiting_roles(project, event, waiting)
+                except Exception:  # noqa: BLE001 - Expiry is terminal, so saved misses post anyway.
+                    log_notice(event, "Could not name expired roles")
+                    waited = []
+                for role in waited:
+                    decision.notices.setdefault(role.id, "expired")
+                    decision.role_names.setdefault(role.id, role.name)
+            if decision.notices and can_write():
                 self._append_notices(project, event, decision)
         except Exception:  # noqa: BLE001 - Settlement has already committed.
             log_notice(event, "Could not prepare delivery notices")
@@ -1559,6 +1638,70 @@ class FactoryNotifications:
                     self._runtime.ticket_activity_hinted(project.id, (event.ticket_id,))
             except Exception:  # noqa: BLE001 - A notice must never reopen a settled delivery.
                 log_notice(event, "Could not append delivery notice", role_id)
+
+    def _waiting_roles(
+        self, project: Project, event: TicketEvent | PendingNotification, waiting: _WaitingNames
+    ) -> list[ProjectIdentity]:
+        """The roles in *waiting* that *event* never reached."""
+        if waiting.mentions is None:
+            settings = factory_settings(project.config)
+            stage = review_stage(settings, project_stages(settings))
+            reviewers = reviewer_identities(settings)
+            if stage is None or not reviewers or waiting.stage_id != stage.id:
+                return []
+            named = reviewers[:1]
+            roles = self._expiry_roles_for(project)
+        else:
+            roles = self._expiry_roles_for(project)
+            named = mentioned_roles(
+                waiting.mentions,
+                {role.id: role.name for role in roles.values()},
+                strict=waiting.strict,
+            )
+        # A session that saved the event, or wrote it, wasn't waited on; one that refused it
+        # never got it. These are the roles' sessions now, so a role reassigned since delivery
+        # can be named.
+        metadata = (
+            event.payload.get(BATCH_PAYLOAD_KEY, {}) if isinstance(event, TicketEvent) else {}
+        )
+        done = metadata.get("immediate_route", {}).get("done", {})
+        reached = {session for session, saved in done.items() if saved is True}
+        if event.actor.session_id:
+            reached.add(event.actor.session_id)
+        return [
+            roles[role_id]
+            for role_id in named
+            if role_id in roles and roles[role_id].active_session_id not in reached
+        ]
+
+    def _expiry_roles_for(self, project: Project) -> dict[str, ProjectIdentity]:
+        """The project's roles for naming expired events, read at most once per pass.
+
+        With the session lookup on, :meth:`_unit_roles` drops the pass's roles before each
+        event so planning sees reassignments. A name doesn't need that, so expiries keep
+        their own copy, starting from the pass's roles when it already read them.
+        """
+        key = (current_workspace_id(), project.id)
+        # A drop while the roles are read rebinds the memo, so this read lands in the old one.
+        memo = self._expiry_roles
+        roles = memo.get(key)
+        if roles is None:
+            planned = self._pass_roles.get(key)
+            roles = planned.read_so_far() if planned is not None else None
+            if roles is None:
+                roles = self._roles(project)
+            memo[key] = roles
+        return roles
+
+    def _drop_expiry_roles(self, key: tuple[int, str] | None = None) -> None:
+        """Drop the expiry roles, one project's or all. Runs on the event loop, so it rebinds:
+        a read still on a worker thread writes into the old dict."""
+        if key is None:
+            self._expiry_roles = {}
+            return
+        remaining = dict(self._expiry_roles)
+        remaining.pop(key, None)
+        self._expiry_roles = remaining
 
     def _pass_roles_for(self, project: Project) -> _HopRoles:
         """The project's roles for this delivery pass, loaded at most once."""
@@ -1618,10 +1761,7 @@ class FactoryNotifications:
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        immediate = urgent or (
-            project is not None
-            and wakes_now(coordinator_wake(project, event, factory_settings(project.config)))
-        )
+        immediate = urgent or (project is not None and wakes_now(coordinator_wake(project, event)))
         return BACKGROUND_DIGEST_SECONDS, immediate
 
     def _digest_due(
@@ -1634,12 +1774,12 @@ class FactoryNotifications:
         window, immediate = self._digest_window(event, project, urgent=urgent)
         return immediate or self._clock() >= (event.created_at // window + 1) * window
 
-    async def _wakes_now(self, project: Project, event: TicketEvent) -> bool:
-        """Whether *event* wakes an agent board's coordinator at once."""
-        if not is_agent_board(project):
-            return False
+    async def _urgent_ids(self, project: Project, events: list[TicketEvent]) -> set[str]:
+        """The ids of *events* that wake an agent board's coordinator at once."""
+        if not events or not is_agent_board(project):
+            return set()
         roles = self._pass_roles_for(project)
-        return bool(await asyncio.to_thread(self._coordinator_urgent, project, [event], roles))
+        return await asyncio.to_thread(self._coordinator_urgent, project, events, roles)
 
     def _coordinator_urgent(
         self, project: Project, events: Sequence[TicketEvent], load_roles: _HopRoles
@@ -1651,7 +1791,6 @@ class FactoryNotifications:
         """
         if not is_agent_board(project):
             return set()
-        settings = factory_settings(project.config)
         tickets: dict[str, Ticket | None] = {}
         urgent: set[str] = set()
         for event in events:
@@ -1669,14 +1808,25 @@ class FactoryNotifications:
             wake = coordinator_wake(
                 project,
                 event,
-                settings,
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
             )
             if wakes_now(wake):
                 urgent.add(event.id)
-        return urgent
+        # A ticket's other pending news rides along with its urgent event, so a final
+        # update arrives with the move that came with it.
+        woken = {event.ticket_id for event in events if event.id in urgent}
+        return {
+            event.id
+            for event in events
+            if event.id in urgent
+            or (
+                event.ticket_id in woken
+                and event.notification_state == NOTIFICATION_DIGEST_PENDING
+                and not (event.actor.session_id is None and event.actor.agent_id is None)
+            )
+        }
 
     @contextlib.contextmanager
     def _planning_unit(self, project: Project) -> Iterator[list[bool]]:
@@ -1817,7 +1967,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 events,
                 session_id=session_id,
-                text=ticket_batch_turn(events, _sender_names(await asyncio.to_thread(load_roles))),
+                text=ticket_batch_turn(
+                    events,
+                    _sender_names(await asyncio.to_thread(load_roles)),
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comments=creation_comments,
             )
         except TicketValueTooLargeError:
@@ -1925,7 +2079,11 @@ class FactoryNotifications:
         # Names come only from roles this pass already read; a cold pass names senders by session.
         roles = load_roles.read_so_far()
         try:
-            text = ticket_batch_turn([event], _sender_names(roles) if roles is not None else None)
+            text = ticket_batch_turn(
+                [event],
+                _sender_names(roles) if roles is not None else None,
+                reports_to_requester=is_agent_board(project),
+            )
         except TicketValueTooLargeError:
             # No digest can hold this event, so retrying would fail on every pass.
             settled = await to_thread_joined(
@@ -2797,7 +2955,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 [creation_event, comment_event],
                 session_id=router.id,
-                text=ticket_batch_turn([creation_event, comment_event], names),
+                text=ticket_batch_turn(
+                    [creation_event, comment_event],
+                    names,
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comment=True,
             )
         except EnvelopeWorkspaceError:
@@ -2908,7 +3070,11 @@ class FactoryNotifications:
             turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
             deliveries.append(_Delivery(worker, turn))
         # Raised to Urgent on an agent's board, the coordinator hears of it now too.
-        if is_agent_board(project) and changes.get("priority") == priority_name(PRIORITY_URGENT):
+        raised = changes.get("priority")
+        # A change records {"before", "after"} levels; older events hold the name.
+        if isinstance(raised, dict):
+            raised = raised.get("after")
+        if is_agent_board(project) and raised in (PRIORITY_URGENT, priority_name(PRIORITY_URGENT)):
             router = self._router(project, load_roles)
             if (
                 router is not None
@@ -2994,6 +3160,9 @@ class FactoryNotifications:
             return not self._mentions_router(project, event, load_roles)
         changes = payload.get("changes")
         if event.kind != "updated" or not isinstance(changes, dict):
+            return False
+        # The agent reports to the requester's Lead, which must hear of the placement.
+        if is_agent_board(project) and parent_on_another_project(event) is not None:
             return False
         # Written with the edit, so a missing marker (an older server's event) wakes the router.
         if "labels" in changes and not event.label_routine:

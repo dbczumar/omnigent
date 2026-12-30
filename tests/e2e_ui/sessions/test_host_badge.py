@@ -329,7 +329,7 @@ def test_host_badge_offline_host_keeps_name_when_runner_is_down_too(
     )
     expect(composer).not_to_be_disabled()
     composer.fill("draft while offline")
-    expect(page.get_by_role("button", name="Send")).to_be_disabled()
+    expect(page.get_by_role("button", name="Send", exact=True)).to_be_disabled()
     offline = page.get_by_test_id("composer-host-offline")
     expect(offline).to_be_visible()
     expect(offline).to_have_text(re.compile(r"^Offline\s*·\s*Reconnect$"))

@@ -134,6 +134,7 @@ from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
     RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
 )
 from omnigent.runner.routing import RunnerRouter, routing_host_id
 from omnigent.runner.session_init_protocol import build_runner_session_init_payload
@@ -349,6 +350,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 # Lower-layer helpers (SSE builders, publishers, persistence, runner-forward
 # primitives) live in _sessions.helpers.
 from omnigent.server.routes._sessions.helpers import (
+    _MCP_RUNNER_REATTACH_GRACE_S,
     _PER_PROMPT_ELICITATION_ID_RE,
     MCP_RUNNER_UNREACHABLE_MESSAGE,
     USER_DECLINED_TOOL_CALL_MESSAGE,
@@ -500,6 +502,7 @@ from omnigent.server.routes._sessions.helpers import (
     move_agent_legacy_auto_pick,
     reconcile_orphaned_running_status,
     repin_budget_exhausted_session,
+    response_completed_at,
 )
 from omnigent.server.runner_session_init import RunnerSessionInitializer, complete_session_init
 from omnigent.server.sandbox_profile_launch import (
@@ -818,6 +821,8 @@ async def _publish_and_wait_for_harness_elicitation(
             parked.verdict = verdict
             return verdict
         settled = parked.resolved_elsewhere.is_set()
+        if settled:
+            request.state.elicitation_resolved_elsewhere = True
         return None
     finally:
         if not future.done():
@@ -5268,6 +5273,11 @@ def _new_external_conversation_item(
         item = item.model_copy(
             update={"stable_id": external_item_id(session_id, source_id.strip())}
         )
+    # The harness forwards a record when it reaches the server, which can be after a
+    # restart. The record's own time is the turn's time; the append time is not.
+    produced_at = body.data.get("created_at")
+    if isinstance(produced_at, int) and not isinstance(produced_at, bool) and produced_at > 0:
+        item = item.model_copy(update={"created_at": min(produced_at, int(time.time()))})
     return item
 
 
@@ -6162,21 +6172,55 @@ def _drive_terminal_resolved_elicitation(session_id: str, persisted: Conversatio
     """
     data = persisted.data
     if persisted.type == "function_call" and isinstance(data, FunctionCallData):
-        _recent_mirrored_tool_calls[data.call_id] = _mirrored_tool_call(data)
+        _remember_mirrored_tool_call(session_id, data)
     elif persisted.type == "function_call_output" and isinstance(data, FunctionCallOutputData):
-        identity = _recent_mirrored_tool_calls.get(data.call_id)
-        if identity is not None:
-            _signal_terminal_resolved_harness_elicitation(
-                session_id, identity.tool_name, identity.tool_input
-            )
+        _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
 
 
-def _mirrored_tool_call(data: FunctionCallData) -> _MirroredToolCall:
+def _remember_mirrored_tool_call(session_id: str, data: FunctionCallData) -> None:
+    """
+    Cache a mirrored ``function_call``'s identity by session and ``call_id``.
+
+    A call whose result was already seen stays answered, so a re-mirrored
+    ``function_call`` cannot make it claimable again.
+
+    :param session_id: Session the call was mirrored into, e.g. ``"conv_abc123"``.
+    :param data: The mirrored call, e.g. ``name="Bash"`` with
+        ``arguments='{"command": "ls"}'``.
+    """
+    key = (session_id, data.call_id)
+    cached = _recent_mirrored_tool_calls.get(key)
+    if cached is not None and cached.answered:
+        return
+    _recent_mirrored_tool_calls[key] = _mirrored_tool_call(data, session_id)
+
+
+def _resolve_parked_prompt_for_mirrored_result(session_id: str, call_id: str) -> None:
+    """
+    Clear the oldest parked prompt in the session that matches a mirrored tool result.
+
+    Each call's result is claimed once, so a repeated or re-mirrored result
+    cannot clear a second, identical prompt.
+
+    :param session_id: Session the result was mirrored into, e.g. ``"conv_abc123"``.
+    :param call_id: The ``function_call_output``'s call id, e.g. ``"toolu_abc"``.
+    """
+    identity = _recent_mirrored_tool_calls.get((session_id, call_id))
+    if identity is None or identity.answered:
+        return
+    identity.answered = True
+    _signal_terminal_resolved_harness_elicitation(
+        session_id, identity.tool_name, identity.tool_input
+    )
+
+
+def _mirrored_tool_call(data: FunctionCallData, session_id: str) -> _MirroredToolCall:
     """
     Tool identity of a mirrored ``function_call``, as cached by ``call_id``.
 
     :param data: The mirrored call, e.g. ``name="Bash"`` with
         ``arguments='{"command": "ls"}'``.
+    :param session_id: Session the call was mirrored into, e.g. ``"conv_abc123"``.
     :returns: Its name and parsed arguments; ``{}`` when the arguments
         are absent or not a JSON object.
     """
@@ -6187,6 +6231,7 @@ def _mirrored_tool_call(data: FunctionCallData) -> _MirroredToolCall:
     return _MirroredToolCall(
         tool_name=data.name,
         tool_input=parsed if isinstance(parsed, dict) else {},
+        session_id=session_id,
     )
 
 
@@ -6219,7 +6264,7 @@ async def _drive_terminal_resolved_elicitation_from_store(
     data = persisted.data
     if persisted.type != "function_call_output" or not isinstance(data, FunctionCallOutputData):
         return
-    if data.call_id in _recent_mirrored_tool_calls:
+    if (session_id, data.call_id) in _recent_mirrored_tool_calls:
         return
     if not any(
         parked.session_id == session_id and not parked.resolved_elsewhere.is_set()
@@ -6242,11 +6287,8 @@ async def _drive_terminal_resolved_elicitation_from_store(
     for item in page.data:
         call = item.data
         if isinstance(call, FunctionCallData) and call.call_id == data.call_id:
-            identity = _mirrored_tool_call(call)
-            _recent_mirrored_tool_calls[data.call_id] = identity
-            _signal_terminal_resolved_harness_elicitation(
-                session_id, identity.tool_name, identity.tool_input
-            )
+            _remember_mirrored_tool_call(session_id, call)
+            _resolve_parked_prompt_for_mirrored_result(session_id, data.call_id)
             return
 
 
@@ -10951,6 +10993,10 @@ async def _record_turn_source(
         person_started,
     )
 
+    # A Factory role's session is never a person's chat with an agent, so it is never
+    # marked and the label reads below would be wasted on every input it gets.
+    if (conv.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
+        return
     # Read fresh: the row the caller holds may carry only some labels.
     current = (
         await asyncio.to_thread(
@@ -10991,8 +11037,13 @@ async def _record_turn_source(
 def _is_person_agent_chat(
     factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
 ) -> bool:
-    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
-    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made.
+
+    Decided from labels: every forward asks this, so it must not read the project.
+    A chat with an agent carries the agent's id, which is its project's id.
+    """
+    from omnigent.omni_agents.scope import is_team_session
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
     from omnigent.server.scheduled.harness_settings import (
         REVIEW_SELECTION_LABEL_KEYS,
         started_by_an_agent,
@@ -11001,17 +11052,17 @@ def _is_person_agent_chat(
 
     try:
         labels = conversation_store.get_labels(
-            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY, THREAD_LABEL_KEY)
         )
         row = replace(conv, labels={**(conv.labels or {}), **labels})
-        # Label-only exits first: every forward to every session asks this.
         if (
             row.project_id is None
+            or row.labels.get(THREAD_LABEL_KEY) != row.project_id
             or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
             or started_by_an_agent(row)
         ):
             return False
-        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
+        return not is_team_session(factory, row)
     except Exception:
         logging.getLogger(__name__).warning(
             "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
@@ -14165,6 +14216,9 @@ async def _relay_runner_stream_once(
                                 evaluate_response_phase=_deny_reason is None,
                                 # Only successful completion triggers final-response actions.
                                 turn_final=evt_type == "response.completed",
+                                # A turn ended while the server was down persists only once
+                                # the runner reattaches; keep the time it actually ended.
+                                produced_at=response_completed_at(event),
                             )
                         ) or turn_last_item_id
                         # A failed append leaves the buffered text intact for a retry
@@ -16442,6 +16496,24 @@ async def _agent_chat_away_from_host_home(
         raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
 
 
+def _keep_agent_thread_on_its_agent(labels: dict[str, str], project: Project | None) -> None:
+    """Keep a new session's agent-thread label only when it names the session's own agent.
+
+    The forward path trusts the label when it equals the session's project id, without
+    reading the project, so a create may only seed it on an agent's project.
+    """
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
+
+    keep = (
+        project is not None
+        and labels.get(THREAD_LABEL_KEY) == project.id
+        and is_agent_config(project.config)
+    )
+    for key in [key for key in labels if key.casefold() == THREAD_LABEL_KEY]:
+        if key != THREAD_LABEL_KEY or not keep:
+            del labels[key]
+
+
 def _keep_agent_chat_timezone(labels: dict[str, str], request: Request) -> None:
     """Keep the browser's time zone on a new chat with an agent, for its first message's date.
 
@@ -17547,6 +17619,14 @@ async def _create_session_from_existing_agent(
             else validated_launch_args,
         )
 
+    permission_ceiling = getattr(request.state, "role_permission_ceiling", None)
+    if permission_ceiling is not None and continuation is None and selected_harness is not None:
+        from omnigent.factory.role_launch import launch_args_within
+
+        validated_launch_args = launch_args_within(
+            selected_harness, validated_launch_args, permission_ceiling
+        )
+
     if reasoning_effort is None:
         effort_spec: AgentSpec | None = sub_spec if sub_spec is not None else own_spec
         spec_effort = effort_spec.executor.reasoning_effort if effort_spec is not None else None
@@ -17605,6 +17685,10 @@ async def _create_session_from_existing_agent(
     # Server-set after the reserved-label check: the HTTP resolution's and a role's launch window.
     initial_labels.update(project_resolution.launch_labels)
     initial_labels.update(getattr(request.state, "role_launch_labels", None) or {})
+    _keep_agent_thread_on_its_agent(
+        initial_labels,
+        launch_project if launch_project is not None and launch_project.id == project_id else None,
+    )
     _keep_agent_chat_timezone(initial_labels, request)
     from omnigent.factory.role_launch import (
         ROLE_PERMISSION_CONFIG_LABEL_KEY,
@@ -18429,7 +18513,7 @@ def _create_session_from_bundle(
             agent_bundle_location,
         )
         raise
-    return _persist_stored_session_bundle(
+    result = _persist_stored_session_bundle(
         conversation_store,
         artifact_store,
         metadata,
@@ -18444,6 +18528,16 @@ def _create_session_from_bundle(
         created_by=created_by,
         **project_fence_options(factory, created_by),
     )
+    # Warm the runtime cache, which the first turn's harness lookup reads, only after
+    # the agent row commits, so a failed persist leaves no entry. Artifact reads can
+    # lag a successful write. Best-effort; a tenant bundle never expands ${VAR}.
+    try:
+        from omnigent.runtime import get_agent_cache
+
+        get_agent_cache().replace(agent_id, agent_bundle_location, bundle_bytes, expand_env=False)
+    except Exception:  # noqa: BLE001 — cache warming is best-effort and must not break a create
+        _logger.debug("bundled create: agent-cache warm failed", exc_info=True)
+    return result
 
 
 async def _child_session_summaries_from_conversations(
@@ -19057,6 +19151,23 @@ async def _handle_mcp_tools_call(
             if role_project is not None:
                 arguments = {**arguments, "project_id": role_project}
 
+    # The approval a retry consumed, put back when the runner is told to resend.
+    consumed_approval: tuple[str, _PendingPolicyAskWrites] | None = None
+
+    def _detached_response(*, may_have_run: bool) -> Response:
+        if consumed_approval is not None:
+            elicitation_key, approved = consumed_approval
+            # Its writes already applied, so the resend must not apply them again.
+            _pending_policy_ask_writes[elicitation_key] = replace(
+                approved, state_updates=None, set_labels=None
+            )
+        return _mcp_error_response(
+            rpc_id,
+            RUNNER_MCP_EXECUTION_DETACHED_CODE,
+            RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+            data=None if may_have_run else dict(RUNNER_MCP_EXECUTION_NOT_STARTED_DATA),
+        )
+
     if is_retry:
         # ── Retry path: user has responded to the elicitation ────────
         # Verify the opaque requestState.
@@ -19163,6 +19274,7 @@ async def _handle_mcp_tools_call(
         # Recheck after policy evaluation yields: another retry may have consumed it.
         if _pending_policy_ask_writes.pop(elicitation_id_from_state, None) is not pending:
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
+        consumed_approval = (elicitation_id_from_state, pending)
         # A person may have approved a different target or a more permissive mode.
         # An unrelated policy's approval still needs the locked target check.
         if scheduled_change and (
@@ -19320,10 +19432,19 @@ async def _handle_mcp_tools_call(
         # and env). We call its /mcp/execute endpoint through the same WS
         # tunnel the runner already opened to the Omnigent server at startup.
         lookup_started = time.monotonic()
-        runner_client = await _runner_client_for_mcp(
-            session_id, runner_router, conversation_store=conversation_store, request=request
+        lookup = await _runner_client_for_mcp(
+            session_id,
+            runner_router,
+            conversation_store=conversation_store,
+            request=request,
+            grace_s=_MCP_RUNNER_REATTACH_GRACE_S if operation_id is not None else None,
         )
+        runner_client = lookup.client
         if runner_client is None:
+            if operation_id is not None and lookup.reconnectable:
+                # Nothing ran. The runner holding the operation waits for its tunnel
+                # to return (dropping a half-open one) and resends the same call.
+                return _detached_response(may_have_run=False)
             return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
         # Keep the runner's own call timeout ahead of this forward after a reconnect wait.
         forward_timeout_s = max(
@@ -19360,11 +19481,9 @@ async def _handle_mcp_tools_call(
         except ConnectionError as exc:
             _logger.warning("Runner MCP execute detached: %s", exc, exc_info=True)
             if operation_id is not None:
-                return _mcp_error_response(
-                    rpc_id,
-                    RUNNER_MCP_EXECUTION_DETACHED_CODE,
-                    RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
-                )
+                # The runner may have started it; a resend of the same operation
+                # reattaches to that run instead of starting another.
+                return _detached_response(may_have_run=True)
             return _mcp_error_response(rpc_id, -32000, "Runner MCP execute failed.")
         except Exception as exc:  # noqa: BLE001
             _logger.warning("Runner MCP execute failed: %s", exc, exc_info=True)

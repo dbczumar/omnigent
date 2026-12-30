@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    CLAUDE_NATIVE_INTRODUCE_TOOL_NAME,
+    CLAUDE_NATIVE_NEW_AGENT_GUIDANCE,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
     NEW_AGENT_GUIDANCE,
+    OmniGuidanceProvider,
 )
 from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -25,6 +29,13 @@ from tests.server.test_omni_agent_sessions import _agent_project, _register
 
 REQUEST = "Watch Omnigent PagerDuty alerts and investigate each one"
 SEED = "Investigate each new alert as it fires. Never acknowledge or resolve an alert yourself."
+#: How SEED is saved: under a heading, as a bullet its own mandate edits can address.
+SEEDED = f"## Instructions\n- {SEED}"
+RELEASE_NOTES_SEED = (
+    "Write release notes for each tagged release.\n"
+    "Group changes under Features, Fixes and Internal.\n"
+    "Put dependency bumps under Internal."
+)
 
 
 def _launch(db_uri: str, thread: dict[str, str]) -> str:
@@ -92,6 +103,34 @@ async def test_an_agent_making_an_agent_still_names_it(
 
 
 @pytest.mark.asyncio
+async def test_a_new_claude_native_agent_is_told_the_naming_tools_exact_name(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Told only the bare name, Claude searches first, which never finds a preloaded tool."""
+    client = client_for("factory")
+    created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    thread = _agent_in(db_uri, agent_id)
+    chat = SqlAlchemyConversationStore(db_uri).get_conversation(
+        thread[ORCHESTRATION_SOURCE_HEADER]
+    )
+    assert chat is not None
+
+    provider = OmniGuidanceProvider(client._transport.app.state.factory)
+    native = provider.current_instructions(replace(chat, harness_override="claude-native"))
+    assert native is not None and native.startswith(CLAUDE_NATIVE_NEW_AGENT_GUIDANCE)
+    assert CLAUDE_NATIVE_INTRODUCE_TOOL_NAME in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+    assert "search" not in native.split("\n- ", 1)[0].replace("without a search", "")
+    # claude-sdk defers the tool, so it keeps the text that allows a search.
+    sdk = provider.current_instructions(replace(chat, harness_override="claude-sdk"))
+    assert sdk is not None and sdk.startswith(NEW_AGENT_GUIDANCE)
+
+
+@pytest.mark.asyncio
 async def test_a_new_agent_names_itself_and_seeds_its_instructions_before_replying(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -132,7 +171,7 @@ async def test_a_new_agent_names_itself_and_seeds_its_instructions_before_replyi
         assert announced
         agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
         assert (agent["name"], agent["icon"], agent["unnamed"]) == ("Alert Triage", "rivet", False)
-        assert agent["instructions"] == SEED
+        assert agent["instructions"] == SEEDED
         # From the next turn it's the agent its description says, with no naming step.
         launch = _launch(db_uri, thread)
         assert NEW_AGENT_GUIDANCE not in launch
@@ -161,7 +200,122 @@ async def test_a_new_agent_names_itself_and_seeds_its_instructions_before_replyi
         )
         assert not failed and receipt["name"] == "Pager Watch"
         agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
-        assert agent["instructions"] == SEED
+        assert agent["instructions"] == SEEDED
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_taught_rule_replaces_the_seeded_one_it_contradicts(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+        assert created.status_code == 200, created.text
+        agent_id = created.json()["id"]
+        activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        thread = _agent_in(db_uri, agent_id)
+        failed, receipt = await _call(
+            client,
+            thread,
+            INTRODUCE_TOOL_NAME,
+            name="Release Notes",
+            icon="rivet",
+            description="Writes release notes.",
+            instructions=RELEASE_NOTES_SEED,
+        )
+        assert not failed, receipt
+        agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+        assert agent["instructions"] == (
+            "## Instructions\n"
+            "- Write release notes for each tagged release.\n"
+            "- Group changes under Features, Fixes and Internal.\n"
+            "- Put dependency bumps under Internal."
+        )
+
+        # "From now on, put breaking changes first and leave out dependency bumps."
+        failed, receipt = await _call(
+            client,
+            thread,
+            MANDATE_TOOL_NAME,
+            operation="replace_bullet",
+            bullet="dependency bumps",
+            text="Leave out dependency bumps.",
+        )
+        assert not failed, receipt
+        failed, receipt = await _call(
+            client,
+            thread,
+            MANDATE_TOOL_NAME,
+            operation="add_bullet",
+            section="Instructions",
+            text="Put breaking changes first.",
+        )
+        assert not failed, receipt
+        agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+        assert agent["instructions"] == (
+            "## Instructions\n"
+            "- Write release notes for each tagged release.\n"
+            "- Group changes under Features, Fixes and Internal.\n"
+            "- Leave out dependency bumps.\n"
+            "- Put breaking changes first."
+        )
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_seeded_with_one_unheaded_paragraph_can_replace_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        # Instructions given when the agent is made are its mandate as written.
+        paragraph = " ".join(RELEASE_NOTES_SEED.split("\n"))
+        created = await client.post(
+            "/v1/omni-agents",
+            headers=HEADERS,
+            json={"name": "Release Notes", "instructions": paragraph},
+        )
+        assert created.status_code == 200, created.text
+        agent_id = created.json()["id"]
+        activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        thread = _agent_in(db_uri, agent_id)
+        failed, receipt = await _call(
+            client,
+            thread,
+            MANDATE_TOOL_NAME,
+            operation="add_section",
+            section="Tone",
+            text="Be brief.",
+        )
+        assert not failed, receipt
+        agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+        assert agent["instructions"] == f"{paragraph}\n\n## Tone\nBe brief."
+
+        rules = (
+            "## Release notes\n"
+            "- Write release notes for each tagged release.\n"
+            "- Put breaking changes first.\n"
+            "- Leave out dependency bumps."
+        )
+        failed, receipt = await _call(
+            client, thread, MANDATE_TOOL_NAME, operation="replace_opening", text=rules
+        )
+        assert not failed, receipt
+        agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
+        # The paragraph is gone, and the section after it is as it was.
+        assert agent["instructions"] == f"{rules}\n\n## Tone\nBe brief."
+        assert "under Internal" not in agent["instructions"]
     finally:
         for stop in unregister:
             stop()
@@ -263,7 +417,7 @@ async def test_a_name_and_icon_picked_before_the_first_message_survive_its_intro
         agent = (await client.get(f"/v1/omni-agents/{agent_id}", headers=HEADERS)).json()
         assert (agent["name"], agent["icon"], agent["unnamed"]) == ("Pager Pal", "ducky", False)
         assert agent["description"] == "Watches PagerDuty alerts."
-        assert agent["instructions"] == SEED
+        assert agent["instructions"] == SEEDED
         assert "already named you" not in _launch(db_uri, thread)
 
         # Once introduced, asking it to rename itself works as before.

@@ -33,8 +33,21 @@ export function SessionCardDetail({
     <div data-testid={testId} className="flex items-center justify-between gap-3 text-sm">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className="flex min-w-0 items-center gap-1.5">
-        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className={wrap ? "min-w-0 text-right break-words" : "truncate"}>{children}</span>
+        {wrap ? (
+          // Inline, so the icon starts the value's first line as it does a one-line value.
+          <span className="min-w-0 text-right break-words">
+            <Icon
+              aria-hidden
+              className="mr-1.5 inline size-3.5 align-[-0.125em] text-muted-foreground"
+            />
+            {children}
+          </span>
+        ) : (
+          <>
+            <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{children}</span>
+          </>
+        )}
         {suffix && <span className="shrink-0 text-muted-foreground">{suffix}</span>}
       </span>
     </div>

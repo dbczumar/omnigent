@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 import click
 import httpx
@@ -115,6 +115,7 @@ from omnigent.runner.identity import (
     token_bound_runner_id,
 )
 from omnigent.runner.launch_failure import classify_native_turn_error, diagnose_model_unavailable
+from omnigent.runner.mcp_execution_registry import MCP_CALL_NOT_RUN_MESSAGE
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RoutedRunner, RunnerRouter
 from omnigent.runner.session_init_protocol import build_runner_session_init_payload
 from omnigent.runner.subagent_routing import ROUTING_DECISION_LABEL_KEY
@@ -353,7 +354,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     user_session_stream,
 )
 from omnigent.server.runner_session_init import complete_session_init
-from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.schemas import (
     BackgroundTaskInfo,
     ChildSessionSummary,
@@ -868,6 +869,21 @@ def announce_hosts_changed(user_id: str | None) -> None:
         single-user mode.
     """
     user_session_stream.publish(_discovery_key(user_id), {"type": "hosts_changed"})
+
+
+def announce_automations_changed(user_id: str | None) -> None:
+    """
+    Push an ``automations_changed`` event to a user's session-updates streams.
+
+    Called when an automation owned by ``user_id`` is created, changed or deleted, or
+    when one of its checks starts or ends, so the client refreshes its automation
+    lists and a watched source's ``checking`` and ``last_checked_at`` live. A no-op
+    when the user has no stream connected.
+
+    :param user_id: Owner of the automation that changed, or ``None`` in single-user
+        mode.
+    """
+    user_session_stream.publish(_discovery_key(user_id), {"type": "automations_changed"})
 
 
 def announce_projects_changed(user_id: str | None) -> None:
@@ -3120,6 +3136,7 @@ async def _persist_external_model_change(
         session_id,
         reported_model=model,
     )
+    await asyncio.to_thread(_follow_pane_model_switch, session_id, conv, model, conversation_store)
     event = SessionModelEvent(
         type="session.model",
         conversation_id=session_id,
@@ -3127,6 +3144,55 @@ async def _persist_external_model_change(
     )
     session_stream.publish(session_id, event.model_dump())
     return True
+
+
+# A gateway route's "catalog.schema." prefix.
+_ROUTE_PREFIX = re.compile(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.(?=.)")
+
+
+def _route_key(model: str) -> str:
+    """*model* without its gateway catalog and schema or context marker, lowercased."""
+    key = model.strip().lower().removesuffix("[1m]")
+    prefix = _ROUTE_PREFIX.match(key)
+    return key[prefix.end() :] if prefix else key
+
+
+def _follow_pane_model_switch(
+    session_id: str, conv: Conversation, model: str, conversation_store: ConversationStore
+) -> None:
+    """Keep a budget-moved session's request in step with a ``/model`` switch in its pane.
+
+    A budget move sets ``model_override`` for the pane to pick up; once the pane
+    reports another model than the one it ran, that switch is the person's pick,
+    so the pending move is dropped and the request follows the pane. A first report
+    (the launch's own) and a pane still on its request change nothing, and a
+    session the budget never moved keeps its request as it is. Blocking; never raises.
+    """
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_MOVED_FROM_LABEL_KEY,
+        BUDGET_MOVED_MODEL_LABEL_KEY,
+    )
+
+    moved_from = conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY)
+    override = conv.model_override
+    if conv.reported_model is None or moved_from is None or override is None:
+        return
+    key = _route_key(model)
+    if key == _route_key(override):
+        return
+    prefix = _ROUTE_PREFIX.match(override)
+    if key == _route_key(moved_from):
+        target = moved_from
+    elif prefix is not None and _ROUTE_PREFIX.match(model) is None:
+        # Spell it as the host's rows do: the request's catalog and schema.
+        target = prefix.group(0) + model
+    else:
+        target = model
+    try:
+        conversation_store.update_conversation_with_changes(session_id, model_override=target)
+        conversation_store.delete_label(session_id, BUDGET_MOVED_MODEL_LABEL_KEY)
+    except Exception:  # noqa: BLE001
+        _logger.warning("Couldn't follow session %s's model switch", session_id, exc_info=True)
 
 
 # custom-lint: disable-next=workspace-scoped-cache -- holds task objects, not workspace data
@@ -6390,6 +6456,9 @@ def _notify_status_turn_end(
     )
 
 
+_RUNNING_STATUSES = frozenset(("running", "waiting"))
+
+
 def _publish_status(
     session_id: str,
     status: str,
@@ -6750,6 +6819,13 @@ def _publish_status(
     if blocked_on is None:
         payload.pop("blocked_on", None)
     session_stream.publish(session_id, payload)
+    # A watched source's check runs as its session's turn, and the automation list shows
+    # "checking" while that turn runs. Push the owner once the new status is out, but only
+    # when the running flag flips, so a turn's extra edges cost nothing.
+    if check_sessions.is_check_session(session_id) and (previous_status in _RUNNING_STATUSES) != (
+        status in _RUNNING_STATUSES
+    ):
+        announce_automations_changed(check_sessions.check_session_owner(session_id))
 
 
 def reconcile_orphaned_running_status(
@@ -8338,11 +8414,12 @@ async def fall_back_agent_from_exhausted_budget(
     conversation_store: ConversationStore,
     host_registry: HostRegistry | None,
     harness: str | None,
+    refusal: str | None = None,
 ) -> str | None:
     """See :func:`omnigent.omni_agents.launch_defaults.fall_back_from_exhausted_budget`."""
     from omnigent.omni_agents.launch_defaults import (
         fall_back_from_exhausted_budget,
-        note_budget_exhausted,
+        note_budget_refusal,
     )
 
     host_conn = (
@@ -8351,10 +8428,14 @@ async def fall_back_agent_from_exhausted_budget(
         else None
     )
     if host_registry is None or host_conn is None:
-        note_budget_exhausted(conv.host_id, harness, conv.model_override)
+        await asyncio.to_thread(note_budget_refusal, conv, conversation_store, harness, refusal)
         return None
     return await fall_back_from_exhausted_budget(
-        conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
+        conv,
+        conversation_store,
+        harness,
+        _agent_model_options(host_registry, host_conn),
+        refusal,
     )
 
 
@@ -8464,7 +8545,11 @@ def _budget_failed_model(conv: Conversation) -> str | None:
 
 
 def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:
-    from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_ANSWERED_LABEL_KEY,
+        BUDGET_MOVED_FROM_LABEL_KEY,
+        BUDGET_SPENT_MODEL_LABEL_KEY,
+    )
 
     sessions: list[Conversation] = []
     after: str | None = None
@@ -8481,6 +8566,8 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
                 _LAST_TASK_ERROR_CODE_LABEL_KEY,
                 _LAST_TASK_ERROR_MESSAGE_LABEL_KEY,
                 BUDGET_MOVED_FROM_LABEL_KEY,
+                BUDGET_SPENT_MODEL_LABEL_KEY,
+                BUDGET_ANSWERED_LABEL_KEY,
             ),
         )
         sessions.extend(conv for conv in found.values() if conv.model_override is not None)
@@ -8489,30 +8576,27 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
         after = ids[-1]
 
 
-def _budget_failed_sessions_and_host_sessions(
-    conversation_store: ConversationStore,
-    host_store: HostStore | None,
-    host_id: str,
-    owner: str | None,
-) -> tuple[list[Conversation], list[Conversation]]:
-    """Sessions whose last turn found a model's budget used up, and *host_id*'s sessions.
+def _budget_refused_sessions(
+    conversation_store: ConversationStore, host_id: str
+) -> tuple[list[Conversation], list[tuple[float, str]]]:
+    """*host_id*'s sessions whose own last turn found their model's budget used up,
+    and its sessions' answers on models marked out of budget (time, model).
 
-    The owner's other hosts count too: a session that failed there marks the
-    model for this host's sessions, whichever host connects first.
+    Only a session's own refusal counts: a refusal can name a budget another
+    session's model doesn't bill to, so it never moves a session it didn't stop.
     """
-    host_ids = [host_id]
-    if owner is not None and host_store is not None:
-        host_ids += [h.host_id for h in host_store.list_hosts(owner) if h.host_id != host_id]
-    failed: list[Conversation] = []
-    own: list[Conversation] = []
-    for hid in host_ids:
-        for conv in _sessions_on_host(conversation_store, hid):
-            if hid == host_id:
-                own.append(conv)
-            error = _last_task_error_from_labels(conv.labels)
-            if error is not None and error["code"] == "budget_exhausted":
-                failed.append(conv)
-    return failed, own
+    from omnigent.omni_agents.launch_defaults import BUDGET_ANSWERED_LABEL_KEY
+
+    refused: list[Conversation] = []
+    answers: list[tuple[float, str]] = []
+    for conv in _sessions_on_host(conversation_store, host_id):
+        error = _last_task_error_from_labels(conv.labels)
+        if error is not None and error["code"] == "budget_exhausted":
+            refused.append(conv)
+        at, _, model = (conv.labels.get(BUDGET_ANSWERED_LABEL_KEY) or "").partition(" ")
+        if at.isdigit() and model:
+            answers.append((float(at), model))
+    return refused, answers
 
 
 def _note_persisted_budget_exhaustion(
@@ -8520,26 +8604,37 @@ def _note_persisted_budget_exhaustion(
     host_id: str,
     failed: list[Conversation],
     agent_store: AgentStore | None,
+    answers: list[tuple[float, str]] | None = None,
 ) -> None:
-    """Record each failed session's out-of-budget model on *host_id*'s launch picks.
+    """Record each certain out-of-budget model of *failed* on *host_id*'s launch picks.
 
     The process-local record is empty after a restart, so without this a new run
     could still pick a model the sessions already found out of budget. A later
     running turn clears the error label, so a label still set is the latest status;
-    one older than the skip window has already expired and is not re-noted.
+    one older than the skip window has already expired and is not re-noted. A
+    refusal that didn't name the model for certain is not noted host-wide, nor
+    one a later answer on the model (in *answers*, as time and model) disproved.
     """
-    from omnigent.omni_agents.launch_defaults import BUDGET_EXHAUSTED_SKIP_S, note_budget_exhausted
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_EXHAUSTED_SKIP_S,
+        BUDGET_SPENT_MODEL_LABEL_KEY,
+        note_budget_exhausted,
+        same_model,
+    )
 
     now = time.time()
     for conv in failed:
-        model = _budget_failed_model(conv)
-        if model is None:
+        model = conv.labels.get(BUDGET_SPENT_MODEL_LABEL_KEY)
+        if not model:
             continue
         try:
             failed_ago_s = now - int(conv.labels.get(_LAST_TASK_ERROR_AT_LABEL_KEY) or 0)
         except ValueError:
             continue
         if failed_ago_s > BUDGET_EXHAUSTED_SKIP_S:
+            continue
+        refused_at = now - failed_ago_s
+        if any(at >= refused_at and same_model(answered, model) for at, answered in answers or ()):
             continue
         harness = _resolve_harness(
             conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store
@@ -8549,14 +8644,16 @@ def _note_persisted_budget_exhaustion(
 
 async def move_host_sessions_off_budget_exhausted_models(
     host_id: str,
-    owner: str | None,
     conversation_store: ConversationStore,
-    host_store: HostStore | None,
     host_registry: HostRegistry,
     *,
     agent_store: AgentStore | None = None,
 ) -> int:
-    """Once per host per process, move its sessions off models out of budget.
+    """Once per host per process, move its refused sessions off their models out of budget.
+
+    A session is moved only if its own last turn was refused and it is still on
+    the model refused; a fresh pick, or a session another refusal didn't stop,
+    keeps its model.
 
     See :func:`omnigent.omni_agents.launch_defaults.move_sessions_off_budget_exhausted_models`.
     Never raises.
@@ -8569,19 +8666,19 @@ async def move_host_sessions_off_budget_exhausted_models(
         return 0
     _BUDGET_SWEPT_HOSTS.add(host_id)
     try:
-        failed, sessions = await asyncio.to_thread(
-            _budget_failed_sessions_and_host_sessions,
-            conversation_store,
-            host_store,
-            host_id,
-            owner,
+        failed, answers = await asyncio.to_thread(
+            _budget_refused_sessions, conversation_store, host_id
         )
         await asyncio.to_thread(
-            _note_persisted_budget_exhaustion, conversation_store, host_id, failed, agent_store
+            _note_persisted_budget_exhaustion,
+            conversation_store,
+            host_id,
+            failed,
+            agent_store,
+            answers,
         )
-        exhausted = {
-            model.lower() for conv in failed if (model := _budget_failed_model(conv)) is not None
-        }
+        sessions = [conv for conv in failed if _budget_failed_model(conv) == conv.model_override]
+        exhausted = {conv.model_override.lower() for conv in sessions if conv.model_override}
         host_conn = host_registry.get(host_id)
         if host_conn is None:
             _BUDGET_SWEPT_HOSTS.discard(host_id)
@@ -10104,6 +10201,20 @@ def _publish_error_event(session_id: str, error: ErrorData) -> None:
 
 #: Error code for a model change the terminal never applied.
 _MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied"
+_MODEL_CHANGE_NOT_APPLIED_MESSAGE = (
+    "The model wasn't switched. It's still running on its previous model."
+)
+#: Plain next steps keyed by the runner's ``blocked_on``; ids, statuses and
+#: runner detail stay in the server log.
+_MODEL_CHANGE_BLOCKED_MESSAGES = {
+    "question": "Answer the question first, then switch models.",
+    "sign_in": "Finish signing in first, then switch models.",
+    "dialog": "Answer or close the prompt in the terminal first, then switch models.",
+    "exited": "The terminal has stopped. Relaunch it, then switch models.",
+    "starting": "The terminal isn't ready yet. Check it, then switch models again.",
+}
+#: For a runner that marks a wait without saying what it waits on.
+_MODEL_CHANGE_WAITING_MESSAGE = "Answer what Claude is waiting on first, then switch models."
 
 
 async def _surface_model_change_forward_failure(
@@ -10155,8 +10266,9 @@ async def _surface_model_change_forward_failure(
         return False
     reason = f"the runner returned status {runner_result.status_code}"
     waiting_on_person = False
+    blocked_on: object = None
     # The runner's own detail names the concrete cause (e.g. "a dialog may
-    # be open in the pane"); carry it into the visible notice when present.
+    # be open in the pane"); it stays in the server log, not the visible notice.
     with contextlib.suppress(ValueError, TypeError):
         parsed_body = json.loads(runner_result.body)
         detail = parsed_body.get("detail") if isinstance(parsed_body, dict) else None
@@ -10165,6 +10277,7 @@ async def _surface_model_change_forward_failure(
         waiting_on_person = (
             isinstance(parsed_body, dict) and parsed_body.get("waiting_on_person") is True
         )
+        blocked_on = parsed_body.get("blocked_on") if isinstance(parsed_body, dict) else None
     _logger.warning(
         "Model change not applied to the terminal for session=%s model=%r: %s (body=%s)",
         session_id,
@@ -10173,36 +10286,78 @@ async def _surface_model_change_forward_failure(
         runner_result.body,
         extra={"session_id": session_id},
     )
-    target = model or "its default model"
-    error = ErrorData(
-        source="execution",
-        code=_MODEL_CHANGE_NOT_APPLIED_CODE,
-        message=(
-            f"The terminal was not switched to {target}: {reason}. "
-            "It is still running on its previous model."
-        ),
+    message = _MODEL_CHANGE_BLOCKED_MESSAGES.get(
+        blocked_on if isinstance(blocked_on, str) else "",
+        _MODEL_CHANGE_WAITING_MESSAGE if waiting_on_person else _MODEL_CHANGE_NOT_APPLIED_MESSAGE,
     )
     if waiting_on_person:
-        notice = NewConversationItem(
-            type="error",
-            response_id=generate_task_id(),
-            data=error.model_copy(update={"level": "info"}),
-        )
-        try:
-            persisted = await asyncio.to_thread(conversation_store.append, session_id, [notice])
-        except Exception:  # noqa: BLE001 - fall back to the live error so the picker settles.
-            _logger.warning(
-                "Failed to persist model-change notice for session %s",
-                session_id,
-                exc_info=True,
-                extra={"session_id": session_id},
-            )
-        else:
-            if persisted:
-                _publish_external_conversation_item(session_id, persisted[0])
-                return True
-    _publish_error_event(session_id, error)
+        await _persist_model_change_waiting_notice(session_id, message, conversation_store)
+        return True
+    _publish_error_event(
+        session_id,
+        ErrorData(source="execution", code=_MODEL_CHANGE_NOT_APPLIED_CODE, message=message),
+    )
     return True
+
+
+async def _persist_model_change_waiting_notice(
+    session_id: str, message: str, conversation_store: ConversationStore
+) -> None:
+    """
+    Show *message* as the chat's one notice for a switch the pane is waiting to allow.
+
+    A retry while the notice is still the newest item adds nothing, so repeated
+    attempts read as one line. Once anything follows it (an answer, a new turn),
+    the next refusal is a fresh notice where the person is looking.
+
+    :param session_id: Session/conversation identifier, e.g. ``"conv_abc123"``.
+    :param message: Plain next step for the person.
+    :param conversation_store: Store the notice is persisted to.
+    :returns: None.
+    """
+    try:
+        latest = await asyncio.to_thread(
+            conversation_store.list_items, session_id, limit=1, order="desc"
+        )
+        newest = latest.data[0] if latest.data else None
+        if (
+            newest is not None
+            and isinstance(newest.data, ErrorData)
+            and newest.data.code == _MODEL_CHANGE_NOT_APPLIED_CODE
+            and newest.data.message == message
+        ):
+            return
+        persisted = await asyncio.to_thread(
+            conversation_store.append,
+            session_id,
+            [
+                NewConversationItem(
+                    type="error",
+                    response_id=generate_task_id(),
+                    data=ErrorData(
+                        source="execution",
+                        code=_MODEL_CHANGE_NOT_APPLIED_CODE,
+                        message=message,
+                        level="info",
+                    ),
+                )
+            ],
+        )
+    except Exception:  # noqa: BLE001 - fall back to the live error so the picker settles.
+        _logger.warning(
+            "Failed to persist model-change notice for session %s",
+            session_id,
+            exc_info=True,
+            extra={"session_id": session_id},
+        )
+        persisted = []
+    if persisted:
+        _publish_external_conversation_item(session_id, persisted[0])
+        return
+    _publish_error_event(
+        session_id,
+        ErrorData(source="execution", code=_MODEL_CHANGE_NOT_APPLIED_CODE, message=message),
+    )
 
 
 async def _persist_native_policy_notice(
@@ -11627,6 +11782,22 @@ async def _relay_response_policy_deny_reason(
     return str(verdict.get("reason") or "Denied by policy")
 
 
+def response_completed_at(event: Mapping[str, Any]) -> int | None:
+    """When a ``response.completed`` event says the runner finished its turn, or ``None``.
+
+    :param event: A runner SSE event, e.g. ``{"type": "response.completed", "response": {...}}``.
+    :returns: The response's ``completed_at`` epoch seconds, if the event carries them,
+        capped at the server's clock so a runner clock running ahead can't stamp the future.
+    """
+    if event.get("type") != "response.completed":
+        return None
+    response = event.get("response")
+    completed_at = response.get("completed_at") if isinstance(response, Mapping) else None
+    if isinstance(completed_at, bool) or not isinstance(completed_at, int) or completed_at <= 0:
+        return None
+    return min(completed_at, int(time.time()))
+
+
 async def _flush_relay_text(
     conversation_store: ConversationStore | None,
     session_id: str,
@@ -11637,6 +11808,7 @@ async def _flush_relay_text(
     deny_reason: str | None = None,
     evaluate_response_phase: bool = False,
     turn_final: bool = False,
+    produced_at: int | None = None,
 ) -> str | None:
     """
     Persist buffered assistant text as a message item and clear the buffer.
@@ -11701,6 +11873,10 @@ async def _flush_relay_text(
         turn. Completion policies can use it to skip intermediate and
         unsuccessful-turn segments. Content policies should check every
         segment. Empty segments never invoke policies.
+    :param produced_at: When the runner finished the segment (epoch seconds),
+        e.g. the terminal event's ``completed_at``. Stamped on the item instead
+        of the append time, which a restarted server only reaches once the
+        runner reattaches. ``None`` stamps the append time.
     """
     if not text_acc:
         return None
@@ -11736,7 +11912,7 @@ async def _flush_relay_text(
         text_acc[:] = [text]
         _publish_policy_deny(session_id, deny_reason)
     try:
-        item = assistant_text_item(text, response_id, model_id)
+        item = assistant_text_item(text, response_id, model_id, created_at=produced_at)
         persisted = await asyncio.to_thread(conversation_store.append, session_id, [item])
     except Exception:  # noqa: BLE001
         # Keep text_acc + the in-flight buffer so the narration isn't lost:
@@ -12670,6 +12846,7 @@ async def _stream_live_events(
     viewer_idle: bool = False,
     presence_root_id: str | None = None,
     viewer_owns_session: Callable[[], Awaitable[bool]] | None = None,
+    still_readable: Callable[[], Awaitable[bool]] | None = None,
     item_store: ConversationStore | None = None,
 ) -> AsyncIterator[str]:
     """
@@ -12742,6 +12919,10 @@ async def _stream_live_events(
     :param viewer_owns_session: Whether this viewer owns the session, asked at most
         once, when a browser action names its bound desktop. Only the owner sees that
         device; ``None`` shows it to no one.
+    :param still_readable: Whether the viewer may still read the session, asked before an
+        event other than a heartbeat at most once per session-updates rescan interval.
+        ``False`` ends the stream without ``[DONE]``, so the reconnect gets the open
+        check's 404.
     :param item_store: The shared conversation store. When set, items another server
         instance stores reach this stream too (see
         :mod:`omnigent.runtime.session_stream_tail`).
@@ -12762,6 +12943,14 @@ async def _stream_live_events(
             presence_root_id, session_id, viewer_user_id, viewer_idle
         )
     owns_session: bool | None = None
+    access_checked_at = time.monotonic()
+    recheck_interval_s = 0.0
+    if still_readable is not None:
+        # Imported here, once per stream: the sessions facade imports this module.
+        from omnigent.server.routes import sessions as _facade
+
+        # The session-updates stream's cadence, so both drop a lost viewer together.
+        recheck_interval_s = _facade._SESSION_UPDATES_RESCAN_INTERVAL_S
     store_tail = contextlib.AsyncExitStack()
     try:
         if item_store is not None:
@@ -12791,6 +12980,13 @@ async def _stream_live_events(
         ) as live_events:
             async for event in live_events:
                 event_type = event.get("type")
+                # A heartbeat carries no session data, so an idle stream reads nothing.
+                if still_readable is not None and event_type != "session.heartbeat":
+                    now = time.monotonic()
+                    if now - access_checked_at >= recheck_interval_s:
+                        access_checked_at = now
+                        if not await still_readable():
+                            return
                 if not isinstance(event_type, str):
                     raise ValueError(
                         f"session stream event missing string ``type`` field: {event!r}",
@@ -13571,6 +13767,14 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "Tool monitoring labels are server-owned", code=ErrorCode.INVALID_INPUT
         )
+    if not at_creation:
+        from omnigent.server.omni_agents import THREAD_LABEL_KEY
+
+        # Only the thread claim marks a session as a person's chat with an agent.
+        if any(key.casefold() == THREAD_LABEL_KEY for key in labels):
+            raise OmnigentError(
+                "The agent thread label is server-owned", code=ErrorCode.INVALID_INPUT
+            )
     from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL
 
     if MANAGER_TARGET_LABEL in labels:
@@ -13607,6 +13811,7 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         SCHEDULED_TASK_LAUNCH_LABEL_KEY,
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+        SCHEDULED_TASK_OUTCOME_LABEL_KEY,
         SCHEDULED_TASK_PENDING_RUN_LABEL_PREFIX,
         SCHEDULED_TASK_POLICIES_LABEL_KEY,
         SCHEDULED_TASK_RUN_LABEL_KEY,
@@ -13644,6 +13849,18 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
+
+    for key in list(labels):
+        if key.casefold() == INLINE_JOB_GUARD_LABEL_KEY:
+            # The scorecard reads it as what the long-turn guard did in this session.
+            if not at_creation:
+                raise OmnigentError(
+                    "The long-turn guard's counts are server-owned",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            # A /clear copies its predecessor's labels; a new session counts its own.
+            del labels[key]
     if AUTO_COMPACT_WINDOW_LABEL_KEY in labels:
         if not at_creation:
             raise OmnigentError(
@@ -13667,6 +13884,8 @@ def _reject_server_reserved_label_seed(
         SCHEDULED_TASK_ORIGIN_LABEL_KEY,
         SCHEDULED_TASK_RUN_LABEL_KEY,
         SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
+        # Only the run's own agent reports its outcome, through the scheduled-run route.
+        SCHEDULED_TASK_OUTCOME_LABEL_KEY,
         SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
         # Deleting a session also deletes the automation this label names.
         SCHEDULED_TASK_SOURCE_LABEL_KEY,
@@ -14728,6 +14947,8 @@ def _mcp_error_response(
     rpc_id: int | str | None,
     code: int,
     message: str,
+    *,
+    data: dict[str, Any] | None = None,
 ) -> Response:
     """
     Wrap an error in a JSON-RPC 2.0 error response.
@@ -14738,16 +14959,14 @@ def _mcp_error_response(
         or ``-32000`` (application error).
     :param message: Human-readable error description,
         e.g. ``"Method not found: 'unsupported/method'"``.
+    :param data: Optional JSON-RPC error ``data`` object.
     :returns: A :class:`Response` with ``Content-Type: application/json``
         carrying the JSON-RPC 2.0 error envelope.
     """
-    body = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "error": {"code": code, "message": message},
-        }
-    )
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": error})
     return Response(content=body, media_type="application/json")
 
 
@@ -14820,12 +15039,25 @@ def _mcp_input_required_response(
 
 # Covers the runner tunnel's longest reconnect backoff after a server restart.
 _MCP_RUNNER_RECONNECT_GRACE_S = 30.0
+# A caller holding a runner operation id is told to reattach after this instead:
+# it covers a routine recycle reconnect, and a longer miss means the runner must
+# drop a half-open tunnel, which it does only once told (see ProxyMcpManager).
+_MCP_RUNNER_REATTACH_GRACE_S = 5.0
 
-# Agents repeat tool errors in their replies, so this stays in plain words.
-MCP_RUNNER_UNREACHABLE_MESSAGE = (
-    "This session's computer isn't connected to the app right now, so the tool "
-    "didn't run. Try again in a moment."
-)
+# Sent only when the call never reached the runner.
+MCP_RUNNER_UNREACHABLE_MESSAGE = MCP_CALL_NOT_RUN_MESSAGE
+
+
+class McpRunnerLookup(NamedTuple):
+    """The runner client for an MCP proxy call, and whether a miss may recover.
+
+    :param client: The runner client, or ``None`` when none connected in time.
+    :param reconnectable: Whether the bound runner could still reconnect here;
+        ``False`` when there is no binding or its tunnel is on another replica.
+    """
+
+    client: httpx.AsyncClient | None
+    reconnectable: bool
 
 
 async def _runner_client_for_mcp(
@@ -14834,7 +15066,8 @@ async def _runner_client_for_mcp(
     *,
     conversation_store: ConversationStore | None,
     request: Request | None,
-) -> httpx.AsyncClient | None:
+    grace_s: float | None = None,
+) -> McpRunnerLookup:
     """
     Resolve the runner for an MCP proxy call, waiting out a tunnel reconnect.
 
@@ -14848,7 +15081,9 @@ async def _runner_client_for_mcp(
     :param runner_router: Router for the session's bound runner, or ``None``.
     :param conversation_store: Store to read the session's current runner binding.
     :param request: The proxy request, for the app's tunnel registry.
-    :returns: A runner client, or ``None`` if none connected in time.
+    :param grace_s: How long to wait for the tunnel; ``None`` for
+        ``_MCP_RUNNER_RECONNECT_GRACE_S``.
+    :returns: The runner client, or ``None`` with whether a later retry may find it.
     """
     from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
@@ -14858,16 +15093,16 @@ async def _runner_client_for_mcp(
         # The in-process runner client (local single-user mode).
         client = cast("httpx.AsyncClient | None", get_runner_client())
     if client is not None or conversation_store is None or request is None:
-        return client
+        return McpRunnerLookup(client, reconnectable=False)
     state = request.app.state
     tunnel_registry = getattr(state, "tunnel_registry", None)
     if tunnel_registry is None:
-        return None
+        return McpRunnerLookup(None, reconnectable=False)
     # Read the row now: a runner that re-registered may have rebound it.
     conversation = await asyncio.to_thread(conversation_store.get_conversation, session_id)
     runner_id = conversation.runner_id if conversation is not None else None
     if conversation is None or runner_id is None:
-        return None
+        return McpRunnerLookup(None, reconnectable=False)
     host_id = await asyncio.to_thread(routing_host_id, conversation, conversation_store)
     if (
         host_id is not None
@@ -14875,15 +15110,16 @@ async def _runner_client_for_mcp(
         and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
     ):
         # The tunnel is live on another replica, so waiting here can't find it.
-        return None
-    return await _wait_for_runner_client(
+        return McpRunnerLookup(None, reconnectable=False)
+    client = await _wait_for_runner_client(
         session_id,
         runner_router,
         tunnel_registry,
         runner_id=runner_id,
-        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S,
+        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S if grace_s is None else grace_s,
         runner_exit_reports=getattr(state, "runner_exit_reports", None),
     )
+    return McpRunnerLookup(client, reconnectable=True)
 
 
 async def _handle_mcp_tools_list(
@@ -14914,9 +15150,11 @@ async def _handle_mcp_tools_list(
     :returns: A JSON-RPC 2.0 ``tools/list`` result response, or an
         error response when the runner is unavailable.
     """
-    runner_client = await _runner_client_for_mcp(
-        session_id, runner_router, conversation_store=conversation_store, request=request
-    )
+    runner_client = (
+        await _runner_client_for_mcp(
+            session_id, runner_router, conversation_store=conversation_store, request=request
+        )
+    ).client
     if runner_client is None:
         return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
     _logger.debug(

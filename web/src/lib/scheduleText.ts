@@ -326,6 +326,8 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Schedule",
     reason: "The session was waiting for an approval or an answer, so this run was skipped.",
   },
+  agent_reported_blocked: { stage: "Blocked", reason: "The agent reported the run as blocked." },
+  agent_reported_failed: { stage: "Agent", reason: "The agent reported the run as failed." },
 };
 
 /**
@@ -351,6 +353,9 @@ const HOST_DROP_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
   "runner_disconnected",
   "runner_interrupted",
 ]);
+
+/** The `errorCode` of an agent run the model's budget stopped; its error text says so. */
+export const BUDGET_EXHAUSTED_RUN_ERROR = "budget_exhausted";
 
 /** Whether a run's `errorCode` means its host dropped mid-run, so running it again is the next step. */
 export function isHostDropRunFailure(errorCode: string | null | undefined): boolean {

@@ -20,7 +20,7 @@ const base = {
 };
 
 describe("ComposerWorkspaceStatus", () => {
-  it("renders the working directory and selected worktree as read-only secondary text", () => {
+  it("renders the working directory and selected worktree as read-only text", () => {
     render(<ComposerWorkspaceStatus {...base} />);
     const directory = screen.getByTestId("composer-workspace-dir");
     const worktree = screen.getByTestId("composer-git-branch");
@@ -30,9 +30,26 @@ describe("ComposerWorkspaceStatus", () => {
     expect(worktree).toHaveAccessibleName("Worktree: feature/login");
     expect(directory.tagName).toBe("SPAN");
     expect(worktree.tagName).toBe("SPAN");
-    expect(directory).toHaveClass("text-muted-foreground");
-    expect(worktree).toHaveClass("text-muted-foreground");
+    // Full foreground: muted text on the composer bar's shade is under 4.5:1.
+    expect(directory).toHaveClass("text-foreground");
+    expect(worktree).toHaveClass("text-foreground");
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows a given name for the folder and keeps its path for the tooltip and reader", () => {
+    render(
+      <ComposerWorkspaceStatus
+        {...base}
+        workspacePath="/home/alice/omni-agents/new-agent-a4d1f584"
+        workspaceName="Release Notes"
+      />,
+    );
+    const directory = screen.getByTestId("composer-workspace-dir");
+    expect(directory).toHaveTextContent("Release Notes");
+    expect(directory).not.toHaveTextContent("new-agent");
+    expect(directory).toHaveAccessibleName(
+      "Working directory: /home/alice/omni-agents/new-agent-a4d1f584",
+    );
   });
 
   it("completely hides worktree information for folders not confirmed as GitHub repositories", () => {

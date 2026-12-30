@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - exercised only on Windows
 from collections import deque
 from dataclasses import dataclass
 from threading import Lock
-from typing import Protocol
+from typing import Any, Protocol
 
 from opentelemetry import metrics as otel_metrics
 from opentelemetry.util.types import Attributes
@@ -1164,3 +1164,34 @@ def _current_rss_bytes() -> int:
     import psutil  # type: ignore[import-untyped]
 
     return int(psutil.Process().memory_info().rss)
+
+
+# custom-lint: disable-next=workspace-scoped-cache -- process-wide OTel instruments by name
+_PLACEMENT_COUNTERS: dict[str, Any] = {}
+
+
+def _placement_counter(name: str, description: str) -> Any:
+    """Create a placement counter once; the global meter is read on first use."""
+    if name not in _PLACEMENT_COUNTERS:
+        _PLACEMENT_COUNTERS[name] = otel_metrics.get_meter(_OTEL_METER_NAME).create_counter(
+            name,
+            unit="{placement}",
+            description=description,
+        )
+    return _PLACEMENT_COUNTERS[name]
+
+
+def record_worker_replacement() -> None:
+    """Count one ticket worker moved to a healthy host after its own host or restart failed."""
+    _placement_counter(
+        "omnigent.server.placement.worker_replacements",
+        "Ticket workers started again on another host after their host or restarts failed.",
+    ).add(1)
+
+
+def record_replacement_without_host() -> None:
+    """Count one failed worker that no other connected host could take over."""
+    _placement_counter(
+        "omnigent.server.placement.replacements_without_host",
+        "Failed ticket workers with no other connected host able to run them.",
+    ).add(1)

@@ -155,20 +155,38 @@ describe("ErrorBanner", () => {
     expect(screen.queryByText("Expand for details")).toBeNull();
   });
 
-  it("offers to resume a session whose terminal the host's process limit killed", () => {
-    render(
-      <ErrorBanner
-        message="The host ran out of processes"
-        source="execution"
-        code="host_process_limit"
-        onRetry={vi.fn()}
-      />,
-    );
+  it.each([
+    ["host_process_limit", "The host ran out of processes"],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version",
+    ],
+  ])("offers to resume a session whose terminal exited with %s", (code, message) => {
+    render(<ErrorBanner message={message} source="execution" code={code} onRetry={vi.fn()} />);
     expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
       "h-6",
       // 44px tall on a phone; desktop keeps h-6.
       "mobile-touch-target",
     );
+  });
+
+  it("shows a refused model switch as its one plain line, with no body to open", () => {
+    render(
+      <ErrorBanner
+        message="Answer the question first, then switch models."
+        source="execution"
+        code="model_change_not_applied"
+        level="info"
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Answer the question first, then switch models.",
+    );
+    expect(screen.queryByText("Notice")).toBeNull();
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText("Message")).toBeNull();
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
   });
 
   it("offers Retry on a turn whose model ran out of budget", () => {
@@ -481,6 +499,10 @@ describe("ErrorBanner", () => {
     [
       "host_process_limit",
       "The agent stopped because the host ran out of processes, so this turn never ran.",
+    ],
+    [
+      "gateway_cli_version_check_failed",
+      "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
     ],
     [
       "transient_upstream_error",
@@ -1911,6 +1933,45 @@ describe("TaskNotice", () => {
     expect(screen.getByTestId("task-notice-resolved")).toHaveTextContent(
       "No longer stuck: paused by the spend limit.",
     );
+  });
+
+  it("expands a done line to the task's whole result, rendered as markdown", () => {
+    render(
+      <TaskNotice
+        text="The export task is done: What changed Each writer gets its own folder…"
+        detail={"## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry."}
+      />,
+    );
+
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Show result" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+
+    const detail = screen.getByTestId("task-notice-detail");
+    // Expanded, the line drops its preview: the result below says it in full.
+    expect(screen.getByRole("note")).toHaveTextContent(/^The export task is done Hide result/);
+    expect(detail.querySelector("h2")).toHaveTextContent("What changed");
+    expect(detail).toHaveTextContent("Each writer gets its own folder.");
+    expect(detail.querySelectorAll("li")).toHaveLength(2);
+    expect(detail).not.toHaveTextContent("**");
+    fireEvent.click(screen.getByRole("button", { name: "Hide result" }));
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The export task is done: What changed Each writer gets its own folder…",
+    );
+  });
+
+  it("keeps a stuck line whole while its result is expanded", () => {
+    const text = "The import task is stuck: the copy is done: the check still fails.";
+    render(<TaskNotice text={text} detail="The check fails on row 3." />);
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByRole("note")).toHaveTextContent(text);
+  });
+
+  it("offers no result toggle on a line without one", () => {
+    render(<TaskNotice text="The export task is done: shipped the fix." />);
+    expect(screen.queryByTestId("task-notice-detail-toggle")).toBeNull();
   });
 
   it("links the chat's task even before the chat's link scope loads", () => {

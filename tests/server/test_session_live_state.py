@@ -31,6 +31,7 @@ from omnigent.server import session_live_state
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
+    SCHEDULED_TASK_OUTCOME_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
 )
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -71,6 +72,7 @@ class _RecordingStore:
         self.touches: list[list[str]] = []
         self.clears: list[tuple[str, int | None]] = []
         self.labels: dict[str, dict[str, str]] = {}
+        self.label_reads: list[tuple[str, ...]] = []
         self.children: dict[str, list[str]] = {}
         # Stored pending counts by session, kept current by count writes.
         self.child_pending: dict[str, int] = {}
@@ -82,6 +84,11 @@ class _RecordingStore:
 
     def get_conversation(self, conversation_id: str) -> SimpleNamespace:
         return SimpleNamespace(labels=self.labels.get(conversation_id, {}))
+
+    def get_labels(self, conversation_id: str, keys: tuple[str, ...]) -> dict[str, str]:
+        self.label_reads.append(keys)
+        labels = self.labels.get(conversation_id, {})
+        return {key: labels[key] for key in keys if key in labels}
 
     def list_child_conversation_ids_page(
         self, parent_conversation_id: str, *, limit: int = 128
@@ -895,6 +902,42 @@ def test_scheduled_run_completion_idle_transitions_to_succeeded(legacy_run: bool
 
 
 @pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        (
+            "run_1 blocked No read access to the tracker",
+            ("failed", "No read access to the tracker", "agent_reported_blocked"),
+        ),
+        ("run_1 failed The build broke", ("failed", "The build broke", "agent_reported_failed")),
+        # A report from an earlier run of a continued session doesn't fail this one.
+        ("run_0 blocked Old reason", ("succeeded", None, None)),
+        (None, ("succeeded", None, None)),
+        # A reason the report route would refuse is never trusted from the label.
+        ("run_1 failed  ", ("succeeded", None, None)),
+        ("run_1 failed two\nlines", ("succeeded", None, None)),
+        ("run_1 failed " + "x" * 201, ("succeeded", None, None)),
+    ],
+)
+def test_a_run_its_agent_reported_ends_as_failed_with_the_reason(
+    report: str | None, expected: tuple[str, str | None, str | None]
+) -> None:
+    """A normal end saves the run as failed when its agent reported it blocked or failed."""
+    sched = _FakeScheduledTaskStore({"conv_1": "run_1"})
+    conversations = _RecordingStore()
+    conversations.labels["conv_1"] = {SCHEDULED_TASK_OUTCOME_LABEL_KEY: report} if report else {}
+    session_live_state.configure(conversations, sched)  # type: ignore[arg-type]
+    try:
+        session_live_state.persist_scheduled_run_completion(
+            "conv_1", "succeeded", turn_completed=True
+        )
+        _wait_until(lambda: bool(sched.update_calls))
+    finally:
+        session_live_state.configure(None)
+    assert sched.update_calls == [("run_1", *expected)]
+    assert conversations.label_reads == [(SCHEDULED_TASK_OUTCOME_LABEL_KEY,)]
+
+
+@pytest.mark.parametrize(
     ("transcript", "ends_the_run", "copied_items"),
     [
         # Claude Code reports idle while it starts, before it has read the prompt.
@@ -1027,6 +1070,40 @@ def test_scheduled_run_completion_failed_carries_error_code() -> None:
     finally:
         session_live_state.configure(None)
     assert sched.update_calls == [("run_1", "failed", "dropped", "runner_disconnected")]
+
+
+def test_a_failed_turn_of_a_continued_run_reaches_the_turn_hooks() -> None:
+    """A continued run finished at delivery, so its failed turn still reaches the hooks."""
+    sched = _FakeScheduledTaskStore({})
+    session_live_state.configure(_RecordingStore(), sched)  # type: ignore[arg-type]
+    calls: list[tuple[str, str, str | None]] = []
+    session_live_state.add_turn_ended_hook(lambda *args: calls.append(args))
+    try:
+        session_live_state.persist_scheduled_run_completion(
+            "conv_1", "failed", error_code="budget_exhausted", error="out of budget"
+        )
+        session_live_state.submit("test_barrier", lambda: None).result(timeout=10)
+    finally:
+        session_live_state.configure(None)
+    assert calls == [("conv_1", "failed", "budget_exhausted")]
+    assert sched.update_calls == []
+
+
+def test_a_failed_fire_run_reaches_the_turn_hooks_with_its_error_code() -> None:
+    """A fire's own run that failed with the budget error also reaches the turn hooks."""
+    sched = _FakeScheduledTaskStore({"conv_1": "run_1"})
+    session_live_state.configure(_RecordingStore(), sched)  # type: ignore[arg-type]
+    calls: list[tuple[str, str, str | None]] = []
+    session_live_state.add_turn_ended_hook(lambda *args: calls.append(args))
+    try:
+        session_live_state.persist_scheduled_run_completion(
+            "conv_1", "failed", error_code="budget_exhausted"
+        )
+        session_live_state.submit("test_barrier", lambda: None).result(timeout=10)
+    finally:
+        session_live_state.configure(None)
+    assert sched.update_calls == [("run_1", "failed", None, "budget_exhausted")]
+    assert calls == [("conv_1", "failed", "budget_exhausted")]
 
 
 def test_scheduled_run_completion_noop_for_non_scheduled_conversation() -> None:

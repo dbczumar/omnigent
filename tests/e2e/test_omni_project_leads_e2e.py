@@ -27,13 +27,21 @@ from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
 from tests.server.routes.test_factory_identity_sessions import ALICE, HEADERS
-from tests.server.test_factory_tools import _call
+from tests.server.test_factory_tools import _call, _rpc
 from tests.server.test_omni_agent_create import _plain_board
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _agent_project
 from tests.server.test_omni_project_leads import DAVE, _lead
 
 DAVES = {"X-Forwarded-Email": DAVE}
+
+
+async def _offered_project_leads(client: httpx.AsyncClient, headers: dict[str, str]) -> set[str]:
+    """The project-lead tools a session is offered on its real ``tools/list``."""
+    listed = await _rpc(client, headers, "tools/list")
+    assert listed.status_code == 200, listed.text
+    names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    return names & {AGENT_LIST_FOR_LEAD_TOOL_NAME, LEAD_REPORT_TOOL_NAME, LEAD_MESSAGE_TOOL_NAME}
 
 
 def _saved_turn(db_uri: str, session_id: str, needle: str) -> str:
@@ -78,6 +86,8 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
 
     # 1. The Release Lead finds Deploys, files on it and links the ticket under its own.
     release_lead = _lead(db_uri, board, ALICE)
+    # A plain project's Lead is offered only the agent list; the other two can't succeed there.
+    assert await _offered_project_leads(client, release_lead) == {AGENT_LIST_FOR_LEAD_TOOL_NAME}
     failed, listed = await _call(client, release_lead, AGENT_LIST_FOR_LEAD_TOOL_NAME)
     assert not failed, listed
     row = next(row for row in listed["data"] if row["id"] == deploys)
@@ -135,9 +145,11 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     alices_omni = next(row["id"] for row in listed.json()["data"] if row.get("builtin"))
     activated = await client.post(f"/v1/omni-agents/{alices_omni}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
+    omnis_chat = _session(db_uri, alices_omni, ALICE)
+    assert LEAD_MESSAGE_TOOL_NAME in await _offered_project_leads(client, omnis_chat)
     failed, sent = await _call(
         client,
-        _session(db_uri, alices_omni, ALICE),
+        omnis_chat,
         LEAD_MESSAGE_TOOL_NAME,
         project_id=board,
         message="Add a ticket to update the changelog.",

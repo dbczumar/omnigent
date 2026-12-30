@@ -98,9 +98,9 @@ class _ClaudeControlDeadline(threading.Event):
     control back.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, budget_s: float | None = None) -> None:
         super().__init__()
-        self.at = time.monotonic() + _CLAUDE_CONTROL_BUDGET_S
+        self.at = time.monotonic() + (_CLAUDE_CONTROL_BUDGET_S if budget_s is None else budget_s)
 
     def remaining_s(self) -> float:
         return max(0.0, self.at - time.monotonic())
@@ -132,6 +132,35 @@ def _claude_waits_on_person(exc: BaseException) -> bool:
     )
 
     return isinstance(exc, ClaudeSignInPending | ClaudeTerminalDialog | ClaudeUserPromptPending)
+
+
+def _claude_blocked_on(exc: BaseException) -> str | None:
+    """
+    Name what kept the pane from taking a command, so callers can word it plainly.
+
+    :param exc: The exception the prompt wait or command injection raised.
+    :returns: ``"question"``, ``"sign_in"``, ``"dialog"``, ``"exited"`` or
+        ``"starting"``, or ``None`` for a cause with no next step for the person.
+    """
+    from omnigent.harnesses.claude_native.bridge import (
+        ClaudePromptTimeout,
+        ClaudeSignInPending,
+        ClaudeTerminalDialog,
+        ClaudeTerminalExited,
+        ClaudeUserPromptPending,
+    )
+
+    # Checked in the same order as _claude_pane_blocked_detail.
+    for kind, name in (
+        (ClaudeSignInPending, "sign_in"),
+        (ClaudeUserPromptPending, "question"),
+        (ClaudeTerminalDialog, "dialog"),
+        (ClaudeTerminalExited, "exited"),
+        (ClaudePromptTimeout, "starting"),
+    ):
+        if isinstance(exc, kind):
+            return name
+    return None
 
 
 def _claude_pane_blocked_detail(exc: BaseException, *, retry: str) -> str | None:
@@ -311,7 +340,7 @@ class NativeControls:
     handle_claude_native_effort_change: Callable[[str, str | None], Coroutine[Any, Any, Response]]
     handle_claude_native_model_change: Callable[[str, str | None], Coroutine[Any, Any, Response]]
     handle_claude_native_permission_mode_change: Callable[
-        [str, str | None], Coroutine[Any, Any, Response]
+        [str, str | None, bool], Coroutine[Any, Any, Response]
     ]
     handle_claude_native_run_in_background: Callable[[str], Coroutine[Any, Any, Response]]
     handle_claude_sdk_clear: Callable[[str], Coroutine[Any, Any, Response]]
@@ -1048,6 +1077,10 @@ def build_native_controls(
                 resolve_native_codex_launch,
             )
             from omnigent.models import model_catalog_store
+            from omnigent.models.model_catalog_store import (
+                CONFIGURED_DEFAULT_KEY,
+                CONFIGURED_HIDDEN_DEFAULT_KEY,
+            )
 
             spec = await _resolve_session_agent_spec(session_id)
             if spec is None:
@@ -1055,12 +1088,25 @@ def build_native_controls(
             launch = await asyncio.to_thread(resolve_native_codex_launch, model=None, spec=spec)
             fingerprint = codex_catalog_fingerprint(launch)
             stored = model_catalog_store.read_catalog("codex-native", fingerprint)
-            stored_default = next(
-                (row.get("id") for row in stored or [] if row.get("isDefault") is True),
+            stored_row = next((row for row in stored or [] if row.get("isDefault") is True), None)
+            stored_default = stored_row.get("id") if stored_row is not None else None
+            configured = stored_row is not None and stored_row.get(CONFIGURED_DEFAULT_KEY) is True
+            # A hidden pin has no default row to carry over; keep it rather than crown
+            # Codex's own default.
+            hidden = next(
+                (
+                    row.get(CONFIGURED_HIDDEN_DEFAULT_KEY)
+                    for row in stored or []
+                    if isinstance(row.get(CONFIGURED_HIDDEN_DEFAULT_KEY), str)
+                ),
                 None,
             )
+            if stored_row is None and hidden is not None:
+                stored_default, configured = hidden, True
             shaped = mark_launch_default(
-                rows, stored_default if isinstance(stored_default, str) else None
+                rows,
+                stored_default if isinstance(stored_default, str) else None,
+                configured=configured,
             )
             await asyncio.to_thread(
                 model_catalog_store.write_catalog, "codex-native", fingerprint, shaped
@@ -1176,6 +1222,7 @@ def build_native_controls(
     async def _handle_claude_native_permission_mode_change(
         conv_id: str,
         mode: str | None,
+        extended_tui_timeout: bool,
     ) -> Response:
         """
         Switch a live claude-native session's permission mode.
@@ -1193,6 +1240,9 @@ def build_native_controls(
 
         if mode is None or not mode.strip():
             return Response(status_code=204)
+        # Older servers stop waiting after five seconds. Never cycle the pane
+        # once they have given up on a switch hidden behind a paste hint.
+        deadline = _ClaudeControlDeadline(budget_s=None if extended_tui_timeout else 4.0)
         bridge_id = await _claude_native_bridge_id_for_session(
             server_client=server_client,
             session_id=conv_id,
@@ -1200,7 +1250,8 @@ def build_native_controls(
         bridge_dir = bridge_dir_for_bridge_id(bridge_id)
         await _prepare_claude_native_pane_for_injection(conv_id, bridge_dir)
         try:
-            settled = await asyncio.to_thread(
+            settled = await _drive_claude_pane(
+                deadline,
                 set_permission_mode,
                 bridge_dir,
                 mode=mode.strip(),
@@ -1549,6 +1600,11 @@ def build_native_controls(
                     "detail": _claude_pane_blocked_detail(exc, retry="switch models again")
                     or safe_detail,
                     **({"waiting_on_person": True} if _claude_waits_on_person(exc) else {}),
+                    **(
+                        {"blocked_on": blocked_on}
+                        if (blocked_on := _claude_blocked_on(exc))
+                        else {}
+                    ),
                 },
             )
 

@@ -60,6 +60,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -115,6 +116,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   codex_thread_not_started: "Codex stopped before it could start, so this turn never ran.",
   host_process_limit:
     "The agent stopped because the host ran out of processes, so this turn never ran.",
+  gateway_cli_version_check_failed:
+    "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
   native_turn_error: "The agent ran into an error during this turn.",
   claude_prompt_pending:
     "Message not sent: Claude Code is waiting for you to answer a prompt in its terminal.",
@@ -154,12 +157,21 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
 // A spent budget, and the compaction it blocks, is an account limit rather than a failure.
-const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_CODE]);
+// The server writes a model switch the terminal didn't take as one plain next step, so the
+// message is the card's whole line rather than a body behind a generic "Notice".
+const MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied";
+const NEUTRAL_TONE_CODES = new Set([
+  "budget_exhausted",
+  COMPACTION_MODEL_FAILED_CODE,
+  MODEL_CHANGE_NOT_APPLIED_CODE,
+]);
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
   // A terminal the host's process limit killed: Retry relaunches it, as the remediation says.
   "host_process_limit",
+  // The launcher's version check timed out on a busy host: Retry relaunches it.
+  "gateway_cli_version_check_failed",
   "terminal_launch_failed",
   "runner_disconnected",
   "runner_failed_to_start",
@@ -212,6 +224,9 @@ const UNAVAILABLE_OUTPUT =
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
 function errorHeadline(error: RenderErrorDetails): string {
+  if (!error.title && error.code === MODEL_CHANGE_NOT_APPLIED_CODE && error.message.trim()) {
+    return error.message.trim();
+  }
   return (
     error.title ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
@@ -427,7 +442,9 @@ export function ErrorBanner({
   // The hint already shows this card's error and cause, so its Message section would repeat them.
   // A budget refusal is its one-line headline; the gateway's raw text is never shown.
   const inlineMessage =
-    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) ||
+    code === "budget_exhausted" ||
+    (code === MODEL_CHANGE_NOT_APPLIED_CODE && !title);
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -1149,11 +1166,31 @@ export function HarnessSwitchMarker({
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const NOTICE_QUERY_CLIENT = new QueryClient();
 
+const DONE_LINE_PREVIEW_SEPARATOR = " is done: ";
+
+/** A done line without its preview, which the expanded result repeats in full. */
+function withoutDonePreview(text: string): string {
+  const at = text.indexOf(DONE_LINE_PREVIEW_SEPARATOR);
+  // Only the subject's own outcome: a stuck line's reason may say "is done:" too.
+  if (at < 0 || text.slice(0, at).includes(":")) return text;
+  return text.slice(0, at + " is done".length);
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
+export function TaskNotice({
+  text,
+  detail,
+  resolved,
+}: {
+  text: string;
+  detail?: string;
+  resolved?: string;
+}) {
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1188,14 +1225,39 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
         <span className={resolved ? "opacity-60" : undefined}>
-          {splitTaskReferences(text).map((part) =>
-            typeof part === "string" ? part : link(part.reference, part.at),
+          {splitTaskReferences(detail && showDetail ? withoutDonePreview(text) : text).map(
+            (part) => (typeof part === "string" ? part : link(part.reference, part.at)),
           )}
         </span>
         {resolved && (
           <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
             {resolved}
           </span>
+        )}
+        {detail && (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto shrink-0 p-0 text-xs"
+              aria-expanded={showDetail}
+              aria-controls={showDetail ? detailId : undefined}
+              data-testid="task-notice-detail-toggle"
+              onClick={() => setShowDetail((value) => !value)}
+            >
+              {showDetail ? "Hide result" : "Show result"}
+            </Button>
+            {showDetail && (
+              <div
+                id={detailId}
+                className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
+                data-testid="task-notice-detail"
+              >
+                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+              </div>
+            )}
+          </>
         )}
       </span>
     </div>

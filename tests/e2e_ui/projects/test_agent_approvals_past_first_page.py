@@ -18,6 +18,9 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.approvals.test_inbox_approval import _assert_allow, _park_in_thread
 from tests.e2e_ui.conftest import _build_hello_world_bundle
@@ -33,17 +36,50 @@ _NEWER_SESSIONS = 31
 _COMMAND = "git push origin release-candidate"
 
 
+def _agent_board(base_url: str) -> str:
+    """A new agent's board, set up as opening its chat does.
+
+    The agent-thread label is kept only on an agent's own board.
+    """
+    agent = _post(base_url, "/v1/omni-agents", {"name": f"agent-{uuid.uuid4().hex[:6]}"})
+    board = str(agent["project_id"])
+    httpx.get(f"{base_url}/v1/omni-agents/{board}/thread", timeout=20.0).raise_for_status()
+    return board
+
+
 def _agent_session(base_url: str, board: str, labels: dict[str, str] | None = None) -> str:
+    """A session on *board*; the server-owned thread label can only be set at creation."""
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": board, **({"labels": labels} if labels else {})},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": board, **({"labels": labels} if labels else {})},
-        timeout=20.0,
-    ).raise_for_status()
+    if labels and _AGENT_THREAD_LABEL in labels:
+        httpx.put(
+            f"{base_url}/v1/omni-agents/{board}/thread",
+            json={"conversation_id": session_id},
+            timeout=20.0,
+        ).raise_for_status()
+    return session_id
+
+
+def _role_session(base_url: str, db_uri: str, board: str) -> str:
+    """A role's session on *board*: in an agent's own chats a prompt is refused, not parked."""
+    identity = _post(
+        base_url, f"/v1/projects/{board}/identities", {"name": "Releaser", "instructions": "x"}
+    )
+    session_id = _agent_session(base_url, board)
+    # The role label and binding are server-owned, not writable through the API.
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        session_id, {PROJECT_IDENTITY_LABEL_KEY: str(identity["id"])}
+    )
+    assert SqlAlchemyProjectIdentityStore(db_uri).set_active_session(
+        board, str(identity["id"]), session_id
+    )
     return session_id
 
 
@@ -53,20 +89,11 @@ def test_an_approval_behind_a_full_page_of_newer_sessions_waits_on_you(
     page: Page,
     board_server: tuple[str, str],  # noqa: F811
 ) -> None:
-    base_url, _db_uri = board_server
-    board = str(
-        _post(
-            base_url,
-            "/v1/projects",
-            {"name": f"agent-{uuid.uuid4().hex[:6]}", "config": {"host_type": "managed"}},
-        )["id"]
-    )
-    httpx.put(
-        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    base_url, db_uri = board_server
+    board = _agent_board(base_url)
 
     workers: list[threading.Thread] = []
-    waiting = _agent_session(base_url, board)
+    waiting = _role_session(base_url, db_uri, board)
     sink = _park_in_thread(
         base_url, waiting, f"elicit_claude_{uuid.uuid4().hex}", workers, command=_COMMAND
     )

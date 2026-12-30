@@ -726,18 +726,21 @@ export function ComposerInputArea({ className, ...props }: ComponentPropsWithout
  * Past three tile rows the row scrolls, so many chips cannot push the input
  * and Send off screen; ``-mt-1 pt-1`` keeps corner remove buttons unclipped.
  */
-export function ComposerChipRow({ className, ...props }: ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      className={cn(
-        "-mt-1 flex max-h-[208px] flex-wrap items-start gap-2 overflow-y-auto pt-1 pb-2",
-        COMPOSER_CONTENT_INSET_CLASS,
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+export const ComposerChipRow = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<"div">>(
+  function ComposerChipRow({ className, ...props }, ref) {
+    return (
+      <div
+        ref={ref}
+        className={cn(
+          "-mt-1 flex max-h-[208px] flex-wrap items-start gap-2 overflow-y-auto pt-1 pb-2",
+          COMPOSER_CONTENT_INSET_CLASS,
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
 
 /**
  * One feedback line under the input (rejected attachments, slash-command

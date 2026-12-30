@@ -8,7 +8,8 @@ import {
   readCustomTheme,
   writeCustomTheme,
 } from "./customTheme";
-import { PALETTES } from "./themePalette";
+import { contrastRatio, composite, parseColor } from "./colorContrast";
+import { ANSWER_CHIP_WASH_ALPHA, PALETTES } from "./themePalette";
 import { setEmbedRoot, setEmbedScopeRoot } from "./host";
 
 const STORAGE_KEY = "omnigent:custom-theme";
@@ -275,6 +276,17 @@ describe("customTheme", () => {
       ]) {
         expect(ratio(variants.dark.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5);
         expect(ratio(variants.dark.link, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const mode of ["light", "dark"] as const) {
+        const { link, primary, background, cardSolid } = variants[mode];
+        const wash = { ...parseColor(primary), alpha: ANSWER_CHIP_WASH_ALPHA };
+        for (const surface of [background, cardSolid]) {
+          const chip = composite(wash, parseColor(surface).rgb);
+          expect(
+            contrastRatio(parseColor(link).rgb, chip),
+            `${mode} chip on ${surface} at contrast ${contrast}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });

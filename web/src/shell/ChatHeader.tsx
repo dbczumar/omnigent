@@ -89,6 +89,7 @@ import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
   HeaderTitleSlot,
+  useHeaderLandingAgent,
   useHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
@@ -474,17 +475,21 @@ export function ChatHeader({
   const landingHarnessEntry = isMobile && !conversationId ? offeredHarnessEntry : null;
   const harnessInMenu = (isMobile && agentChat) || landingHarnessEntry !== null;
   const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
+  // An agent's empty chat has no thread yet, so its page offers the agent; phones keep
+  // their own bar.
+  const offeredLanding = useHeaderLandingAgent();
+  const landing = !conversationId && !isMobile ? offeredLanding : null;
+  const chatAgent = agentChat ? threadAgent : landing?.agent;
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
-    agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
-      ? threadAgent
-      : null;
-  // Its owner and Managers rename it, as they share it; Omni keeps its name.
-  const renamableAgent = shareableAgent;
+    chatAgent && chatAgent.builtin !== "omni" && canEditOmniAgent(chatAgent) ? chatAgent : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name. A phone's
+  // menu leaves renaming to the agent's settings.
+  const renamableAgent = agentChat && !isMobile ? shareableAgent : null;
   const [sharingAgent, setSharingAgent] = useState(false);
-  const canShare = agentChat ? shareableAgent !== null : canShareSession;
-  const share = agentChat ? () => setSharingAgent(true) : onShare;
-  const shareDisabled = !agentChat && sessionShareDisabled;
+  const canShare = agentChat || landing ? shareableAgent !== null : canShareSession;
+  const share = agentChat || landing ? () => setSharingAgent(true) : onShare;
+  const shareDisabled = !agentChat && !landing && sessionShareDisabled;
   const shareLabel = shareableAgent ? `Share ${shareableAgent.name}` : "Share session";
   // The session tabs an agent chat's right panel drops; its own Tasks has a header button.
   const sessionTabs = !agentChat;
@@ -509,7 +514,7 @@ export function ChatHeader({
     !mobileMenu.sideChatsPanelOpen &&
     (sessionTabs
       ? hasRailContent || mobileMenu.debugMode
-      : (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
+      : mobileMenu.showTasks || (mobileMenu.spaces?.length ?? 0) > 0 || mobileMenu.debugMode) ? (
       <>
         {sessionTabs && showFilesPanel && (
           <DropdownMenuItem
@@ -587,6 +592,7 @@ export function ChatHeader({
             {PLAN_TAB_LABEL}
           </DropdownMenuItem>
         )}
+        {/* Side chats are a session tool, so an agent chat's menu drops them. */}
         {sessionTabs && mobileMenu.showSideChats && (
           <DropdownMenuItem
             onSelect={mobileMenu.onOpenSideChats}
@@ -744,8 +750,8 @@ export function ChatHeader({
       }
       className={cn(
         // Desktop sessions fade scrolling content behind the header. On a phone an agent's
-        // chat frosts it too, since its name sits between the buttons; other phone chats keep
-        // only the individual button surfaces, solid over the chat's text.
+        // chat gets a solid bar (index.css), since its name sits between the buttons; other
+        // phone chats keep only the individual button surfaces, solid over the chat's text.
         "chat-header group/project-header absolute inset-x-0 top-0 z-30 flex h-[76px] md:h-12 items-center justify-between px-4 py-4 md:py-3 md:right-[var(--workspace-panel-offset,0px)]",
         (conversationId || hasPageTitle) && (!isMobile || agentChat) && "session-header-glass",
         conversationId && PHONE_SOLID_SURFACE,
@@ -1105,43 +1111,19 @@ export function ChatHeader({
         {!pending && conversationId && sessionOverviewControl}
         {/* Shown open or closed, after Share and the overview control; the panel's X also closes it. */}
         {conversationId && hasRailContent && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={
-                  rightPanelOpen
-                    ? "Collapse right panel"
-                    : rightPanelWaiting > 0
-                      ? `Expand right panel, ${rightPanelWaiting} waiting on you`
-                      : "Expand right panel"
-                }
-                aria-keyshortcuts={rightSidebarToggleAriaShortcut()}
-                onClick={onToggleRightPanel}
-                componentId="chat.header.toggle_right_panel"
-                className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
-              >
-                {rightPanelOpen ? (
-                  <PanelRightCloseIcon className="size-4" />
-                ) : (
-                  <PanelRightIcon className="size-4" />
-                )}
-                {!rightPanelOpen && rightPanelWaiting > 0 && (
-                  <span
-                    data-testid="right-panel-waiting"
-                    className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
-                  >
-                    {rightPanelWaiting}
-                  </span>
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent shortcut={rightSidebarToggleShortcutKeys()}>
-              <span>{rightPanelOpen ? "Collapse right panel" : "Expand right panel"}</span>
-            </TooltipContent>
-          </Tooltip>
+          <RightPanelToggle
+            open={rightPanelOpen}
+            waiting={rightPanelWaiting}
+            onToggle={onToggleRightPanel}
+          />
+        )}
+        {/* An agent's empty chat shows and hides its Tasks, as its thread's right panel does. */}
+        {landing && (
+          <RightPanelToggle
+            open={landing.tasksOpen}
+            onToggle={landing.onToggleTasks}
+            shortcut={false}
+          />
         )}
         {!conversationId && pageActions}
         {isMobile && conversationId && !pending && onOpenAgentTasks && (
@@ -1183,5 +1165,59 @@ export function ChatHeader({
       </MobileHeaderButtonGroup>
       {leadPortrait}
     </header>
+  );
+}
+
+/** The header's right-panel toggle, with a count of what waits on the viewer while closed. */
+function RightPanelToggle({
+  open,
+  waiting = 0,
+  onToggle,
+  shortcut = true,
+}: {
+  open: boolean;
+  waiting?: number;
+  onToggle: () => void;
+  /** Whether the right-panel shortcut also toggles this panel. */
+  shortcut?: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={
+            open
+              ? "Collapse right panel"
+              : waiting > 0
+                ? `Expand right panel, ${waiting} waiting on you`
+                : "Expand right panel"
+          }
+          aria-keyshortcuts={shortcut ? rightSidebarToggleAriaShortcut() : undefined}
+          onClick={onToggle}
+          componentId="chat.header.toggle_right_panel"
+          className="relative hidden md:inline-flex text-muted-foreground hover:text-foreground border-none"
+        >
+          {open ? (
+            <PanelRightCloseIcon className="size-4" />
+          ) : (
+            <PanelRightIcon className="size-4" />
+          )}
+          {!open && waiting > 0 && (
+            <span
+              data-testid="right-panel-waiting"
+              className="absolute -right-1.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-pink-600 px-1 text-[9px] font-semibold leading-none text-white tabular-nums"
+            >
+              {waiting}
+            </span>
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent shortcut={shortcut ? rightSidebarToggleShortcutKeys() : undefined}>
+        <span>{open ? "Collapse right panel" : "Expand right panel"}</span>
+      </TooltipContent>
+    </Tooltip>
   );
 }

@@ -48,25 +48,34 @@ def test_the_job_mode_names_the_real_mandate_automation_and_task_tools() -> None
         # Slack's real events need named channels or senders; a broad sweep is a schedule.
         "a `trigger_template` only when the person names the channels or senders",
         "`posted` in #channels, `dm` from @sender or `group_dm` with @people",
-        'otherwise a weekday `rrule` whose run sweeps the source for new items, as for "look '
-        'at my Slack and get done what I need to do"',
-        "start a first pass now through a helper, over about the last week",
+        'otherwise a weekday `rrule`, as for "look at my Slack and get done what I need to do"',
+        "Set up exactly one automation for it",
     )
     assert_lives_in(home, f"`{DESCRIBE_TOOL_NAME}`", f"`{MANDATE_TOOL_NAME}`")
-    assert_lives_in(home, 'automation and first pass, as "Taking on a job" says')
+    assert_lives_in(home, 'set up its one automation, as "Taking on a job" says')
     assert "mention" not in _mode("Taking on a job").lower()
 
 
 def test_the_job_itself_is_never_a_task_and_a_clear_one_off_still_is() -> None:
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Record no task for the job itself: each thing a pass finds becomes its own task "
-        f"with `{TASK_TOOL_NAME}`.",
         "Don't ask; if it might be a one-off, treat it as a job",
-        "I'm doing a first pass over the last week now.",
         'A clear one-off ("go through today\'s Slack once") is a single task: hand it off.',
-        "lives only in your description, mandate and automations, never in a task",
-        "never sub-tasks of the job",
+        "lives only in your description, mandate and automation, never in a task",
+        "A concrete item the request names may become one task",
+    )
+    assert f"`{TASK_TOOL_NAME}`" not in _mode("Taking on a job")
+
+
+def test_the_standing_job_skill_forbids_per_item_tasks_and_unasked_writes() -> None:
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "Never record per-item tasks for what the job finds",
+        "never start workers for those items, unless the person asks for a particular item",
+        "Watching never writes",
+        "without asking the person first",
+        "each run lists what it found in its reply and writes nothing until the person says to",
+        "say so in that line and stop; don't do the job by hand",
     )
 
 
@@ -138,10 +147,14 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
         f"If it's an ongoing job rather than a piece of work, add the job to your mandate "
         f"with `{MANDATE_TOOL_NAME}` instead and file only its first concrete piece" in ask
     )
-    assert "what later passes find are tasks of their own" in ask
+    assert (
+        "later passes watch and report, and file or change nothing without the person's OK" in ask
+    )
     assert (
         'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
     )
+    # A question for the person goes on the receiver's task, where their Tasks page shows it.
+    assert "ask on it with `needs-human`, not only here" in ask
     # That reply names only the chat's own number, which its waiting record reads as an
     # acknowledgement with no task of the receiver's.
     reply = ask.split('reply "')[-1].split('"')[0]

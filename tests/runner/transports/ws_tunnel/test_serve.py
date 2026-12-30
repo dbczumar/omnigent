@@ -3723,6 +3723,210 @@ async def test_serve_tunnel_once_suspend_resume_aborts_tunnel(
     assert ws.sent
 
 
+class _ProbedTransport:
+    """asyncio-transport stub whose ``abort()`` ends the fake socket."""
+
+    def __init__(self) -> None:
+        self.dead = asyncio.Event()
+        self.aborted = False
+
+    def abort(self) -> None:
+        self.aborted = True
+        self.dead.set()
+
+
+class _ProbedWS:
+    """WebSocket stub with scripted inbound frames and pongs that may never come."""
+
+    def __init__(self, *, answers_pings: bool) -> None:
+        self.transport = _ProbedTransport()
+        self.answers_pings = answers_pings
+        self.inbound: asyncio.Queue[str] = asyncio.Queue()
+        self.sent: list[str] = []
+        self.received = 0
+
+    async def send(self, data: str) -> None:
+        self.sent.append(data)
+
+    async def recv(self) -> str:
+        frame = asyncio.ensure_future(self.inbound.get())
+        dead = asyncio.ensure_future(self.transport.dead.wait())
+        done, _ = await asyncio.wait({frame, dead}, return_when=asyncio.FIRST_COMPLETED)
+        dead.cancel()
+        if frame not in done:
+            frame.cancel()
+            raise ConnectionClosedError(None, None)
+        self.received += 1
+        return frame.result()
+
+    async def ping(self) -> asyncio.Future[float]:
+        pong: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        if self.answers_pings:
+            pong.set_result(0.0)
+        return pong
+
+
+@contextlib.asynccontextmanager
+async def _live_probed_tunnel(
+    monkeypatch: pytest.MonkeyPatch,
+    ws: _ProbedWS,
+    *,
+    shutdown_event: asyncio.Event | None = None,
+) -> Any:
+    """Run ``_serve_tunnel_once`` over *ws* until the block ends."""
+    import websockets
+
+    class _Ctx:
+        async def __aenter__(self) -> _ProbedWS:
+            return ws
+
+        async def __aexit__(self, *exc_info: object) -> bool:
+            return False
+
+    async def _never_resume(_on_resume: Any, **_kwargs: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(websockets, "connect", lambda *_a, **_kw: _Ctx())
+    monkeypatch.setattr("omnigent.cli_auth.load_databricks_org_id", lambda _url: None)
+    monkeypatch.setattr(serve_module, "watch_for_resume", _never_resume)
+    monkeypatch.setattr(serve_module, "_STALE_TUNNEL_PROBE_TIMEOUT_S", 0.05)
+    task = asyncio.create_task(
+        _serve_tunnel_once(
+            _noop_app,
+            tunnel_url="ws://127.0.0.1:8000/v1/runners/runner_probe/tunnel",
+            server_url="http://127.0.0.1:8000",
+            runner_id="runner_probe",
+            runner_version="0.1.0",
+            shutdown_event=shutdown_event,
+        )
+    )
+    try:
+        while not serve_module._live_tunnel_probes and not task.done():
+            await asyncio.sleep(0.01)
+        yield task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _send_inbound(ws: _ProbedWS) -> None:
+    before = ws.received
+    await ws.inbound.put(encode_frame(PingFrame(ts=1)))
+    while ws.received == before:
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_keeps_a_busy_tunnel_whose_pong_is_late(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late pong alone doesn't drop a tunnel that the server is still writing to."""
+    ws = _ProbedWS(answers_pings=False)
+    monkeypatch.setattr(serve_module, "_STALE_TUNNEL_INBOUND_QUIET_S", 0.0)
+    async with _live_probed_tunnel(monkeypatch, ws):
+        quiet_since = time.monotonic()
+        await _send_inbound(ws)
+        reconnecting = await serve_module.recover_stale_runner_tunnel(quiet_since=quiet_since)
+        assert reconnecting is False
+        assert ws.transport.aborted is False
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_drops_a_quiet_tunnel_whose_pong_never_comes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = _ProbedWS(answers_pings=False)
+    monkeypatch.setattr(serve_module, "_STALE_TUNNEL_INBOUND_QUIET_S", 0.0)
+    async with _live_probed_tunnel(monkeypatch, ws):
+        # custom-lint: disable-next=sleep-then-assert -- lets the tunnel go quiet before the probe
+        await asyncio.sleep(0.01)
+        reconnecting = await serve_module.recover_stale_runner_tunnel(quiet_since=time.monotonic())
+        assert reconnecting is True
+        assert ws.transport.aborted is True
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_keeps_a_quiet_tunnel_inside_the_heartbeat_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server heartbeat may still be due, so a recently heard-from tunnel stays."""
+    ws = _ProbedWS(answers_pings=False)
+    async with _live_probed_tunnel(monkeypatch, ws):
+        reconnecting = await serve_module.recover_stale_runner_tunnel(quiet_since=time.monotonic())
+        assert reconnecting is False
+        assert ws.transport.aborted is False
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_drops_a_silent_tunnel_the_server_lacks_despite_a_pong(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edge proxy answering pings can't keep a tunnel to a dead server alive."""
+    ws = _ProbedWS(answers_pings=True)
+    async with _live_probed_tunnel(monkeypatch, ws):
+        await asyncio.sleep(0.01)
+        quiet_since = time.monotonic()
+        # Without the server's word, an answered ping keeps it.
+        assert await serve_module.recover_stale_runner_tunnel(quiet_since=quiet_since) is False
+        assert ws.transport.aborted is False
+        reconnecting = await serve_module.recover_stale_runner_tunnel(
+            quiet_since=quiet_since, server_has_no_tunnel=True
+        )
+        assert reconnecting is True
+        assert ws.transport.aborted is True
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_keeps_a_tunnel_that_heard_from_a_server_since_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = _ProbedWS(answers_pings=True)
+    async with _live_probed_tunnel(monkeypatch, ws):
+        quiet_since = time.monotonic()
+        await _send_inbound(ws)
+        reconnecting = await serve_module.recover_stale_runner_tunnel(
+            quiet_since=quiet_since, server_has_no_tunnel=True
+        )
+        assert reconnecting is False
+        assert ws.transport.aborted is False
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_leaves_a_draining_tunnel_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A graceful drain must close cleanly, not be aborted as stale."""
+    ws = _ProbedWS(answers_pings=False)
+    monkeypatch.setattr(serve_module, "_STALE_TUNNEL_INBOUND_QUIET_S", 0.0)
+    shutdown = asyncio.Event()
+    # Hold the drain open so the probe runs while the tunnel is still registered.
+    monkeypatch.setattr(serve_module, "_graceful_drain", lambda *_a, **_kw: asyncio.Event().wait())
+    async with _live_probed_tunnel(monkeypatch, ws, shutdown_event=shutdown):
+        await asyncio.sleep(0.01)
+        shutdown.set()
+        await asyncio.sleep(0.01)
+        reconnecting = await serve_module.recover_stale_runner_tunnel(
+            quiet_since=time.monotonic(), server_has_no_tunnel=True
+        )
+        assert reconnecting is False
+        assert ws.transport.aborted is False
+
+
+@pytest.mark.asyncio
+async def test_stale_tunnel_probe_is_unregistered_when_the_tunnel_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = _ProbedWS(answers_pings=True)
+    async with _live_probed_tunnel(monkeypatch, ws) as task:
+        assert len(serve_module._live_tunnel_probes) == 1
+        task.cancel()
+        # A second cancellation lands while the teardown awaits.
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert not serve_module._live_tunnel_probes
+
+
 @pytest.mark.asyncio
 async def test_serve_tunnel_wake_forces_prompt_reconnect(
     monkeypatch: pytest.MonkeyPatch,

@@ -25,6 +25,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import logging
+import threading
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
@@ -34,13 +35,16 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.native.native_coding_agents import native_coding_agent_for_harness
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
 from omnigent.omni_agents.launch_defaults import saved_launch_defaults
 from omnigent.omni_agents.slack_app import SLACK_APP_KEY
 from omnigent.planes.project_records import factory_enabled, factory_settings
+from omnigent.planes.session_harness import resolve_session_harness
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
+from omnigent.stores import AgentStore
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 from omnigent.stores.project_store import ProjectStore, apply_project_order
@@ -73,6 +77,14 @@ UNNAMED_KEY = "unnamed"
 #: first message, which its self-introduction keeps.
 NAME_CHOSEN_KEY = "name_chosen"
 ICON_CHOSEN_KEY = "icon_chosen"
+#: Block key holding when the New agent composer started this agent ahead of its first
+#: message, so Claude is up by send; cleared once it's sent or discarded unused.
+WARM_KEY = "warm_at"
+#: Block key set when the server named a new agent from its first message, until the agent's
+#: own first turn introduces it, which then seeds only its instructions.
+NAMED_AT_SEND_KEY = "named_at_send"
+#: Orders a new agent's naming at send against its own introduction, so only the first names it.
+_naming_lock = threading.Lock()
 _NEW_AGENT_NAME_ATTEMPTS = 20
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
@@ -164,6 +176,10 @@ class OmniAgent:
     opened: bool = False
     #: Made from a person's first message and not yet named by its own first turn.
     unnamed: bool = False
+    #: When the composer started it ahead of its first message; ``None`` once sent.
+    warm_at: int | None = None
+    #: Named by the server from its first message, and its own first turn hasn't run yet.
+    named_at_send: bool = False
     #: The caller's access: ``"owner"``, or what the agent's shares give them.
     access: str = "owner"
     #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
@@ -197,6 +213,11 @@ class OmniAgent:
     @property
     def shared(self) -> bool:
         return self.access != "owner"
+
+    @property
+    def awaiting_introduction(self) -> bool:
+        """Its own first turn hasn't introduced it yet, so that turn seeds its instructions."""
+        return self.unnamed or self.named_at_send
 
     @property
     def name(self) -> str:
@@ -249,6 +270,8 @@ class OmniAgent:
             promoted=block.get("promoted") is True,
             opened=block.get("opened") is True,
             unnamed=block.get(UNNAMED_KEY) is True,
+            warm_at=warm_at if type(warm_at := block.get(WARM_KEY)) is int else None,
+            named_at_send=block.get(NAMED_AT_SEND_KEY) is True,
             monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
             transfer=_pending_transfer(block.get(TRANSFER_KEY)),
@@ -282,6 +305,7 @@ class OmniAgent:
             "parent_id": self.parent_id,
             "is_new": self.is_new,
             "unnamed": self.unnamed,
+            "warm": self.warm_at is not None,
             "access": self.access,
             "shared": self.shared,
             "monthly_limit_micros": self.monthly_limit_micros,
@@ -486,6 +510,7 @@ class OmniAgentService:
         created_by: str | None = None,
         chosen_name: str | None = None,
         icon: str | None = None,
+        warm_at: int | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
@@ -532,6 +557,8 @@ class OmniAgentService:
                 config[OMNI_AGENT_CONFIG_KEY][NAME_CHOSEN_KEY] = True
             if icon is not None:
                 config[OMNI_AGENT_CONFIG_KEY][ICON_CHOSEN_KEY] = True
+            if warm_at is not None:
+                config[OMNI_AGENT_CONFIG_KEY][WARM_KEY] = warm_at
         project_id = uuid.uuid4().hex
         # Kept apart from the owner's other agents while the pool lasts.
         config[OMNI_AGENT_CONFIG_KEY]["icon"] = icon or pick_icon(
@@ -681,21 +708,75 @@ class OmniAgentService:
         """Set the name, icon and description an agent chose for itself, as *user_id*.
 
         Its first naming also ends its "New agent" placeholder, keeping a name or icon its
-        person picked before the first message.
+        person picked before the first message. An agent named at send keeps that name,
+        icon and description through this first introduction.
         """
         _check_icon(icon)
-        current = self.get(user_id, agent_id)
-        if current is None:
-            return None
+        with _naming_lock:
+            current = self.get(user_id, agent_id)
+            if current is None:
+                return None
+            if current.named_at_send and not current.unnamed:
+                # Named from its first message already, and that name is final.
+                return self._set_flags(user_id, current, **{NAMED_AT_SEND_KEY: None})
+            return self._name(user_id, current, name=name, icon=icon, description=description)
+
+    def name_at_send(
+        self,
+        user_id: str | None,
+        agent_id: str,
+        *,
+        name: str,
+        icon: str,
+        description: str,
+    ) -> OmniAgent | None:
+        """Name a new agent from its first message, unless it has introduced itself already.
+
+        The name is final: the agent's own first turn then seeds only its instructions.
+        Returns ``None`` when there was nothing to name.
+        """
+        _check_icon(icon)
+        with _naming_lock:
+            current = self.get(user_id, agent_id)
+            if current is None or not current.unnamed or current.builtin is not None:
+                return None
+            # Flagged in the same write that ends the placeholder, so no turn sees it named
+            # without the flag that keeps its introduction from renaming it.
+            return self._name(
+                user_id,
+                current,
+                name=name,
+                icon=icon,
+                description=description,
+                extra_flags={NAMED_AT_SEND_KEY: True},
+            )
+
+    def _name(
+        self,
+        user_id: str | None,
+        current: OmniAgent,
+        *,
+        name: str,
+        icon: str,
+        description: str,
+        extra_flags: dict[str, Any] | None = None,
+    ) -> OmniAgent | None:
+        """End *current*'s placeholder, keeping a name or icon its person picked."""
         block = agent_block(current.project) or {}
         keep_name = current.unnamed and block.get(NAME_CHOSEN_KEY) is True
         keep_icon = current.unnamed and block.get(ICON_CHOSEN_KEY) is True
         agent = self.update(
-            user_id, agent_id, name=None if keep_name else name, description=description
+            user_id, current.id, name=None if keep_name else name, description=description
         )
         if agent is None:
             return None
-        flags: dict[str, Any] = {UNNAMED_KEY: None, NAME_CHOSEN_KEY: None, ICON_CHOSEN_KEY: None}
+        flags: dict[str, Any] = {
+            UNNAMED_KEY: None,
+            NAME_CHOSEN_KEY: None,
+            ICON_CHOSEN_KEY: None,
+            WARM_KEY: None,
+            **(extra_flags or {}),
+        }
         if not keep_icon:
             flags["icon"] = icon
         return self._set_flags(user_id, agent, **flags)
@@ -763,6 +844,12 @@ class OmniAgentService:
             taken.add(agent.icon)
             stored.append(agent)
         return stored
+
+    def claim_warm(self, user_id: str | None, agent: OmniAgent) -> OmniAgent:
+        """End *agent*'s warm start: its first message is on the way, so it's listed."""
+        return (
+            agent if agent.warm_at is None else self._set_flags(user_id, agent, **{WARM_KEY: None})
+        )
 
     def _set_flags(self, user_id: str | None, agent: OmniAgent, **flags: Any) -> OmniAgent:
         # Reread so writes since *agent* was loaded (e.g. turning its board on) survive.
@@ -1086,6 +1173,42 @@ class OmniAgentService:
         )
         assert reset is not None
         return reset
+
+
+def ensure_thread_presentation(
+    conversation_store: ConversationStore, thread_id: str, agent_store: AgentStore | None
+) -> None:
+    """Fill in the terminal labels a native-harness thread was started without.
+
+    Omni starts a person's thread on the server, and no web composer stamps the labels
+    the terminal view and its permission-mode chip are gated on. Only absent keys are
+    written, so a wrapper already on the thread is kept; sub-agent and non-native
+    threads are left as they are. Never raises: listing or opening the thread must not
+    fail because its labels could not be read or written.
+    """
+    try:
+        conversation = conversation_store.get_conversation(thread_id)
+        if (
+            conversation is None
+            or conversation.sub_agent_name
+            or conversation.parent_conversation_id
+        ):
+            return
+        harness = resolve_session_harness(conversation, agent_store=agent_store)
+        native = native_coding_agent_for_harness(harness)
+        if native is None:
+            return
+        missing = {
+            key: value
+            for key, value in native.presentation_labels.items()
+            if key not in conversation.labels
+        }
+        if missing:
+            # Conditional on the keys still being absent, so a harness switch that
+            # lands between the read and this write isn't overwritten.
+            conversation_store.set_labels_if_match(thread_id, dict.fromkeys(missing), missing)
+    except Exception:
+        _logger.exception("Could not set the presentation labels on thread %s", thread_id)
 
 
 class OmniAgentThreads:

@@ -32,6 +32,8 @@ import { factoryKeys } from "@/lib/factoryApi";
 import { resolveIdentity } from "@/lib/identity";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
+import { visibleTranscriptBubbles } from "./Transcript";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
   buildUndeliveredBubbles,
@@ -3026,5 +3028,144 @@ describe("joinTurnsSplitByApprovals", () => {
     ["a message between them", [bubble("a", [text("t")]), user, bubble("c", [card()])]],
   ])("returns the same bubbles for %s", (_case, bubbles) => {
     expect(joinTurnsSplitByApprovals(bubbles)).toBe(bubbles);
+  });
+});
+
+describe("system-injected user items", () => {
+  const hostNote =
+    "[Host note: cut by a restart. A host update restarted this session's host at 03:07Z and stopped what was running here.]";
+  const peerWake = "[System: Message from another session]";
+  const conversationId = "conv_system_items";
+  const bubbles: Bubble[] = [
+    { kind: "user", itemId: "user_host", content: [{ type: "input_text", text: hostNote }] },
+    {
+      kind: "assistant",
+      responseId: "resp_quick",
+      stableId: "a_quick",
+      lifecycle: "completed",
+      error: null,
+      items: [{ kind: "text", itemId: "a_quick_text", text: "Lima is the capital.", final: true }],
+    },
+    { kind: "user", itemId: "user_wake", content: [{ type: "input_text", text: peerWake }] },
+    {
+      kind: "subagent_activity",
+      itemId: "sa_return",
+      data: {
+        type: "resource_event",
+        event_type: "session.subagent.returned",
+        resource_type: "session",
+        resource_id: "s_child",
+        resource: { title: "Look up pricing", status: "completed" },
+      },
+    },
+  ];
+
+  // The transcript's own list filter, fed the agent-chat flag the same way the Transcript reads it.
+  function TranscriptList() {
+    const agentChat = useIsOmniAgentThread(conversationId);
+    return visibleTranscriptBubbles(bubbles, false, agentChat).map((bubble) => (
+      <BubbleView
+        key={bubble.kind === "assistant" ? bubble.stableId : bubble.itemId}
+        bubble={bubble}
+        isLastAssistant={false}
+      />
+    ));
+  }
+
+  function renderChat(agentChat: boolean) {
+    useChatStore.setState({ sessionStatus: "idle", conversationId });
+    const client = new QueryClient();
+    client.setQueryData(["session", conversationId], {
+      projectId: null,
+      labels: agentChat ? { omni_agent_thread: "agent_1" } : {},
+    });
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value={conversationId}>
+            <TranscriptList />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows each one as at most one quiet line, never a person's bubble", () => {
+    // A plain chat keeps the peer-wake label and the sub-agent's "Completed" divider.
+    const plain = renderChat(false);
+    expect(plain.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
+    const hostLines = plain.container.querySelectorAll('[data-system-kind="host_note"]');
+    expect(hostLines).toHaveLength(1);
+    expect(hostLines[0]!.textContent).toBe("Interrupted by an update");
+    expect(plain.container.querySelector('[data-system-kind="generic"]')?.textContent).toBe(
+      "System: Message from another session",
+    );
+    expect(
+      plain.container.querySelector('[data-testid="subagent-activity"]')?.textContent,
+    ).toContain("Completed");
+    plain.unmount();
+
+    // In an agent chat the peer wake and a late sub-agent return add nothing; the answer stays.
+    const agent = renderChat(true);
+    expect(agent.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
+    expect(agent.container.querySelectorAll('[data-system-kind="host_note"]')).toHaveLength(1);
+    expect(agent.container.querySelector('[data-system-kind="generic"]')).toBeNull();
+    expect(agent.container.querySelector('[data-testid="subagent-activity"]')).toBeNull();
+    expect(screen.getByText("Lima is the capital.")).toBeInTheDocument();
+    agent.unmount();
+  });
+
+  it("hides a finished background task's wake in an agent chat, keeping a failed one", () => {
+    const user = (
+      itemId: string,
+      content: Extract<Bubble, { kind: "user" }>["content"],
+    ): Bubble => ({
+      kind: "user",
+      itemId,
+      content,
+    });
+    const done = user("bg_done", [
+      { type: "input_text", text: "[System: background task bg1 completed]" },
+    ]);
+    const failed = user("bg_failed", [
+      { type: "input_text", text: "[System: background task bg1 failed]" },
+    ]);
+    // A pasted raw notification, a peer's message and one with a file all render as messages.
+    const pasted = user("bg_pasted", [
+      {
+        type: "input_text",
+        text: "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Write the project</summary>\n</task-notification>",
+      },
+    ]);
+    const withFile = user("bg_file", [
+      { type: "input_text", text: "[System: background task bg1 completed]" },
+      { type: "input_file", file_id: "file_1", filename: "out.txt" },
+    ]);
+    const fromPeer = user("bg_peer", [
+      {
+        type: "input_text",
+        text: "[Message from session s_src]\n[System: background task bg1 completed]",
+      },
+    ]);
+    const all = [done, failed, pasted, withFile, fromPeer];
+    expect(visibleTranscriptBubbles(all, false, true)).toEqual([
+      failed,
+      pasted,
+      withFile,
+      fromPeer,
+    ]);
+    expect(visibleTranscriptBubbles(all, false, false)).toEqual(all);
+  });
+
+  it("keeps a failed or stopped sub-agent return in an agent chat", () => {
+    for (const status of ["failed", "stopped"]) {
+      const returned = bubbles[3]!;
+      if (returned.kind !== "subagent_activity") throw new Error("fixture changed");
+      const unfinished: Bubble = {
+        ...returned,
+        data: { ...returned.data, resource: { title: "Look up pricing", status } },
+      };
+      expect(visibleTranscriptBubbles([unfinished], false, true)).toEqual([unfinished]);
+    }
   });
 });

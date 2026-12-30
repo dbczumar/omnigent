@@ -1022,3 +1022,45 @@ async def test_fetch_session_snapshot_raises_diagnosable_error_on_html_body() ->
     message = str(excinfo.value)
     assert "conv_abc123" in message
     assert "text/html" in message
+
+
+@pytest.mark.asyncio
+async def test_forwarded_record_carries_the_time_claude_wrote_it() -> None:
+    """A record forwarded after a restart keeps its own time, not the time it arrived."""
+    captured: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(202)
+
+    item = ClaudeTranscriptItem(
+        source_id="record-1",
+        item_type="message",
+        data={
+            "role": "assistant",
+            "agent": "claude",
+            "content": [{"type": "output_text", "text": "done"}],
+        },
+        response_id="turn-1",
+        recorded_at=1_700_000_100.6,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle), base_url="http://test"
+    ) as client:
+        await forwarder._post_external_conversation_item(client, session_id="parent", item=item)
+    assert captured[0]["data"]["created_at"] == 1_700_000_100
+    assert forwarder._external_conversation_item_event(item) == captured[0]
+
+
+def test_record_without_a_time_sends_no_created_at() -> None:
+    item = ClaudeTranscriptItem(
+        source_id="record-2",
+        item_type="message",
+        data={
+            "role": "assistant",
+            "agent": "claude",
+            "content": [{"type": "output_text", "text": "x"}],
+        },
+        response_id="turn-1",
+    )
+    assert "created_at" not in forwarder._external_conversation_item_event(item)["data"]

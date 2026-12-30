@@ -30,6 +30,11 @@ from playwright.sync_api import Page, expect
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _HOST_ONLINE_TIMEOUT_S = 60.0
 _LAUNCH_TIMEOUT_S = 120.0
+_MOCK_GATEWAY_TIER_MODELS = {
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "mock-gateway-claude-opus-5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "mock-gateway-claude-sonnet-5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "mock-gateway-claude-haiku-5",
+}
 
 
 @pytest.fixture
@@ -46,12 +51,32 @@ def claude_host(
         json.dumps({"hasCompletedOnboarding": True, "theme": "dark"})
     )
     env = {
-        **os.environ,
+        # An inherited ANTHROPIC_MODEL would read as the user's configured default, and
+        # an inherited tier pin (e.g. a fable tier this fixture doesn't pin) would
+        # change which picker rows the host lists.
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if key != "ANTHROPIC_MODEL"
+            and not (key.startswith("ANTHROPIC_DEFAULT_") and key.endswith("_MODEL"))
+        },
         "OMNIGENT_SKIP_ONBOARD": "1",
         "CLAUDE_CONFIG_DIR": str(claude_config),
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "ANTHROPIC_BASE_URL": mock_llm_server_url,
         "ANTHROPIC_AUTH_TOKEN": "mock-key",
+        # The mock is a gateway, so the host drops picker rows that resolve to bare
+        # Anthropic ids. Pinning each tier to a gateway-style id, as a real gateway
+        # config does, keeps Claude Code's own picker launchable here.
+        **_MOCK_GATEWAY_TIER_MODELS,
+        # The runner gets only allowlisted host env, and its Claude Code needs the
+        # same pins to launch the row the host listed.
+        "OMNIGENT_RUNNER_ENV_PASSTHROUGH": ",".join(
+            filter(
+                None,
+                [os.environ.get("OMNIGENT_RUNNER_ENV_PASSTHROUGH"), *_MOCK_GATEWAY_TIER_MODELS],
+            )
+        ),
         "DISABLE_AUTOUPDATER": "1",
         "PYTHONPATH": os.pathsep.join(
             [
@@ -120,7 +145,16 @@ def _open_models(page: Page) -> None:
     """Open the landing picker's Claude Code model and effort menu."""
     picker = page.get_by_test_id("new-chat-landing-agent-select")
     expect(picker).to_be_enabled(timeout=60_000)
-    picker.click()
+    # On a phone, an agent's empty chat keeps the picker in the bar's ⋯ and leaves
+    # the bar's button mounted only as the menu's anchor.
+    landing_actions = page.get_by_test_id("header-landing-actions")
+    opener = picker.filter(visible=True).or_(landing_actions.filter(visible=True))
+    expect(opener.first).to_be_visible(timeout=30_000)
+    if landing_actions.is_visible():
+        landing_actions.click()
+        page.get_by_test_id("header-harness-entry").click()
+    else:
+        picker.click()
     claude_row = page.get_by_role("menuitem", name=re.compile(r"^Claude Code"))
     expect(claude_row.first).to_be_visible(timeout=30_000)
     claude_row.first.get_by_text("Edit", exact=True).click()

@@ -38,10 +38,7 @@ from tests.server.test_omni_agent_sessions import _agent_project, _register
 pytestmark = pytest.mark.asyncio
 
 WEEKDAYS = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"
-SLACK_JOB = "Look at my slack and find things I need to do and get them done for me"
 SLACK_RULE = "Watch the owner's Slack for things they need to do, and get each one done."
-#: What a first pass over the last week found, each its own task.
-FOUND = ("Reply to the launch date question", "Send the Q3 numbers")
 ONE_OFF = "Go through today's Slack once"
 A11Y_RULE = "Own the app's accessibility: find and fix accessibility problems as they appear."
 FIRST_PIECE = "Audit the Tasks page for accessibility"
@@ -73,8 +70,8 @@ def _assert_job_mode(text: str) -> None:
     assert "load the `omni-standing-jobs` skill" in text
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Record no task for the job itself",
-        "lives only in your description, mandate and automations, never in a task",
+        "Never record per-item tasks for what the job finds",
+        "lives only in your description, mandate and automation, never in a task",
     )
 
 
@@ -135,24 +132,16 @@ async def test_a_job_lands_in_the_mandate_and_an_automation_and_a_one_off_is_one
         assert not failed, receipt
         # No project_id: the chat's own agent runs it.
         automation = await _automation(client, chat, SLACK_RULE)
-        # The first pass runs through a helper in this turn: each find is its own task.
-        for title in FOUND:
-            failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title=title)
-            assert not failed, receipt
-
         assert SLACK_RULE in _instructions(db_uri, project_id)
         assert automation["omni_agent_id"] == project_id
-        # Only what the first pass found is on the board, each a top-level task.
-        tickets = await _tickets(client, project_id)
-        assert sorted(t["title"] for t in tickets) == sorted(FOUND)
-        assert all(not t.get("parent_id") for t in tickets)
-        assert not any(SLACK_JOB.lower() in t["title"].lower() for t in tickets)
+        # The job's finds are reported, never recorded: the board holds no task for them.
+        assert await _tickets(client, project_id) == []
 
         # A clear one-off is a single task.
         failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title=ONE_OFF)
         assert not failed, receipt
         titles = [t["title"] for t in await _tickets(client, project_id)]
-        assert titles.count(ONE_OFF) == 1 and len(titles) == len(FOUND) + 1
+        assert titles == [ONE_OFF]
     finally:
         for stop in unregister:
             stop()
@@ -246,7 +235,10 @@ async def test_a_receiver_handed_a_jobs_first_piece_files_only_that_piece(
         assert len(delivery.sent) == 1, delivery.sent
         sent = " ".join(delivery.sent[0][1].text.split())
         assert HAND_OFF_JOB_CLAUSE in sent
-        assert "what later passes find are tasks of their own" in sent
+        assert (
+            "later passes watch and report, and file or change nothing without the person's OK"
+            in sent
+        )
         number = next(t["number"] for t in await _tickets(client, omni_id))
         assert f'file nothing and reply "T-{number}: taken on as a job, no task"' in sent
 

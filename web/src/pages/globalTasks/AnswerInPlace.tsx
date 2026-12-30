@@ -265,7 +265,7 @@ export function AnswerInPlace({ task }: { task: GlobalTask }) {
 
 /** One of a question's offered answers: a light pill, sent with one click. */
 export const CHOICE_CLASS =
-  "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-primary hover:bg-primary/10";
+  "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-link hover:bg-primary/10";
 const PRIMARY_CLASS = "mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90";
 
 function AnswerOnTicket({ task }: { task: GlobalTask }) {
