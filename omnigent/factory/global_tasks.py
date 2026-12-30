@@ -53,7 +53,7 @@ from omnigent.factory.sub_tasks import (
 )
 from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
@@ -474,10 +474,13 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
 
 
 def _receiving_agent(
-    factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
+    factory: FactoryRuntime,
+    ticket: Ticket,
+    hand_off: dict[str, Any],
+    receiver: Ticket | None,
+    agents_by_name: dict[str, list[Project]],
 ) -> dict[str, str | None]:
     """The agent a task was handed to, so its row can show who has it and open its chat."""
-    from omnigent.omni_agents import agent_name
     from omnigent.omni_agents.hand_offs import hand_off_delivered
 
     store = factory.conversation_store
@@ -486,6 +489,18 @@ def _receiving_agent(
     if board_id is None and thread_id is not None and store is not None:
         thread = store.get_conversation(thread_id)
         board_id = thread.project_id if thread is not None else None
+    if board_id is None:
+        # An undelivered hand-off has neither. Its name is the only clue, so it counts only
+        # when one visible agent has exactly that name: then the row names the same agent.
+        named = agents_by_name.get(hand_off["agent"], [])
+        if len(named) != 1:
+            return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+        block = agent_block(named[0].config)
+        return {
+            "agent_id": named[0].id,
+            "agent_icon": _icon(named[0], block),
+            "agent_builtin": _builtin(block),
+        }
     board = factory.project(board_id, refresh_gate=False) if board_id else None
     block = agent_block(board.config) if board is not None else None
     if board is None or block is None:
@@ -678,6 +693,10 @@ def list_tasks(
     )
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
+    agents_by_name: dict[str, list[Project]] = {}
+    for project, _level in visible:
+        if agent_block(project.config) is not None:
+            agents_by_name.setdefault(agent_name(project.name, project.config), []).append(project)
     built: dict[tuple[str, str], dict[str, Any]] = {}
     from omnigent.omni_agents.budget import limit_of, paused_reason, read_budget
 
@@ -741,7 +760,7 @@ def list_tasks(
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
             receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
         if hand_off is not None:
-            hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver))
+            hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver, agents_by_name))
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
