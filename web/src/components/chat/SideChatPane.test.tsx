@@ -4124,15 +4124,28 @@ describe("Send to main chat", () => {
     );
   });
 
-  it("shows one plain line in place of the instruction", () => {
+  it("shows one plain line in place of the instruction once the send succeeds", async () => {
     renderSideChat();
     expect(screen.queryByTestId("side-chat-sent-to-main")).toBeNull();
     fireEvent.click(screen.getByTestId("side-chat-send-to-main"));
-    expect(screen.getByTestId("side-chat-sent-to-main")).toHaveTextContent(
-      "Sent a summary to the main chat.",
+    await waitFor(() =>
+      expect(screen.getByTestId("side-chat-sent-to-main")).toHaveTextContent(
+        "Sent a summary to the main chat.",
+      ),
     );
     expect(screen.queryByText(/sys_session_message/)).toBeNull();
     expect(screen.queryByText(/conv_main/)).toBeNull();
+  });
+
+  it("doesn't claim the summary was sent when the send fails", async () => {
+    send.mockRejectedValueOnce(new Error("Session message refused"));
+    renderSideChat();
+    fireEvent.click(screen.getByTestId("side-chat-send-to-main"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(screen.queryByTestId("side-chat-sent-to-main")).toBeNull();
   });
 
   it.each([

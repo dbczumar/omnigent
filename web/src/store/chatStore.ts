@@ -825,6 +825,8 @@ export interface QueuedMessage {
   stableId?: string;
   /** A failed send stays queued until the user explicitly retries or edits it. */
   requiresRetry?: boolean;
+  /** A hidden instruction (see `SendOptions.hidden`): resent hidden, shown in no queue row. */
+  hidden?: boolean;
   /**
    * Held for the session's host: sent once it reconnects (or, with `sandboxStartDeadline`,
    * resent on a timer).
@@ -3310,7 +3312,12 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           conversationId,
           {
             type: "message",
-            data: { role: "user", content, stable_id: head.stableId },
+            data: {
+              role: "user",
+              content,
+              stable_id: head.stableId,
+              ...(head.hidden === true ? { is_meta: true } : {}),
+            },
           },
           { holdWhenHostOffline: true, retryRateLimited: false },
         );
@@ -4058,6 +4065,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
           ...(serverOutage ? { serverOutage: true as const } : {}),
+          ...(opts?.hidden === true ? { hidden: true as const } : {}),
         });
       }
       // A 429 refused the POST before the session saw it, so a resend can't duplicate it: the
@@ -4085,6 +4093,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
             ...(files && files.length > 0 ? { files } : {}),
             ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
             ...(sentOnScreen ? {} : { offScreen: true }),
+            ...(opts?.hidden === true ? { hidden: true as const } : {}),
           },
           err,
           opts?.rateLimitRetries,
@@ -4105,6 +4114,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
           ...(files && files.length > 0 ? { files } : {}),
           ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
           ...(sentOnScreen ? {} : { offScreen: true }),
+          ...(opts?.hidden === true ? { hidden: true as const } : {}),
         });
       }
       // Its rate-limit budget ran out while it waited: it stays queued for the user's Retry.
@@ -4123,6 +4133,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
             ...(files && files.length > 0 ? { files } : {}),
             ...(opts?.replyDraft ? { replyDraft: opts.replyDraft } : {}),
             ...(sentOnScreen ? {} : { offScreen: true }),
+            ...(opts?.hidden === true ? { hidden: true as const } : {}),
           },
           spentRateLimit(),
           opts?.rateLimitRetries,
@@ -6023,6 +6034,7 @@ function queuedSendOptions(
     replyDraft: message.replyDraft,
     stableId,
     pinnedConversationId: message.conversationId,
+    ...(message.hidden === true ? { hidden: true } : {}),
     // A manual Retry starts a fresh sandbox wait.
     ...(message.sandboxStartDeadline !== undefined && !message.requiresRetry
       ? { sandboxStartDeadline: message.sandboxStartDeadline }

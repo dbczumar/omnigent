@@ -3137,8 +3137,9 @@ function ComposerImpl(
     workspace: composerWorkspace ?? null,
     creationBranch: composerSession?.gitBranch ?? composerBranch ?? null,
   };
+  // A hidden instruction is sent without a row, so it never shows in the queue.
   const composerQueuedMessages = queuedMessages.filter(
-    (message) => message.conversationId === conversationId,
+    (message) => message.conversationId === conversationId && message.hidden !== true,
   );
   // The rows the queue strip shows: a send a rate limit holds stays in the transcript instead.
   const stripQueuedMessages = composerQueuedMessages.filter(

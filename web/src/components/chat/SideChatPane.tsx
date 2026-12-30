@@ -897,13 +897,17 @@ export function SideChatPane({
               sent={summarySent}
               onClick={() => {
                 followSentMessage();
-                setSummarySent(true);
+                // Confirmed only once the send succeeds; a failed one clears it.
                 void useChatStore
                   .getState()
                   .send(sideChatSendToMainPrompt(sourceChatId), boundAgentId, undefined, {
                     pinnedConversationId: childId,
                     hidden: true,
                   })
+                  .then(
+                    () => setSummarySent(true),
+                    () => setSummarySent(false),
+                  )
                   .finally(
                     () => void queryClient.invalidateQueries({ queryKey: ["session", childId] }),
                   );

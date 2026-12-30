@@ -435,7 +435,7 @@ function TranscriptImpl({
       ),
       // Sends a rate limit refused wait to go again where they were sent, after the rest.
       ...buildRateLimitedBubbles(
-        queuedMessages.filter((m) => m.conversationId === conversationId),
+        queuedMessages.filter((m) => m.conversationId === conversationId && m.hidden !== true),
         author,
         { retry: steerMessage, remove: dequeueMessage },
       ),
