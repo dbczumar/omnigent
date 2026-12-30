@@ -613,6 +613,51 @@ describe("GlobalTasksPage", () => {
     expect(screen.queryByRole("menuitemcheckbox", { name: /Shelved/ })).toBeNull();
   });
 
+  it("keeps a picked value with nothing listed, and one just unpicked until the menu closes", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    const shelved = () => screen.queryByRole("menuitemcheckbox", { name: /Shelved/ });
+    const openProjects = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-project"));
+      await screen.findByRole("menuitemcheckbox", { name: /No project/ });
+    };
+    const foldDone = async () =>
+      user.click(
+        within(await screen.findByTestId("global-tasks-done")).getByTestId(
+          "task-group-toggle-done",
+        ),
+      );
+    await foldDone();
+    await openProjects();
+    fireEvent.click(shelved()!);
+    await user.keyboard("{Escape}{Escape}");
+    await foldDone();
+    await openProjects();
+    // Its only task is folded away, but it's picked, so it's still offered.
+    expect(shelved()).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(shelved()!);
+    expect(shelved()).toHaveAttribute("aria-checked", "false");
+    await user.keyboard("{Escape}{Escape}");
+    await openProjects();
+    expect(shelved()).toBeNull();
+  });
+
   it("answers a question in place by commenting on its ticket", async () => {
     renderPage();
     const needs = await screen.findByTestId("global-tasks-needs-you");

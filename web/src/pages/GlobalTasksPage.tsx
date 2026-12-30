@@ -82,6 +82,11 @@ export function GlobalTasksPage() {
   const [newOpen, setNewOpen] = useState(false);
   // On a phone, the Filter menu shows one filter's choices in its place, as the ⋯ menu's Move does.
   const [filterPage, setFilterPage] = useState<FilterKey | null>(null);
+  // Choices toggled while the Filter menu is open stay listed until it closes, so a mis-tap
+  // can be undone in place.
+  const [toggledChoices, setToggledChoices] = useState<ReadonlySet<string>>(new Set());
+  // A picked value's name, for when no task in the list carries it any more.
+  const pickedLabels = useRef(new Map<string, string>());
   // The task just filed here: it leads its group, and is scrolled to and lit up once listed.
   const [fresh, setFresh] = useState<CreatedTask | null>(null);
   const [lit, setLit] = useState<string | null>(null);
@@ -160,11 +165,25 @@ export function GlobalTasksPage() {
     });
   };
 
+  const choiceLabel = (key: FilterKey, value: string) =>
+    options[key].find((option) => option.value === value)?.label ??
+    pickedLabels.current.get(`${key}:${value}`) ??
+    value;
+
   // A value with no tasks in this view would only empty the list, so it's offered once picked.
   const filterChoices = (key: FilterKey) => {
-    const choices = options[key].filter(
-      (option) => option.count > 0 || filters[key].includes(option.value),
-    );
+    const listed = new Set(options[key].map((option) => option.value));
+    const choices = [
+      ...options[key].filter(
+        (option) =>
+          option.count > 0 ||
+          filters[key].includes(option.value) ||
+          toggledChoices.has(`${key}:${option.value}`),
+      ),
+      ...filters[key]
+        .filter((value) => !listed.has(value))
+        .map((value) => ({ value, label: choiceLabel(key, value), count: 0 })),
+    ];
     return (
       <>
         <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
@@ -176,7 +195,11 @@ export function GlobalTasksPage() {
             key={option.value}
             checked={filters[key].includes(option.value)}
             onSelect={(event) => event.preventDefault()}
-            onCheckedChange={() => toggle(key, option.value)}
+            onCheckedChange={() => {
+              pickedLabels.current.set(`${key}:${option.value}`, option.label);
+              setToggledChoices((current) => new Set(current).add(`${key}:${option.value}`));
+              toggle(key, option.value);
+            }}
             className="mobile-touch-target items-start"
           >
             {key === "project" && option.value !== NO_PROJECT && (
@@ -286,11 +309,7 @@ export function GlobalTasksPage() {
               )}
             >
               <span className="text-muted-foreground">{FILTER_NAMES[key]} is</span>
-              {filters[key]
-                .map(
-                  (value) => options[key].find((option) => option.value === value)?.label ?? value,
-                )
-                .join(", ")}
+              {filters[key].map((value) => choiceLabel(key, value)).join(", ")}
               <button
                 type="button"
                 aria-label={`Clear ${FILTER_NAMES[key]} filter`}
@@ -302,7 +321,13 @@ export function GlobalTasksPage() {
             </span>
           ))}
 
-        <DropdownMenu onOpenChange={(menuOpen) => !menuOpen && setFilterPage(null)}>
+        <DropdownMenu
+          onOpenChange={(menuOpen) => {
+            if (menuOpen) return;
+            setFilterPage(null);
+            setToggledChoices(new Set());
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
