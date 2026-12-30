@@ -590,6 +590,7 @@ async def test_terminal_launch_with_bridge_inject_advertises_comment_tools(
         "sys_project_update",
         "sys_session_link_pr",
         "ui_open_file",
+        "sys_databricks_sign_in",
         "sys_agent_list",
         "sys_agent_get",
         "sys_agent_download",

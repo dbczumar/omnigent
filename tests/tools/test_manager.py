@@ -74,6 +74,8 @@ _ALWAYS_PRESENT_TOOLS: frozenset[str] = frozenset(
         # peer_session_messaging; the server enforces its own flags.
         "sys_session_message",
         "ui_open_file",
+        # Any session's work can need a workspace it isn't signed in to.
+        "sys_databricks_sign_in",
         # Read-only agent discovery tools are likewise always available
         # (global, permission-bounded reads of any accessible session's
         # agent / bundle).

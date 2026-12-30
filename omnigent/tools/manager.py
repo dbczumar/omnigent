@@ -591,12 +591,14 @@ class ToolManager:
 
     def _register_session_tools(self) -> None:
         """Register framework-owned tools for the current session."""
+        from omnigent.tools.builtins.databricks_sign_in import SysDatabricksSignInTool
         from omnigent.tools.builtins.ui import UiOpenFileTool
 
         self._tools[SysSessionCompactTool.name()] = SysSessionCompactTool()
         self._tools[SysSessionRenameTool.name()] = SysSessionRenameTool()
         self._tools[SysScheduledRunReportTool.name()] = SysScheduledRunReportTool()
         self._tools[UiOpenFileTool.name()] = UiOpenFileTool()
+        self._tools[SysDatabricksSignInTool.name()] = SysDatabricksSignInTool()
 
     def _register_agent_mgmt_tools(self) -> None:
         """

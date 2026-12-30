@@ -5122,6 +5122,7 @@ _OMNIGENT_ALLOW_RULES = (
     "mcp__omnigent__sys_user_inbox_post",
     "mcp__omnigent__update_comment",
     "mcp__omnigent__ui_open_file",
+    "mcp__omnigent__sys_databricks_sign_in",
 )
 
 
