@@ -29,8 +29,9 @@ def agent_block(config: Any) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
-#: Factory tools an agent's own board doesn't offer. Its mandate changes only through
-#: ``omni_mandate_edit``, which keeps the same history; a proposal would be a second path.
+#: Factory tools an agent's own board doesn't offer, or refuse when called over MCP. Its
+#: mandate changes only through ``omni_mandate_edit``, which keeps the same history; a
+#: proposal over MCP would be a second path. ``omni_mandate_edit`` calls the tool in-process.
 UNOFFERED_ON_AGENT_BOARD = frozenset({"mandate_propose"})
 
 

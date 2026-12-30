@@ -19,8 +19,9 @@ over the same bridge. Both refuse outside an agent's project.
   of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
   :mod:`omnigent.omni_agents.mandate_edits`) and saves the result through Factory's
-  ``mandate_propose`` tool, which on an agent's project writes it at once with the same
-  access check, history and Undo as any other change the agent makes to its mandate.
+  ``mandate_propose`` tool, called in-process because the agent's board refuses that tool
+  over MCP. There it writes at once with the same access check, history and Undo as any
+  other change the agent makes to its mandate.
 - ``omni_agent_budget``: this month's spend, and setting or removing the monthly limit,
   for the agent's owner and Managers, the same people the Settings page lets do it.
 """
