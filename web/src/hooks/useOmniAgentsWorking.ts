@@ -15,7 +15,13 @@ export const OMNI_AGENTS_WORKING_REFETCH_MS = 3_000;
 export interface OmniAgentsWorkingView {
   /** Whether the agent with this id has a turn running. */
   agentWorking: (agentId: string) => boolean;
+  /** Numbers of the agent's own tasks that wait on the viewer, oldest first. */
+  agentNeedsYou: (agentId: string) => readonly number[];
+  /** How many questions wait on the viewer across these agents, each counted once. */
+  questionsWaiting: (agentIds: readonly string[]) => number;
 }
+
+const NONE: readonly number[] = [];
 
 /** The projects of the cached sessions with a turn running, as a stable sorted string. */
 function runningProjectsInCache(queryClient: ReturnType<typeof useQueryClient>): string {
@@ -50,6 +56,20 @@ export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorking
   return useMemo(() => {
     const agents = new Set(data?.agents ?? []);
     for (const projectId of cached ? cached.split("\n") : []) agents.add(projectId);
-    return { agentWorking: (agentId) => agents.has(agentId) };
+    const needsYou = data?.needs_you ?? {};
+    const asks = data?.needs_you_asks ?? {};
+    return {
+      agentWorking: (agentId) => agents.has(agentId),
+      agentNeedsYou: (agentId) => needsYou[agentId] ?? NONE,
+      questionsWaiting: (agentIds) => {
+        const keys = new Set<string>();
+        let unkeyed = 0;
+        for (const id of agentIds) {
+          if (asks[id]) for (const key of asks[id]) keys.add(key);
+          else unkeyed += (needsYou[id] ?? NONE).length;
+        }
+        return keys.size + unkeyed;
+      },
+    };
   }, [data, cached]);
 }

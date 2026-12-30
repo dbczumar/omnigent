@@ -338,9 +338,10 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/working")
     async def list_working_omni_agents(request: Request) -> dict[str, Any]:
-        """The caller's agents with a turn running or a task in hand on their own board.
+        """The caller's agents with a turn running or a task in hand on their own board,
+        and the tasks on each board that wait on the caller.
 
-        Polled every few seconds for the spinners on agent rows.
+        Polled every few seconds for the spinners and needs-you pills on agent rows.
         """
         from omnigent.omni_agents.working import working
 

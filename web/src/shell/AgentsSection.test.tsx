@@ -639,6 +639,124 @@ it("spins an agent's row while the server says one of its sessions has a turn ru
   expect(screen.queryByTestId("sidebar-agent-omni-working")).toBeNull();
 });
 
+it("pills an agent's row with how many of its tasks wait on the viewer", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("billing")]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: ["deploys"],
+    tasks: [],
+    needs_you: { deploys: [4, 9] },
+  });
+  renderSection();
+
+  const pill = await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  expect(within(pill).getByTestId("attention-count").textContent).toBe("2");
+  expect(pill.textContent).toContain("2 tasks need you");
+  // Waiting on the viewer and working at once shows both.
+  expect(screen.getByTestId("sidebar-agent-deploys-working")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-billing-needs-you")).toBeNull();
+  expect(screen.queryByTestId("sidebar-agent-omni-needs-you")).toBeNull();
+});
+
+it("rolls a collapsed creator's agents' waiting tasks up to its row", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+    agent("billing", { created_by: omni.id, parent_id: omni.id }),
+  ]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: [],
+    tasks: [],
+    needs_you: { "omni-id": [1], deploys: [4], billing: [7, 8] },
+    // Omni's task 1 waits through deploys' task 4, so the two are one question.
+    needs_you_asks: {
+      "omni-id": ["deploys:t4"],
+      deploys: ["deploys:t4"],
+      billing: ["billing:t7", "billing:t8"],
+    },
+  });
+  renderSection();
+
+  const rolled = await screen.findByTestId("sidebar-agent-omni-needs-you");
+  expect(within(rolled).getByTestId("attention-count").textContent).toBe("3");
+  fireEvent.click(screen.getByTestId("sidebar-agent-omni-caret"));
+  expect(
+    within(screen.getByTestId("sidebar-agent-omni-needs-you")).getByTestId("attention-count")
+      .textContent,
+  ).toBe("1");
+  expect(
+    within(screen.getByTestId("sidebar-agent-billing-needs-you")).getByTestId("attention-count")
+      .textContent,
+  ).toBe("2");
+  expect(
+    within(screen.getByTestId("sidebar-agent-deploys-needs-you")).getByTestId("attention-count")
+      .textContent,
+  ).toBe("1");
+});
+
+it("opens a collapsed creator's group when only its agents wait on the viewer", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+  ]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: [],
+    tasks: [],
+    needs_you: { deploys: [4] },
+  });
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-omni-needs-you");
+  expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
+  fireEvent.click(screen.getByTestId("sidebar-agent-omni"));
+  expect(await screen.findByTestId("sidebar-agent-deploys-needs-you")).toBeTruthy();
+});
+
+it("opens an agent's thread on its oldest task waiting on the viewer", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("billing")]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: [],
+    tasks: [],
+    needs_you: { deploys: [4, 9] },
+  });
+  api.getOmniAgentThread.mockImplementation(async (id: string) => ({
+    agent_id: id,
+    conversation_id: `thread-${id}`,
+  }));
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-deploys?task=T-4"));
+  fireEvent.click(screen.getByTestId("sidebar-agent-billing"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-billing"));
+});
+
+it("drops an agent's pill once nothing waits on the viewer", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: [],
+    tasks: [],
+    needs_you: { deploys: [4] },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderSection(undefined, client);
+
+  await screen.findByTestId("sidebar-agent-deploys-needs-you");
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [], needs_you: {} });
+  await act(() => client.refetchQueries({ queryKey: ["omni-agents-working"] }));
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-deploys-needs-you")).toBeNull());
+});
+
+it("keeps an agent past the cap listed while a task waits on the viewer", async () => {
+  const many = Array.from({ length: 10 }, (_, i) => agent(`agent${i}`));
+  api.listOmniAgents.mockResolvedValue([omni, ...many]);
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [], needs_you: { agent9: [2] } });
+  renderSection();
+
+  expect(await screen.findByTestId("sidebar-agent-agent9-needs-you")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-agent8")).toBeNull();
+});
+
 it("spins an agent's row from its loaded chat's turn before the next poll, and stops after", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
