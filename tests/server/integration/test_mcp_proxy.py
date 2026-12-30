@@ -271,9 +271,11 @@ async def test_mcp_tools_list_skips_the_reconnect_wait_for_another_replica(
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A runner whose tunnel is on another replica can't reconnect here, so don't wait."""
+    """Sharded, a runner whose tunnel is on another replica can't reconnect here: don't wait."""
     import omnigent.runner.routing as routing_module
+    import omnigent.server.routes._host_launch as host_launch_module
 
+    monkeypatch.setattr(host_launch_module, "_host_sharded", True)
     session = await create_test_session(client, name="mcp-list-elsewhere")
     assert get_conversation_store().set_runner_id(session["id"], "runner_elsewhere")
     monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
@@ -284,6 +286,81 @@ async def test_mcp_tools_list_skips_the_reconnect_wait_for_another_replica(
         _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=8)), timeout=5.0
     )
     assert resp.json()["error"]["message"] == MCP_RUNNER_UNREACHABLE_MESSAGE
+
+
+async def test_mcp_tools_list_waits_while_a_rollout_moves_the_tunnel(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Unsharded, a call that lands on the new process mid-rollout waits for the tunnel.
+
+    The old process holds every host and runner tunnel until it recycles them, so
+    for a few seconds the host reads online but isn't on this process.
+    """
+    import omnigent.runner.routing as routing_module
+
+    session = await create_test_session(client, name="mcp-list-rollout")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_moving")
+    monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
+    monkeypatch.setattr(
+        app.state.runner_router, "host_is_on_another_replica", lambda host_id: host_id == "host_b"
+    )
+    schema = {"type": "function", "name": "tracker__update", "description": "Update."}
+
+    def runner_execute(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/v1/sessions/{session['id']}/mcp/execute"
+        return httpx.Response(200, json={"result": {"schemas": [schema]}})
+
+    # The fake tunnel can't answer requests, so serve the runner's endpoint here.
+    async with httpx.AsyncClient(
+        base_url="http://runner.example.invalid",
+        transport=httpx.MockTransport(runner_execute),
+    ) as runner_client:
+        monkeypatch.setattr(
+            app.state.runner_router, "_client_for_runner", lambda _runner_id: runner_client
+        )
+        call = asyncio.ensure_future(
+            _post_mcp(client, session["id"], _jsonrpc("tools/list", rpc_id=11))
+        )
+        await asyncio.sleep(0.3)
+        assert not call.done(), "the proxy failed the call before the tunnel moved here"
+        register_test_runner(app, "runner_moving")
+        resp = await asyncio.wait_for(call, timeout=10)
+
+    assert resp.status_code == 200
+    assert [tool["name"] for tool in resp.json()["result"]["tools"]] == ["tracker__update"]
+
+
+async def test_a_tool_call_mid_rollout_is_held_for_the_runner_to_resend(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unsharded, a lookup that misses mid-rollout may still recover, so a runner's
+    tools/call is answered "not started" and resent rather than failed outright."""
+    import omnigent.runner.routing as routing_module
+
+    monkeypatch.setattr(helpers_module, "_MCP_RUNNER_RECONNECT_GRACE_S", 0.05)
+    session = await create_test_session(client, name="mcp-call-rollout")
+    assert get_conversation_store().set_runner_id(session["id"], "runner_moving")
+    monkeypatch.setattr(routing_module, "routing_host_id", lambda conv, store, **_: "host_b")
+    monkeypatch.setattr(
+        app.state.runner_router, "host_is_on_another_replica", lambda host_id: host_id == "host_b"
+    )
+    request = AsyncMock()
+    request.app = app
+
+    lookup = await helpers_module._runner_client_for_mcp(
+        session["id"],
+        app.state.runner_router,
+        conversation_store=get_conversation_store(),
+        request=request,
+    )
+
+    assert lookup.client is None
+    assert lookup.reconnectable is True
 
 
 # ── Tests: tools/call validation ──────────────────────────
