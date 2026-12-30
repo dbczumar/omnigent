@@ -268,6 +268,7 @@ function renderDesktopPicker({
   options = OPTIONS,
   agentAccess,
   costRoutingEligible = false,
+  effortLevels = ["low", "medium", "high", "xhigh", "max"],
 }: {
   hostId?: string | null;
   hosts?: Host[];
@@ -277,6 +278,7 @@ function renderDesktopPicker({
   /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
   agentAccess?: OmniAgent["access"];
   costRoutingEligible?: boolean;
+  effortLevels?: readonly string[];
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.mocked(listOmniAgents).mockResolvedValue(
@@ -299,7 +301,7 @@ function renderDesktopPicker({
           harnessLabel={harnessLabel}
           showModels
           showEffort
-          effortLevels={["low", "medium", "high", "xhigh", "max"]}
+          effortLevels={effortLevels}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
           codexModelOptions={options}
@@ -433,6 +435,34 @@ it("an effort under the current model reported by its catalog id changes only th
   fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
   expect(setModel).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "the model a budget fallback moved it to",
+    "claude-opus-5-5",
+    "Claude Opus 5.5",
+    "Claude Opus 5.6",
+  ],
+  ["the reported model when no fallback is pending", null, "Claude Opus 5.6", "Claude Opus 5.5"],
+])("the chip shows %s", (_case, budgetMovedModel, shown, hidden) => {
+  // The pane still reports the spent model; the next message hands it the new one.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-opus-5-6",
+    sessionModelOverride: "claude-opus-5-5",
+    budgetMovedModel,
+  });
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-6", displayName: "Claude Opus 5.6" },
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+    ],
+  });
+  const chip = screen.getByTestId("composer-config-gear");
+  expect(chip).toHaveTextContent(shown);
+  expect(chip).not.toHaveTextContent(hidden);
 });
 
 it("an effort under another model switches to that model at that effort", async () => {
@@ -648,6 +678,10 @@ it("on a phone, a Harness row below the models opens the host's harnesses", asyn
   expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
   expect(harnessRow).toHaveClass("mobile-touch-target");
   expect(harnessRow).toHaveTextContent("Claude Code");
+  // The phone row shows the harness's icon before its name, as the desktop row does.
+  expect(
+    screen.getByTestId("composer-harness-current").querySelector("[data-harness-icon]"),
+  ).not.toBeNull();
 
   fireEvent.click(harnessRow);
   const page = await screen.findByTestId("composer-harness-menu");
@@ -770,6 +804,30 @@ it("keeps a switch pending across closing the menu, and still reports its failur
   await waitFor(() =>
     expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
   );
+});
+
+it.each([
+  ["five levels share one even row", ["low", "medium", "high", "xhigh", "max"], "grid"],
+  [
+    "a longer ladder wraps",
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "flex-wrap",
+  ],
+])("on a phone, %s", async (_, levels, layout) => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "medium",
+  });
+  renderDesktopPicker({ effortLevels: levels });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const efforts = await screen.findByTestId("composer-agent-efforts");
+  const row = within(efforts).getByRole("group", { name: "Effort" });
+  expect(within(row).getAllByRole("menuitemradio")).toHaveLength(levels.length);
+  // Seven 44px segments can't share a phone menu's row without overlapping.
+  expect(row).toHaveClass(layout);
 });
 
 it("keeps the Effort section in the menu when the current model has no row of its own", async () => {

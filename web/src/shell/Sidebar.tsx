@@ -4054,8 +4054,12 @@ function ConversationList({
     openProject.data?.shared === true
       ? openProject.data
       : null;
+  // An agent's backing project is listed under its agent, never here, shared or not.
   const visibleSharedProjects = useMemo(
-    () => (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects),
+    () =>
+      (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects).filter(
+        (project) => !project.omni_agent_id,
+      ),
     [temporarySharedProject, sharedProjects.projects],
   );
   // Projects appear in the nav once the viewer has one, owned or shared, even on a filter

@@ -18,6 +18,7 @@ from omnigent.omni_agents.guidance import (
     ROLE_OMNI_GUIDANCE,
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+from tests._helpers.omni_guidance import assert_lives_in
 
 OWNER = "owner@example.com"
 REQUESTER = "ann@example.com"
@@ -111,7 +112,7 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
 
 
 def test_omni_leaves_a_requester_only_step_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert "A step only the person can do" in text
-    assert "never do it for them" in text
-    assert REQUESTER_STEPS_GUIDANCE not in text
+    assert_lives_in("skill:omni-hand-off", "A step only the person can do", "never do it for them")
+    assert REQUESTER_STEPS_GUIDANCE not in OMNI_GUIDANCE.format(
+        name="Omni", purpose=DEFAULT_AGENT_PURPOSE
+    )

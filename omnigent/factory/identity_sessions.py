@@ -669,6 +669,39 @@ async def _authorized_start_identity_session(
             )
 
 
+async def _hold_coordinator_to_its_tools(
+    factory: FactoryRuntime,
+    project: Project,
+    identity_id: str,
+    session_id: str,
+) -> None:
+    """Give an agent board's coordinator, the router's own session, only coordination tools.
+
+    On every start or resume, so a coordinator started before this existed gets it too, and
+    a role's session that stopped coordinating (its board changed router) gets its tools back.
+    """
+    from omnigent.factory.coordinator_tools import (
+        ensure_coordinator_tools,
+        release_coordinator_tools,
+    )
+    from omnigent.omni_agents.wakes import is_agent_board
+    from omnigent.runtime import get_policy_store
+
+    # The store the policy hooks read, so the change holds on the next tool call.
+    policy_store = get_policy_store()
+    coordinates = is_agent_board(project) and identity_id == router_identity(factory, project)
+    try:
+        if not coordinates:
+            await asyncio.to_thread(release_coordinator_tools, policy_store, session_id)
+        elif not await asyncio.to_thread(ensure_coordinator_tools, policy_store, session_id):
+            _logger.warning("Coordinator session %s runs without its tool allowlist", session_id)
+    except Exception:
+        # The session is already running: a store error leaves it as it was, not unstarted.
+        _logger.warning(
+            "Couldn't set coordinator session %s's tool allowlist", session_id, exc_info=True
+        )
+
+
 async def replace_identity_session(
     request: Request,
     factory: FactoryRuntime,
@@ -1658,6 +1691,8 @@ async def _start_identity_session(
         "session_id": started.session_id,
         "created": not started.joined,
     }
+    if ticket is None:
+        await _hold_coordinator_to_its_tools(factory, project, snapshot.id, started.session_id)
     if (
         ticket is None
         and snapshot.active_session_id
@@ -1667,6 +1702,15 @@ async def _start_identity_session(
         result["session_notice"] = (
             "Started a new session because the previous session is no longer resumable."
         )
+    if (
+        ticket is not None
+        and ticket.branch_name is not None
+        and worktree_branch is None
+        and validated is not None
+        and validated.start.fields.get("host_type") != "managed"
+    ):
+        # A worker meant to get its own branch starts in its host's folder instead.
+        result["shared_folder"] = True
     return result
 
 

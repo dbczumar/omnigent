@@ -618,6 +618,15 @@
   @apply mobile-touch-target;
 }
 
+/* The 44px help button sets a label's line height on a phone, where its description is hidden, so
+   the switch beside it centers on that line rather than sitting at the top. */
+.settings-touch [data-slot="settings-label"] + [role="switch"] {
+  @variant max-md {
+    align-self: center;
+    margin-top: 0;
+  }
+}
+
 .settings-touch label:has(> input:is([type="checkbox"], [type="radio"])) {
   @variant max-md {
     min-height: 44px;

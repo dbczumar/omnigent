@@ -328,10 +328,8 @@ def _question(budget: Budget) -> str:
     )
 
 
-_DESCRIPTION_TAIL = (
-    "This task is for the agent's owner and Managers. Agents leave it alone: don't assign, "
-    "work or close it."
-)
+#: The last line of the description, which people read. Agents' own rule is in their guidance.
+_DESCRIPTION_TAIL = "This task is for the agent's owner and Managers."
 
 
 def _description(budget: Budget) -> str:

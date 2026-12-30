@@ -1,6 +1,6 @@
 ---
 name: omni-tasks
-description: "Load when you keep a task's sub-tasks up to date, or when a task grows big enough to become a project."
+description: "Load to keep a task's sub-tasks true, or when a task grows into a project"
 ---
 
 # Keep tasks true

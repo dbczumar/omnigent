@@ -527,8 +527,9 @@ function AgentRow({
             "flex w-full items-center border-0 text-left text-foreground transition-colors",
             nested && "pl-7",
             // On a phone each row action is a 44px target, so the label leaves room for them.
-            (caret || menu) && "pr-8 max-md:pr-12",
-            caret && menu && "pr-14 max-md:pr-[5.5rem]",
+            // Omni has no menu but keeps its slot, so every row's spinner shares one column.
+            "pr-8 max-md:pr-12",
+            caret && "pr-14 max-md:pr-[5.5rem]",
           )}
         >
           <AgentIcon agent={agent} />

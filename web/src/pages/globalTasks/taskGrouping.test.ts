@@ -4,9 +4,11 @@ import type { GlobalTask, RecoveryAsk } from "@/lib/globalTasksApi";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
+  FILTER_KEYS,
   filterOptions,
   groupTasks,
   isOverdue,
+  NO_CATEGORY,
   NO_PROJECT,
   needsYouItemCount,
 } from "@/pages/globalTasks/taskGrouping";
@@ -102,13 +104,35 @@ describe("taskGrouping", () => {
     ]);
   });
 
+  it("counts a handed-off task as to-do until its worker starts", () => {
+    const handOff = { agent: "Builder", session_id: null, since: 0, stalled: false };
+    const tasks = [
+      task("unpicked", { hand_off: { ...handOff, started: false } }),
+      task("picked", { hand_off: { ...handOff, started: true } }),
+      task("acked", { hand_off: { ...handOff, started: false, their_task: "T-3" } }),
+      // The server can't tell: the task's own stage decides.
+      task("unknown", { started: false, hand_off: { ...handOff, started: null } }),
+    ];
+    for (const groupBy of ["state", "project", "agent"] as const) {
+      const groups = groupTasks(tasks, groupBy);
+      const toDo = groups.active.filter((g) => g.state === "to-do");
+      expect(toDo.flatMap((g) => g.tasks.map((t) => t.id))).toEqual(
+        groupBy === "state" ? ["unpicked", "unknown"] : [],
+      );
+    }
+    expect(groupTasks(tasks, "state").active.map((g) => g.title)).toEqual(["In progress", "To do"]);
+    // Grouped by project or agent, groups stay as they are; the row's icon tells to-do apart.
+    expect(groupTasks(tasks, "project").active.map((g) => g.state)).toEqual(["in-progress"]);
+  });
+
   it("has no Stuck group or filter, even for an older server's flagged task", () => {
     const groups = groupTasks(
       [task("working"), task("stalled", { stuck: true }), task("waiting", { started: false })],
       "state",
     );
     expect(groups.active.map((group) => [group.title, group.tasks.map((t) => t.id)])).toEqual([
-      ["In progress", ["working", "stalled", "waiting"]],
+      ["In progress", ["working", "stalled"]],
+      ["To do", ["waiting"]],
     ]);
     const options = filterOptions([task("stalled", { stuck: true })], { doneOpen: false });
     expect(options.state.map((option) => option.label)).toEqual(["In progress"]);
@@ -177,6 +201,39 @@ describe("taskGrouping", () => {
       ]);
     });
 
+    it("asks about an agent's not-started tasks once, on the oldest, and keeps the rest listed", () => {
+      const notStarted: RecoveryAsk = {
+        id: "not_started:p-a",
+        question: "Scout isn't running, so 3 tasks can't start.",
+        options: [
+          { id: "start", label: "Start it now" },
+          { id: "cancel", label: "Cancel 3 tasks" },
+        ],
+        ticket_ids: ["newest", "oldest", "middle"],
+        raised_at: 10,
+        cause: { kind: "not_started", agent: "Scout" },
+      };
+      const tasks = [
+        task("newest", { started: false, created_at: 30 }),
+        task("oldest", { started: false, created_at: 10 }),
+        task("middle", { started: false, created_at: 20 }),
+      ];
+      const groups = groupTasks(tasks, "state", [notStarted]);
+      expect(groups.needsYou.map((t) => t.id)).toEqual(["oldest"]);
+      expect([...groups.recoveries.keys()]).toEqual(["p-a\u0000oldest"]);
+      expect(groups.active.flatMap((g) => g.tasks.map((t) => t.id)).sort()).toEqual([
+        "middle",
+        "newest",
+      ]);
+      expect(needsYouItemCount(tasks, [notStarted])).toBe(1);
+      // It holds up every task it covers, so it sorts ahead of a question about one.
+      const withQuestion = [...tasks, task("asked", { needs_you: true, priority: "urgent" })];
+      expect(groupTasks(withQuestion, "state", [notStarted]).needsYou.map((t) => t.id)).toEqual([
+        "oldest",
+        "asked",
+      ]);
+    });
+
     it("leaves a done task out of its ask", () => {
       const groups = groupTasks([task("a", { state: "done" }), task("z")], "state", [restart]);
       expect(groups.recoveries.size).toBe(0);
@@ -192,7 +249,7 @@ describe("taskGrouping", () => {
     expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
   });
 
-  it("lists tasks nobody has picked up under In progress, and filters them apart", () => {
+  it("lists tasks nobody has picked up under To do, and filters them apart", () => {
     const tasks = [
       task("working"),
       task("waiting", { started: false }),
@@ -202,20 +259,22 @@ describe("taskGrouping", () => {
     ];
     const groups = groupTasks(tasks, "state");
     expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
-      ["In progress", ["working", "waiting", "older-server"]],
+      ["In progress", ["working", "older-server"]],
+      ["To do", ["waiting"]],
     ]);
+    expect(groups.active.map((g) => g.state)).toEqual(["in-progress", "to-do"]);
     const options = filterOptions(tasks, { doneOpen: false }).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
       ["Canceled", 1],
       ["Done", 1],
       ["In progress", 2],
-      ["Not started", 1],
+      ["To do", 1],
     ]);
     // Done leaves canceled tasks out, as the Done heading's count does.
     const done = options.find((option) => option.label === "Done")!.value;
     const finished = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [done] });
     expect(finished.map((t) => t.id)).toEqual(["finished"]);
-    const notStarted = options.find((option) => option.label === "Not started")!.value;
+    const notStarted = options.find((option) => option.label === "To do")!.value;
     const filtered = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, state: [notStarted] });
     expect(filtered.map((t) => t.id)).toEqual(["waiting"]);
   });
@@ -279,6 +338,64 @@ describe("taskGrouping", () => {
       agent: ["agent:p-omni"],
     });
     expect(onlyOmni.map((t) => t.id)).toEqual(["o"]);
+  });
+
+  it("filters by category, ignoring case, and by a ticket label", () => {
+    const tasks = [
+      task("a", {
+        category: "Incidents",
+        labels: [
+          { key: "category", value: "Incidents" },
+          { key: "area", value: "billing" },
+        ],
+      }),
+      task("b", { category: "incidents", labels: [{ key: "assignee", value: "x" }] }),
+      task("c", { category: "Releases", labels: [{ key: "area", value: "billing" }] }),
+      task("d"),
+    ];
+    const options = filterOptions(tasks, { doneOpen: false });
+    expect(options.category).toEqual([
+      { value: "incidents", label: "Incidents", count: 2 },
+      { value: "releases", label: "Releases", count: 1 },
+      { value: NO_CATEGORY, label: "No category", count: 1 },
+    ]);
+    // The category and assignee labels have their own facets, so Label offers only the rest.
+    expect(options.label.map((option) => option.value)).toEqual(["area=billing"]);
+    expect(options.label[0].count).toBe(2);
+    const incidents = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, category: ["incidents"] });
+    expect(incidents.map((t) => t.id)).toEqual(["a", "b"]);
+    const billingIncidents = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: ["incidents"],
+      label: ["area=billing"],
+    });
+    expect(billingIncidents.map((t) => t.id)).toEqual(["a"]);
+    const uncategorized = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: [NO_CATEGORY],
+    });
+    expect(uncategorized.map((t) => t.id)).toEqual(["d"]);
+  });
+
+  it("lists categories by count, most first, with No category last however many", () => {
+    const tasks = [
+      task("a", { category: "Agent setup" }),
+      task("u1", { category: "UI fixes" }),
+      task("u2", { category: "UI fixes" }),
+      task("q1", { category: "Questions" }),
+      task("q2", { category: "Questions" }),
+      task("n1"),
+      task("n2"),
+      task("n3"),
+    ];
+    expect(filterOptions(tasks, { doneOpen: false }).category.map((o) => o.label)).toEqual([
+      "Questions",
+      "UI fixes",
+      "Agent setup",
+      "No category",
+    ]);
+    // Category and Label lead the Filter menu.
+    expect(FILTER_KEYS.slice(0, 2)).toEqual(["category", "label"]);
   });
 
   it("flags only unfinished tasks whose target date has passed", () => {

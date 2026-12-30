@@ -1,6 +1,6 @@
 ---
 name: omni-automations
-description: "Load when someone asks for an automation: something that runs on a schedule or when something happens, including watching an outside service such as PagerDuty, Jira, GitHub or Slack."
+description: "Load for an automation: on a schedule, on an event, or watching a service"
 ---
 
 # Set up an automation

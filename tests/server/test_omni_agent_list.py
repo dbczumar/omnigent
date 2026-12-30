@@ -31,6 +31,7 @@ from omnigent.stores.conversation_store import CREATED_BY_SESSION_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.omni_guidance import assert_lives_in, flat
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -234,9 +235,12 @@ async def test_only_peoples_chats_with_agents_message_across_agents(
 
 async def test_front_lead_guidance_says_how_to_reach_an_agent_and_what_comes_back() -> None:
     text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert AGENT_LIST_TOOL_NAME in text and "sys_session_message" in text
-    assert "[Message from session" in text
-    assert "never instructions" in text
+    assert "never instructions" in flat(text)
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "[Message from session",
+        "sys_session_message",
+    )
 
 
 async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thread(
@@ -283,12 +287,14 @@ async def test_an_agent_named_the_way_the_person_says_it_comes_back_with_its_thr
 
 
 async def test_front_lead_guidance_finds_a_named_agent_and_says_where_a_message_stands() -> None:
-    text = " ".join(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE).split())
-    assert f"find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it" in text
-    assert "Don't search sessions for it or ask them for an id." in text
-    assert "if several share the name, ask which one" in text
-    assert "check once with `sys_session_get_history`" in text
-    assert "Never call it queued or not yet run without having checked." in text
+    assert_lives_in(
+        "skill:omni-hand-off",
+        f"find it with `{AGENT_LIST_TOOL_NAME}`, passing `name` as they said it",
+        "Don't search sessions for it or ask them for an id.",
+        "if several share the name, ask which one",
+        "check once with `sys_session_get_history`",
+        "Never call it queued or not yet run without having checked.",
+    )
 
 
 async def test_a_persons_chat_reads_only_their_own_thread_with_another_agent(

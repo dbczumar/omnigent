@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.entities import Conversation, MessageData, NewConversationItem
+from omnigent.entities import Conversation, FunctionCallData, MessageData, NewConversationItem
 from omnigent.factory.assignees import identity_assignee, project_roles
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.identity_store import (
@@ -53,7 +53,7 @@ from omnigent.omni_agents.failure_watch import (
     lasting_failure,
     read_cycle,
 )
-from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE, BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -701,6 +701,8 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
         "acknowledged": False,
         "their_task": None,
         "asking": None,
+        "agent_icon": None,
+        "agent_builtin": None,
         "since": ticket.created_at,
         "stalled": False,
     }
@@ -1676,7 +1678,7 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
     paused_note = notes[1][1]
     assert paused_note.startswith("[System: Task paused]\n")
     assert f"T-{ticket.number} is no longer stuck" in paused_note
-    assert BUDGET_PAUSED_RULE in paused_note and "take that back" in paused_note
+    assert BUDGET_PAUSED_NOTE in paused_note and "take that back" in paused_note
     assert "Write a two-line poem" in paused_note
 
 
@@ -2278,6 +2280,36 @@ async def test_a_board_coordinator_that_lost_its_runner_is_revived_once_on_the_t
 
 
 @pytest.mark.asyncio
+async def test_an_agent_coordinator_is_revived_for_a_task_it_has_not_started_yet(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(board.project_id, user_id=ALICE)
+    assert project is not None
+    first = project_stages(factory_settings(project.config)).stages[0]
+    board.tickets.update_ticket(
+        board.project_id, board.ticket.id, actor=EventActor(user_id=ALICE), stage_id=first.id
+    )
+    board.conversations.set_labels(
+        board.coordinator, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected"}
+    )
+    starts = _RoleStarts(db_uri)
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=time.time,
+    )
+
+    # Only the router starts a new task, so a board with nothing past its first stage still
+    # gets its router back.
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+
+
+@pytest.mark.asyncio
 async def test_a_board_back_office_that_is_archived_is_started_again_on_the_timer(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -2851,3 +2883,92 @@ async def test_a_dead_worker_on_an_open_question_is_restarted_and_the_ask_is_lef
     assert [label["value"] for label in stored.labels if label["key"] == "needs-human"] == [
         "Which window should we use?"
     ]
+
+
+async def _quiet_ticket_worker(client_for: Any, db_uri: str) -> tuple[Any, str, Any, str]:  # noqa: F811
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    ticket = SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        project_id,
+        title="Write the runbook",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+    return factory, project_id, ticket, worker
+
+
+def _write_at(
+    conversations: SqlAlchemyConversationStore, session_id: str, at: float, item: Any
+) -> None:
+    with patch(
+        "omnigent.stores.conversation_store.sqlalchemy_store.now_epoch", return_value=int(at)
+    ):
+        conversations.append(session_id, [item])
+
+
+def _tool_call(index: int) -> NewConversationItem:
+    data = FunctionCallData(
+        agent="worker", name="create_pull_request", arguments="{}", call_id=f"call-{index}"
+    )
+    return NewConversationItem(response_id="turn-1", type="function_call", data=data)
+
+
+def _prompt() -> NewConversationItem:
+    data = MessageData(role="user", content=[{"type": "input_text", "text": "Continue"}])
+    return NewConversationItem(response_id="turn-1", type="message", data=data)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_busy_in_its_session_is_never_restarted_or_flagged(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    factory, project_id, ticket, worker = await _quiet_ticket_worker(client_for, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    start = time.time()
+    clock = [start]
+    watch = FailureWatch(factory, conversations, _RecordingDelivery(), clock=lambda: clock[0])
+    # Well past the 60 min stall time with no ticket comment, but tool calls (one opening
+    # a pull request) keep landing in the worker's own session.
+    for index in range(1, 8):
+        clock[0] = start + index * 15 * 60
+        _write_at(conversations, worker, clock[0] - 60, _tool_call(index))
+        await watch.check_once()
+    assert clock[0] - start >= 90 * 60
+    assert _watch_events(tickets, project_id, ticket.id) == []
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_session_holds_only_prompts_still_stalls(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    factory, project_id, ticket, worker = await _quiet_ticket_worker(client_for, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    start = time.time()
+    # It did something once, long ago; since then only prompts arrived, which aren't its work.
+    _write_at(conversations, worker, start, _tool_call(0))
+    clock = [start + 90 * 60]
+    _write_at(conversations, worker, clock[0] - 60, _prompt())
+    watch = FailureWatch(factory, conversations, _RecordingDelivery(), clock=lambda: clock[0])
+    await watch.check_once()
+    lines = _watch_events(tickets, project_id, ticket.id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart"]
+    assert "no progress for 90 min" in lines[0].payload["text"]

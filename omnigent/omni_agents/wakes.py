@@ -7,9 +7,10 @@ once every ten minutes:
 
 - **urgent**, delivered at once: a new ticket, even one an agent filed; a question for
   the coordinator (an ask, or a comment that ``@``-mentions it); a ``needs-human`` raise;
-  and anything on an Urgent ticket (see :func:`is_urgent_ticket`);
-- **routine**, batched into the digest: a ticket moved into an end stage, so the
-  coordinator hears the worker finished, and the other events the digest carries.
+  a ticket moved into an end stage, or its final update, because the coordinator is
+  often waiting on that worker to answer the person or start the next step; and anything on an Urgent ticket
+  (see :func:`is_urgent_ticket`);
+- everything else waits for the digest, which also backstops a wake that was missed.
 
 Another session's comment on a ticket wakes the ticket's worker at once (see
 ``FactoryNotifications._plan``); workers are always woken at once.
@@ -82,7 +83,8 @@ def coordinator_wake(
     # A pending notification carries no payload; only a read event can show its content.
     payload = getattr(event, "payload", None) or {}
     if event.kind == "comment":
-        return "urgent" if payload.get("ask") or mentions_coordinator else None
+        finished = payload.get("final") is True
+        return "urgent" if payload.get("ask") or finished or mentions_coordinator else None
     if event.kind != "updated":
         return None
     changes = payload.get("changes")
@@ -99,7 +101,7 @@ def coordinator_wake(
     if not isinstance(stage_id, str):
         return None
     stage = project_stages(settings).get(stage_id)
-    return "routine" if stage is not None and stage.is_complete else None
+    return "urgent" if stage is not None and stage.is_complete else None
 
 
 def wakes_now(urgency: WakeUrgency | None) -> bool:

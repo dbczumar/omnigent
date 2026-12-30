@@ -26,6 +26,24 @@ describe("listedTaskState", () => {
   });
 });
 
+describe("listedTaskState of a handed-off task", () => {
+  const handOff = { agent: "Builder", session_id: null, since: 0, stalled: false };
+  const review = { id: "review", name: "Review", is_complete: false, outcome: null } as const;
+
+  it("reads Not started until its worker starts, as its row's To do icon does", () => {
+    const waiting = { needs_you: false, stage: review, started: true };
+    expect(listedTaskState({ ...waiting, hand_off: { ...handOff, started: false } })).toBe(
+      "Not started",
+    );
+    expect(listedTaskState({ ...waiting, hand_off: { ...handOff, started: true } })).toBe(
+      "In progress",
+    );
+    expect(listedTaskState({ ...waiting, hand_off: { ...handOff, started: null } })).toBe(
+      "In progress",
+    );
+  });
+});
+
 describe("taskState", () => {
   const ticket = { ask: null, completed_at: null };
 

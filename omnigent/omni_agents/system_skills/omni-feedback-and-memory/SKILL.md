@@ -1,6 +1,6 @@
 ---
 name: omni-feedback-and-memory
-description: "Load when someone gives feedback on how you work, asks you to remember something, or you change your mandate or roles: what goes in the mandate, a role, their preferences or memory."
+description: "Load for feedback on how you work, remembering things, your mandate or roles"
 ---
 
 # Learn from feedback

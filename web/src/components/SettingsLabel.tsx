@@ -36,7 +36,7 @@ export function SettingsLabel({
   const [tooltipOpen, setTooltipOpen] = useState(false);
 
   return (
-    <div className={cn("min-w-0", className)}>
+    <div data-slot="settings-label" className={cn("min-w-0", className)}>
       <div className="flex items-center gap-1.5">
         <span id={labelId} className={cn("text-ui font-normal md:font-medium", labelClassName)}>
           {label}

@@ -4,7 +4,6 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ChevronLeftIcon,
-  ChevronRightIcon,
   ClockPlusIcon,
   DownloadIcon,
   EllipsisIcon,
@@ -96,6 +95,7 @@ import { useArchivePrompt } from "./ArchivePrompt";
 import { cn } from "@/lib/utils";
 import { MOBILE_GLASS_SURFACE } from "./mobileGlass";
 import { conversationDisplayLabel } from "./sidebarNav";
+import { HeaderHarnessEntryItem } from "./HeaderHarnessMenu";
 import { MobileHeaderButton } from "./MobileHeaderButton";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { RenameAgentDialog } from "./RenameAgentDialog";
@@ -388,19 +388,13 @@ export function HeaderConversationMenu({
     <>
       {harnessEntry && (
         <>
-          <DropdownMenuItem
-            data-testid="header-harness-entry"
+          <HeaderHarnessEntryItem
+            entry={harnessEntry}
             className={itemClass}
-            onSelect={() => {
+            onPick={() => {
               harnessPicked.current = true;
             }}
-          >
-            <span className="flex size-3.5 shrink-0 items-center justify-center">
-              {harnessEntry.icon}
-            </span>
-            <span className="min-w-0 flex-1 truncate">{harnessEntry.label}</span>
-            <ChevronRightIcon className="size-3.5 text-muted-foreground" />
-          </DropdownMenuItem>
+          />
           <DropdownMenuSeparator />
         </>
       )}
@@ -651,7 +645,8 @@ export function HeaderConversationMenu({
         modal={!isMobile}
         onOpenChange={(open) => {
           setMenuOpen(open);
-          if (!open) setProjectPickerOpen(false);
+          if (open) harnessPicked.current = false;
+          else setProjectPickerOpen(false);
         }}
       >
         <DropdownMenuTrigger asChild>
@@ -668,9 +663,6 @@ export function HeaderConversationMenu({
           </MobileHeaderButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
-          onOpenAutoFocus={() => {
-            harnessPicked.current = false;
-          }}
           onCloseAutoFocus={(event) => {
             if (!harnessPicked.current) return;
             harnessPicked.current = false;
