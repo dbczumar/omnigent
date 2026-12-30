@@ -29,6 +29,11 @@ def agent_block(config: Any) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
+def awaiting_introduction(block: dict[str, Any]) -> bool:
+    """Whether a new agent's own first turn hasn't introduced it yet, named at send or not."""
+    return block.get("unnamed") is True or block.get("named_at_send") is True
+
+
 #: Factory tools an agent's own board doesn't offer, or refuse when called over MCP. Its
 #: mandate changes only through ``omni_mandate_edit``, which keeps the same history; a
 #: proposal over MCP would be a second path. ``omni_mandate_edit`` calls the tool in-process.

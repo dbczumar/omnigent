@@ -1889,7 +1889,7 @@ class OmniTaskTools:
         if agent.builtin is not None:
             return _error("Omni keeps its own name")
         instructions = seeded_mandate(spec.instructions)
-        if instructions and not agent.unnamed:
+        if instructions and not agent.awaiting_introduction:
             return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
         try:
             # Seeded before the naming ends the placeholder, so a failed write can be retried.
