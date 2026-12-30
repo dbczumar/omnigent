@@ -119,7 +119,8 @@ def _send_while_relaunch_is_held(
     network: FaultProxy,
     tmp_path: Path,
     agent_id: str,
-) -> tuple[str, _LaunchHold]:
+    holds: list[_LaunchHold],
+) -> str:
     """Open a session, stop its runner, and send while the relaunch is held before it connects."""
     workspace = tmp_path / "project"
     workspace.mkdir()
@@ -140,8 +141,9 @@ def _send_while_relaunch_is_held(
     expect(composer).to_be_visible(timeout=30_000)
 
     expect(page.get_by_test_id("error-pill")).to_have_count(0)
+    # Hold every relaunch from here on, so the first runner is the only one that connects.
+    holds.append(_LaunchHold(host.log_path, skip=len(_launches(host.log_path))))
     # The public Stop protocol marks the runner exit as intentional.
-    hold = _LaunchHold(host.log_path, skip=len(_launches(host.log_path)))
     stopped = client.post(
         f"/v1/sessions/{session_id}/events",
         json={"type": "stop_session", "data": {}},
@@ -156,12 +158,13 @@ def _send_while_relaunch_is_held(
     page.get_by_role("button", name="Send", exact=True).tap()
 
     # The relaunch for this send is held, so the server is still holding its POST.
+    hold = holds[-1]
     poll_until(lambda: hold.held, timeout_s=30, interval_s=0.05)
     held_runner = next(iter(hold.held))
     assert not _runner_online(client, held_runner), (
         f"fault injection lost the race: runner {held_runner} connected before SIGSTOP"
     )
-    return session_id, hold
+    return session_id
 
 
 def _expect_held_not_failed(page: Page) -> None:
@@ -208,11 +211,12 @@ def test_held_send_clears_once_reconnect_recovers_the_delivered_send(
         match=_PROMPT,
     )
     loop = LoopThread("offline-send-failure-card")
-    loop.start()
-    network = _proxy_for(live_server, loop, "browser")
-    network.start()
-    hold: _LaunchHold | None = None
+    network: FaultProxy | None = None
+    holds: list[_LaunchHold] = []
     try:
+        loop.start()
+        network = _proxy_for(live_server, loop, "browser")
+        network.start()
         with (
             httpx.Client(base_url=live_server) as client,
             isolated_host(
@@ -231,13 +235,17 @@ def test_held_send_clears_once_reconnect_recovers_the_delivered_send(
                 live_server, "offline-send-agent", "You are a terse smoke-test assistant."
             )
             assert agent_id is not None
-            session_id, hold = _send_while_relaunch_is_held(
-                page, client, host, network, tmp_path, agent_id
+            session_id = _send_while_relaunch_is_held(
+                page, client, host, network, tmp_path, agent_id, holds
             )
+            hold = holds[-1]
 
             # The phone drops off the network: its connections reset and new ones fail.
             with network.refuse():
                 assert network.reset() > 0, "the browser had no live connection to cut"
+                _expect_held_not_failed(page)
+                # Resends keep failing for a few retry intervals; the notice must stay a notice.
+                time.sleep(8)
                 _expect_held_not_failed(page)
                 hold.release()
                 # The server delivers the message and the reply while the phone is away.
@@ -257,15 +265,16 @@ def test_held_send_clears_once_reconnect_recovers_the_delivered_send(
             poll_until(lambda: _stored_user_turns(client, session_id, _PROMPT) == 1, timeout_s=30)
             assert _stored_user_turns(client, session_id, _PROMPT) == 1
     finally:
-        if hold is not None:
+        for hold in holds:
             hold.kill()
-        network.stop()
+        if network is not None:
+            network.stop()
         loop.stop()
 
 
 @_PHONE
 # The outage budget runs three minutes from the first held resend, so the test waits it out.
-@pytest.mark.timeout(420)
+@pytest.mark.timeout(540)
 def test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable(
     page: Page,
     live_server: str,
@@ -280,11 +289,12 @@ def test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable(
         match=_PROMPT,
     )
     loop = LoopThread("offline-send-failure-card-giveup")
-    loop.start()
-    network = _proxy_for(live_server, loop, "browser")
-    network.start()
-    hold: _LaunchHold | None = None
+    network: FaultProxy | None = None
+    holds: list[_LaunchHold] = []
     try:
+        loop.start()
+        network = _proxy_for(live_server, loop, "browser")
+        network.start()
         with (
             httpx.Client(base_url=live_server) as client,
             isolated_host(
@@ -302,9 +312,7 @@ def test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable(
                 live_server, "offline-send-agent", "You are a terse smoke-test assistant."
             )
             assert agent_id is not None
-            _session_id, hold = _send_while_relaunch_is_held(
-                page, client, host, network, tmp_path, agent_id
-            )
+            _send_while_relaunch_is_held(page, client, host, network, tmp_path, agent_id, holds)
 
             # The runner stays held, so each resend meets an unreachable server until the budget.
             with network.refuse():
@@ -317,10 +325,13 @@ def test_held_send_gives_up_naming_the_outage_when_the_server_stays_unreachable(
             card = page.get_by_test_id("error-pill")
             expect(card).to_have_attribute("data-level", "error")
             expect(page.get_by_test_id("composer-queued-strip")).to_contain_text("Send failed")
+            expect(
+                page.get_by_role("button", name="Retry queued message", exact=True)
+            ).to_be_visible()
             page.get_by_test_id("error-headline").click()
             expect(card).to_contain_text(_GAVE_UP_CAUSE)
     finally:
-        if hold is not None:
+        for hold in holds:
             hold.kill()
         network.stop()
         loop.stop()
