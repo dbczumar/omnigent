@@ -180,6 +180,19 @@ CITED_ONLY_ADDS = (
 )
 
 
+def _own_notes(call: BetaToolCall, role: str, path: str, refusal: str) -> BetaStoreError:
+    """*refusal*, naming where the role's own notes would keep what *path* holds."""
+    from omnigent.factory.beta.tools import _worker_ticket
+
+    rest = path.removeprefix("/project")
+    ticket_id = _worker_ticket(call)
+    folder = f"/identities/{role}" + (f"/tickets/{ticket_id}" if ticket_id else "")
+    return BetaStoreError(
+        f"{refusal} To keep it in your role's own notes instead, write it to {folder}{rest} "
+        "with no `source`."
+    )
+
+
 def _on_a_ticket(call: BetaToolCall) -> bool:
     """Whether *call*'s session works a ticket: linked to one, or labelled its worker."""
     from omnigent.factory.beta.tools import _worker_ticket
@@ -240,7 +253,7 @@ def agent_memory_change(
     assert isinstance(options, MemoryWrite)
     if options.source is None:
         if requester is None:
-            raise BetaStoreError(NO_SOURCE)
+            raise _own_notes(call, role, path, NO_SOURCE)
         return _save_for(call, requester, path, options.text, "No source cited")
     # A session linked to no ticket (the Lead, say) acts for the person whose task it
     # cites. It gets their say over what's shared, not their right to replace entries:
@@ -264,7 +277,7 @@ def agent_memory_change(
     # A Manager's answer on their own task is shared at once; anyone else's stays theirs.
     if options.source.kind in TASK_SOURCE_KINDS and not _manages(requester_level):
         if requester is None:
-            raise BetaStoreError(NO_ONES_TASK)
+            raise _own_notes(call, role, path, NO_ONES_TASK)
         return _save_for(
             call, requester, path, options.text, "A task isn't a source everyone can see"
         )
