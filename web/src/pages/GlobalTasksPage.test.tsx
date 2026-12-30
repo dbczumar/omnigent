@@ -273,9 +273,7 @@ describe("GlobalTasksPage", () => {
     expect(working).not.toHaveTextContent("In progress");
     expect(working).not.toHaveTextContent("Working");
     const paused = screen.getByTestId("global-task-t-paused");
-    expect(within(paused).getByTestId("task-row-paused-t-paused")).toHaveTextContent(
-      "Paused · budget",
-    );
+    expect(paused).not.toHaveTextContent("Paused");
     expect(within(paused).queryByTestId("task-row-state-t-paused")).toBeNull();
   });
 
@@ -973,7 +971,7 @@ describe("GlobalTasksPage", () => {
     expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
   });
 
-  it("flags a task held back by its agent's monthly limit", async () => {
+  it("says why a task its agent's monthly limit holds back is paused in its hover, not on the row", async () => {
     renderPage({
       list: {
         ...listing,
@@ -984,12 +982,14 @@ describe("GlobalTasksPage", () => {
       },
     });
     const paused = await screen.findByTestId("global-task-t-paused");
-    expect(within(paused).getByText("Paused · budget")).toBeTruthy();
-    // The flag sits beside a long title; it keeps its place rather than shrinking.
-    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass("shrink-0", "truncate");
-    expect(
-      within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
-    ).toBeNull();
+    // Rows carry no state pills; the reason is the hover's first part.
+    expect(paused).not.toHaveTextContent("Paused");
+    expect(paused.getAttribute("title")).toMatch(
+      /^Paused: its agent reached its monthly spend limit/,
+    );
+    expect(screen.getByTestId("global-task-t-going").getAttribute("title") ?? "").not.toContain(
+      "Paused",
+    );
   });
 
   it("puts the answer inside the row's Reply panel, under its question", async () => {
