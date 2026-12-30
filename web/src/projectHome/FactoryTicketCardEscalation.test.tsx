@@ -182,6 +182,25 @@ it("hides an agent's bookkeeping labels from its task cards", () => {
   expect(card).toHaveTextContent("which does it");
 });
 
+it("names the agent doing a handed-off task on its icon, not the board's assignee", () => {
+  for (const status of [false, true]) {
+    const card = status ? renderCardWithStatus(handedOffTicket) : renderCard(handedOffTicket);
+    expect(within(card).getByTestId("factory-card-agent-icon")).toHaveAttribute(
+      "title",
+      `Agent: ${AGENT_NAME}`,
+    );
+    cleanup();
+  }
+  const done = renderCard({
+    ...handedOffTicket,
+    labels: handedOffTicket.labels.filter((label) => label.key !== "waiting"),
+  });
+  expect(within(done).getByTestId("factory-card-agent-icon")).toHaveAttribute(
+    "title",
+    `Agent: ${AGENT_NAME}`,
+  );
+});
+
 it("says which agent a handed-off task waits on, by its whole name", () => {
   const card = renderCardWithStatus(handedOffTicket);
   const status = within(card).getByTestId("factory-card-status-text");
