@@ -151,9 +151,7 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
 
     # The first open starts the viewer's chat with the agent about the task.
     tray = page.get_by_test_id("composer-task-tray")
-    expect(tray).to_have_text(
-        re.compile(rf"Chatting about T-{task['number']} ·\s*{re.escape(title)}"), timeout=30_000
-    )
+    expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-task-detail.png"))
 

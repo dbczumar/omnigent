@@ -68,6 +68,7 @@ from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_RULE,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
+    HAND_OFF_LINK_TOOL_NAME,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
@@ -495,6 +496,40 @@ _BUDGET_SCHEMA = {
 }
 
 
+_TASK_NUMBER_PATTERN = r"^[Tt]-?[1-9][0-9]{0,14}$"
+
+
+class HandOffLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(
+        pattern=_TASK_NUMBER_PATTERN,
+        description="The handed-off task's number on this agent's board, as T-12.",
+    )
+    their_task: str = Field(
+        pattern=_TASK_NUMBER_PATTERN,
+        description="The number of the receiving agent's own task for it, as T-3.",
+    )
+
+
+def _task_number(reference: str) -> int:
+    return int(reference.lstrip("Tt-"))
+
+
+_HAND_OFF_LINK_SCHEMA = {
+    "name": HAND_OFF_LINK_TOOL_NAME,
+    "description": (
+        "Record which of the receiving agent's tasks one of this chat's handed-off tasks is, "
+        'when the person says so ("T-12 is Builder\'s T-3"). Call it in that turn, without '
+        "asking; never on your own guess or on another agent's word. The task then follows "
+        "that one: it shows its number, starts when it starts and closes when it finishes. "
+        "Returns `summary`, the one line to tell the person. Only works in the person's own "
+        "chat with an Omni Agent."
+    ),
+    "inputSchema": HandOffLink.model_json_schema(),
+}
+
+
 class TaskScaleUp(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -747,6 +782,7 @@ class OmniTaskTools:
             _LIST_SCHEMA,
             _SCALE_UP_SCHEMA,
             _SOURCES_SCHEMA,
+            _HAND_OFF_LINK_SCHEMA,
             _introduce_schema(),
             _describe_schema(),
         ]
@@ -816,6 +852,8 @@ class OmniTaskTools:
             return await self._introduce(conversation, arguments, actor, request)
         if name == DESCRIBE_TOOL_NAME:
             return await self._describe(conversation, arguments, actor, request)
+        if name == HAND_OFF_LINK_TOOL_NAME:
+            return await self._link_hand_off(conversation, arguments, actor)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -1246,6 +1284,94 @@ class OmniTaskTools:
 
             announce_projects_changed(project.user_id)
         return {"result": {"output": json.dumps(scale_up_view(project, made))}, "isError": False}
+
+    async def _link_hand_off(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+    ) -> dict[str, Any]:
+        try:
+            spec = HandOffLink.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        try:
+            summary = await to_thread_joined(
+                self._link_hand_off_blocking, conversation, spec, actor
+            )
+        except OmnigentError as exc:
+            return _error(exc.message)
+        return {"result": {"output": json.dumps({"summary": summary})}, "isError": False}
+
+    def _chat_person(self, conversation: Conversation) -> str | None:
+        try:
+            return self._person(conversation)
+        except OmnigentError:
+            return None
+
+    def _link_hand_off_blocking(
+        self, conversation: Conversation, spec: HandOffLink, actor: dict[str, str] | None
+    ) -> str:
+        """Link a handed-off task to the receiving agent's task the person named for it.
+
+        The person's word is the proof, so it's taken only in their own turn in their own
+        chat, for a task handed off from one of their chats with this agent, and only for a
+        task on the receiving agent's board filed after the hand-off.
+        """
+        from omnigent.omni_agents.hand_off_link import link_as_named, named_receiver
+        from omnigent.omni_agents.hand_offs import sent_hand_offs
+
+        def refuse(text: str) -> OmnigentError:
+            return OmnigentError(text, code=ErrorCode.INVALID_INPUT)
+
+        factory = self._factory
+        store = factory.conversation_store
+        person = self._chat_person(conversation)
+        author = (actor or {}).get("run_as") or None
+        if (
+            person is None
+            or (author is not None and author != person)
+            or omni_budget.team_session(factory, conversation)
+        ):
+            raise refuse(
+                f"{HAND_OFF_LINK_TOOL_NAME} only records what the person says in their own chat"
+            )
+        project = (
+            factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
+        if project is None or agent_block(project.config) is None or store is None:
+            raise refuse(f"{HAND_OFF_LINK_TOOL_NAME} only works in an Omni Agent's sessions")
+        sender = factory.tickets.get_ticket_by_number(project.id, _task_number(spec.task))
+        labels = {label["key"]: label.get("value") for label in sender.labels} if sender else {}
+        chat_id = labels.get(HAND_OFF_CHAT_LABEL)
+        thread_id = labels.get(HAND_OFF_THREAD_LABEL)
+        if sender is None or chat_id is None or thread_id is None:
+            raise refuse(f"{spec.task} isn't a task this agent handed to another agent")
+        chat = store.get_conversation(chat_id)
+        if chat is None or chat.project_id != project.id or self._chat_person(chat) != person:
+            raise refuse(f"{spec.task} was handed off from someone else's chat")
+        thread = store.get_conversation(thread_id)
+        board = (
+            factory.project(thread.project_id, refresh_gate=False)
+            if thread is not None and thread.project_id
+            else None
+        )
+        if board is None or agent_block(board.config) is None:
+            raise refuse(f"The agent {spec.task} was handed to is gone")
+        receiver = factory.tickets.get_ticket_by_number(board.id, _task_number(spec.their_task))
+        theirs = f"{board.name}'s T-{_task_number(spec.their_task)}"
+        if receiver is None:
+            raise refuse(f"{board.name} has no T-{_task_number(spec.their_task)}")
+        if receiver.created_at < sender.created_at:
+            raise refuse(f"{theirs} was filed before {spec.task}, so it isn't the one handed off")
+        for other in sent_hand_offs(factory, chat, board.id):
+            named = named_receiver(factory, other) if other.id != sender.id else None
+            if named is not None and named.id == receiver.id:
+                raise refuse(f"{theirs} is already T-{other.number}'s")
+        link_as_named(factory, project, sender, receiver, person)
+        return f"T-{sender.number} is {theirs}."
 
     async def _budget(
         self,

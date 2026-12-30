@@ -72,6 +72,12 @@ describe("FactoryTaskCost", () => {
     expect(screen.queryByTestId("factory-ticket-task-cost")).not.toBeInTheDocument();
   });
 
+  it("shows no cost for a spend-limit notice, which spends nothing", async () => {
+    renderCost([{ key: "omni-task" }, { key: "omni-budget" }]);
+    await waitFor(() => expect(fetchMock).not.toHaveBeenCalled());
+    expect(screen.queryByTestId("factory-ticket-task-cost")).not.toBeInTheDocument();
+  });
+
   it("shows no cost to someone who can't read the agent's spend", async () => {
     renderCost([{ key: "omni-task" }], 404);
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
