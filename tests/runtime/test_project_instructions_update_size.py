@@ -218,3 +218,13 @@ def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
         )
     finally:
         shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
+    # Claude Code counts UTF-16 units, so each emoji is two against the cap.
+    rules = "🚀 Ship it.\n" * 3000
+
+    chunks = hook_chunks(rules)
+
+    assert all(len(c.encode("utf-16-le")) // 2 <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
+    assert _reassembled(chunks) == rules
