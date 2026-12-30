@@ -1029,6 +1029,40 @@ def test_scheduled_run_completion_failed_carries_error_code() -> None:
     assert sched.update_calls == [("run_1", "failed", "dropped", "runner_disconnected")]
 
 
+def test_a_failed_turn_of_a_continued_run_reaches_the_turn_hooks() -> None:
+    """A continued run finished at delivery, so its failed turn still reaches the hooks."""
+    sched = _FakeScheduledTaskStore({})
+    session_live_state.configure(_RecordingStore(), sched)  # type: ignore[arg-type]
+    calls: list[tuple[str, str, str | None]] = []
+    session_live_state.add_turn_ended_hook(lambda *args: calls.append(args))
+    try:
+        session_live_state.persist_scheduled_run_completion(
+            "conv_1", "failed", error_code="budget_exhausted", error="out of budget"
+        )
+        session_live_state.submit("test_barrier", lambda: None).result(timeout=10)
+    finally:
+        session_live_state.configure(None)
+    assert calls == [("conv_1", "failed", "budget_exhausted")]
+    assert sched.update_calls == []
+
+
+def test_a_failed_fire_run_reaches_the_turn_hooks_with_its_error_code() -> None:
+    """A fire's own run that failed with the budget error also reaches the turn hooks."""
+    sched = _FakeScheduledTaskStore({"conv_1": "run_1"})
+    session_live_state.configure(_RecordingStore(), sched)  # type: ignore[arg-type]
+    calls: list[tuple[str, str, str | None]] = []
+    session_live_state.add_turn_ended_hook(lambda *args: calls.append(args))
+    try:
+        session_live_state.persist_scheduled_run_completion(
+            "conv_1", "failed", error_code="budget_exhausted"
+        )
+        session_live_state.submit("test_barrier", lambda: None).result(timeout=10)
+    finally:
+        session_live_state.configure(None)
+    assert sched.update_calls == [("run_1", "failed", None, "budget_exhausted")]
+    assert calls == [("conv_1", "failed", "budget_exhausted")]
+
+
 def test_scheduled_run_completion_noop_for_non_scheduled_conversation() -> None:
     """An interactive conversation has no running run → lookup only, no update.
 
