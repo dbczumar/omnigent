@@ -49,6 +49,7 @@ from omnigent.planes.project_records import (
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
+    from omnigent.factory.ticket_store import TicketEvent
 
 _logger = logging.getLogger(__name__)
 
@@ -93,6 +94,49 @@ def _last_brief(
         if cursor is None:
             break
     return None, -1, frozenset()
+
+
+def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
+    """Whether *child* had an open ask at *when*, so a parent question raised then relayed
+    it and the child's answer settles both."""
+    asked: TicketEvent | None = None
+    cursor: str | None = None
+    for _ in range(_CLOSED_LOOKBACK_PAGES):
+        page = factory.tickets.list_events_of_kind(
+            child.project_id, child.id, ASK_EVENT, after=cursor, limit=_BRIEF_LOOKBACK
+        )
+        asked = next((event for event in page.items if event.created_at <= when), None)
+        cursor = page.next_cursor
+        if asked is not None or cursor is None:
+            break
+    if asked is None:
+        return False
+    cursor = None
+    for _ in range(_CLOSED_LOOKBACK_PAGES):
+        page = factory.tickets.list_events(
+            child.project_id,
+            child.id,
+            after=cursor,
+            since_position=asked.position,
+            limit=_BRIEF_LOOKBACK,
+        )
+        for event in page.items:
+            if event.created_at > when:
+                return True
+            if _clears_ask(event.payload if isinstance(event.payload, dict) else {}):
+                return False
+        cursor = page.next_cursor
+        if cursor is None:
+            return True
+    return False
+
+
+def _clears_ask(payload: dict[str, Any]) -> bool:
+    if payload.get("cleared_by") is not None or payload.get("cleared_needs_human"):
+        return True
+    changes = payload.get("changes")
+    labels = changes.get("labels") if isinstance(changes, dict) else None
+    return isinstance(labels, list) and needs_human(labels) is None
 
 
 def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
@@ -417,6 +461,8 @@ class TaskBriefs:
             return False
         finished = completed_at(factory, child, stages)
         if finished is None or ask.raised_at is None or ask.raised_at >= finished:
+            return False
+        if not _asking_at(factory, child, ask.raised_at):
             return False
         question = needs_human(task.labels)
         text = f"Closed the question: T-{number}, which it asked about, is done."

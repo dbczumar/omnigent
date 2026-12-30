@@ -98,19 +98,22 @@ async def test_a_question_about_a_sub_task_closes_when_it_is_done_and_stuck_neve
     db_uri: str,
     clock: _Clock,
 ) -> None:
-    """Guards that an agent's question citing one sub-task closes once that sub-task is
-    done, and that flagging the task Stuck afterwards shows no question citing it."""
+    """Guards that a task's question relaying its sub-task's own closes once the sub-task's
+    is answered and it's done, and that flagging the task Stuck shows no question citing it."""
     client, _provider, app = await server("factory")
     briefs = TaskBriefs(app.state.factory)
     board, task, [(shipping, number), _] = await _task_with(
         client, db_uri, "Ship the usage page", "Polish the chart"
     )
+    # The sub-task's worker asks, and the task relays that question as its own.
+    await _agent_asks(client, db_uri, board, shipping, "PR #315 isn't merged. Merge it?")
     question = f"T-{number}: PR #315 is open and tested but isn't merged. Merge it?"
     await _agent_asks(client, db_uri, board, task, question)
     await briefs.heard(board, task)
     assert (await _ticket_view(client, board, task))["latest_update"] == f"Question: {question}"
 
     clock.now += 60
+    await _patch(client, board, shipping, {"remove_labels": ["needs-human"]})
     await _patch(client, board, shipping, {"stage_id": "done"})
     await briefs.heard(board, shipping)
 
@@ -203,6 +206,24 @@ async def test_a_question_about_another_boards_ticket_stays(
     briefs = TaskBriefs(app.state.factory)
     board, task, [(first, one), _] = await _task_with(client, db_uri, "Ship", "Polish")
     question = f"OAB T-{one}: PR #315 isn't merged. Merge it?"
+    await _agent_asks(client, db_uri, board, task, question)
+    clock.now += 60
+    await _patch(client, board, first, {"stage_id": "done"})
+    await briefs.heard(board, first)
+    assert (await _ticket_view(client, board, task))["ask"]["question"] == question
+
+
+async def test_a_question_of_the_tasks_own_stays_when_its_sub_task_is_done(
+    server: Any,  # noqa: F811
+    db_uri: str,
+    clock: _Clock,
+) -> None:
+    """Guards that a question about what comes after a sub-task, not relayed from it,
+    waits for its answer once the sub-task is done."""
+    client, _provider, app = await server("factory")
+    briefs = TaskBriefs(app.state.factory)
+    board, task, [(first, one), _] = await _task_with(client, db_uri, "Ship", "Polish")
+    question = f"May I open a follow-up PR after T-{one} lands?"
     await _agent_asks(client, db_uri, board, task, question)
     clock.now += 60
     await _patch(client, board, first, {"stage_id": "done"})
