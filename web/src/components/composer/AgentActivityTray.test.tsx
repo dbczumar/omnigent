@@ -7,9 +7,11 @@ import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { resetOpenedTasksForTesting, markTaskOpened } from "@/store/taskOpened";
 import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
+import type * as AutomationsModule from "@/projectHome/FactoryProjectAutomations";
+import { SCHEDULED_TASKS_KEY } from "@/hooks/useScheduledTasks";
 import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
-import { listScheduledTaskRuns } from "@/lib/scheduledTasksApi";
+import { listScheduledTaskRuns, listScheduledTasks } from "@/lib/scheduledTasksApi";
 import { getSession, stopSession } from "@/lib/sessionsApi";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
 import { toast } from "sonner";
@@ -21,8 +23,13 @@ vi.mock("@/projectHome/FactoryProjectAutomations", () => ({ useFiledAutomations:
 vi.mock("@/lib/scheduledTasksApi", async () => ({
   ...(await vi.importActual<Record<string, unknown>>("@/lib/scheduledTasksApi")),
   listScheduledTaskRuns: vi.fn(),
+  listScheduledTasks: vi.fn(),
 }));
-vi.mock("@/lib/sessionsApi", () => ({ getSession: vi.fn(), stopSession: vi.fn() }));
+vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getSession: vi.fn(),
+  stopSession: vi.fn(),
+}));
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/pages/globalTasks/openGlobalTask", () => ({ openGlobalTask: vi.fn() }));
 const navigate = vi.fn();
@@ -70,6 +77,24 @@ function automation(overrides: Partial<ScheduledTask> & { id: string }): Schedul
     omniAgentId: BOARD,
     lastCheckedAt: NOW_S - 240,
     checking: false,
+    ...overrides,
+  } as ScheduledTask;
+}
+
+/** A scheduled automation with no event source, as the server lists it on its agent's board. */
+function scheduled(overrides: Partial<ScheduledTask> & { id: string }): ScheduledTask {
+  return {
+    name: "Every 15 minutes",
+    prompt: "Post the status summary.",
+    sessionMode: "new",
+    rrule: "FREQ=MINUTELY;INTERVAL=15",
+    omniAgentId: BOARD,
+    projectId: BOARD,
+    lastCheckedAt: null,
+    lastRunAt: null,
+    lastRunStatus: "succeeded",
+    checking: false,
+    nextRunAt: "2026-12-31T17:00:00Z",
     ...overrides,
   } as ScheduledTask;
 }
@@ -931,13 +956,15 @@ describe("AgentActivityTray", () => {
     expect(within(watching).getByTestId("running-dot")).toBeInTheDocument();
   });
 
-  it("leaves out watches of other agents and automations that aren't triggers", () => {
+  it("leaves out automations of other agents, and shows one that reads no source", () => {
     mockAutomations([
       automation({ id: "other", name: "Elsewhere", omniAgentId: OTHER_BOARD }),
       automation({ id: "plain", name: "Daily report", prompt: "Summarize the week." }),
     ]);
     renderTray();
-    expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
+    expect(screen.getAllByTestId("agent-activity-watch").map((chip) => chip.textContent)).toEqual([
+      "Daily report4m",
+    ]);
   });
 
   it("marks a task an automation filed with a dot until the person opens it", async () => {
@@ -993,5 +1020,49 @@ describe("AgentActivityTray", () => {
     await screen.findByRole("button", { name: "Already open" });
     expect(screen.queryByTestId("agent-activity-new")).toBeNull();
     expect(screen.queryByRole("button", { name: "Other board" })).toBeNull();
+  });
+
+  it("gives a scheduled automation that reads no source a clock chip with its name and last run", () => {
+    mockAutomations([scheduled({ id: "s1", name: "Every 15 minutes", lastRunAt: NOW_S - 120 })]);
+    renderTray();
+    const chip = screen.getByTestId("agent-activity-watch");
+    expect(chip.textContent).toBe("Every 15 minutes2m");
+    expect(chip.querySelector(".lucide-clock")).not.toBeNull();
+    expect(within(chip).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("spins a scheduled automation's chip in place of its last run while the run goes", () => {
+    mockAutomations([
+      scheduled({
+        id: "s1",
+        name: "Every 15 minutes",
+        lastRunAt: NOW_S - 120,
+        lastRunStatus: "running",
+      }),
+    ]);
+    renderTray();
+    const chip = screen.getByTestId("agent-activity-watch");
+    expect(within(chip).getByTestId("running-dot")).toBeInTheDocument();
+    expect(chip.textContent).toBe("Every 15 minutes");
+  });
+
+  it("shows an automation the agent creates without a remount, once the list is refreshed", async () => {
+    // The tray reads the real list hook here, as the app does, so a refresh of that list shows.
+    const actual = await vi.importActual<typeof AutomationsModule>(
+      "@/projectHome/FactoryProjectAutomations",
+    );
+    vi.mocked(useFiledAutomations).mockImplementation(actual.useFiledAutomations);
+    vi.mocked(listScheduledTasks).mockResolvedValue([]);
+    const { client } = renderTray();
+    await waitFor(() => expect(listScheduledTasks).toHaveBeenCalled());
+    expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
+
+    // The server pushes automations_changed when the agent's tool creates the automation, and
+    // the session updates stream answers it by invalidating the list.
+    vi.mocked(listScheduledTasks).mockResolvedValue([
+      scheduled({ id: "new", name: "Every 15 minutes" }),
+    ]);
+    await act(() => client.invalidateQueries({ queryKey: SCHEDULED_TASKS_KEY }));
+    expect(await screen.findByRole("button", { name: "Every 15 minutes" })).toBeInTheDocument();
   });
 });

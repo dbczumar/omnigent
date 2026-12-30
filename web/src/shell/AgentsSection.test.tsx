@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
+import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { Toaster } from "@/components/ui/sonner";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentsSection, nestAgents } from "./AgentsSection";
@@ -31,6 +32,11 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ...api,
+}));
+const scheduled = vi.hoisted(() => ({ listScheduledTasks: vi.fn() }));
+vi.mock("@/lib/scheduledTasksApi", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...scheduled,
 }));
 
 function agent(id: string, extra: Partial<OmniAgent> = {}): OmniAgent {
@@ -76,6 +82,7 @@ beforeEach(() => {
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "x", conversation_id: null });
   api.listDeletedOmniAgents.mockResolvedValue([]);
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
+  scheduled.listScheduledTasks.mockResolvedValue([]);
 });
 
 afterEach(cleanup);
@@ -972,4 +979,29 @@ it("keeps Omni's spinner in the same column as other agents' spinners", async ()
     expect(omniRow).toHaveClass(cls);
     expect(otherRow).toHaveClass(cls);
   }
+});
+
+it("spins an agent's row while one of its automations' runs is going, and no other", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("billing")]);
+  const automation = (id: string, projectId: string, lastRunStatus: string) =>
+    ({
+      id,
+      name: `${projectId} sweep`,
+      prompt: "Post the status summary.",
+      sessionMode: "new",
+      rrule: "FREQ=MINUTELY;INTERVAL=15",
+      projectId,
+      omniAgentId: projectId,
+      lastRunStatus,
+      checking: false,
+    }) as unknown as ScheduledTask;
+  scheduled.listScheduledTasks.mockResolvedValue([
+    automation("sweep-1", "deploys", "running"),
+    automation("sweep-2", "billing", "succeeded"),
+  ]);
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-deploys-working");
+  expect(within(working).getByTestId("running-dot")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-billing-working")).toBeNull();
 });
