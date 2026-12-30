@@ -589,6 +589,7 @@ class _NewRunRecorder:
 def _scheduled_session_title(task: ScheduledTask, fired_at: float | None = None) -> str:
     """Name a run's session, using *fired_at* (now by default) so it matches the run's row."""
     if is_trigger_automation(task):
+        # The automation's page reads this marker; a change here also goes in TaskDetailPage.tsx.
         return f"[automation job] {task.name}"
     if task.session_mode == "continue":
         return task.name

@@ -46,6 +46,8 @@ ASK_RAISED = "ticket.ask_raised"
 ASK_ANSWERED = "ticket.ask_answered"
 PROMPT_RAISED = "session.prompt_raised"
 PROMPT_RESOLVED = "session.prompt_resolved"
+#: A late write in a person's chat turn refused, or let through because they asked for it.
+INLINE_JOB_GUARD = "session.inline_job_guard"
 
 MEASURES = frozenset(
     {
@@ -56,6 +58,7 @@ MEASURES = frozenset(
         ASK_ANSWERED,
         PROMPT_RAISED,
         PROMPT_RESOLVED,
+        INLINE_JOB_GUARD,
     }
 )
 #: The logger :class:`MeasureLogObserver` writes to.
@@ -241,6 +244,27 @@ def _log(measures: Sequence[Measure]) -> None:
             name,
             session_id=session_id if isinstance(session_id, str) else None,
             **{key: value for key, value in attributes.items() if key != "session_id"},
+        )
+
+
+def observe_inline_job_guard(session_id: str, outcome: str, tool: str) -> None:
+    """Report the inline-job guard refusing a write, or a person's override letting it run.
+
+    Called on the event loop, as the observer expects.
+    """
+    if has_server_activity_observer():
+        _log(
+            [
+                (
+                    INLINE_JOB_GUARD,
+                    {
+                        "session_id": session_id,
+                        "outcome": outcome,
+                        "tool": tool,
+                        "at": time.time(),
+                    },
+                )
+            ]
         )
 
 
