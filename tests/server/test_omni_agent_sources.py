@@ -224,15 +224,15 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     assert "stays a draft" in flat(OMNI_GUIDANCE)
 
 
-def test_a_catch_up_starts_with_the_sources_and_tidies_the_board_without_asking() -> None:
+def test_a_catch_up_starts_with_the_sources_and_only_offers_tidy_ups() -> None:
     """Guards "Catch me up" reading the owner's sources first, not just the board and inbox."""
     assert_lives_in(
         "skill:omni-board",
         f"`{SOURCES_TOOL_NAME}`, before any board or inbox read",
         "your own tools on this host",
         "signed in as your owner and run without a permission prompt",
-        "tidy it without asking",
-        "Leave anything another person asked for",
+        "A catch-up never closes or cancels anything",
+        "Close them only after a yes",
     )
     # The catch-up is the board's first bullet, so the sources are read before anything else.
     board = skill_text("omni-board").split("Working from the board", 1)[1]
@@ -311,7 +311,7 @@ async def test_a_turn_whose_end_was_lost_doesnt_cost_the_next_turn_its_sources(
         failed, board = await _call(client, owner, "ticket_list")
         assert not failed
         sources = board[omni_board_sources.SOURCES_RESULT_KEY]
-        assert "tidy the board without asking" in sources.get("next", ""), sources
+        assert "Never close or cancel anything on a catch-up" in sources.get("next", ""), sources
 
         failed, again = await _call(client, owner, "ticket_list")
         assert not failed and omni_board_sources.SOURCES_RESULT_KEY not in again

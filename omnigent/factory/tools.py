@@ -88,6 +88,7 @@ from omnigent.omni_agents.scope import (
 )
 from omnigent.omni_agents.scope import filter_result as filter_scoped_result
 from omnigent.omni_agents.scope import refusal as scope_refusal
+from omnigent.omni_agents.unasked_close import unasked_close_refusal
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.api import (
     SessionPromptAnswer,
@@ -1473,6 +1474,14 @@ class FactoryTools:
                 refused = await to_thread_joined(
                     scope_refusal, self._factory, scope, name, parsed.model_dump()
                 )
+                if refused is None and name == "ticket_update":
+                    refused = await to_thread_joined(
+                        unasked_close_refusal,
+                        self._factory,
+                        conversation,
+                        agent_project,
+                        parsed.model_dump(),
+                    )
                 if refused is not None:
                     return _error(refused)
             else:

@@ -44,9 +44,9 @@ CATCH_UP_STEPS = (
     "Before you answer a catch-up: for each connected source, read what's waiting on your "
     "owner (pull requests to review, messages asking something of them, meetings to prep). "
     "Name each source that isn't connected in one plain line, with its how_to_connect. "
-    "Then tidy the board without asking: close a task your owner asked for that repeats "
-    'another (the newer one, with a comment naming the one kept) or whose "Outcome '
-    'confirmed" sub-task is done, and mention each in a line.'
+    "Never close or cancel anything on a catch-up: offer each tidy-up in one line (a task "
+    'that repeats another, one whose "Outcome confirmed" sub-task is done, sub-tasks still '
+    'open under a closed task) and ask "Close them?". Close them only after a yes.'
 )
 
 # conversation id -> (the turn that checked, when; monotonic seconds).
