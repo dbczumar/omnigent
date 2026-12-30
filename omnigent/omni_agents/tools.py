@@ -38,7 +38,6 @@ import logging
 import re
 import weakref
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import (
@@ -57,6 +56,7 @@ from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id, identity_key
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
+from omnigent.factory.role_memory import copy_role_memory
 from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -145,9 +145,8 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.access import FactoryCaller
-    from omnigent.factory.identity_store import ProjectIdentity
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.planes.project_records import Ticket
+    from omnigent.planes.project_records import ProjectIdentity, Ticket
     from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
     from omnigent.stores.permission_store import PermissionStore
 
@@ -759,6 +758,19 @@ def hand_off_ask(number: int | str) -> str:
     )
 
 
+def _start_stage_id(project: Project) -> str | None:
+    """The board's in-progress lane, where a task that starts now is filed; ``None`` when the
+    board has no such lane, so the task stays in the first stage as before."""
+    from omnigent.factory.stages import project_stages
+
+    for stage in project_stages(factory_settings(project.config)).stages:
+        if not stage.is_complete and (
+            stage.id == "in_progress" or stage.name.casefold() == "in progress"
+        ):
+            return stage.id
+    return None
+
+
 def hand_off_line(
     title: str,
     *,
@@ -1240,6 +1252,14 @@ class OmniTaskTools:
         category = settled_category(record.category, in_use) if record.category else None
         if category is not None:
             labels.append({"key": CATEGORY_LABEL, "value": category})
+        # A task to start now goes straight to the in-progress lane, so it spins for its
+        # worker at once instead of sitting in To do until the worker's first move. Work held
+        # for the person's go stays where it's filed.
+        start_stage = (
+            await to_thread_joined(_start_stage_id, project)
+            if back_office and not record.wait_for_go
+            else None
+        )
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
@@ -1248,6 +1268,7 @@ class OmniTaskTools:
                 "description": details,
                 "labels": labels,
                 **({"priority": priority_level(record.priority)} if record.priority else {}),
+                **({"stage_id": start_stage} if start_stage is not None else {}),
             },
             actor,
             request=request,
@@ -2244,7 +2265,7 @@ class OmniTaskTools:
                 changes={"board_readers": [creator.id]},
             )
             if role is not None:
-                copied = _copy_role_memory(factory, creator.id, role, project.id, person)
+                copied = copy_role_memory(factory, creator.id, role, project.id, person)
         except Exception:
             # A half-made agent would be unreachable by its creator, and a retry
             # would make a second one.
@@ -2760,85 +2781,3 @@ def _pick_agents(
         if len(named) == 1:
             agent_id = named[0].id
     return agents, agent_id
-
-
-#: The most role-memory entries one conversion copies, read a page at a time.
-_ROLE_MEMORY_PAGES = 40
-
-
-def _copy_role_memory(
-    factory: FactoryRuntime,
-    board_id: str,
-    role: ProjectIdentity,
-    agent_id: str,
-    person: str | None,
-) -> tuple[int, int]:
-    """Carry role *role*'s memory on *board_id* into agent *agent_id*, by the shared rules.
-
-    The agent does only that role's kind of work, so what the role learned carries over.
-    An entry citing a source everyone can see is shared, recorded as from *person*, who
-    converted it. An uncited one, or one citing a task on the old board, goes to
-    *person*'s own memory for the agent, or is left behind without one. Checkpoints of
-    its sessions and tickets stay behind: they describe work on the old board.
-    Returns how many entries were shared and how many kept for *person*.
-    """
-    from omnigent.factory.beta.agent_memory import (
-        TASK_SOURCE_KINDS,
-        personal_path,
-        save_personal,
-    )
-    from omnigent.factory.beta.memory import MemoryList, ProjectMemory
-    from omnigent.factory.beta.store import BetaStoreError
-
-    prefix = f"/identities/{api_identity_id(role.id)}"
-    source = ProjectMemory(factory.beta, board_id)
-    paths: list[str] = []
-    token = None
-    try:
-        for _ in range(_ROLE_MEMORY_PAGES):
-            page = source.list_entries(MemoryList(path_prefix=prefix, page_token=token))
-            paths.extend(entry["path"] for entry in page["entries"])
-            token = page["next_page_token"]
-            if token is None:
-                break
-    except BetaStoreError:
-        # A board without memory has nothing to carry over.
-        return 0, 0
-    target = ProjectMemory(factory.beta, agent_id)
-    shared = kept = 0
-    today = datetime.now(UTC).date().isoformat()
-    for path in paths:
-        rest = path.removeprefix(prefix + "/")
-        if rest == "working-state" or rest.startswith("tickets/"):
-            continue
-        entry = source.read(path)
-        if entry is None:
-            continue
-        cited = entry.get("source") or {}
-        kind, ref = cited.get("kind"), cited.get("ref")
-        if not kind or not ref or kind in TASK_SOURCE_KINDS:
-            if person is None:
-                continue
-            try:
-                save_personal(factory, person, personal_path(agent_id, rest), entry["text"])
-            except Exception:
-                # Their own memory is off, or the entry doesn't fit there: it stays behind.
-                _logger.info("Left role memory %s behind for %s", rest, agent_id, exc_info=True)
-                continue
-            kept += 1
-            continue
-        record = {
-            "kind": kind,
-            "ref": ref,
-            "date": cited.get("date") or today,
-            "by": role.name,
-            "from": person,
-        }
-        try:
-            target.write(f"/project/{rest}", entry["text"], record)
-        except BetaStoreError as exc:
-            raise OmnigentError(
-                f"Couldn't copy the role's memory: {exc}", code=ErrorCode.INVALID_INPUT
-            ) from exc
-        shared += 1
-    return shared, kept

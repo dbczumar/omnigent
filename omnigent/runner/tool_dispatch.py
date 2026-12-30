@@ -547,6 +547,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
     }
@@ -560,7 +561,9 @@ _JOURNAL_TOOLS = JOURNAL_TOOL_NAMES
 _SPACE_TOOLS = SPACE_TOOL_NAMES
 # Priority 5l.2: Owner Inbox — the runner proxies /v1/inbox/items. Registered
 # only for agents that opt into ``tool_groups.user_inbox``.
-_USER_INBOX_TOOLS = frozenset({"sys_user_inbox_post", "sys_user_inbox_list"})
+_USER_INBOX_TOOLS = frozenset(
+    {"sys_user_inbox_post", "sys_user_inbox_list", "sys_user_inbox_withdraw"}
+)
 
 # Priority 5l.3: Long-term memory — proxied to the server's /v1/memory routes, which
 # decide whose memory it is. Proxy them only for memory-enabled specs; otherwise
@@ -6561,6 +6564,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6682,6 +6686,20 @@ async def _execute_scheduled_task_tool(
                 headers=mutation_headers,
                 timeout=30.0,
             )
+        elif tool_name == "sys_scheduled_task_run":
+            task_id = args.get("scheduled_task_id")
+            task_url = _scheduled_task_url(task_id) if task_id else None
+            if task_url is None:
+                return json.dumps(
+                    {
+                        "error": f"{tool_name} requires a scheduled_task_id "
+                        "from sys_scheduled_task_list"
+                    }
+                )
+            run_url = task_url
+            resp = await server_client.post(
+                f"{task_url}/run", headers=mutation_headers, timeout=30.0
+            )
         elif tool_name in ("sys_scheduled_task_update", "sys_scheduled_task_delete"):
             task_id = args.get("scheduled_task_id")
             if not task_id:
@@ -6726,12 +6744,56 @@ async def _execute_scheduled_task_tool(
         return json.dumps({"error": f"{tool_name} failed: {exc}"})
 
     if resp.status_code >= 400:
+        if tool_name == "sys_scheduled_task_run":
+            message = _server_error_message(resp)
+            if message:
+                return json.dumps({"error": message})
         return json.dumps(
             {"error": f"server returned {resp.status_code}", "details": resp.text[:1000]}
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, run_url, started))
     return json.dumps(resp.json())
+
+
+def _server_error_message(resp: httpx.Response) -> str | None:
+    """The ``error.message`` of an OmnigentError reply, or ``None`` when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else None
+
+
+async def _run_started_result(
+    server_client: httpx.AsyncClient, task_url: str, started: object
+) -> dict[str, object]:
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
+    body = started if isinstance(started, dict) else {}
+    name: str | None = None
+    try:
+        task = await server_client.get(task_url, timeout=30.0)
+        if task.status_code < 400 and isinstance(task.json(), dict):
+            name = task.json().get("name")
+    except (httpx.HTTPError, ValueError):
+        name = None
+    return {
+        "started": True,
+        "scheduled_task_id": body.get("id"),
+        "automation": name,
+        "run_id": body.get("run_id"),
+    }
 
 
 def _with_prompt_previews(listing: object) -> object:
@@ -6816,13 +6878,13 @@ async def _execute_user_inbox_tool(
     conversation_id: str | None,
 ) -> str:
     """
-    Runner-local handler for ``sys_user_inbox_post`` and ``sys_user_inbox_list``.
+    Runner-local handler for the owner-Inbox tools.
 
-    Proxies the server's ``/v1/inbox/items`` endpoints. Posts carry the
+    Proxies the server's ``/v1/inbox/items`` endpoints. Writes carry the
     session as the orchestration source, which the server requires and
     checks against this runner.
 
-    :param tool_name: ``"sys_user_inbox_post"`` or ``"sys_user_inbox_list"``.
+    :param tool_name: The owner-Inbox tool to dispatch.
     :param arguments: JSON-encoded arguments string from the LLM.
     :param server_client: HTTP client pointed at the Omnigent server; ``None``
         returns an error string.
@@ -6841,11 +6903,13 @@ async def _execute_user_inbox_tool(
         return json.dumps({"error": f"{tool_name}: arguments must be an object"})
 
     def _server_error(resp: httpx.Response) -> str:
-        if resp.status_code == 404:
+        if message := _omnigent_error_message(resp):
+            return json.dumps({"error": message})
+        if resp.status_code in (404, 405):
             return json.dumps(
                 {
-                    "error": f"{tool_name}: this server does not support Inbox items "
-                    "(the proactive_agent feature is off or the server is older)"
+                    "error": f"{tool_name}: this server does not support this Inbox operation "
+                    "(the user_inbox feature is off or the server is older)"
                 }
             )
         return json.dumps(
@@ -6853,10 +6917,20 @@ async def _execute_user_inbox_tool(
         )
 
     try:
-        if tool_name == "sys_user_inbox_post":
+        if tool_name in ("sys_user_inbox_post", "sys_user_inbox_withdraw"):
             if conversation_id is None:
                 return json.dumps({"error": f"{tool_name} requires a session"})
             post_headers = {ORCHESTRATION_SOURCE_HEADER: conversation_id}
+            if tool_name == "sys_user_inbox_withdraw":
+                item_id = args.get("item_id")
+                if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{32}", item_id):
+                    return json.dumps({"error": "item_id must be a 32-character lowercase hex ID"})
+                resp = await wait_out_rate_limits(
+                    lambda: server_client.post(
+                        f"/v1/inbox/items/{item_id}/withdraw", headers=post_headers, timeout=30.0
+                    )
+                )
+                return _server_error(resp) if resp.status_code >= 400 else json.dumps(resp.json())
             resp = await wait_out_rate_limits(
                 lambda: server_client.post(
                     "/v1/inbox/items", json=args, headers=post_headers, timeout=30.0
@@ -7009,10 +7083,12 @@ async def _execute_memory_tool(
             )
         elif tool_name == "memory_list":
             params: dict[str, str] = {}
-            for arg, param in (("path_prefix", "prefix"), ("page_token", "page_token")):
-                value = args.get(arg)
-                if isinstance(value, str):
-                    params[param] = value
+            prefix = args.get("path_prefix")
+            if isinstance(prefix, str):
+                params["prefix"] = prefix
+            page_token = args.get("page_token")
+            if isinstance(page_token, str) and page_token:
+                params["page_token"] = page_token
             resp = await server_client.get(
                 "/v1/memory/entries", params=params or None, headers=headers, timeout=30.0
             )

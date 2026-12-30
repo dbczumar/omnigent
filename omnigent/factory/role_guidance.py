@@ -160,6 +160,10 @@ covers it, follow it and don't ask.
 Before you add `needs-human`, read the ticket's open `ask` and its recent comments. If
 someone already asked about the same decision, don't ask it again: wait for that answer,
 or use it if it's already given, and keep working on whatever doesn't depend on it.
+A standing-rule conflict also gets the `rule-conflict` label with `needs-human`. The server
+refuses it while another rule-conflict question is open on the project and lists those
+asks: if yours is one of them, set `waiting` to `on T-<n>` for that ticket instead, with no
+needs-human. A different conflict is raised without `rule-conflict`.
 
 ### Messaging a person on Slack
 When the person asking says "ping me on Slack" or the like, send them a direct message
@@ -577,9 +581,9 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
-owner signs off in the app, which records the pull request's current head. Never ask a
-person to set the label or give a SHA. A newer commit needs a new review. If the worker
+Otherwise the project's current Reviewer records `approved` for that commit, or the owner
+signs off in the app, which records the pull request's current head. Never ask a person to
+set the label or give a SHA. A newer commit needs a new review. If the worker
 and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
