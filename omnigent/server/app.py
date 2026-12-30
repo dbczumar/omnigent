@@ -239,6 +239,7 @@ from omnigent.server.routes.terminal_attach import create_terminal_attach_router
 from omnigent.server.routes.usage import create_usage_router
 from omnigent.server.routes.user_settings import create_user_settings_router
 from omnigent.server.routes.workflow_permissions import stores_workflow_grants
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import (
     TRANSIENT_REJECTION_STATUSES,
     RunnerSessionInitializer,
@@ -7404,6 +7405,8 @@ def create_app(
         # cancel any pending disconnect-grace timer so it can't re-run the
         # disconnect reconciliation on top of it.
         _cancel_disconnect_grace(runner_id)
+        # Nor may the connect watchdog replace the crash report with its own reason.
+        runner_connect_watchdog.disarm(runner_id)
         # Host connection evidence survives tunnel moves between replicas. Older
         # hosts fall back to this replica's observed liveness.
         runner_ran = (
@@ -7432,6 +7435,49 @@ def create_app(
             host_session_recoverer=host_session_recoverer,
             interrupted_at=int(time.time()),
         )
+
+    async def _on_runner_never_connected(runner_id: str) -> None:
+        """Fail the sessions of a launched runner that did not connect within its bound.
+
+        The session shows its failure with the host's name, so the owner knows to restart it or
+        pick another host. A runner seen on any replica, or one that ran, is left alone.
+
+        :param runner_id: The launched runner's id, e.g. ``"runner_token_abc123..."``.
+        """
+        from omnigent.server.routes.sessions import _mark_runner_sessions_offline
+        from omnigent.server.runner_connect_watchdog import RUNNER_CONNECT_BOUND_S
+        from omnigent.server.schemas import ErrorDetail
+        from omnigent.stores.conversation_store import runner_seen_is_fresh
+
+        if runner_exit_reports.was_connected(runner_id):
+            return
+        if session_live_state.last_liveness_stamp(runner_id) is not None:
+            return
+        affected = await asyncio.to_thread(
+            conversation_store.list_conversations_by_runner_id, runner_id
+        )
+        waiting = [conv for conv in affected if not runner_seen_is_fresh(conv.runner_last_seen)]
+        if not waiting:
+            return
+        host = await asyncio.to_thread(host_store.get_host, waiting[0].host_id or "")
+        host_name = host.name if host is not None else "its host"
+        minutes = int(RUNNER_CONNECT_BOUND_S // 60)
+        await _mark_runner_sessions_offline(
+            waiting,
+            ErrorDetail(
+                code="runner_failed_to_start",
+                message=(
+                    f"The runner on {host_name} didn't start within {minutes} minutes. "
+                    "Restart it, or pick another host."
+                ),
+            ),
+            conversation_store,
+            fail_idle_top_level=True,
+            host_session_recoverer=host_session_recoverer,
+            interrupted_at=int(time.time()),
+        )
+
+    runner_connect_watchdog.configure(_on_runner_never_connected)
 
     def _runner_runs_no_turn(response: httpx.Response) -> bool:
         """Whether a session-init reply says a fresh runtime has no turn running for it.
@@ -7477,6 +7523,7 @@ def create_app(
 
         if tunnel_registry.get(runner_id) is not connection:
             return
+        runner_connect_watchdog.disarm(runner_id)
         # Status edges applied after this point come from work on this connection.
         connect_intake = _next_status_intake()
         _logger.info(

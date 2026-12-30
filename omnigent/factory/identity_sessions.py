@@ -104,6 +104,18 @@ _PENDING_RETRY_BASE_S = 1.0
 _PENDING_RETRY_MAX_S = 60.0
 
 
+def nothing_to_preserve(session: Conversation) -> bool:
+    """Whether a restart can start the teammate afresh instead of continuing its folder.
+
+    A session whose start never bound a folder, or never bound a host, and whose runner
+    isn't live, has no work on disk to carry over. Its failed start is archived and the
+    teammate starts where a new start would.
+    """
+    if session.host_id is not None and session.workspace is not None:
+        return False
+    return not runner_seen_is_fresh(session.runner_last_seen)
+
+
 def unbound_sandbox_start(
     session: Conversation,
     *,
@@ -837,7 +849,11 @@ async def _replace_identity_session(
             )
         ):
             return project, target, session, router_session
-        if session.host_id is None or session.workspace is None:
+        # Only a host folder's session may restart afresh; a sandbox keeps its clone on its host.
+        if (session.host_id is None or session.workspace is None) and (
+            uses_sandbox_placement(target.session_overrides, project.config)
+            or not nothing_to_preserve(session)
+        ):
             raise OmnigentError(
                 "The teammate has no workspace to preserve", code=ErrorCode.CONFLICT
             )
@@ -1019,7 +1035,7 @@ async def _replace_identity_session(
             sessions = factory.conversation_store
             if sessions is None:
                 raise OmnigentError("The role session changed; retry", code=ErrorCode.CONFLICT)
-            if current_session.host_id is not None:
+            if not nothing_to_preserve(current_session):
                 return await replace_bound(
                     current_project, current_target_identity, current_session, current_router
                 )

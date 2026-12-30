@@ -352,6 +352,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     set_server_runner_router,
     user_session_stream,
 )
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import complete_session_init
 from omnigent.server.scheduled import session_triggers
 from omnigent.server.schemas import (
@@ -8859,6 +8860,8 @@ async def _launch_runner_on_host_locked(
                     error_phase=ErrorPhase.RUNNER_LAUNCH.value,
                 ),
             )
+            # A launch that never lands must not leave the session connecting forever.
+            runner_connect_watchdog.arm(new_runner_id)
             return _HostLaunchAttempt(runner_id=new_runner_id)
         finally:
             host_conn.pending_launches.pop(request_id, None)
@@ -8884,6 +8887,7 @@ async def _launch_runner_on_host_locked(
                 ),
             )
             await _note_workspace_recreated_on_host(conv, conversation_store)
+        runner_connect_watchdog.arm(new_runner_id)
         return _HostLaunchAttempt(runner_id=new_runner_id, acknowledged=True)
 
 

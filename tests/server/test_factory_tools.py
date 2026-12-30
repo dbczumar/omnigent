@@ -2261,6 +2261,24 @@ async def test_restart_before_managed_role_binds(
             assert old.labels[STARTUP_LABEL] == STARTUP_WITHDRAWN
 
 
+async def test_restart_of_a_failed_worker_with_no_saved_workspace_starts_it_afresh(
+    restart_case,
+) -> None:
+    """A worker whose start bound no host or folder, and whose runner never came up, restarts."""
+    from tests.server.integration._session_continuation import _RUNNER_ID
+
+    async with restart_case() as case:
+        # The failed start left no host, folder or runner behind.
+        case.store.clear_host_binding(case.source)
+        case.store.clear_runner_liveness(_RUNNER_ID)
+        failed, result = await asyncio.wait_for(case.replace(), timeout=10)
+        assert not failed, result
+        assert result["restarted"] and result["old_session_archived"], result
+        assert result["replaced_session_id"] == case.source
+        assert result["session_id"] != case.source
+        assert case.store.get_conversation(case.source).archived
+
+
 @pytest.mark.parametrize("when", ["waiting", "stopped"])
 @pytest.mark.parametrize("change", ["actor", "lead", "factory", "owner-flag", "project"])
 async def test_restart_rechecks_authority_and_live_gates(
