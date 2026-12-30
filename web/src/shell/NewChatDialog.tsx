@@ -2454,13 +2454,13 @@ function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null)
   state.revision += 1;
 }
 
-// Test-only: clears the preserved landing draft so each case starts from a
-// clean module state (the draft is module-scoped and survives unmount by
-// design, which would otherwise leak between tests).
 // The onboarding runner is applied (or given up on) once per page: a project switch
 // remounts the composer for that project's draft, and must keep the user's later pick.
 let onboardingHostSettled = false;
 
+// Test-only: clears the preserved landing draft so each case starts from a
+// clean module state (the draft is module-scoped and survives unmount by
+// design, which would otherwise leak between tests).
 export function resetLandingDraft(): void {
   onboardingHostSettled = false;
   landingDrafts.clear();
