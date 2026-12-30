@@ -32,6 +32,8 @@ import { factoryKeys } from "@/lib/factoryApi";
 import { resolveIdentity } from "@/lib/identity";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
+import { visibleTranscriptBubbles } from "./Transcript";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
   buildUndeliveredBubbles,
@@ -2920,5 +2922,90 @@ describe("AssistantBubble actions row without prose", () => {
   it("shows no actions or time under tool lines on a page that never heard the turn is running", () => {
     renderLiveBubble([toolItem], { lifecycle: "completed", sessionStatus: "idle" });
     expect(screen.queryByTestId("message-timestamp")).toBeNull();
+  });
+});
+
+describe("system-injected user items", () => {
+  const hostNote =
+    "[Host note: cut by a restart. A host update restarted this session's host at 03:07Z and stopped what was running here.]";
+  const peerWake = "[System: Message from another session]";
+  const conversationId = "conv_system_items";
+  const bubbles: Bubble[] = [
+    { kind: "user", itemId: "user_host", content: [{ type: "input_text", text: hostNote }] },
+    {
+      kind: "assistant",
+      responseId: "resp_quick",
+      stableId: "a_quick",
+      lifecycle: "completed",
+      error: null,
+      items: [{ kind: "text", itemId: "a_quick_text", text: "Lima is the capital.", final: true }],
+    },
+    { kind: "user", itemId: "user_wake", content: [{ type: "input_text", text: peerWake }] },
+    {
+      kind: "subagent_activity",
+      itemId: "sa_return",
+      data: {
+        type: "resource_event",
+        event_type: "session.subagent.returned",
+        resource_type: "session",
+        resource_id: "s_child",
+        resource: { title: "Look up pricing", status: "completed" },
+      },
+    },
+  ];
+
+  // The transcript's own list filter, fed the agent-chat flag the same way the Transcript reads it.
+  function TranscriptList() {
+    const agentChat = useIsOmniAgentThread(conversationId);
+    return visibleTranscriptBubbles(bubbles, false, agentChat).map((bubble) => (
+      <BubbleView
+        key={bubble.kind === "assistant" ? bubble.stableId : bubble.itemId}
+        bubble={bubble}
+        isLastAssistant={false}
+      />
+    ));
+  }
+
+  function renderChat(agentChat: boolean) {
+    useChatStore.setState({ sessionStatus: "idle", conversationId });
+    const client = new QueryClient();
+    client.setQueryData(["session", conversationId], {
+      projectId: null,
+      labels: agentChat ? { omni_agent_thread: "agent_1" } : {},
+    });
+    return render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value={conversationId}>
+            <TranscriptList />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("shows each one as at most one quiet line, never a person's bubble", () => {
+    // A plain chat keeps the peer-wake label and the sub-agent's "Completed" divider.
+    const plain = renderChat(false);
+    expect(plain.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
+    const hostLines = plain.container.querySelectorAll('[data-system-kind="host_note"]');
+    expect(hostLines).toHaveLength(1);
+    expect(hostLines[0]!.textContent).toBe("Interrupted by an update");
+    expect(plain.container.querySelector('[data-system-kind="generic"]')?.textContent).toBe(
+      "System: Message from another session",
+    );
+    expect(
+      plain.container.querySelector('[data-testid="subagent-activity"]')?.textContent,
+    ).toContain("Completed");
+    plain.unmount();
+
+    // In an agent chat the peer wake and a late sub-agent return add nothing; the answer stays.
+    const agent = renderChat(true);
+    expect(agent.container.querySelectorAll('[data-role="user"]')).toHaveLength(0);
+    expect(agent.container.querySelectorAll('[data-system-kind="host_note"]')).toHaveLength(1);
+    expect(agent.container.querySelector('[data-system-kind="generic"]')).toBeNull();
+    expect(agent.container.querySelector('[data-testid="subagent-activity"]')).toBeNull();
+    expect(screen.getByText("Lima is the capital.")).toBeInTheDocument();
+    agent.unmount();
   });
 });
