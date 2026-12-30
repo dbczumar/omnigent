@@ -762,8 +762,8 @@ describe("GlobalTasksPage", () => {
     expect(row).not.toHaveTextContent("mcp__");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     for (const name of ["Approve", "Deny"]) {
-      // Drawn at the 44px tap height on a phone.
-      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-touch-target");
+      // Drawn at the desktop size, with a 44px hit area around it on a phone.
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-hit-area");
     }
   });
 
