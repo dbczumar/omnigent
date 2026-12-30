@@ -417,6 +417,21 @@ def _forget_host_process_refusals() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _forget_automation_change_listener() -> Generator[None, None, None]:
+    """Keep an app's automation-change wiring from announcing into a later test's writes.
+
+    ``create_app`` installs the listener process-wide, and its per-commit lookup changes
+    the statements a later test counts.
+    """
+    from omnigent.stores.scheduled_task_store.sqlalchemy_store import (
+        set_automation_change_listener,
+    )
+
+    yield
+    set_automation_change_listener(None)
+
+
+@pytest.fixture(autouse=True)
 def _forget_cached_gh_accounts() -> Generator[None, None, None]:
     """Start and end each test without the PR panel's cached ``gh`` accounts and sign-ins."""
     _forget_gh_accounts_if_loaded()

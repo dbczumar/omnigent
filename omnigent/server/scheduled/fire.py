@@ -153,7 +153,7 @@ from omnigent.server.routes._sessions.helpers import (
     _resolve_harness,
     _session_status_from_cache,
 )
-from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.scheduled.dispatch_scheduler import (
     TRIGGER_POLL_SECONDS,
     FireIdentity,
@@ -1824,6 +1824,10 @@ async def _continue_session(
     )
     # A run as an agent ends with the outcome line its run history shows.
     omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
+    if is_trigger_automation(task):
+        # The prompt starts the check; the session's turn is what keeps the automation
+        # "checking" until it ends, so the session is registered before the prompt goes in.
+        check_sessions.note_check_session(session_id, task.user_id)
     progress = _PromptSendProgress(recorder.dispatching)
     progress_token = _PROMPT_SEND_PROGRESS.set(progress)
     # Stamped before the prompt goes in, so the journal entries the session records
