@@ -817,6 +817,11 @@ KICKOFF_RETRY_SECONDS = (5.0, 15.0, 40.0)
 KICKOFF_ACTOR_NAME = "task-start"
 
 
+def _active_session_id(factory: FactoryRuntime, project: Project, identity_id: str) -> str | None:
+    identity = factory.identities.get_identity(project.id, identity_id)
+    return identity.active_session_id if identity is not None else None
+
+
 class TicketWorkers:
     """Start, end and bring back each assigned ticket's own session on agents' boards."""
 
@@ -1201,12 +1206,33 @@ class TicketWorkers:
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):
             raise NoConnectedHostForRole(identity_id)
+        previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
             request, self._factory, caller, identity_id, trigger="board_watch"
         )
-        return started.get("session_id")
+        session_id = started.get("session_id")
+        if previous is not None and session_id is not None and session_id != previous:
+            # A role has one session: the one this start replaced stops, even if it still runs.
+            await self._retire_role_session(project, previous)
+        return session_id
+
+    async def _retire_role_session(self, project: Project, session_id: str) -> None:
+        archive = getattr(self._app.state, "session_archive", None)
+        if archive is None or project.user_id is None:
+            return
+        try:
+            sessions = self._factory._sessions
+            session = (
+                await asyncio.to_thread(sessions.get_conversation, session_id)
+                if sessions is not None
+                else None
+            )
+            if session is not None and session.project_id == project.id and not session.archived:
+                await archive(_background_request(self._app), project.user_id, session_id)
+        except Exception:
+            _logger.warning("Couldn't stop replaced role session %s", session_id, exc_info=True)
 
     async def replace_worker(
         self,

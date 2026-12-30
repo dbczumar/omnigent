@@ -39,6 +39,7 @@ from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
     IDENTITY_AGENT_ID,
@@ -764,6 +765,29 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
         assert len(turns.sent) == 3
     finally:
         await workers.stop()
+
+
+async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A role keeps one session: the one a start replaced stops instead of lingering."""
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    workers = TicketWorkers(app, factory)
+    first = _coordinator(factory, project_id)
+    assert first is not None
+    conversations.set_labels(first, {CLOSED_LABEL_KEY: "true"})
+
+    second = await workers.start_role(project, LEAD_IDENTITY_UUID)
+    assert second is not None and second != first
+    assert _coordinator(factory, project_id) == second
+    replaced = conversations.get_conversation(first)
+    assert replaced is not None and replaced.archived
 
 
 async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(
