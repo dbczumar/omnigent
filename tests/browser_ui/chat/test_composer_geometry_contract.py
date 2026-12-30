@@ -641,6 +641,12 @@ def test_picker_rows_follow_the_row_grid(
                 # The levels share the row evenly, so a picked "Medium" doesn't crowd "High".
                 assert segment["width"] == pytest.approx(first["width"], abs=TOLERANCE)
             assert first["y"] + first["height"] <= model_boxes[0]["y"]
+            # Equal widths never cut a label: each level's name fits inside its segment.
+            fits = segments.evaluate_all(
+                "els => els.map(e => [e.textContent.trim(), e.scrollWidth, e.clientWidth])"
+            )
+            for _name, scroll_width, client_width in fits:
+                assert scroll_width <= client_width
         else:
             submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
             effort_menu = page.get_by_test_id("composer-agent-effort-menu")

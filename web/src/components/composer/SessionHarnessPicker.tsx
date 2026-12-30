@@ -732,6 +732,9 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
         // A phone's menu holds effort, models and harness on one page, so it takes the
         // room it has rather than 40% of a short screen.
         isMobile && "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
+        // Sized to its content, so the even Effort row's equal columns all grow to fit the
+        // widest level ("Medium") instead of cutting it; the menu's min and max widths still hold.
+        isMobile && "w-max",
       )}
     >
       {isMobile && harnessOpen && harnessLockedReason === null ? (
