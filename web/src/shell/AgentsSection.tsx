@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
+  PencilIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   SmilePlusIcon,
@@ -56,6 +57,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
+import { RenameAgentDialog } from "./RenameAgentDialog";
 import { useArchiveAgent } from "./useArchiveAgent";
 import {
   PROJECT_MOVE_DESTINATIONS,
@@ -68,6 +70,12 @@ import {
   SIDEBAR_PHONE_MENU,
   SIDEBAR_ROW,
 } from "./sidebarStyles";
+
+/**
+ * Top-level agents listed before "Show more". Omni, the open agent, and any agent that is
+ * working or new are listed past it, so the rows that need attention never hide.
+ */
+const AGENTS_LIST_CAP = 8;
 
 /** The sidebar's drag id for an agent row; the sidebar's DndContext routes these drops. */
 export const agentOrderDragId = (agentId: string) => `agent-order:${agentId}`;
@@ -124,9 +132,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const [collapsed, setCollapsed] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   const [sharing, setSharing] = useState<OmniAgent | null>(null);
+  const [renaming, setRenaming] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
   // only while one of its agents is still new.
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [showAllAgents, setShowAllAgents] = useState(false);
+  // The agent the viewer last moved stays listed, so moving it past the cap doesn't hide it.
+  const [movedAgentId, setMovedAgentId] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const { data: agents = [] } = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
@@ -196,6 +208,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const ordered = tree.map(({ agent }) => agent).filter((agent) => agent.builtin !== "omni");
   const reorder = (from: number, to: number) => {
     if (saveOrder.isPending || from < 0 || to < 0 || to >= ordered.length || from === to) return;
+    setMovedAgentId(ordered[from].id);
     saveOrder.mutate(arrayMove(ordered, from, to));
   };
   const indexOf = (agentId: string) => ordered.findIndex((agent) => agent.id === agentId);
@@ -212,6 +225,17 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
             : from + 1,
     );
   };
+
+  // Capping only trims what renders: `ordered` stays whole, so a reorder keeps hidden agents' places.
+  const isAlwaysListed = ({ agent, children }: (typeof tree)[number]) =>
+    agent.builtin === "omni" ||
+    agent.id === movedAgentId ||
+    [agent, ...children].some((a) => a.id === activeAgentId || a.is_new || agentWorking(a.id));
+  const listedTree = showAllAgents
+    ? tree
+    : tree.filter((node, i) => i < AGENTS_LIST_CAP || isAlwaysListed(node));
+  const hiddenAgentCount = tree.length - listedTree.length;
+  const listedIds = new Set(listedTree.map(({ agent }) => agent.id));
 
   return (
     <section data-testid="sidebar-agents">
@@ -242,10 +266,12 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       {!collapsed && (
         <ul className="flex flex-col">
           <SortableContext
-            items={ordered.map((agent) => agentOrderDragId(agent.id))}
+            items={ordered
+              .filter((agent) => listedIds.has(agent.id))
+              .map((agent) => agentOrderDragId(agent.id))}
             strategy={verticalListSortingStrategy}
           >
-            {tree.map(({ agent, children }) => {
+            {listedTree.map(({ agent, children }) => {
               const isOpen = expanded[agent.id] ?? children.some((c) => c.is_new);
               const index = indexOf(agent.id);
               return (
@@ -276,6 +302,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                         onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                         {...rowActions(agent)}
                         onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                        onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                         hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
                         caret={
                           children.length > 0
@@ -309,6 +336,9 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                                 onShare={
                                   canEditOmniAgent(child) ? () => setSharing(child) : undefined
                                 }
+                                onRename={
+                                  canEditOmniAgent(child) ? () => setRenaming(child) : undefined
+                                }
                               />
                             </li>
                           ))}
@@ -320,6 +350,23 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
               );
             })}
           </SortableContext>
+          {hiddenAgentCount > 0 && !showAllAgents && (
+            <li>
+              {/* Mirrors the project folder's Show more row, without its indent. */}
+              <button
+                type="button"
+                data-testid="agent-show-more"
+                onClick={() => setShowAllAgents(true)}
+                className={cn(
+                  SIDEBAR_ROW,
+                  "relative flex w-full cursor-pointer items-center text-left text-muted-foreground transition-colors",
+                  SIDEBAR_HOVER_HIGHLIGHT,
+                )}
+              >
+                Show more
+              </button>
+            </li>
+          )}
           {shared.length > 0 && (
             <li data-testid="sidebar-agents-shared">
               <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground max-md:px-4">
@@ -336,6 +383,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
                       {...rowActions(agent)}
                       onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                      onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                     />
                   </li>
                 ))}
@@ -345,6 +393,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         </ul>
       )}
       {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
+      {renaming && (
+        <RenameAgentDialog
+          agent={renaming}
+          open
+          onOpenChange={(next) => !next && setRenaming(null)}
+        />
+      )}
       {deleting && (
         <DeleteAgentDialog
           agent={deleting}
@@ -390,7 +445,11 @@ function SortableAgentItem({
         : "before"
       : undefined;
   return (
-    <li ref={sortable.setNodeRef} className="relative" data-agent-order-id={agent.id}>
+    <li
+      ref={sortable.setNodeRef}
+      className={cn("relative", sortable.isDragging && "opacity-40")}
+      data-agent-order-id={agent.id}
+    >
       {insertion && (
         <span
           data-testid="agent-order-insertion"
@@ -416,6 +475,7 @@ function AgentRow({
   onOpenSettings,
   onPromote,
   onShare,
+  onRename,
   onArchive,
   onDelete,
 }: {
@@ -436,6 +496,8 @@ function AgentRow({
   onOpenSettings: () => void;
   onPromote?: () => void;
   onShare?: () => void;
+  /** Absent for Omni, which keeps its name, and when the caller can't edit the agent. */
+  onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
@@ -521,6 +583,7 @@ function AgentRow({
           onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
+          onRename={onRename}
           onArchive={onArchive}
           onDelete={onDelete}
         />
@@ -593,6 +656,7 @@ function AgentRowMenu({
   onChangeIcon,
   onPromote,
   onShare,
+  onRename,
   onArchive,
   onDelete,
 }: {
@@ -606,6 +670,7 @@ function AgentRowMenu({
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
+  onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
@@ -623,6 +688,9 @@ function AgentRowMenu({
           className={cn(
             "mobile-touch-target absolute top-1/2 size-6 -translate-y-1/2",
             besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
+            // Wide screens reveal it on hover or keyboard focus, as project and session rows do;
+            // touch screens of any width have no hover, so it stays shown there.
+            "md:opacity-0 md:group-hover/agent:opacity-100 md:group-has-[:focus-visible]/agent:opacity-100 md:group-has-[[data-state=open]]/agent:opacity-100 pointer-coarse:opacity-100",
           )}
         >
           <MoreHorizontalIcon className="ui-icon" />
@@ -642,6 +710,12 @@ function AgentRowMenu({
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
             Promote
+          </DropdownMenuItem>
+        )}
+        {onRename && (
+          <DropdownMenuItem data-testid={`${testId}-rename`} onSelect={onRename}>
+            <PencilIcon />
+            Rename
           </DropdownMenuItem>
         )}
         <DropdownMenuItem data-testid={`${testId}-share`} disabled={!onShare} onSelect={onShare}>

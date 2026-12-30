@@ -688,6 +688,9 @@ class FailureWatch:
         if closed:
             # The receiver finished it, so there's nothing left for this pass to flag.
             return
+        if receiver is not None:
+            # The agent filed its own ticket for it, so it has started, replied in chat or not.
+            started = True
         via = label_value(ticket, STUCK_VIA_LABEL)
         if via is not None:
             # Flagged for the agent's own task being stuck: clear it once that one isn't.
