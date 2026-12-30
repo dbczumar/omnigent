@@ -32,7 +32,7 @@ def upgrade() -> None:
     """
     with op.batch_alter_table("hosts") as batch_op:
         batch_op.add_column(sa.Column("load_sample", sa.Text(), nullable=True))
-        batch_op.add_column(sa.Column("load_sample_at", sa.Integer(), nullable=True))
+        batch_op.add_column(sa.Column("load_sample_at", sa.BigInteger(), nullable=True))
 
 
 def downgrade() -> None:

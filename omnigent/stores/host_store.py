@@ -980,7 +980,8 @@ class HostStore:
         :param cancelled: Whether the originating tunnel abandoned this write.
         :param load: The host's latest load sample, or ``None`` to leave the stored
             sample as it is. Written on the same row update, so it adds no extra write.
-        :param load_at: Epoch seconds the sample was taken; defaults to ``updated_at``.
+        :param load_at: Epoch seconds the sample was taken; without it the sample is stored
+            untimed, which placement reads as unknown, as it does a live untimed sample.
         """
         if token_ttl_s is not None and (managed_token is None or token_ttl_s <= 0):
             raise ValueError("token renewal requires a managed token and a positive TTL")
@@ -988,7 +989,7 @@ class HostStore:
         values: dict[str, Any] = {"updated_at": updated_at}
         if load is not None:
             values["load_sample"] = json.dumps(host_load_to_wire(load), sort_keys=True)
-            values["load_sample_at"] = int(load_at if load_at is not None else updated_at)
+            values["load_sample_at"] = int(load_at) if load_at is not None else None
 
         def write(session: Session) -> None:
             if cancelled is not None and cancelled():

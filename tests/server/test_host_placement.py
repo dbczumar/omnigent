@@ -422,6 +422,18 @@ def test_owned_hosts_rank_a_live_connection_here_by_its_own_sample() -> None:
     assert ranked == ["other", "held"]
 
 
+def test_a_quiet_live_connection_falls_back_to_the_fresher_stored_sample() -> None:
+    registry = HostRegistry()
+    stale_at = _now() - HOST_LOAD_STALE_S - 30
+    _register(registry, "moved", load=HostLoad(load1=0.1, cpu_count=8), load_at=stale_at)
+    owned = [
+        _stored("moved", load1=60.0, updated_at=_now(), load_at=_now()),
+        _stored("other", load1=3.0, updated_at=_now() - 5, load_at=_now()),
+    ]
+    ranked = rank_owned_hosts(owned, registry=registry, conversations=_Counts())
+    assert ranked == ["other", "moved"]
+
+
 def test_owned_hosts_skip_a_live_connection_that_cannot_run_the_harness() -> None:
     registry = HostRegistry()
     _register(registry, "auth", configured={"claude-native": "needs-auth"})

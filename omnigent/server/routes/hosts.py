@@ -865,14 +865,18 @@ def host_load_view(
     Read-only and advisory: the fields a host didn't send are ``None``, and a host that
     predates load reporting never has a value at all.
     """
+    now = time.time()
+
+    def fresh(load: Any, at: float | None) -> bool:
+        return load is not None and at is not None and now - at <= HOST_LOAD_STALE_S
+
     conn = host_registry.get(host_id)
-    if conn is not None:
+    # A quiet tunnel here can lag the host's reports through another replica.
+    if conn is not None and fresh(conn.host_load, conn.host_load_at):
         load, checked_at = conn.host_load, conn.host_load_at
-    elif stored is not None:
+    elif stored is not None and fresh(stored.load_sample, stored.load_sample_at):
         load, checked_at = stored.load_sample, stored.load_sample_at
     else:
-        return None
-    if load is None or checked_at is None or time.time() - checked_at > HOST_LOAD_STALE_S:
         return None
     return {
         "checked_at": checked_at,

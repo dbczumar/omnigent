@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from omnigent.harness_availability import (
@@ -263,7 +263,14 @@ def rank_owned_hosts(
             conn.hello.configured_harnesses, harness, unattended=unattended
         ):
             continue
-        candidates.append(candidate_for_connection(host.host_id, conn, sessions, now=now))
+        candidate = candidate_for_connection(host.host_id, conn, sessions, now=now)
+        if candidate.load is None:
+            # A tunnel this replica still holds can go quiet while the host reports through
+            # another replica; its stored sample is then the fresher one.
+            candidate = replace(
+                candidate, load=_fresh_load(host.load_sample, host.load_sample_at, now)
+            )
+        candidates.append(candidate)
     return rank_placement_hosts(candidates)
 
 

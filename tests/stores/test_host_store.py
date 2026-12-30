@@ -686,6 +686,18 @@ def test_heartbeat_without_a_sample_keeps_the_stored_one(host_store: HostStore) 
     assert fetched.load_sample_at == 1_700_000_000
 
 
+def test_an_untimed_sample_is_stored_untimed(host_store: HostStore) -> None:
+    host_id = "c4e8a2f6b0d94173a5e9c1b7d3f0a8e2"
+    host_store.upsert_on_connect(host_id=host_id, name="untimed", user_id="alice@example.com")
+
+    host_store.heartbeat(host_id, load=HostLoad(load1=1.5, cpu_count=4))
+
+    fetched = host_store.get_host(host_id)
+    assert fetched is not None
+    assert fetched.load_sample == HostLoad(load1=1.5, cpu_count=4)
+    assert fetched.load_sample_at is None
+
+
 def test_a_corrupt_load_sample_reads_as_unknown(host_store: HostStore, db_uri: str) -> None:
     host_id = "7b3e9c0a1d5f4e27a8c6b2d9f0e4a1c3"
     host_store.upsert_on_connect(host_id=host_id, name="corrupt", user_id="alice@example.com")

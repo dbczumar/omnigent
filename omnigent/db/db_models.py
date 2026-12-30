@@ -2089,7 +2089,7 @@ class SqlHost(OmnigentBase):
     configured_harnesses: Mapped[str | None] = mapped_column(CompressedText, nullable=True)
     # Placement reads these on every replica, so they are plain columns, not compressed.
     load_sample: Mapped[str | None] = mapped_column(Text, nullable=True)
-    load_sample_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    load_sample_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     __table_args__ = (
         CheckConstraint(
