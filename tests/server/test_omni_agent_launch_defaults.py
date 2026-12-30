@@ -1655,7 +1655,7 @@ async def test_a_turn_failed_on_an_unserved_model_skips_it_on_the_host(
                 },
             )
             assert status.status_code == 202, status.text
-            skip = launch_defaults._skipped_models(host_id, "claude-native")
+            skip = launch_defaults.skipped_models(host_id, "claude-native")
             assert skip == ({NEWER_OPUS.lower()} if skipped else frozenset())
     finally:
         launch_defaults._unresponsive.clear()

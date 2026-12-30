@@ -228,7 +228,7 @@ def note_model_unresponsive(host_id: str | None, harness: str | None, model: str
         _unresponsive[(host_id, harness, model.lower())] = time.monotonic()
 
 
-def _skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+def skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
     """The models a launch on *host_id* passes over: out of budget, or recently unresponsive."""
     if not host_id or not harness:
         return frozenset()
@@ -374,7 +374,7 @@ async def default_model(
         rows = await _usable_rows(harness, model_options)
         if saved is not None and _lists(rows, saved):
             return saved
-        skip = _skipped_models(host_id, harness)
+        skip = skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
@@ -602,7 +602,7 @@ async def _repin_retired(
 
     if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
         return None
-    skip = _skipped_models(conv.host_id, harness) | {retired.lower()}
+    skip = skipped_models(conv.host_id, harness) | {retired.lower()}
     target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
     if target is None:
         return None

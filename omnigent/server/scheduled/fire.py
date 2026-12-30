@@ -2866,15 +2866,29 @@ async def _spec_reasoning_effort(deps: FireDeps, task: ScheduledTask) -> str | N
 
 
 async def _unpinned_run_model(
-    deps: FireDeps, task: ScheduledTask, *, harness: str | None, project_id: str | None
+    deps: FireDeps,
+    task: ScheduledTask,
+    *,
+    harness: str | None,
+    agent_model: str | None,
+    project: Project | None,
 ) -> str | None:
-    """The model a run with no pinned model starts on: its host's pick for the harness.
+    """The model to pin an unpinned run to, or ``None`` to leave it unpinned.
 
-    The same pick a new session makes, so a harness default the host recorded as
-    out of budget is skipped. ``None`` leaves the harness's own default in place.
+    A run starts on the model a new session would, so it is pinned only when that
+    model is known out of budget or unresponsive on its host. Nothing recorded for
+    the host means no host round-trip.
+
+    :param agent_model: The agent spec's ``executor.model``, which an unpinned run
+        starts on unless the conversation pins another.
     """
     from omnigent.harness_aliases import canonicalize_harness
-    from omnigent.omni_agents.launch_defaults import answered_model, default_model
+    from omnigent.omni_agents.launch_defaults import (
+        answered_model,
+        default_model,
+        saved_launch_defaults,
+        skipped_models,
+    )
     from omnigent.server.routes._host_model_options import host_model_options
 
     if harness is None or task.host_id is None or deps.host_registry is None:
@@ -2883,12 +2897,30 @@ async def _unpinned_run_model(
     if host_conn is None:
         return None
     canonical = canonicalize_harness(harness) or harness
-    options = host_model_options(deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S)
+    skip = skipped_models(task.host_id, canonical)
+    if not skip:
+        return None
+    base_options = host_model_options(
+        deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S
+    )
+    rows_by_harness: dict[str, Any] = {}
+
+    async def options(launch_harness: str) -> list[Any]:
+        # The picks below may ask the same host for one harness twice.
+        if launch_harness not in rows_by_harness:
+            rows_by_harness[launch_harness] = await base_options(launch_harness)
+        return rows_by_harness[launch_harness]
+
+    saved_model, _ = saved_launch_defaults(project)
+    proven = answered_model(project.id if project else None)
+    would_use = (
+        agent_model or saved_model or await default_model(canonical, options, proven=proven)
+    )
+    if would_use is None or would_use.lower() not in skip:
+        return None
+    working_saved = saved_model if saved_model and saved_model.lower() not in skip else None
     return await default_model(
-        canonical,
-        options,
-        host_id=task.host_id,
-        proven=answered_model(project_id),
+        canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
     )
 
 
@@ -3303,7 +3335,8 @@ async def _create_session_resources(
                 deps,
                 task,
                 harness=harness,
-                project_id=project.id if project else None,
+                agent_model=getattr(executor, "model", None),
+                project=project,
             )
         if model_override is not None or reasoning_effort is not None:
             updated: Conversation | None = await asyncio.to_thread(
@@ -4700,11 +4733,11 @@ async def _fail_running_run(
         )
 
 
+# How long a run waits for its host's model list before starting on the harness default.
+_RUN_MODEL_TIMEOUT_S = 5.0
 #: How long a run's session may stream nothing before the run fails. Only time the
 #: session isn't parked on an approval or input card counts toward it. Some
 #: harnesses don't stream thinking, so this leaves room for a long first thought.
-# How long a run waits for its host's model list before starting on the harness default.
-_RUN_MODEL_TIMEOUT_S = 5.0
 FIRST_OUTPUT_TIMEOUT_S = 180.0
 #: How often a first-output watch looks at its session.
 FIRST_OUTPUT_CHECK_INTERVAL_S = 5.0

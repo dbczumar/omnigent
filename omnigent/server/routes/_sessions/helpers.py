@@ -8452,7 +8452,7 @@ _BUDGET_SWEPT_HOSTS: set[str] = set()
 _HOST_SWEEP_PAGE = 500
 
 
-def _budget_failed_model(conv: Conversation) -> str:
+def _budget_failed_model(conv: Conversation) -> str | None:
     """The model a session's budget error is from.
 
     A moved session keeps showing the error from the model it left until its
@@ -8460,7 +8460,7 @@ def _budget_failed_model(conv: Conversation) -> str:
     """
     from omnigent.omni_agents.launch_defaults import BUDGET_MOVED_FROM_LABEL_KEY
 
-    return conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY) or str(conv.model_override)
+    return conv.labels.get(BUDGET_MOVED_FROM_LABEL_KEY) or conv.model_override
 
 
 def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> list[Conversation]:
@@ -8515,7 +8515,10 @@ def _budget_failed_sessions_and_host_sessions(
 
 
 def _note_persisted_budget_exhaustion(
-    conversation_store: ConversationStore, host_id: str, failed: list[Conversation]
+    conversation_store: ConversationStore,
+    host_id: str,
+    failed: list[Conversation],
+    agent_store: AgentStore | None,
 ) -> None:
     """Record each failed session's out-of-budget model on *host_id*'s launch picks.
 
@@ -8525,8 +8528,13 @@ def _note_persisted_budget_exhaustion(
     from omnigent.omni_agents.launch_defaults import note_budget_exhausted
 
     for conv in failed:
-        harness = _resolve_harness(conversation_store.get_conversation(conv.id) or conv)
-        note_budget_exhausted(host_id, harness, _budget_failed_model(conv))
+        model = _budget_failed_model(conv)
+        if model is None:
+            continue
+        harness = _resolve_harness(
+            conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store
+        )
+        note_budget_exhausted(host_id, harness, model)
 
 
 async def move_host_sessions_off_budget_exhausted_models(
@@ -8535,6 +8543,8 @@ async def move_host_sessions_off_budget_exhausted_models(
     conversation_store: ConversationStore,
     host_store: HostStore | None,
     host_registry: HostRegistry,
+    *,
+    agent_store: AgentStore | None = None,
 ) -> int:
     """Once per host per process, move its sessions off models out of budget.
 
@@ -8557,9 +8567,11 @@ async def move_host_sessions_off_budget_exhausted_models(
             owner,
         )
         await asyncio.to_thread(
-            _note_persisted_budget_exhaustion, conversation_store, host_id, failed
+            _note_persisted_budget_exhaustion, conversation_store, host_id, failed, agent_store
         )
-        exhausted = {_budget_failed_model(conv).lower() for conv in failed}
+        exhausted = {
+            model.lower() for conv in failed if (model := _budget_failed_model(conv)) is not None
+        }
         host_conn = host_registry.get(host_id)
         if host_conn is None:
             _BUDGET_SWEPT_HOSTS.discard(host_id)
@@ -8569,7 +8581,9 @@ async def move_host_sessions_off_budget_exhausted_models(
 
         def harness_of(conv: Conversation) -> str | None:
             # The sweep read only the error labels; the harness may need the rest.
-            return _resolve_harness(conversation_store.get_conversation(conv.id) or conv)
+            return _resolve_harness(
+                conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store
+            )
 
         moved, every_default_read = await move_sessions_off_budget_exhausted_models(
             sessions,

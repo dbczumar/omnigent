@@ -203,16 +203,19 @@ class FakeAgentCache:
         permission_mode: str | None = None,
         *,
         executor_type: str | None = None,
+        model: str | None = None,
     ) -> None:
         self._harness = harness
         self._reasoning_effort = reasoning_effort
         self._permission_mode = permission_mode
         self._executor_type = executor_type
+        self._model = model
 
     def load(self, agent_id: str, bundle_location: str, **_: Any) -> _FakeLoadedAgent:
         loaded = _FakeLoadedAgent(self._harness, self._reasoning_effort, self._permission_mode)
         if self._executor_type is not None:
             loaded.spec.executor.type = self._executor_type
+        loaded.spec.executor.model = self._model
         return loaded
 
     def load_spec(self, agent_id: str, bundle_location: str, **_: Any) -> Any:
@@ -2265,48 +2268,139 @@ async def test_unset_host_resolves_owner_online_host_and_runs() -> None:
     assert store._rows["task_1"].host_id is None
 
 
-@pytest.mark.asyncio
-async def test_unpinned_run_starts_on_a_working_model_when_its_harness_default_is_spent(
+_SPENT, _WORKING = "spent-default-model", "working-model"
+_UNPINNED_ROWS = [
+    {"id": _SPENT, "model": _SPENT, "isDefault": True},
+    {"id": _WORKING, "model": _WORKING},
+]
+
+
+async def _fire_unpinned_run(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A run with no pinned model starts on the host's pick, not the spent default."""
+    *,
+    noted: list[tuple[str, str]],
+    spec_model: str | None = None,
+    rows: list[dict[str, Any]] = _UNPINNED_ROWS,
+) -> list[Any]:
+    """Fire an unpinned run on host_9 and return the model_override writes it made."""
     from omnigent.omni_agents import launch_defaults
     from omnigent.server.routes import _host_model_options
-
-    spent_default, working = "spent-default-model", "working-model"
-    rows = [
-        {"id": spent_default, "model": spent_default, "isDefault": True},
-        {"id": working, "model": working},
-    ]
 
     async def _options(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"status": "ok", "models": rows}
 
     monkeypatch.setattr(_host_model_options, "request_host_model_options", _options)
     monkeypatch.setattr(launch_defaults, "_budget_exhausted", {})
-    perm = FakePermissionStore()
+    monkeypatch.setattr(launch_defaults, "_unresponsive", {})
+    for model in noted:
+        launch_defaults.note_budget_exhausted("host_9", "claude-native", model)
     conv_store = FakeConversationStore()
     store = FakeScheduledTaskStore(
         rows={"task_1": _task(user_id="alice@example.com", host_id="host_9", workspace="/repo")}
     )
-    launch_defaults.note_budget_exhausted("host_9", "claude-native", spent_default)
-
     on_fire = build_on_fire(
         _deps(
             store,
-            permission_store=perm,
+            permission_store=FakePermissionStore(),
             conversation_store=conv_store,
             host_store=FakeHostStore({"host_9": _FakeHost("host_9", "alice@example.com")}),
             host_registry=FakeHostRegistry(online={"host_9"}),
             agent_store=FakeAgentStore({"ag_1": _FakeAgent("ag_1", bundle_location="ag_1/hash")}),
-            agent_cache=FakeAgentCache(harness="claude-native"),
+            agent_cache=FakeAgentCache(harness="claude-native", model=spec_model),
         ),
         launch_dispatch=lambda conv, task: asyncio.sleep(0),
     )
     await on_fire(0, "task_1")
     await _drain()
+    return [u["model_override"] for u in conv_store.updated if "model_override" in u]
 
-    assert [u.get("model_override") for u in conv_store.updated] == [working]
+
+@pytest.mark.asyncio
+async def test_unpinned_run_starts_on_a_working_model_when_its_harness_default_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run with no pinned model starts on the host's pick, not the spent default."""
+    assert await _fire_unpinned_run(monkeypatch, noted=[_SPENT]) == [_WORKING]
+
+
+@pytest.mark.asyncio
+async def test_unpinned_run_stays_unpinned_while_its_default_is_healthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skip recorded for some other model leaves a healthy default run unpinned."""
+    assert await _fire_unpinned_run(monkeypatch, noted=["some-other-model"]) == []
+
+
+@pytest.mark.asyncio
+async def test_unpinned_run_respects_a_spec_pinned_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The spec's healthy model wins over the host's default pick."""
+    assert await _fire_unpinned_run(monkeypatch, noted=[_SPENT], spec_model=_WORKING) == []
+
+
+@pytest.mark.asyncio
+async def test_saved_model_is_used_and_only_pinned_when_it_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A healthy saved model is what the run starts on; a spent one is replaced."""
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents import launch_defaults
+    from omnigent.server.routes import _host_model_options
+
+    async def _options(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"status": "ok", "models": _UNPINNED_ROWS}
+
+    monkeypatch.setattr(_host_model_options, "request_host_model_options", _options)
+    monkeypatch.setattr(launch_defaults, "_budget_exhausted", {})
+    monkeypatch.setattr(launch_defaults, "_unresponsive", {})
+    launch_defaults.note_budget_exhausted("host_9", "claude-native", _SPENT)
+    deps = _deps(
+        FakeScheduledTaskStore(rows={}), host_registry=FakeHostRegistry(online={"host_9"})
+    )
+
+    def _project(saved: str) -> Any:
+        return SimpleNamespace(id="proj_1", config={"model": saved})
+
+    async def _pick(project: Any) -> str | None:
+        return await fire_mod._unpinned_run_model(
+            deps,
+            _task(host_id="host_9"),
+            harness="claude-native",
+            agent_model=None,
+            project=project,
+        )
+
+    # A healthy saved model is what the run starts on, so there is nothing to pin.
+    assert await _pick(_project(_WORKING)) is None
+    # A spent saved model is replaced by the host's working pick.
+    assert await _pick(_project(_SPENT)) == _WORKING
+
+
+@pytest.mark.asyncio
+async def test_unpinned_run_without_a_host_or_harness_is_left_unchanged() -> None:
+    from omnigent.omni_agents import launch_defaults
+
+    launch_defaults.note_budget_exhausted("host_9", "claude-native", _SPENT)
+    deps = _deps(
+        FakeScheduledTaskStore(rows={}), host_registry=FakeHostRegistry(online={"host_9"})
+    )
+    try:
+        no_host = await fire_mod._unpinned_run_model(
+            deps, _task(host_id=None), harness="claude-native", agent_model=None, project=None
+        )
+        no_harness = await fire_mod._unpinned_run_model(
+            deps, _task(host_id="host_9"), harness=None, agent_model=None, project=None
+        )
+        absent = await fire_mod._unpinned_run_model(
+            _deps(FakeScheduledTaskStore(rows={}), host_registry=FakeHostRegistry()),
+            _task(host_id="host_9"),
+            harness="claude-native",
+            agent_model=None,
+            project=None,
+        )
+    finally:
+        launch_defaults._budget_exhausted.clear()
+    assert (no_host, no_harness, absent) == (None, None, None)
 
 
 @pytest.mark.asyncio
