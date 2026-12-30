@@ -51,7 +51,7 @@ from omnigent.factory.sub_tasks import (
     sub_task_progress,
     task_ask,
 )
-from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
+from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -418,6 +418,44 @@ def _sub_task_rows(
     return rows
 
 
+def _receiver_sub_task(
+    receiver: Ticket,
+    waiting: dict[str, Any] | None,
+    visible: dict[str, Project],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+    now: int,
+    settings: dict[str, dict[str, Any]],
+    stages: dict[str, Stages],
+    roles: dict[str, Roles],
+) -> list[dict[str, Any]]:
+    """A hand-off's receiving ticket as its row's one sub-task, from the ticket already read.
+
+    Its question is the one the row's waiting entry already read, only when that asks on the
+    receiver itself and the viewer answers it.
+    """
+    ref = TicketRef(receiver.project_id, receiver.id)
+    sub_task = SubTask(
+        ref=ref,
+        ticket=receiver,
+        stage=None,
+        first_stage=False,
+        ask=None,
+        editable=False,
+        project=visible.get(receiver.project_id),
+    )
+    rows = _sub_task_rows([sub_task], built, levels, user_id, now, settings, stages, roles)
+    if (
+        rows
+        and (ref.project_id, ref.ticket_id) not in built
+        and waiting is not None
+        and (waiting["project_id"], waiting["ticket_id"]) == (ref.project_id, ref.ticket_id)
+    ):
+        rows[0].update(ask=waiting["ask"], needs_you=True, ask_needs_you=True, mine=True)
+    return rows
+
+
 def _builtin(block: dict[str, Any] | None) -> str | None:
     builtin = block.get("builtin") if block is not None else None
     return builtin if isinstance(builtin, str) and builtin else None
@@ -668,6 +706,9 @@ def list_tasks(
         },
     )
     receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
+    receivers: dict[tuple[str, str], Ticket] = {}
+    # The viewer-answerable question down each hand-off, as its waiting entry shows it.
+    hand_off_waits: dict[tuple[str, str], dict[str, Any]] = {}
     asked_down_hand_off: set[tuple[str, str]] = set()
     for ticket in tickets:
         project, level = projects[ticket.project_id]
@@ -694,6 +735,7 @@ def list_tasks(
         if receiver is not None:
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
             receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
+            receivers[(ticket.project_id, ticket.id)] = receiver
         if hand_off is not None:
             hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver))
         row["hand_off"] = hand_off
@@ -718,6 +760,7 @@ def list_tasks(
             else None
         )
         if waiting is not None:
+            hand_off_waits[(ticket.project_id, ticket.id)] = waiting
             # The agent it was handed to asks the person, so their own task waits on them.
             if not row["needs_you"]:
                 # Not the row's own state: repeats of one request still show as one row.
@@ -873,6 +916,28 @@ def list_tasks(
                 key: value for key, value in built[target].items() if key != "sub_tasks"
             }
             row["sub_tasks"].append(copy.deepcopy(receiver_row))
+        elif (
+            target is not None
+            and target not in attached
+            and target not in emitted
+            and target not in children
+            and not sub_tasks.get((row["project_id"], row["id"]))
+        ):
+            # The receiving agent's ticket is the work the hand-off waits on, so a row with no
+            # sub-tasks of its own shows it as its one, even when it isn't the viewer's to list.
+            attached.add(target)
+            row["sub_tasks"] = _receiver_sub_task(
+                receivers[(row["project_id"], row["id"])],
+                hand_off_waits.get((row["project_id"], row["id"])),
+                visible_by_id,
+                built,
+                levels,
+                user_id,
+                now,
+                settings,
+                stages,
+                roles,
+            )
     listed = [
         (project, level)
         for project, level in projects.values()
