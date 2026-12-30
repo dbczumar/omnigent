@@ -1043,8 +1043,10 @@ class BoardScan:
                         ),
                     )
                 }
-                if watched:
-                    watched -= await self._asked_on_parent(project_id, watched)
+                if watched or untimed:
+                    asked = await self._asked_on_parent(project_id, watched | untimed)
+                    watched -= asked
+                    untimed -= asked
                 candidates = [
                     ticket
                     for ticket in page.items

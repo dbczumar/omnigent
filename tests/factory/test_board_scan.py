@@ -1206,8 +1206,10 @@ async def test_stall_exclusion_grid(scan_board, excluded):
 
 
 @pytest.mark.asyncio
-async def test_a_worker_stopped_on_its_parents_open_question_is_not_stalled(scan_board):
-    # It reported the wait on a person; it stalls again only once that question is answered.
+@pytest.mark.parametrize("wait", [None, "untimed"], ids=["unlabelled", "untimed-wait"])
+async def test_a_worker_stopped_on_its_parents_open_question_is_not_stalled(scan_board, wait):
+    # It reported the wait on a person; it stalls again once that question is answered. An
+    # untimed wait in a working stage takes the untimed path, and the question holds it too.
     board, clock = scan_board
     project = board.project()
     role = board.role(project, "Engineer")
@@ -1218,9 +1220,22 @@ async def test_a_worker_stopped_on_its_parents_open_question_is_not_stalled(scan
         parent["id"],
         add_labels=[{"key": "needs-human", "value": "OK to publish?"}],
     )
-    child = _ticket(board, project, role, parent_ticket_id=parent["id"])
+    child = _ticket(
+        board,
+        project,
+        role,
+        parent_ticket_id=parent["id"],
+        **({"stage_id": "in_progress"} if wait else {}),
+    )
+    if wait:
+        tickets.update_ticket(
+            board.factory,
+            board.agent(project, role.active_session_id),
+            child["id"],
+            add_labels=[{"key": "waiting", "value": "budget"}],
+        )
     for _ in range(2):
-        clock.now += 1801
+        clock.now += 25 * 3600 if wait else 1801
         await board.worker._board_scan.maybe_scan(leased=False)
         assert _reminders(board, project, child) == []
     tickets.update_ticket(
