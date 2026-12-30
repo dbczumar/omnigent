@@ -122,3 +122,14 @@ def test_the_tool_is_served() -> None:
     tools = OmniTaskTools(SimpleNamespace())  # type: ignore[arg-type]
     names = [tool["name"] for tool in tools.tools()]
     assert SCALE_UP_TOOL_NAME in names
+
+
+def test_a_scaled_up_task_hands_its_lead_the_ask_and_later_asks() -> None:
+    assert_lives_in(
+        "skill:omni-tasks",
+        "as `handoff` for its lead",
+        "A later ask about a task that's a project goes to its lead",
+    )
+    assert_lives_in(
+        f"tool:{SCALE_UP_TOOL_NAME}", "how a later ask about the task reaches the lead"
+    )
