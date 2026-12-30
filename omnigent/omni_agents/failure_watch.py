@@ -195,6 +195,12 @@ _ROLL_UP_CHILDREN = 20
 Health = Literal["ok", "prompt", "dead", "stalled"]
 #: Restarts the ticket's worker through the per-ticket worker path: (project id, ticket id).
 Reconcile = Callable[[str, str], Awaitable[Any]]
+#: Moves a failed ticket worker to another healthy host: (project, ticket, role id, worker,
+#: restarted on its host). Returns (new session id, old host id, new host id), or ``None``
+#: to keep today's restart.
+ReplaceWorker = Callable[
+    [Project, Ticket, str, Conversation, bool], Awaitable[tuple[str, str | None, str] | None]
+]
 #: Sends a session's saved inputs on, starting its runner if it's gone: (session id).
 ResumeInputs = Callable[[str], Awaitable[Any]]
 #: Starts or resumes a board role's session: (project, identity id). Returns the session id,
@@ -496,6 +502,7 @@ class FailureWatch:
         delivery: TurnDelivery,
         *,
         reconcile: Reconcile | None = None,
+        replace_worker: ReplaceWorker | None = None,
         resume_inputs: ResumeInputs | None = None,
         owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
         owned_projects: OwnedProjects | None = None,
@@ -508,6 +515,7 @@ class FailureWatch:
         self._conversations = conversations
         self._delivery = delivery
         self._reconcile = reconcile
+        self._replace_worker = replace_worker
         self._resume_inputs = resume_inputs
         self._start_role = start_role
         # When each board role was last revived and the session it got, by (project, identity).
@@ -1679,6 +1687,14 @@ class FailureWatch:
                 return
             except Exception:
                 _logger.warning("Failure watch could not start a ticket worker", exc_info=True)
+        if (
+            self._replace_worker is not None
+            and worker is not None
+            and not worker.archived
+            and role != roles.router
+            and await self._move_worker(project, ticket, role, worker, found, cycle, attempt)
+        ):
+            return
         coordinator = await self._coordinator(project, roles, worker)
         reference = _reference(ticket)
         title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
@@ -1727,6 +1743,42 @@ class FailureWatch:
         except Exception:
             # The try still counts: a coordinator that can't take it is part of the failure.
             _logger.warning("Failure watch could not reach the coordinator", exc_info=True)
+
+    async def _move_worker(
+        self,
+        project: Project,
+        ticket: Ticket,
+        role: str,
+        worker: Conversation,
+        found: Assessment,
+        cycle: Cycle,
+        attempt: int,
+    ) -> bool:
+        """Start the ticket's worker afresh on a healthy host; ``False`` keeps the restart.
+
+        The restart counts either way, so the limit and the Stuck flag are unchanged.
+        """
+        assert self._replace_worker is not None
+        try:
+            moved = await self._replace_worker(project, ticket, role, worker, cycle.tries >= 1)
+        except Exception:
+            _logger.warning("Failure watch could not move a ticket worker", exc_info=True)
+            return False
+        if moved is None:
+            return False
+        session_id, from_host, to_host = moved
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        await self._record(
+            ticket,
+            cycle,
+            f"moved:{attempt}",
+            f"Moved the worker from host {from_host or 'unknown'} to host {to_host} "
+            f"because {found.reason}. A fresh worker picks the ticket up there.",
+            actor,
+            session_id=session_id,
+            marker={"kind": "moved", "cycle": cycle.key, "session_id": session_id},
+        )
+        return True
 
     async def _keep_board_roles(
         self,
