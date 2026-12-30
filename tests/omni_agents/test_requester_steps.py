@@ -111,6 +111,21 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
     assert "ask the agent's Managers" in REQUESTER_STEPS_GUIDANCE
 
 
+def test_a_worker_needing_a_new_sign_in_never_hands_the_person_a_command() -> None:
+    role = ROLE_OMNI_GUIDANCE.format(name="Investigator", purpose=DEFAULT_AGENT_PURPOSE)
+    rule = role[role.index("- A sign-in your work needs") :]
+    rule = rule[: rule.index("\n\n")]
+    # A login to a workspace the host lacks is the worker's own access falling short.
+    assert "a workspace you aren't signed in to, is your own access" in rule
+    assert "Never ask anyone to run a command, open a terminal, find a session or" in rule
+    assert "forward a port" in rule
+    assert "in one plain line that you can't sign in to it from here" in rule
+    # The ask itself carries no shell text: no `!` prompt command, no SSH, no CLI login.
+    for shell_text in ("! ", "`!", "ssh", "-L ", "auth login", "localhost"):
+        assert shell_text not in rule.lower()
+    assert "ssh" not in role.lower() and "auth login" not in role
+
+
 def test_omni_leaves_a_requester_only_step_to_the_person() -> None:
     assert_lives_in("skill:omni-hand-off", "A step only the person can do", "never do it for them")
     assert REQUESTER_STEPS_GUIDANCE not in OMNI_GUIDANCE.format(
