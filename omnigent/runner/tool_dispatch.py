@@ -6746,14 +6746,21 @@ async def _execute_scheduled_task_tool(
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
     if tool_name == "sys_scheduled_task_run":
-        return json.dumps(await _run_started_result(server_client, task_url, resp.json()))
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, task_url, started))
     return json.dumps(resp.json())
 
 
 async def _run_started_result(
     server_client: httpx.AsyncClient, task_url: str, started: object
 ) -> dict[str, object]:
-    """Name the automation and its new run, so the agent can say what it started."""
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
     body = started if isinstance(started, dict) else {}
     name: str | None = None
     try:
@@ -6763,7 +6770,7 @@ async def _run_started_result(
     except (httpx.HTTPError, ValueError):
         name = None
     return {
-        "started": body.get("triggered") is True,
+        "started": True,
         "scheduled_task_id": body.get("id"),
         "automation": name,
         "run_id": body.get("run_id"),
