@@ -1597,7 +1597,7 @@ describe("ErrorBanner — info level", () => {
     const onRetry = vi.fn();
     render(
       <ErrorBanner
-        message="Restart it to give Claude the new instructions."
+        message="Resume the session to give Claude the new instructions."
         title="This chat is still on its old instructions"
         source="harness"
         code="instructions_relaunch_failed"

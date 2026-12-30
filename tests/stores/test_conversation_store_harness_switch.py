@@ -138,3 +138,25 @@ def test_switch_back_applies_the_settings_the_session_had_on_that_harness(
     assert updated.terminal_launch_args == ["--permission-mode", "auto"]
     assert updated.external_session_id is None
     assert updated.reported_model is None
+
+
+def test_relaunch_forgets_only_the_native_session_and_keeps_the_harness_state(
+    conversation_store: SqlAlchemyConversationStore,
+) -> None:
+    session_id = _claude_session(conversation_store)
+
+    updated = conversation_store.relaunch_conversation_harness(session_id)
+
+    assert updated.agent_id == _CLAUDE_AGENT
+    assert updated.external_session_id is None
+    assert updated.labels[FORK_CARRY_HISTORY_LABEL_KEY] == "1"
+    # The same harness keeps its settings, its reported model and its labels.
+    assert updated.model_override == "claude-opus-4-8"
+    assert updated.reasoning_effort == "high"
+    assert updated.reported_model == "claude-opus-4-8[1m]"
+    assert updated.terminal_launch_args == ["--permission-mode", "auto"]
+    assert updated.labels[FORK_SOURCE_EXTERNAL_SESSION_LABEL_KEY] == "old-source"
+    assert updated.labels[_PERMISSION_LABEL] == "auto"
+    assert updated.labels[_STARTUP_FAILURE_LABEL] == "claude exited"
+    assert updated.labels[WRAPPER_LABEL_KEY] == "claude-code-native-ui"
+    assert updated.labels["user.note"] == "kept"

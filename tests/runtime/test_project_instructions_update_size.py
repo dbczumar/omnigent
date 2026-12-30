@@ -14,6 +14,7 @@ from omnigent.runtime.project_instructions_notice import (
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     PROJECT_INSTRUCTIONS_UPDATED_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
+    _sections,
     compose_project_instructions_parts,
     compose_project_instructions_update,
     compose_session_start_update,
@@ -219,3 +220,30 @@ def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
         )
     finally:
         shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_an_identical_body_under_another_parent_is_still_a_change() -> None:
+    old = _twin_notes_guidance("Other. " * 400)
+    new = _twin_notes_guidance("Keep it short. " * 400)
+    assert len(PROJECT_INSTRUCTIONS_UPDATED_NOTICE + new) > INLINE_UPDATE_BUDGET_CHARS
+
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
+    update = binding + rest
+
+    # The "### Notes" under "## Second part" now reads like the one under "## First part", but
+    # its parent changed the match, so it is sent. The unchanged parent's text is not.
+    assert binding.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
+    assert "## Second part\n" in update and "Keep it short." in update
+    assert "Intro one." not in update
+
+
+def test_a_heading_line_inside_a_code_fence_is_not_a_section_break() -> None:
+    text = (
+        "## Example\nRun this:\n\n```markdown\n## Not a section\n\n### Nor a subsection\n```"
+        "\n\n### Real subsection\nBody."
+    )
+
+    assert _sections(text) == [
+        "## Example\nRun this:\n\n```markdown\n## Not a section\n\n### Nor a subsection\n```",
+        "### Real subsection\nBody.",
+    ]

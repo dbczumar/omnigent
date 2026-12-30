@@ -82,17 +82,21 @@ _SUBSECTION_BREAK = re.compile(r"\n\n(?=### )")
 # Wrapped project text, such as a mandate, whose own headings don't start a section. Its
 # tags and markers are defused inside, so the text can't close the block early.
 _WRAPPED_BLOCK = re.compile(r"<([a-z_]+)>\n.*?\n</\1>|<<<([A-Z_]+)\n.*?\n\2>>>", re.DOTALL)
+# A fenced code block's "#" lines are code, not headings, so a break inside one is not a break.
+_FENCED_BLOCK = re.compile(r"^```.*?^```[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
 def _split_at(pattern: re.Pattern[str], text: str) -> list[str]:
-    """*text* cut before each *pattern* break that is not inside a wrapped block."""
-    wrapped = [match.span() for match in _WRAPPED_BLOCK.finditer(text)]
+    """*text* cut before each *pattern* break that is not inside a wrapped or fenced block."""
+    protected = [
+        match.span() for regex in (_WRAPPED_BLOCK, _FENCED_BLOCK) for match in regex.finditer(text)
+    ]
     starts = [
         0,
         *(
             match.end()
             for match in pattern.finditer(text)
-            if not any(a < match.start() < b for a, b in wrapped)
+            if not any(a < match.start() < b for a, b in protected)
         ),
     ]
     pieces = (text[a:b] for a, b in zip(starts, [*starts[1:], len(text)], strict=True))
@@ -117,6 +121,11 @@ def _sections(text: str) -> list[str]:
 
 def _heading(section: str) -> str | None:
     return section.split("\n", 1)[0] if section.startswith(("## ", "### ")) else None
+
+
+def _is_heading_only(section: str) -> bool:
+    """Whether a headed section is its heading line alone, with no body text."""
+    return "\n" not in section.strip()
 
 
 def _section_keys(sections: list[str]) -> list[tuple[str, str] | None]:
@@ -189,14 +198,22 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     :param launch: The launch text, or ``""``.
     """
     update_sections = _sections(update)
-    # Only subsections replace a launch copy; a "##" line sent with them adds its heading only.
-    update_keys = {key for key in _section_keys(update_sections) if key and key[0]}
+    update_keys = _section_keys(update_sections)
+    # A "##" line sent alone only heads the subsections under it, so it replaces nothing.
+    replaced = {
+        key
+        for section, key in zip(update_sections, update_keys, strict=True)
+        if key is not None and (key[0] or not _is_heading_only(section))
+    }
+    replaced_parents = {key[1] for key in replaced if not key[0]}
     update_binding = [s for s in update_sections if _is_binding(s)]
     launch_sections = _sections(launch)
     kept_launch = [
         s
         for s, key in zip(launch_sections, _section_keys(launch_sections), strict=True)
-        if not (update_binding and _is_binding(s)) and key not in update_keys
+        if not (update_binding and _is_binding(s))
+        and key not in replaced
+        and not (key is not None and key[0] in replaced_parents)
     ]
     whole = "\n\n".join([*update_sections, *kept_launch])
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
@@ -218,7 +235,7 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     if None in keys or len(set(keys)) != len(keys):
         return None
     removed: list[str] = []
-    changed: list[str] = []
+    changed: set[int] = set()
     for earlier_text in earlier:
         before = _sections(earlier_text or "")
         before_keys = _section_keys(before)
@@ -226,7 +243,11 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
             return None
         if len(set(before_keys)) != len(before_keys):
             return None
-        changed += [s for s in current if s not in before and s not in changed]
+        # Compared by (heading, text) pairs: the same body under another parent is a change.
+        before_pairs = set(zip(before_keys, before, strict=True))
+        changed.update(
+            i for i, pair in enumerate(zip(keys, current, strict=True)) if pair not in before_pairs
+        )
         removed += [
             _heading(section)
             for section, key in zip(before, before_keys, strict=True)
@@ -243,20 +264,20 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
 
 
 def _with_parents(
-    current: list[str], keys: list[tuple[str, str] | None], changed: list[str]
+    current: list[str], keys: list[tuple[str, str] | None], changed: set[int]
 ) -> list[str]:
     """The changed sections, each subsection led by its "##" heading when that isn't sent.
 
     A "###" title alone doesn't say which section it belongs to, so the heading goes first.
+    The heading sent that way is heading-only, so it replaces no launch copy.
     """
+    sent = {keys[i] for i in changed}
     out: list[str] = []
-    for section, key in zip(current, keys, strict=True):
-        if section not in changed:
-            continue
-        parent_sent = any(_heading(other) == key[0] for other in changed) if key else True
-        if key is not None and key[0] and key[0] not in out and not parent_sent:
+    for i in sorted(changed):
+        key = keys[i]
+        if key is not None and key[0] and ("", key[0]) not in sent and key[0] not in out:
             out.append(key[0])
-        out.append(section)
+        out.append(current[i])
     return out
 
 

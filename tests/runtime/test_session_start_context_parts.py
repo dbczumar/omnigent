@@ -69,6 +69,28 @@ def test_a_small_session_start_update_stays_one_payload_with_the_launch_rest_dro
     assert "Use short sentences." in binding
 
 
+def test_a_resent_rest_section_replaces_the_launch_copy() -> None:
+    update = (
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
+        + "## Omni Agent\nYou are Omni.\n"
+        + "New guidance. " * 800
+        + "\n\n"
+        + _small_launch("Sign as Grace.")
+    )
+    launch = _guidance("Sign as Grace.")
+
+    binding, rest = startup_context_parts(update, launch)
+
+    assert "Be brief." not in binding + rest
+    assert rest.count("## Omni Agent") == 1 and "New guidance." in rest
+
+
+def test_a_binding_part_under_the_cap_has_no_saved_line() -> None:
+    binding, _ = startup_context_parts("", _guidance("Keep a log. " * 700))
+
+    assert not binding.startswith(SAVED_FULL_TEXT_NOTICE) and len(binding) <= 10_000
+
+
 def test_a_resent_subsection_replaces_the_launch_copy_in_its_place() -> None:
     update = (
         PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
@@ -84,9 +106,3 @@ def test_a_resent_subsection_replaces_the_launch_copy_in_its_place() -> None:
     assert "Be brief." not in binding + rest
     assert rest.count("### How you talk") == 1 and "New guidance." in rest
     assert "You are Omni." in rest
-
-
-def test_a_binding_part_under_the_cap_has_no_saved_line() -> None:
-    binding, _ = startup_context_parts("", _guidance("Keep a log. " * 700))
-
-    assert not binding.startswith(SAVED_FULL_TEXT_NOTICE) and len(binding) <= 10_000

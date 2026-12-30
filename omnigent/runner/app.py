@@ -3131,7 +3131,9 @@ def create_runner_app(
                                 "level": "info",
                                 "code": INSTRUCTIONS_RELAUNCH_FAILED_CODE,
                                 "title": "This chat is still on its old instructions",
-                                "message": "Restart it to give Claude the new instructions.",
+                                "message": (
+                                    "Resume the session to give Claude the new instructions."
+                                ),
                             },
                         },
                     },
@@ -3182,7 +3184,9 @@ def create_runner_app(
             resp.raise_for_status()
             await _reset_session_state(conv_id)
             await _ensure_native_terminal_for_turn(conv_id, "claude-native")
-        except (httpx.HTTPError, OmnigentError, RuntimeError):
+        except Exception:
+            # Any failure after teardown leaves Claude on its old instructions; the chat is
+            # told so, rather than the turn failing.
             _logger.warning(
                 "Relaunching the Claude session for new instructions failed: session=%s",
                 conv_id,
@@ -3195,6 +3199,35 @@ def create_runner_app(
             and terminal_name is not None
             and terminal_registry.get(conv_id, terminal_name, "main") is not None
         )
+
+    # Sessions whose Claude waits for a relaunch, with the text it was written for. A relaunch
+    # that a running turn would have cut off runs when that turn is released.
+    _instructions_relaunch_deferred: dict[str, str | None] = {}
+
+    def _session_is_busy(conv_id: str) -> bool:
+        return conv_id in _active_turns or resource_registry.session_turn_is_active(conv_id)
+
+    async def _run_deferred_instructions_relaunch(conv_id: str) -> None:
+        if conv_id not in _instructions_relaunch_deferred or _session_is_busy(conv_id):
+            return
+        given = _instructions_relaunch_deferred.pop(conv_id)
+        remember_pending_instructions(conv_id, given)
+        if not await _relaunch_claude_on_instructions(conv_id):
+            _spawn_instructions_relaunch_failed_notice(conv_id, given)
+
+    def _schedule_deferred_instructions_relaunch(conv_id: str) -> None:
+        """Run a deferred relaunch once the turn that held it off has been released.
+
+        A task, not an inline await: the release runs under the turn's own finalizer.
+        """
+        if conv_id not in _instructions_relaunch_deferred:
+            return
+        task = asyncio.create_task(
+            _run_deferred_instructions_relaunch(conv_id),
+            name=f"instructions-relaunch-deferred:{conv_id}",
+        )
+        task.add_done_callback(_background_tasks.discard)
+        _background_tasks.add(task)
 
     def _publish_terminal_exit(event: TerminalExitEvent) -> None:
         _publish_event(
@@ -5275,6 +5308,7 @@ def create_runner_app(
         _cancel_claude_prompt_waiter(session_id)
         _session_message_buffers.pop(session_id, None)
         _undelivered_input_reports.pop(session_id, None)
+        _instructions_relaunch_deferred.pop(session_id, None)
         # Stop initialization before it can recreate resources during teardown.
         init_tasks = [
             task
@@ -6088,6 +6122,7 @@ def create_runner_app(
         _active_turns.pop(conv_id, None)
         _release_taken_turn(conv_id)
         _release_live_turn_markers(conv_id)
+        _schedule_deferred_instructions_relaunch(conv_id)
         # A claude-sdk `/compact` turn that ended without emitting
         # `response.compaction.completed` produced no compaction (nothing to
         # compact, or the turn failed before/without streaming). Clear the
@@ -8407,6 +8442,7 @@ def create_runner_app(
                 # class fix): a bare pop would leak the process-manager marker and
                 # the idle reaper would skip the harness forever.
                 _release_live_turn_markers(session_id)
+                _schedule_deferred_instructions_relaunch(session_id)
                 # Publish-once guard, epoch-scoped (same token as
                 # _on_proxy_stream_end): suppress this ``idle`` only if recovery
                 # claimed the terminal for THIS generation's epoch.
@@ -8975,9 +9011,9 @@ def create_runner_app(
                         if delivered_inline is False and resource_registry.session_turn_is_active(
                             conv_id
                         ):
-                            # A relaunch now would cut off the reply Claude is writing. The edit
-                            # stays unresolved, so a later idle turn writes and relaunches again.
-                            pass
+                            # A relaunch now would cut off the reply Claude is writing, so it
+                            # waits for this turn's release.
+                            _instructions_relaunch_deferred[conv_id] = given_instructions
                         else:
                             remember_pending_instructions(conv_id, given_instructions)
                             if (
@@ -11852,12 +11888,21 @@ def create_runner_app(
             },
         )
 
+    def _forget_idle_ensure_lock(locks: dict[str, asyncio.Lock], session_id: str) -> None:
+        """Drop a session's launch lock unless a launch holds it.
+
+        A waiter on a held lock must keep that same lock, or two launches could run at once.
+        """
+        lock = locks.get(session_id)
+        if lock is None or not lock.locked():
+            locks.pop(session_id, None)
+
     async def _reset_session_state(session_id: str) -> None:
         """Stop the session's harness and terminals, so its next launch starts afresh."""
         _required_terminal_exit_errors.pop(session_id, None)
         _clean_terminal_exit_responses.pop(session_id, None)
-        _codex_terminal_ensure_locks.pop(session_id, None)
-        _claude_terminal_ensure_locks.pop(session_id, None)
+        _forget_idle_ensure_lock(_codex_terminal_ensure_locks, session_id)
+        _forget_idle_ensure_lock(_claude_terminal_ensure_locks, session_id)
         _pi_terminal_ensure_locks.pop(session_id, None)
         _cursor_terminal_ensure_locks.pop(session_id, None)
         _kiro_terminal_ensure_locks.pop(session_id, None)
