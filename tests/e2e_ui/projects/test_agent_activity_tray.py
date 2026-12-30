@@ -9,6 +9,7 @@ session on a live runner, which the test seeds in the store.
 from __future__ import annotations
 
 import io
+import json
 import math
 import os
 import re
@@ -1182,3 +1183,68 @@ def test_narrowest_phone_keeps_the_busy_tray_on_one_row(
     _check_one_row(page)
     _check_touch_targets(page)
     _shoot(page, "tray-phone-320.png")
+
+
+# The task a Tasks-tab click focuses a chat on: the pink tray above the composer names it.
+_FOCUSED_TASK = {
+    "projectId": "proj_e2e",
+    "ticketId": "tick_e2e",
+    "number": 1,
+    "title": _MANY_TASK_TITLES[0],
+}
+
+
+def _open_chat_focused_on_task(page: Page, base_url: str, session_id: str) -> None:
+    stored = json.dumps(json.dumps(_FOCUSED_TASK))
+    page.add_init_script(f"sessionStorage.setItem('omnigent.taskFocus.{session_id}', {stored})")
+    page.goto(f"{base_url}/c/{session_id}")
+
+
+def _check_activity_tray_clears_task_focus_tray(page: Page, name: str) -> None:
+    """The activity tray starts at or below the task focus tray's bottom edge, chips included.
+
+    The focus tray tucks 16px under the element after it, so an activity tray placed right after
+    it would have its chips painted over the pink banner's bottom edge.
+    """
+    task_tray = page.get_by_test_id("composer-task-tray")
+    expect(task_tray).to_contain_text("Chatting about", timeout=60_000)
+    activity = page.get_by_test_id("agent-activity-tray")
+    chips = activity.get_by_test_id("agent-activity-tasks").locator(":scope > *")
+    expect(chips.first).to_be_visible(timeout=60_000)
+    expect(chips.first).to_be_in_viewport()
+
+    tray_box = task_tray.bounding_box()
+    row_box = activity.bounding_box()
+    chip_box = chips.first.bounding_box()
+    assert tray_box and row_box and chip_box, (tray_box, row_box, chip_box)
+    tray_bottom = tray_box["y"] + tray_box["height"]
+    print(
+        f"{name}: task_tray y={tray_box['y']:.1f}-{tray_bottom:.1f} "
+        f"activity_row y={row_box['y']:.1f}-{row_box['y'] + row_box['height']:.1f} "
+        f"first_chip y={chip_box['y']:.1f}-{chip_box['y'] + chip_box['height']:.1f}"
+    )
+    assert row_box["y"] >= tray_bottom - 0.5, (row_box, tray_box)
+    assert chip_box["y"] >= tray_bottom - 0.5, (chip_box, tray_box)
+    _shoot(page, name)
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_activity_tray_sits_below_task_focus_tray_on_desktop(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+    _open_chat_focused_on_task(page, base_url, session_id)
+    _check_activity_tray_clears_task_focus_tray(page, "task-focus-desktop.png")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_activity_tray_sits_below_task_focus_tray_on_phone(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+    _open_chat_focused_on_task(page, base_url, session_id)
+    _check_activity_tray_clears_task_focus_tray(page, "task-focus-phone.png")

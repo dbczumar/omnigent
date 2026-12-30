@@ -68,7 +68,7 @@ const TOUCH_TARGET_CLASS =
 /**
  * On a phone the row is a 44px box with its chips centred, so every tap target fits inside it.
  * Its top margin is cleared, because the composer's -mt-1 would pull the tray into the element
- * above it. The phone composer overlays the scrolling chat, so the row takes the page background
+ * above it; after a composer tray the row's own variant sets it instead. The phone composer overlays the scrolling chat, so the row takes the page background
  * to hide the chat text that passes under it. The after-pseudo carries that background down behind
  * the composer card's top corners (30px radius when collapsed), which sit just below the row. The
  * card paints over it, and with no row there is no pseudo.
@@ -198,6 +198,8 @@ function AgentActivityRow({
       className={cn(
         "relative flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap",
         TRAY_ROW_CLASS,
+        // A composer tray before this row tucks 16px under it, so the row starts at the tray's bottom edge.
+        "[.composer-subagent-surface+&]:mt-4",
       )}
       data-testid="agent-activity-tray"
     >
