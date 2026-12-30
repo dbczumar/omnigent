@@ -64,6 +64,7 @@ from omnigent.factory.session_overlay import (
 from omnigent.factory.ticket_store import parse_id
 from omnigent.inference_config import normalize_inference_harness
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
+from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.folders import is_agent_folder
 from omnigent.planes.api import (
     RoleSessionAuthority,
@@ -551,6 +552,7 @@ async def start_identity_session(
     trigger: str | None = None,
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     trigger = trigger or ("automatic" if caller.source_session_id is not None else "manual")
     with _identity_session_attempt(factory, caller, identity_id, trigger=trigger) as result:
@@ -564,6 +566,7 @@ async def start_identity_session(
                 attempt=result,
                 ticket=ticket,
                 chat_placement=chat_placement,
+                require_agent_host=require_agent_host,
             )
         )
     return result
@@ -588,6 +591,7 @@ async def _authorized_start_identity_session(
     attempt: dict[str, Any],
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     def is_live_router(*, refresh_project: bool = False) -> bool:
         project = (
@@ -669,6 +673,7 @@ async def _authorized_start_identity_session(
                 else None,
                 ticket=ticket,
                 chat_placement=chat_placement,
+                require_agent_host=require_agent_host,
             )
 
 
@@ -1075,6 +1080,7 @@ async def _start_identity_session(
     router_check: Callable[[], bool] | None = None,
     ticket: TicketWorker | None = None,
     chat_placement: tuple[str, str | None] | None = None,
+    require_agent_host: bool = False,
 ) -> dict[str, Any]:
     """Resume the identity's live session, or start one.
 
@@ -1369,6 +1375,39 @@ async def _start_identity_session(
             )
         )
 
+    def saved_host(identity: ProjectIdentity) -> str | None:
+        """The host a new session for *identity* starts on, or ``None`` when it has none."""
+        if uses_sandbox_placement(identity.session_overrides, project.config):
+            return None
+        host_id = identity.session_overrides.get("host_id") or project.config.get("host_id")
+        if host_id == SANDBOX_HOST_CHOICE:
+            return None
+        if host_id:
+            return host_id
+        placement = chat_host(identity)
+        return placement[0] if placement is not None else None
+
+    def replaced_by_start(session: Conversation, identity: ProjectIdentity) -> bool:
+        """Whether a start replaces *session* rather than resuming it.
+
+        Only a session that never got placed or ran is replaced, and only once the role
+        has a saved host to start the new one on. One still being placed, one a move
+        settled, and a ticket's worker are left alone; so is one whose item count is
+        unknown, as a conversation from before the counter may hold history.
+        """
+        if (
+            ticket is not None
+            or session.host_id is not None
+            or session.runner_id is not None
+            or session.next_position != 0
+            or saved_host(identity) is None
+        ):
+            return False
+        state = session.labels.get(STARTUP_LABEL)
+        if state == "failed":
+            return STARTUP_SETTLED_BY_LABEL not in session.labels
+        return state != "pending"
+
     def resolve_settings(prepared: IdentityStart | None = None) -> _RoleSettings | None:
         current = current_session_id(snapshot)
         existing = (
@@ -1376,7 +1415,11 @@ async def _start_identity_session(
             if factory._sessions is not None and current is not None
             else None
         )
-        if existing is not None and resumable(existing, snapshot.id):
+        if (
+            existing is not None
+            and resumable(existing, snapshot.id)
+            and not replaced_by_start(existing, snapshot)
+        ):
             return None
         settings = settings_for(snapshot, validate_own_agent=True, prepared=prepared)
         if settings.agent is not None:
@@ -1450,7 +1493,11 @@ async def _start_identity_session(
             if factory._sessions is not None and own_session_id is not None
             else None
         )
-        if existing is not None and resumable(existing, identity.id):
+        if (
+            existing is not None
+            and resumable(existing, identity.id)
+            and not replaced_by_start(existing, identity)
+        ):
             return own_session_id, RoleSessionReply(session_id=existing.id, joined=True)
         if factory._project_store is not None:
             current = factory._project_store.get(project.id, user_id=project.user_id)
@@ -1490,6 +1537,21 @@ async def _start_identity_session(
         if not fields.get("agent_id"):
             raise OmnigentError(
                 f"Connect a host to start the {identity.name}",
+                code=ErrorCode.FACTORY_ROLE_AGENT_REQUIRED,
+            )
+        if (
+            ticket is None
+            and not managed
+            and identity_key(identity.id) == LEAD_IDENTITY_UUID
+            and require_agent_host
+            and agent_block(project.config) is not None
+            and not uses_sandbox_placement(identity.session_overrides, project.config)
+            and saved_host(identity) is None
+        ):
+            # An agent's Lead needs its host saved; one started without it never gets placed.
+            # Only the user's start refuses; the factory's own restarts keep their behavior.
+            raise OmnigentError(
+                f"Choose a host for the {identity.name} before starting it",
                 code=ErrorCode.FACTORY_ROLE_AGENT_REQUIRED,
             )
         from omnigent.factory.role_launch import require_role_launch_flags
@@ -1746,7 +1808,9 @@ def create_identity_session_router(access: FactoryAccess) -> APIRouter:
                 empty_object = False
             if not empty_object:
                 raise HTTPException(status_code=422, detail="This route accepts no launch fields")
-        return await start_identity_session(request, factory, caller, identity_id)
+        return await start_identity_session(
+            request, factory, caller, identity_id, require_agent_host=True
+        )
 
     @router.post("/projects/{project_id}/identities/{identity_id}/session/stop")
     async def stop_session(

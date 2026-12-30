@@ -1154,6 +1154,113 @@ describe("buildBubbles — bubble grouping", () => {
     expect(followup.items.some((i) => i.kind === "tool")).toBe(true);
   });
 
+  it("a long Claude turn chained by background-task wakes shows when its final text arrived", () => {
+    // Claude Code backgrounds a long shell command and resumes on its
+    // `<task-notification>`, so a many-minute turn persists as several
+    // response ids. The bubble holding the final text must read the
+    // turn's end, not a mid-turn step.
+    const start = 1_798_600_000;
+    const wake = (id: string, at: number): ConversationItem => ({
+      id,
+      response_id: `resp_${id}`,
+      type: "message",
+      status: "completed",
+      role: "user",
+      is_meta: true,
+      created_at: at,
+      content: [
+        {
+          type: "input_text",
+          text: [
+            "<task-notification>",
+            `<task-id>${id}</task-id>`,
+            "<status>completed</status>",
+            "<summary>Background command completed (exit code 0)</summary>",
+            "</task-notification>",
+          ].join("\n"),
+        },
+      ],
+    });
+    // Each step's short text lands after its tool output, so it is the step's latest item.
+    const step = (resp: string, n: number, at: number): ConversationItem[] => [
+      {
+        id: `fc_${n}`,
+        response_id: resp,
+        type: "function_call",
+        status: "completed",
+        model: "claude-native-ui",
+        name: "shell",
+        arguments: '{"command": "sleep 120"}',
+        call_id: `call_${n}`,
+        created_at: at,
+      },
+      {
+        id: `fo_${n}`,
+        response_id: resp,
+        type: "function_call_output",
+        status: "completed",
+        call_id: `call_${n}`,
+        output: "Command was moved to the background",
+        created_at: at + 31,
+      },
+      {
+        id: `a_${n}`,
+        response_id: resp,
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        model: "claude-native-ui",
+        content: [{ type: "output_text", text: `Step ${n} is running in the background.` }],
+        created_at: at + 35,
+      },
+    ];
+    const items: ConversationItem[] = [
+      {
+        id: "u_q",
+        response_id: "resp_q",
+        type: "message",
+        status: "completed",
+        role: "user",
+        content: [{ type: "input_text", text: "Run both waits, then tell me when you're done." }],
+        created_at: start,
+      },
+      ...step("resp_1", 1, start + 3),
+      wake("w1", start + 124),
+      ...step("resp_2", 2, start + 126),
+      wake("w2", start + 247),
+      {
+        id: "a_final",
+        response_id: "resp_final",
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        model: "claude-native-ui",
+        content: [{ type: "output_text", text: "Both waits are finished." }],
+        created_at: start + 250,
+      },
+    ];
+
+    const bubbles = buildBubbles(itemsToBlocks(items), null);
+
+    // Each wake is its own marker, so it never stamps a step's bubble.
+    expect(bubbles.map((b) => b.kind)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    const replies = bubbles.filter(
+      (b): b is Extract<Bubble, { kind: "assistant" }> => b.kind === "assistant",
+    );
+    const last = replies.at(-1)!;
+    expect(last.items.map((i) => i.kind)).toEqual(["text"]);
+    expect(last.createdAtS).toBe(start + 250);
+    // Each earlier step keeps its own latest activity.
+    expect(replies.slice(0, -1).map((b) => b.createdAtS)).toEqual([start + 38, start + 161]);
+  });
+
   it("two response_ids produce two assistant bubbles in order", () => {
     const blocks: AnyBlock[] = [
       {

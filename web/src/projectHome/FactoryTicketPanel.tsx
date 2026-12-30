@@ -110,6 +110,7 @@ import type { OmniAgent } from "@/lib/omniAgentsApi";
 import {
   getTaskSubtasks,
   globalTaskKeys,
+  isBoardBookkeeping,
   type Subtask,
   type TaskHandOff,
   taskSubtaskKeys,
@@ -133,8 +134,10 @@ import {
   assigneeIsRole,
   briefForViewer,
   labelWithKindName,
+  latestUpdateMayBeCut,
   personLabel,
   personName,
+  plainBrief,
   slackSource,
   ticketAssignee,
 } from "./factoryTicketLabels";
@@ -935,6 +938,18 @@ function FactoryTicketPanelBody({
         {pendingSignOffs}
       </FactoryTicketDecision>
     ) : null;
+  // The board's own bookkeeping, such as "Updated the ticket", says nothing about the work. An
+  // agent's chat never shows stages, so any move is bookkeeping there, even before stages load.
+  const latestUpdate =
+    ticket.latest_update &&
+    !isBoardBookkeeping(ticket.latest_update, stage?.name) &&
+    !(agent && ticket.latest_update.trim().startsWith("Moved to ")) &&
+    plainBrief(
+      briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
+        address: ticket.ask != null,
+      }),
+      { cut: latestUpdateMayBeCut(ticket.latest_update) },
+    );
   return (
     <FactoryTicketLayout
       title={ticket.title}
@@ -973,11 +988,13 @@ function FactoryTicketPanelBody({
             onStart={(field) => editor.start(ticket, field)}
             onCancel={() => editor.cancel("title")}
           />
-          {agent && ticket.latest_update && (
-            <p data-testid="factory-ticket-latest-update" className="text-sm text-muted-foreground">
-              {briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
-                address: ticket.ask != null,
-              })}
+          {agent && latestUpdate && (
+            <p
+              data-testid="factory-ticket-latest-update"
+              className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground"
+              title={latestUpdate}
+            >
+              {latestUpdate}
             </p>
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">

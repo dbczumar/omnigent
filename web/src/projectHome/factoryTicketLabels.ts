@@ -1,6 +1,7 @@
 // Ticket labels as people read and change them. The server stays the judge of who
 // may add or remove a sign-off, `kind` or `risk`; these helpers only shape the write.
 
+import { markdownPreviewText } from "@/lib/markdownPreviewText";
 import { ABBREVIATION_END } from "@/lib/sentences";
 import {
   LEAD_IDENTITY_ID,
@@ -30,8 +31,10 @@ export const SLACK_THREAD_LABEL = "omni-slack-thread";
 /** Set by older servers while a task was stalled; its value is why. Cards hide it. */
 export const STUCK_LABEL = "stuck";
 /**
- * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
- * panel still lists them.
+ * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
+ * reads back, keyed by ids, that say nothing a person acts on. Cards hide them, and so does
+ * the ticket panel in an agent's chat or on a handed-off task; the label editor still edits
+ * them. Person-facing labels, such as `category` and `needs-human`, aren't here.
  */
 export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-task",
@@ -39,7 +42,12 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   HANDED_TO_LABEL,
   "omni-via-thread",
   "omni-via-chat",
+  "omni-via-task",
   "omni-asked-by",
+  "omni-hand-off-ref",
+  "stuck-via",
+  "stuck-urgent",
+  "cancelled-with",
   VIA_SLACK_LABEL,
   SLACK_THREAD_LABEL,
   STUCK_LABEL,
@@ -178,10 +186,14 @@ export function splitAskContext(text: string): { question: string; context: stri
   return question ? { question, context } : { question: text, context: null };
 }
 
+// A list item's marker: a bullet, or a number and its period or parenthesis.
+const LIST_MARKER = "(?:[-*+]|\\d{1,9}[.)])";
+const LIST_ITEM_START = new RegExp(`${LIST_MARKER}[ \\t]+$`);
+
 /**
  * An ask's question as the viewer reads it. A mention of the viewer is an address, and is
  * dropped, when it leads the text ("@ada@example.com Which color?" is "Which color?"), or when it
- * begins a sentence or line and is followed by a comma, a colon, or a capitalized word
+ * begins a sentence, line or list item and is followed by a comma, a colon, or a capitalized word
  * ("Nothing pushed. @ada@example.com Approve?" is "Nothing pushed. Approve?"). Any other mention
  * of the viewer is their subject: "You" at the start of a sentence or line, "you" mid-sentence
  * ("CI failed. @ada@example.com reverted it." is "CI failed. You reverted it."). A period after
@@ -208,7 +220,7 @@ export function questionForViewer(
   const midAddress = new RegExp(`^${notMore}(?:[,:]\\s*|\\s+(?=[A-Z]))`);
   // A code span is matched only to be skipped, so a mention inside it is never touched.
   const token = new RegExp(
-    `(\`\`\`[\\s\\S]*?\`\`\`|\`[^\`\\n]*\`)|(^\\s*|[.!?]\\s+|\\n\\s*)?${mention}`,
+    `(\`\`\`[\\s\\S]*?\`\`\`|\`[^\`\\n]*\`)|((?:^|\\n)[ \\t]*${LIST_MARKER}[ \\t]+|^\\s*|[.!?]\\s+|\\n\\s*)?${mention}`,
     "gi",
   );
   let out = "";
@@ -232,16 +244,25 @@ export function questionForViewer(
         ABBREVIATION_END.test(question.slice(Math.max(0, offset - 4), offset + 1))
       );
     const starts = offset === 0 || endsSentence;
+    // A list item reads as text mid-way does, and its marker stays, even at the text's start.
+    const listed = boundary !== undefined && LIST_ITEM_START.test(boundary);
+    const keepBoundary = offset > 0 || listed;
     const rest = question.slice(offset + whole.length);
-    const tail = address && starts ? (offset === 0 ? leadingAddress : midAddress).exec(rest) : null;
+    const found =
+      address && starts ? (offset === 0 && !listed ? leadingAddress : midAddress).exec(rest) : null;
+    // An address that is all its list item says stays, as its subject, so no bullet is left empty.
+    const emptiesItem =
+      found !== null &&
+      (found[0].includes("\n") || !rest.slice(found[0].length).split("\n", 1)[0]!.trim());
+    const tail = listed && emptiesItem ? null : found;
     emit(question.slice(cursor, offset));
     if (tail) {
       // The address is dropped with its punctuation; the sentence before it keeps its boundary.
-      if (offset > 0) out += boundary ?? "";
+      if (keepBoundary) out += boundary ?? "";
       capitalizeNext = true;
       cursor = offset + whole.length + tail[0].length;
     } else {
-      if (offset > 0) out += boundary ?? "";
+      if (keepBoundary) out += boundary ?? "";
       out += starts ? "You" : "you";
       capitalizeNext = false;
       cursor = offset + whole.length;
@@ -268,4 +289,84 @@ export function briefForViewer(
   const prefix = QUESTION_BRIEF.exec(brief)?.[1];
   if (!prefix) return questionForViewer(brief, viewerId, options);
   return prefix + questionForViewer(brief.slice(prefix.length), viewerId);
+}
+
+/** The server keeps at most this many code points of a task's latest update. */
+export const LATEST_UPDATE_MAX_CHARS = 300;
+
+/** Whether the server may have cut *latestUpdate*, as stored, at its length cap. */
+export function latestUpdateMayBeCut(latestUpdate: string): boolean {
+  return Array.from(latestUpdate).length >= LATEST_UPDATE_MAX_CHARS;
+}
+
+// A link or image the server's length cap cut off: in its label, its address or its title.
+// A label may hold a whole image, as a badge's link does.
+const CUT_OFF_LINK =
+  /(!?)\[((?:!\[[^\]\n]*\]\([^)\s]*\)|[^\]\n])*)(?:\]\([^)\s]*(?:[ \t]+"[^"\n]*)?)?$/;
+// A run of backticks, which opens or closes code.
+const BACKTICKS = /`+/g;
+// What comes before a fence's backticks on its line.
+const FENCE_INDENT = /(?:^|\n) {0,3}$/;
+// A bare URL or path, after a space or the text's start: its characters stay as written, so
+// "https://example.com/_a_/b" and "src/__init__.py" keep their underscores.
+const BARE_ADDRESS =
+  /(^|\s)((?:https?:\/\/|(?:[A-Za-z0-9.-][\w.-]*)?\/)[^\s<>[\]()`~|]*[^\s<>[\]()`~|.,;:!?'"*_])/g;
+// An autolink, `<https://…>`, shows its address as written.
+const AUTOLINK = /<((?:https?|mailto):[^\s<>]+)>/g;
+// The private-use characters the Markdown reading keeps its places with.
+const MARKS = new RegExp(`[${String.fromCharCode(0xe000)}${String.fromCharCode(0xe001)}]`, "g");
+// A bare address waits behind one while the Markdown is read. A private-use character.
+const ADDRESS_MARK = String.fromCharCode(0xe001);
+const ADDRESS_PLACEHOLDER = new RegExp(`${ADDRESS_MARK}(\\d+)${ADDRESS_MARK}`, "g");
+
+function backtickRuns(text: string): number {
+  return text.match(BACKTICKS)?.length ?? 0;
+}
+
+/** *brief* with a link or code the length cap cut off at its end made whole. */
+function closeCutOff(brief: string): string {
+  let text = brief;
+  // A label can end in a cut-off image of its own, which the next pass leaves out.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const cut = CUT_OFF_LINK.exec(text);
+    // A link inside code is code.
+    if (!cut || backtickRuns(text.slice(0, cut.index)) % 2 === 1) break;
+    text = text.slice(0, cut.index) + (cut[1] ? "" : cut[2]);
+  }
+  // Inline code cut off before its closing backticks still reads as code. A cut-off fence
+  // already does.
+  const runs = [...text.matchAll(BACKTICKS)];
+  const last = runs.at(-1);
+  const fence =
+    last !== undefined && last[0].length >= 3 && FENCE_INDENT.test(text.slice(0, last.index));
+  if (runs.length % 2 === 1 && last && !fence) text += last[0];
+  return text;
+}
+
+/**
+ * A task's brief, as ``briefForViewer`` gives it, as one line of plain words for the gray
+ * update line on a task and a Tasks row's hover. An agent writes its updates in Markdown: a
+ * link shows as its label, an image is left out, code and emphasis keep their text, and list
+ * items and lines join as ``markdownPreviewText`` joins blocks, after " · " when the one before
+ * ends without punctuation. A bare URL, path or autolink stays as written. With ``cut``, for a
+ * brief the server may have cut at its length cap (see ``latestUpdateMayBeCut``), a link or
+ * code cut off at the end reads as if whole.
+ *
+ * @example plainBrief("Wrote it. [notes.md](/v1/projects/p/files/f/content)\n- one\n- two")
+ *   is "Wrote it. notes.md · one · two".
+ */
+export function plainBrief(brief: string, { cut = false }: { cut?: boolean } = {}): string {
+  const addresses: string[] = [];
+  const keep = (address: string) => {
+    addresses.push(address);
+    return `${ADDRESS_MARK}${addresses.length - 1}${ADDRESS_MARK}`;
+  };
+  const unmarked = brief.replace(MARKS, "");
+  const marked = (cut ? closeCutOff(unmarked) : unmarked)
+    .replace(AUTOLINK, (_link, address: string) => keep(address))
+    .replace(BARE_ADDRESS, (_match, before: string, address: string) => before + keep(address));
+  return markdownPreviewText(marked, { images: "drop" }).replace(
+    ADDRESS_PLACEHOLDER,
+    (_placeholder, index: string) => addresses[Number(index)]!,
+  );
 }

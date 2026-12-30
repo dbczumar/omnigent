@@ -606,6 +606,50 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.queryByText("Work update")).toBeNull();
 });
 
+const ROUTING_LABEL_KEYS = [
+  "stuck-via",
+  "stuck-urgent",
+  "omni-via-task",
+  "omni-hand-off-ref",
+  "cancelled-with",
+];
+
+it("hides the board's routing labels in the agent's chat and keeps the person's", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      ...ROUTING_LABEL_KEYS.map((key) => ({ key, value: "p1:t2" })),
+      { key: "category", value: "Reviews" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const labels = await screen.findByTestId("factory-ticket-labels");
+  expect(labels).toHaveTextContent("category: Reviews");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  for (const key of ROUTING_LABEL_KEYS) expect(panel).not.toHaveTextContent(key);
+});
+
+it.each(["Updated the ticket", "Moved to Some Old Stage"])(
+  "shows no latest update when the only one is the board's bookkeeping (%s)",
+  async (update) => {
+    server.ticket = { ...server.ticket, ask: null, latest_update: update };
+    mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+    expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+    expect(screen.queryByTestId("factory-ticket-latest-update")).toBeNull();
+    expect(screen.queryByText(update)).toBeNull();
+  },
+);
+
+it("clamps a real latest update to two lines and keeps its full text", async () => {
+  server.ticket = { ...server.ticket, ask: null, latest_update: "Opened the retry fix as #42." };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const update = await screen.findByTestId("factory-ticket-latest-update");
+  expect(update).toHaveTextContent("Opened the retry fix as #42.");
+  expect(update).toHaveClass("line-clamp-2");
+  expect(update).toHaveAttribute("title", "Opened the retry fix as #42.");
+});
+
 it("tells the requester of an agent's task how long it stalled, without the board's roles or wording", async () => {
   server.ticket = { ...server.ticket, ask: null };
   const scan =

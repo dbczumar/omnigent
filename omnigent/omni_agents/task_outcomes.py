@@ -213,11 +213,59 @@ def _own_update(
     latest = (ticket.latest_update or "").strip()
     if full and latest:
         # The board keeps only the start of a comment as the latest update.
-        latest = next((text for text in written if text.startswith(latest)), latest)
+        whole = next((text for text in written if text.startswith(latest)), None)
+        if whole is not None:
+            latest = whole
+        elif (note := _note_under_close(events, latest)) is not None:
+            latest = f"{latest}\n\n{note}"
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
         if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
             return text
     return ""
+
+
+def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
+    """The note an agent left the person, when *latest* is its sub-tasks' close of the task.
+
+    That close only sums up what its sub-tasks said; what was delivered is the note.
+    """
+    from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
+
+    if _COUNT_BRIEF.match(latest) or _BOARD_SUMMARY.match(latest):
+        return None
+    close = next(
+        (
+            event
+            for event in events
+            if event.kind == "updated"
+            and isinstance(event.payload.get("changes"), dict)
+            and "stage_id" in event.payload["changes"]
+        ),
+        None,
+    )
+    marker = close.payload.get(MARKER_KEY) if close is not None else None
+    if (
+        close is None
+        or close.payload.get("system_actor") != SYSTEM_ACTOR_NAME
+        or not isinstance(marker, dict)
+        or marker.get("closed") is not True
+        or str(marker.get("said") or "").strip() != latest
+    ):
+        return None
+    note = next(
+        (
+            str(event.payload["text"]).strip()
+            for event in events
+            if event.kind == "comment"
+            and event.payload.get("text")
+            and event.payload.get("audience") == "human"
+            and not event.payload.get("system_actor")
+            # An agent's, not the person's own words back.
+            and event.actor.session_id is not None
+        ),
+        None,
+    )
+    return note if note and note not in latest else None
 
 
 def _final_update(

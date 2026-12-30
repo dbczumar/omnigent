@@ -10959,6 +10959,10 @@ async def _record_turn_source(
         person_started,
     )
 
+    # A Factory role's session is never a person's chat with an agent, so it is never
+    # marked and the label reads below would be wasted on every input it gets.
+    if (conv.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY):
+        return
     # Read fresh: the row the caller holds may carry only some labels.
     current = (
         await asyncio.to_thread(

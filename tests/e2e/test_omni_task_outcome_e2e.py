@@ -449,3 +449,40 @@ async def test_a_finished_tasks_whole_result_reaches_its_chat_and_its_final_upda
                 if event.get("kind") == "comment" and event.get("payload", {}).get("final")
             ]
             assert len(finals) == 1, finals
+
+            # Closed by its sub-task, the task's own line still carries the note its worker
+            # left the person, not only the sub-task's summary of it.
+            third = await record("Write a note on what the export job does")
+            note = _REPORT.replace("What changed", "What the export job does")
+            left = await _call(
+                client, chat, "ticket_comment", ticket_id=third["id"], text=note, audience="human"
+            )
+            assert not left[0], left[1]
+            # The person's own words afterwards aren't the result.
+            asked = await client.post(
+                f"/v1/projects/{omni['id']}/tickets/{third['id']}/comments",
+                json={"text": "Can it cover the retry case too?"},
+            )
+            assert asked.status_code in (200, 201), asked.text
+            made_part = await client.post(
+                f"/v1/projects/{omni['id']}/tickets", json={"title": "Write the note"}
+            )
+            assert made_part.status_code in (200, 201), made_part.text
+            part = made_part.json()
+            placed = await client.put(
+                f"/v1/projects/{omni['id']}/tickets/{third['id']}/children",
+                json={"child_ticket_id": part["id"]},
+            )
+            assert placed.status_code == 200, placed.text
+            part_done = await client.patch(
+                f"/v1/projects/{omni['id']}/tickets/{part['id']}",
+                json={"stage_id": "done", "comment": _PART_FINAL, "final": True},
+            )
+            assert part_done.status_code == 200, part_done.text
+            poll_until(lambda: line_for(third) is not None, timeout_s=120)
+            detail = line_for(third).get("detail") or ""  # type: ignore[union-attr]
+            assert detail.startswith("rewrote the retry loop"), detail
+            assert detail.endswith(note), detail
+            rolled = await final_of(third)
+            assert rolled["state"] == "present", rolled
+            assert rolled["result"]["text"] == detail, rolled
