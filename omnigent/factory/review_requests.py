@@ -30,8 +30,8 @@ NEEDS_FINDINGS_LABEL = "needs-findings"
 NEEDS_FINDINGS_VALUE = "the review's findings and a link to the posted review"
 #: A link to a posted review on a GitHub pull request, or one of its comments.
 REVIEW_LINK = re.compile(
-    r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+(?:/files)?"
-    r"#(?:pullrequestreview-\d+|discussion_r\d+|issuecomment-\d+)"
+    r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+(?:/(?:files|changes))?"
+    r"#(?:pullrequestreview-\d+|discussion_r\d+|r\d+|issuecomment-\d+)"
 )
 _URL = re.compile(r"https?://\S+")
 #: The fewest characters, links aside, that a closing comment needs to say what was found.
