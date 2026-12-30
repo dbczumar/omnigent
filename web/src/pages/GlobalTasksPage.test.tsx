@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -213,6 +214,16 @@ afterEach(() => {
 });
 
 describe("GlobalTasksPage", () => {
+  it("renders the shared page header with its New task button", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-needs-you");
+    expectSharedPageHeader({
+      title: "Tasks",
+      subtitle: "Work you've handed to agents, and what they need from you.",
+      newButton: "New task",
+    });
+  });
+
   it("puts Needs you on top, In progress next and folds Done with Canceled inside", async () => {
     renderPage();
     const needs = await screen.findByTestId("global-tasks-needs-you");
