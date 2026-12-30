@@ -468,7 +468,8 @@ def _receipted(
 
         remote = await dispatch_ticket_write(call.factory, prepare)
         if remote is not None:
-            return remote
+            # A remote receipt has no project_id; the write went to the caller's own board.
+            return await _asking_for_a_category(call, remote, remote)
         local = await run(call, arguments)
         written = _write_receipt(local)
         if include_ask:
@@ -487,7 +488,7 @@ async def _asking_for_a_category(call: _Call, result: Any, shown: Any) -> Any:
     if (
         not isinstance(result, dict)
         or not isinstance(ticket, dict)
-        or ticket.get("project_id") != project.id
+        or ticket.get("project_id", project.id) != project.id
         or not is_agent_board(project)
         or not is_task(ticket)
         or ticket_category(ticket.get("labels") or []) is not None
