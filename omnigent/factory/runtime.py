@@ -1205,8 +1205,8 @@ class FactoryRuntime:
         from omnigent.factory.board_reads import (
             core_project,
             preflight,
+            require_board_read,
             require_open,
-            require_reader,
         )
 
         try:
@@ -1242,7 +1242,15 @@ class FactoryRuntime:
             )
             reading = params["name"] == "project_board_read"
             if reading:
-                await asyncio.to_thread(require_reader, own, project)
+                given = arguments if isinstance(arguments, dict) else {}
+                await asyncio.to_thread(
+                    require_board_read,
+                    self,
+                    own,
+                    project,
+                    given.get("action", "list"),
+                    given.get("ticket_id") if isinstance(given.get("ticket_id"), str) else None,
+                )
             if not reading:
                 from omnigent.factory.intake import authorize_person
 
