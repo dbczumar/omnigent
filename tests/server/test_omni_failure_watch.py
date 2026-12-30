@@ -44,6 +44,7 @@ from omnigent.factory.ticket_workers import (
 )
 from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
+    BOARD_CUT_AFTER_S,
     BOARD_REVIVES_PER_WINDOW,
     HAND_OFF_RETRY_SECONDS,
     MARKER_KEY,
@@ -2986,7 +2987,167 @@ async def test_a_coordinator_whose_failure_a_restart_would_repeat_is_flagged_onc
     assert starts.calls == []
     lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
     assert [event.payload["text"] for event in lines] == [
-        "Flagged Stuck: the coordinator stopped: model error (budget)."
+        'Flagged Stuck: the coordinator stopped: its budget "shared" is used up.'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("message", "named"),
+    [
+        (
+            "claude-opus-5-6's budget is used up. Pick another model to keep going.",
+            "claude-opus-5-6's budget is used up",
+        ),
+        (
+            'API Error: 403 Budget "ai-devtools" (00000000-0000) has reached its limit',
+            'its budget "ai-devtools" is used up',
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_board_role_whose_model_budget_is_used_up_is_one_question_naming_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    message: str,
+    named: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(
+        board.back_office,
+        {
+            LATEST_ACTIVITY_ERROR_LABEL_KEY: "error",
+            "omnigent.last_task_error_code": "native_turn_error",
+            "omnigent.last_task_error_message": message,
+        },
+    )
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    clock = [time.time()]
+
+    # Pass after pass, across server restarts, it's never started or prompted again.
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 2):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await FailureWatch(
+            board.factory,
+            board.conversations,
+            delivery,
+            start_role=starts,
+            clock=lambda: clock[0],
+        ).check_once()
+    assert starts.calls == []
+    assert board.back_office not in [target for target, _ in delivery.sent]
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert [event.payload["text"] for event in lines] == [
+        f"Flagged Stuck: the back office stopped: {named}."
+    ]
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    assert label_value(stored, "needs-human") == (
+        f"The back office for this board stopped: {named}, so 1 task can't go on. Raise that "
+        "budget or pick another model for it, then remove the stuck label."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_moved_off_a_used_up_budget_is_prompted_to_go_on(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(
+        board.coordinator,
+        {
+            LATEST_ACTIVITY_ERROR_LABEL_KEY: "error",
+            "omnigent.last_task_error_code": "budget_exhausted",
+            "omnigent.last_task_error_message": (
+                "claude-opus-5-6's budget is used up, so this chat switched to "
+                "claude-sonnet-5-6. Retry to keep going on it."
+            ),
+        },
+    )
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    # Its next turn runs on the model it moved to, so it's prompted, not flagged.
+    assert [target for target, _ in delivery.sent] == [board.coordinator]
+    assert STUCK_LABEL not in _labels_of(board, board.ticket.id)
+
+
+def _cut_by_restart(at: float) -> dict[str, str]:
+    """A session's labels once its host restarted under it, as the server records them."""
+    return {
+        LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected",
+        "omnigent.last_task_error_code": "runner_disconnected",
+        "omnigent.last_task_error_message": "Runner disconnected unexpectedly.",
+        "omnigent.last_task_error_at": str(int(at)),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_cut_by_each_deploy_is_resumed_without_counting_toward_the_cap(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    clock = [time.time()]
+
+    def new_watch() -> FailureWatch:
+        return FailureWatch(
+            board.factory,
+            board.conversations,
+            delivery,
+            start_role=starts,
+            clock=lambda: clock[0],
+        )
+
+    # Deploy after deploy restarts the host mid-turn, each after the coordinator had run a
+    # while, and restarts the server too: every time the role is started again, which resumes
+    # it, and none counts toward the cap.
+    session = board.coordinator
+    for deploy in range(BOARD_REVIVES_PER_WINDOW):
+        clock[0] += BOARD_CUT_AFTER_S + 60
+        board.conversations.set_labels(session, _cut_by_restart(clock[0] - 30))
+        await new_watch().check_once()
+        assert len(starts.calls) == deploy + 1
+        # A brief alone can't bring a runner back: only the resumed session gets one.
+        assert [target for target, _ in delivery.sent] == starts.started
+        session = starts.started[-1]
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert {event.payload["text"] for event in lines} == {
+        "The coordinator's runner stopped after a long run, so its session was resumed."
+    }
+    assert {event.payload[MARKER_KEY]["counted"] for event in lines} == {False}
+
+    # Past those in the hour, a runner that drops after a long run counts, as does one cut soon
+    # after its start, or a cut a start didn't clear: a role that keeps stopping is capped, and
+    # flagged once.
+    for attempt in range(BOARD_REVIVES_PER_WINDOW + 1):
+        gap, ago = [
+            (BOARD_CUT_AFTER_S + 60, 30),
+            (RESTART_COOLDOWN_S + 1, 30),
+            (RESTART_COOLDOWN_S + 1, 2 * RESTART_COOLDOWN_S),
+        ][attempt % 3]
+        clock[0] += gap
+        at = clock[0] - ago
+        board.conversations.set_labels(starts.started[-1], _cut_by_restart(at))
+        await new_watch().check_once()
+    assert len(starts.calls) == 2 * BOARD_REVIVES_PER_WINDOW
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    kinds = [(e.payload[MARKER_KEY]["kind"], e.payload[MARKER_KEY].get("counted")) for e in lines]
+    assert kinds.count(("revive", None)) == BOARD_REVIVES_PER_WINDOW
+    stuck = [e for e in lines if e.payload[MARKER_KEY]["kind"] == "stuck"]
+    assert [e.payload["text"] for e in stuck] == [
+        "Flagged Stuck: the coordinator has been started again 3 times in an hour and keeps "
+        "stopping."
     ]
 
 
