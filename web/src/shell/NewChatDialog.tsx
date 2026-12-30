@@ -74,6 +74,7 @@ import {
   MobileHeaderControlPortal,
   HeaderTitlePortal,
   SessionControlPortal,
+  useOfferHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
 import {
@@ -1493,6 +1494,7 @@ export function AgentHarnessPicker({
   onPrefetchEntries,
   curatedEntries,
   entriesFailed = false,
+  offerHeaderEntry = false,
 }: {
   appearance?: "composer" | "header";
   agentEntries: AvailableAgent[];
@@ -1587,6 +1589,8 @@ export function AgentHarnessPicker({
   /** Whether the roster could not be loaded, so an empty curated list is a
    *  failed fetch rather than the deployment's doing. */
   entriesFailed?: boolean;
+  /** Offers the menu to the phone header's ⋯, for a bar with no room for this trigger. */
+  offerHeaderEntry?: boolean;
 }) {
   // Controlled so picking a row can close the menu.
   const [internalOpen, setInternalOpen] = useState(false);
@@ -1598,6 +1602,13 @@ export function AgentHarnessPicker({
     },
     [onOpenChange],
   );
+  // Opened from the header's ⋯ menu: its own trigger is hidden there, so focus goes back to ⋯.
+  const headerReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (open || !headerReturnFocus.current) return;
+    headerReturnFocus.current.focus();
+    headerReturnFocus.current = null;
+  }, [open]);
   // Tracks the last-applied openNonce so the imperative-open effect (below,
   // after the drill-in state it drives) skips the initial value.
   const appliedOpenNonce = useRef(0);
@@ -2017,6 +2028,29 @@ export function AgentHarnessPicker({
     triggerTooltip || null
   );
 
+  const triggerDisabled =
+    disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated);
+  const headerEntryName = hasAgents ? agentLabel : "No agents";
+  useOfferHeaderHarnessEntry(
+    offerHeaderEntry
+      ? {
+          sessionId: null,
+          // A disabled picker names why, as its own trigger does.
+          label:
+            disabledLabel ??
+            (visibleModelText && visibleModelText !== headerEntryName
+              ? `${headerEntryName} · ${visibleModelText}`
+              : headerEntryName),
+          icon: triggerIcon,
+          disabled: triggerDisabled,
+          open: (returnFocusTo) => {
+            headerReturnFocus.current = returnFocusTo ?? null;
+            changeOpen(true);
+          },
+        }
+      : null,
+  );
+
   if (previewOnly && cachedPreview === null) {
     return (
       <NewChatPickerLoading
@@ -2036,8 +2070,7 @@ export function AgentHarnessPicker({
       onOpenChange={changeOpen}
       trigger={{
         appearance,
-        disabled:
-          disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated),
+        disabled: triggerDisabled,
         "aria-busy": loading || undefined,
         label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
         model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
@@ -10034,7 +10067,7 @@ function NewChatLandingContent({
                       </SessionControlPortal>
                     )}
                     <MobileHeaderControlPortal sessionId={null} popoverSlot="harness">
-                      <div className="flex min-w-0 items-center rounded-lg">
+                      <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                         {/* One trigger combines the harness glyph with model / effort;
                     the selected entry's submenu owns run configuration. */}
                         <AgentHarnessPicker
@@ -10112,6 +10145,8 @@ function NewChatLandingContent({
                           autoHarnessActive={smartRoutingHarnessSelected}
                           onSelectAutoHarness={handleSelectSmartRoutingHarness}
                           contentClassName={COMPOSER_HARNESS_MENU_SIZE}
+                          // An agent's bar keeps its room for the agent's name.
+                          offerHeaderEntry={isMobileViewport && landingAgent !== null}
                           triggerClassName="text-ui leading-5"
                         />
                       </div>
