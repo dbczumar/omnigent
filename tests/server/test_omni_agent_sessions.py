@@ -39,6 +39,7 @@ from omnigent.server.session_instructions import (
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.omni_guidance import assert_skill_copies
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -189,9 +190,11 @@ async def test_a_created_agent_and_its_workers_take_the_clear_next_step(
             "You are On-call helper, an Omni Agent. What you're for, as your description "
             'puts it: "Pages the on-call engineer and drafts the incident notes".'
         ) in text
-        assert KEEP_GOING_GUIDANCE in text
-        assert SCRATCH_FILES_GUIDANCE in text
-        assert DELIVERABLES_GUIDANCE in text
+        # The front desk loads these shared rules from its skills; each copy matches the role's.
+        assert "load the `omni-work-habits` skill" in text
+        assert_skill_copies("omni-work-habits", KEEP_GOING_GUIDANCE)
+        assert_skill_copies("omni-files", SCRATCH_FILES_GUIDANCE)
+        assert_skill_copies("omni-files", DELIVERABLES_GUIDANCE)
         # Only the built-in Omni's list carries other agents' tasks.
         assert CENTRAL_LIST_GUIDANCE not in text
 

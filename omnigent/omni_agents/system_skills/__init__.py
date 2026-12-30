@@ -33,13 +33,19 @@ SYSTEM_SKILLS_DIR = Path(__file__).resolve().parent
 #: Every system skill, by folder name. A test keeps it in step with the folders.
 SYSTEM_SKILL_NAMES = frozenset(
     {
+        "omni-agent-chats",
         "omni-automations",
+        "omni-board",
         "omni-budget",
         "omni-feedback-and-memory",
+        "omni-files",
         "omni-hand-off",
         "omni-new-agent",
+        "omni-plate",
+        "omni-quick-answers",
         "omni-standing-jobs",
         "omni-tasks",
+        "omni-work-habits",
     }
 )
 

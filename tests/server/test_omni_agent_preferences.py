@@ -17,9 +17,7 @@ from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
 from omnigent.factory.tools import FactoryTools
 from omnigent.omni_agents.guidance import (
-    DEFAULT_AGENT_PURPOSE,
     MANDATE_TOOL_NAME,
-    OMNI_GUIDANCE,
     OmniGuidanceProvider,
 )
 from omnigent.omni_agents.memory import (
@@ -45,6 +43,7 @@ from omnigent.server.session_instructions import (
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.memory_store import ACTOR_TYPE_USER, MemoryActor
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -124,11 +123,14 @@ def test_sorting_follows_the_role_and_whether_others_use_the_agent() -> None:
 
 
 def test_guidance_sorts_by_what_a_remark_is_about() -> None:
-    guidance = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert '"be terse with me"' in guidance and '"never merge"' in guidance
-    assert "an Editor's always go in their preferences" in guidance
-    assert "wins over their saved preferences, for that task only" in guidance
-    assert "Don't save a one-off request" in guidance
+    assert_lives_in(
+        "skill:omni-feedback-and-memory",
+        '"be terse with me"',
+        '"never merge"',
+        "an Editor's always go in their preferences",
+        "wins over their saved preferences, for that task only",
+        "Don't save a one-off request",
+    )
 
 
 @pytest.mark.asyncio

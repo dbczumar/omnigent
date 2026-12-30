@@ -120,11 +120,6 @@ def test_the_store_refuses_to_write_ask_about_or_delete_a_system_skill() -> None
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Omni's mode lines name their skills once the guidance split lands.",
-)
 def test_every_skill_the_mode_lines_name_exists() -> None:
     named = set(re.findall(r"`(omni-[a-z0-9-]+)` skill", OMNI_GUIDANCE))
 

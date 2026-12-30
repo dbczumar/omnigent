@@ -79,15 +79,6 @@ async def _always_loaded_guidance(client: Any, db_uri: str) -> tuple[str, str]:
     return omni.strip(), factory_fixed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    # Only the budget check may fail; a broken measurement must still fail the run.
-    raises=AssertionError,
-    reason=(
-        "Omni's guidance still carries each mode's procedure; moving them into the system "
-        "skills lands in a follow-up change, which turns this into a hard check."
-    ),
-)
 async def test_always_loaded_guidance_fits_budget(
     client_for: Any,  # noqa: F811
     db_uri: str,
