@@ -9615,6 +9615,9 @@ function NewChatLandingContent({
                               writeLandingDraft(target, { ...draftRef.current, project: name });
                               writeLandingDraft(draftState, null);
                               storeLandingDraft(draftSlot, draftViewerRef.current, null);
+                              // Moved, so this composer's unmount must not park it here too.
+                              submittedRef.current = true;
+                              submittedDraftRevisionRef.current = draftState.revision;
                             }
                             if (projectHomeName !== undefined) {
                               navigate(projectHomePath(name));

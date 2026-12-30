@@ -192,3 +192,32 @@ def test_an_agents_unsent_draft_stays_out_of_omnis_composer(
     expect(page.get_by_test_id("new-chat-landing-input")).to_have_value(
         "Draft for the agent, never sent"
     )
+
+
+@pytest.mark.sidebar_product_default
+def test_picking_a_project_moves_the_draft_out_of_omnis_composer(
+    page: Page, live_server: str
+) -> None:
+    name = f"Draft move {uuid.uuid4().hex[:8]}"
+    httpx.post(f"{live_server}/v1/projects", json={"name": name}, timeout=10).raise_for_status()
+    page.set_viewport_size(_DESKTOP)
+    page.goto(f"{live_server}/")
+    composer = page.get_by_test_id("new-chat-landing-input")
+    expect(composer).to_be_editable(timeout=60_000)
+    composer.fill("Words typed before picking a project")
+
+    page.get_by_role("button", name="Add").click()
+    page.get_by_role("menuitem", name=re.compile("Work in a project")).click()
+    page.get_by_role("menuitem", name=name).click()
+
+    expect(page).to_have_url(re.compile(r"/\?project="))
+    expect(page.get_by_test_id("new-chat-landing-input")).to_have_value(
+        "Words typed before picking a project"
+    )
+    page.evaluate(
+        "path => { window.history.pushState({}, '', path);"
+        " dispatchEvent(new PopStateEvent('popstate')) }",
+        "/",
+    )
+    expect(page).to_have_url(re.compile(r"/$"))
+    expect(page.get_by_test_id("new-chat-landing-input")).to_have_value("")

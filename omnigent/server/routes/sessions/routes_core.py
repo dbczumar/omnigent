@@ -3006,6 +3006,9 @@ def register_core_routes(
                 request=request,
             )
 
+        # Once delivery starts the runner may already have the first input, so a later
+        # failure must not mark it failed.
+        host_input_delivering = False
         try:
             # Host launch: if a host is targeted (caller-supplied or
             # managed) and no runner is bound yet, authorize (caller must
@@ -3036,6 +3039,7 @@ def register_core_routes(
                     resp.runner_id = runner_id
                     resp.host_id = launch_host_id
                     if body.initial_input is not None and body.host_type != "managed":
+                        host_input_delivering = not launch_failed
                         await _deliver_host_initial_input(
                             request, resp.id, launch_failed=launch_failed
                         )
@@ -3088,6 +3092,7 @@ def register_core_routes(
                 role_session is None
                 and body.initial_input is not None
                 and body.host_type != "managed"
+                and not host_input_delivering
                 # A caller who went away keeps the saved input for the host to deliver.
                 and not isinstance(sys.exc_info()[1], asyncio.CancelledError)
             ):
