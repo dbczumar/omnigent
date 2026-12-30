@@ -70,11 +70,10 @@ def _assert_priority_shares_the_pickers_row(dialog: Locator, *, phone: bool) -> 
         assert found is not None, test_id
         return found
 
-    assign, date, priority = (
-        box("new-task-assign"),
-        box("new-task-target-date"),
-        box("new-task-priority"),
-    )
+    # The date input fills its bordered label from inside the border; the label is what shows.
+    date = dialog.get_by_test_id("new-task-target-date").locator("xpath=..").bounding_box()
+    assert date is not None
+    assign, priority = box("new-task-assign"), box("new-task-priority")
     # A phone gives Assign to its own row; Priority then sits beside Target date.
     assert abs(priority["y"] - date["y"]) < 2, (priority, date)
     assert priority["x"] > date["x"] + date["width"] - 1, (priority, date)
