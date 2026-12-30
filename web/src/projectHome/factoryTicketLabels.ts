@@ -30,6 +30,8 @@ export const VIA_SLACK_LABEL = "omni-via-slack";
 export const SLACK_THREAD_LABEL = "omni-slack-thread";
 /** Set by older servers while a task was stalled; its value is why. Cards hide it. */
 export const STUCK_LABEL = "stuck";
+/** On a task realized through a project: the project's id. */
+export const TASK_PROJECT_LABEL = "project";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
  * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
