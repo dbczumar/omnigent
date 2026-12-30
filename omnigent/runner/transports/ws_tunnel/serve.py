@@ -191,26 +191,34 @@ _GRACEFUL_SHUTDOWN_DRAIN_TIMEOUT_S = 5.0
 _DEFAULT_TUNNEL_RENEWAL_S = 23 * 3600.0 + 50 * 60.0
 _TUNNEL_RENEWAL_RETRY_S = 60.0
 _TUNNEL_RENEWAL_REASON = "scheduled tunnel renewal"
-# A healthy tunnel answers a ping in milliseconds; one that can't in this long
-# is half-open, which silence detection would only notice after up to 120 s.
+# A pong this late from a tunnel that has also gone quiet means it is half-open,
+# which silence detection would only notice after up to 120 s.
 _STALE_TUNNEL_PROBE_TIMEOUT_S = 5.0
+# A pong alone can sit behind a large frame being written, so a late one only
+# counts once the server has also sent nothing for longer than its 30 s heartbeat.
+_STALE_TUNNEL_INBOUND_QUIET_S = TUNNEL_KEEPALIVE_PING_INTERVAL_S + _STALE_TUNNEL_PROBE_TIMEOUT_S
 # One probe per live tunnel connection in this process.
-_live_tunnel_probes: set[Callable[[], Awaitable[bool]]] = set()
+_live_tunnel_probes: set[Callable[[float, bool], Awaitable[bool]]] = set()
 
 
-async def recover_stale_runner_tunnel() -> bool:
-    """Drop this runner's tunnel if it no longer answers pings, so it reconnects now.
+async def recover_stale_runner_tunnel(
+    *, quiet_since: float, server_has_no_tunnel: bool = False
+) -> bool:
+    """Drop this runner's tunnel if it is half-open, so it reconnects now.
 
-    Call when the server reports it has no tunnel for this runner while the
-    runner still sees one open: the server restarted behind a socket that
-    stayed half-open.
+    Call when a tool call reaches the server over HTTP but can't run through
+    the tunnel: the server may have restarted behind a socket that stayed open.
 
+    :param quiet_since: ``time.monotonic()`` when the failing call began. A
+        tunnel with no inbound frame since then has heard nothing from any server.
+    :param server_has_no_tunnel: Whether the server said it has no tunnel for this
+        runner, so the call never reached it.
     :returns: Whether a tunnel is reconnecting: one was dropped, or none is open.
     """
     probes = tuple(_live_tunnel_probes)
     if not probes:
         return True
-    results = await asyncio.gather(*(probe() for probe in probes))
+    results = await asyncio.gather(*(probe(quiet_since, server_has_no_tunnel) for probe in probes))
     return not all(results)
 
 
@@ -1545,12 +1553,16 @@ async def _serve_tunnel_once(
             protocol_keepalive_source="websockets_connection",
         )
         connected_at = time.monotonic()
+        # Application frames only: an edge proxy can answer protocol pings itself.
+        last_inbound_at = connected_at
 
         async def send_text(data: str) -> None:
             await diagnostics.send(ws.send, data)
 
         async def receive_and_handle_frame() -> None:
+            nonlocal last_inbound_at
             raw = await ws.recv()
+            last_inbound_at = time.monotonic()
             if shutdown_event is not None and shutdown_event.is_set():
                 return
             await _handle_tunnel_frame(
@@ -1690,29 +1702,48 @@ async def _serve_tunnel_once(
             name=f"runner-suspend-watch:{runner_id}",
         )
 
-        async def _probe_tunnel() -> bool:
-            try:
-                pong = await ws.ping()
-                await asyncio.wait_for(pong, timeout=_STALE_TUNNEL_PROBE_TIMEOUT_S)
+        async def _probe_tunnel(quiet_since: float, server_has_no_tunnel: bool) -> bool:
+            # Aborting mid-drain would turn the clean idle close into an abrupt drop.
+            if shutdown_event is not None and shutdown_event.is_set():
                 return True
-            except (TimeoutError, WebSocketException, OSError):
-                _logger.info(
-                    "runner %s tunnel did not answer a ping; dropping it to reconnect",
-                    runner_id,
-                    extra=debug_event(
-                        "runner_stale_tunnel_dropped",
-                        session_id=runner_primary_session_id(),
-                        runner_id=runner_id,
-                        connection_id=connection_id,
-                    ),
-                )
-                transport = getattr(ws, "transport", None)
-                if transport is not None:
-                    with contextlib.suppress(Exception):
-                        transport.abort()
-                return False
-
-        _live_tunnel_probes.add(_probe_tunnel)
+            silent = connected_at < quiet_since and last_inbound_at < quiet_since
+            if server_has_no_tunnel and silent:
+                # The server has no tunnel for us, and ours has carried nothing from
+                # any server since the call began, so it leads to a dead one. A pong
+                # proves nothing here: an edge proxy can answer it for the server.
+                reason = "no_server_frames"
+            else:
+                try:
+                    pong = await ws.ping()
+                    await asyncio.wait_for(pong, timeout=_STALE_TUNNEL_PROBE_TIMEOUT_S)
+                    return True
+                except TimeoutError:
+                    quiet_s = time.monotonic() - last_inbound_at
+                    if not (
+                        last_inbound_at < quiet_since and quiet_s >= _STALE_TUNNEL_INBOUND_QUIET_S
+                    ):
+                        return True
+                    reason = "ping_unanswered"
+                except (ConnectionClosed, OSError):
+                    reason = "closed"
+                if shutdown_event is not None and shutdown_event.is_set():
+                    return True
+            _logger.info(
+                "runner %s tunnel looks half-open; dropping it to reconnect",
+                runner_id,
+                extra=debug_event(
+                    "runner_stale_tunnel_dropped",
+                    session_id=runner_primary_session_id(),
+                    runner_id=runner_id,
+                    connection_id=connection_id,
+                    reason=reason,
+                ),
+            )
+            transport = getattr(ws, "transport", None)
+            if transport is not None:
+                with contextlib.suppress(Exception):
+                    transport.abort()
+            return False
 
         renewal_requested = False
 
@@ -1747,6 +1778,7 @@ async def _serve_tunnel_once(
             if renewal_interval_s is not None and on_prepare_renewal is not None
             else None
         )
+        _live_tunnel_probes.add(_probe_tunnel)
         try:
             if shutdown_event is None:
                 while True:
@@ -1835,6 +1867,8 @@ async def _serve_tunnel_once(
                     with contextlib.suppress(asyncio.CancelledError):
                         await shutdown_wait
         finally:
+            # First, before any await a second cancellation could interrupt.
+            _live_tunnel_probes.discard(_probe_tunnel)
             diagnostics.freeze()
             if isinstance(sys.exception(), asyncio.CancelledError):
                 # A stop cancels the attempt. Still send the close frame, but don't
@@ -1850,7 +1884,6 @@ async def _serve_tunnel_once(
                 reconnect_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reconnect_task
-            _live_tunnel_probes.discard(_probe_tunnel)
             suspend_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await suspend_task

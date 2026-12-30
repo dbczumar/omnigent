@@ -118,8 +118,9 @@ returns for your reply, which you pass on unchanged."""
 KEEP_GOING_GUIDANCE = """### Keep going on your own
 - When the next step is clear, take it and say in one line what you did. That covers \
 finishing the request, cleaning up after yourself, running the checks, and retrying \
-once or twice a step that failed for a passing reason, such as a timeout, a flaky test \
-or a tool that says to call it again. Retry quietly: don't mention it in your reply.
+once or twice a step that failed for a passing reason, such as a timeout, a flaky test, \
+or a tool result that says the call didn't run and to call it again. Retry that last kind \
+quietly, without mentioning it.
 - Don't end a turn with "Should I…?" or "Do you want me to…?" about a step that is \
 part of the request. If someone asked you to delete, undo or redo something, do it, \
 within your rules and the rest of this guidance.

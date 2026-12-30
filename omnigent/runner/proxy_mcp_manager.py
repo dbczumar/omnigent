@@ -46,8 +46,11 @@ from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
 )
 from omnigent.runner.mcp_execution_registry import (
+    MCP_CALL_NOT_RUN_MESSAGE,
+    MCP_CALL_OUTCOME_UNKNOWN_MESSAGE,
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
     McpExecutionRegistry,
 )
 from omnigent.runner.mcp_manager import McpSchemasResult
@@ -64,8 +67,9 @@ _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
 # Covers a just-reconnected tunnel whose catch-up hasn't announced the new server yet.
 _LIVE_TUNNEL_REATTACH_WAIT_S = 10.0
-# Agents repeat tool errors in their replies, so this only asks for a retry.
-MCP_CALL_NOT_FINISHED_MESSAGE = "The tool didn't finish. Call it again."
+# Total hold for a call the server reports detached: the server's own wait for a
+# reconnecting tunnel, so a tunnel that won't return doesn't stall the agent's turn.
+_DETACHED_REATTACH_BUDGET_S = 30.0
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -643,6 +647,9 @@ class ProxyMcpManager:
 
         payload = _initial_payload()
         approval_retries = 0
+        detached_deadline: float | None = None
+        # Set once a send may have reached the runner, so "nothing ran" stops being true.
+        may_have_run = False
 
         while True:
             request_generation = pending_approvals.current_server_generation()
@@ -697,8 +704,9 @@ class ProxyMcpManager:
                     recover_stale_runner_tunnel,
                 )
 
+                may_have_run = True
                 # A server lost mid-call can leave the tunnel half-open too.
-                await recover_stale_runner_tunnel()
+                await recover_stale_runner_tunnel(quiet_since=started)
                 await _wait_to_reattach(request_generation, exc)
                 # Reattach the new server generation to the same runner-owned
                 # operation. A fresh JSON-RPC id distinguishes this transport
@@ -749,21 +757,38 @@ class ProxyMcpManager:
                         recover_stale_runner_tunnel,
                     )
 
+                    # Without the flag the server lost the tunnel while forwarding,
+                    # so the runner may have started the call.
+                    not_started = err.get("data") == RUNNER_MCP_EXECUTION_NOT_STARTED_DATA
+                    may_have_run = may_have_run or not not_started
+                    give_up = json.dumps(
+                        {
+                            "error": MCP_CALL_OUTCOME_UNKNOWN_MESSAGE
+                            if may_have_run
+                            else MCP_CALL_NOT_RUN_MESSAGE
+                        }
+                    )
+                    if detached_deadline is None:
+                        detached_deadline = monotonic() + _DETACHED_REATTACH_BUDGET_S
                     # The server can't reach this runner's tunnel. If it stayed
                     # half-open, drop it now rather than after the silence timeout.
-                    if await recover_stale_runner_tunnel():
-                        await _wait_to_reattach(request_generation, response=resp)
-                    else:
-                        # The tunnel answers, so only a reconnect already under way
-                        # can help; don't hold the call for the full wait.
-                        try:
-                            await _wait_to_reattach(
-                                request_generation,
-                                response=resp,
-                                timeout_seconds=_LIVE_TUNNEL_REATTACH_WAIT_S,
-                            )
-                        except RuntimeError:
-                            return json.dumps({"error": MCP_CALL_NOT_FINISHED_MESSAGE})
+                    reconnecting = await recover_stale_runner_tunnel(
+                        quiet_since=started, server_has_no_tunnel=not_started
+                    )
+                    wait_s = detached_deadline - monotonic()
+                    if not reconnecting and not_started:
+                        # The tunnel looks healthy, so only a reconnect already under
+                        # way can help; don't hold the call for the full budget.
+                        wait_s = min(wait_s, _LIVE_TUNNEL_REATTACH_WAIT_S)
+                    if wait_s <= 0:
+                        return give_up
+                    try:
+                        await _wait_to_reattach(
+                            request_generation, response=resp, timeout_seconds=wait_s
+                        )
+                    except RuntimeError:
+                        # Its text names the session; the agent only needs the outcome.
+                        return give_up
                     request_id += 1
                     payload = cast("_JsonObject", {**payload, "id": request_id})
                     continue

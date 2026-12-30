@@ -194,7 +194,8 @@ async def test_tool_call_lands_when_the_restarted_server_has_no_tunnel(
                     ) as client:
                         journal = client.get(f"/v1/sessions/{session_id}/journal")
                         journal.raise_for_status()
-                        assert "Ran the tests." in journal.text, journal.text
+                        # Exactly once: the resend reattached rather than ran it again.
+                        assert journal.text.count("Ran the tests.") == 1, journal.text
                 finally:
                     tunnel.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

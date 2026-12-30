@@ -115,6 +115,7 @@ from omnigent.runner.identity import (
     token_bound_runner_id,
 )
 from omnigent.runner.launch_failure import classify_native_turn_error, diagnose_model_unavailable
+from omnigent.runner.mcp_execution_registry import MCP_CALL_NOT_RUN_MESSAGE
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RoutedRunner, RunnerRouter
 from omnigent.runner.session_init_protocol import build_runner_session_init_payload
 from omnigent.runner.subagent_routing import ROUTING_DECISION_LABEL_KEY
@@ -14911,6 +14912,8 @@ def _mcp_error_response(
     rpc_id: int | str | None,
     code: int,
     message: str,
+    *,
+    data: dict[str, Any] | None = None,
 ) -> Response:
     """
     Wrap an error in a JSON-RPC 2.0 error response.
@@ -14921,16 +14924,14 @@ def _mcp_error_response(
         or ``-32000`` (application error).
     :param message: Human-readable error description,
         e.g. ``"Method not found: 'unsupported/method'"``.
+    :param data: Optional JSON-RPC error ``data`` object.
     :returns: A :class:`Response` with ``Content-Type: application/json``
         carrying the JSON-RPC 2.0 error envelope.
     """
-    body = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "error": {"code": code, "message": message},
-        }
-    )
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": error})
     return Response(content=body, media_type="application/json")
 
 
@@ -15008,8 +15009,8 @@ _MCP_RUNNER_RECONNECT_GRACE_S = 30.0
 # drop a half-open tunnel, which it does only once told (see ProxyMcpManager).
 _MCP_RUNNER_REATTACH_GRACE_S = 5.0
 
-# Agents repeat tool errors in their replies, so this only asks for a retry.
-MCP_RUNNER_UNREACHABLE_MESSAGE = "The tool didn't run. Call it again."
+# Sent only when the call never reached the runner.
+MCP_RUNNER_UNREACHABLE_MESSAGE = MCP_CALL_NOT_RUN_MESSAGE
 
 
 class McpRunnerLookup(NamedTuple):
