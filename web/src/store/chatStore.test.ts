@@ -16008,6 +16008,43 @@ describe("chatStore — client-side message queue", () => {
       );
     });
 
+    it("keeps a background queue behind the left session's open card", async () => {
+      seedSession("conv_abc", []);
+      seedSession("conv_other", []);
+      await useChatStore.getState().switchTo("conv_abc");
+      const card: ElicitationBlock = {
+        type: "elicitation",
+        ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "resp_1", itemId: null },
+        elicitationId: "elic_1",
+        targetSessionId: null,
+        message: "Allow shell command?",
+        phase: "tool_call",
+        policyName: "ask-before-shell",
+        contentPreview: "{}",
+        requestedSchema: {},
+        url: null,
+        status: "pending",
+        response: null,
+      };
+      useChatStore.setState({ blocks: [card], sessionStatus: "running" });
+      useChatStore.getState().enqueueMessage("after you approve");
+      await useChatStore.getState().switchTo("conv_other");
+      const posts = () =>
+        fetchMock.mock.calls.filter(
+          ([u, init]) =>
+            u === "/v1/sessions/conv_abc/events" && (init as RequestInit)?.method === "POST",
+        );
+
+      // The sidebar can read the parked session idle; the card still holds its queue.
+      seedConversationsCache([conv("conv_abc", "idle"), conv("conv_other", "idle")]);
+      useChatStore.getState().flushBackgroundQueues();
+      await tick();
+      expect(posts()).toEqual([]);
+      expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual([
+        "after you approve",
+      ]);
+    });
+
     it("drops a waiting stop once a background flush starts the session's next turn", async () => {
       vi.useFakeTimers();
       onTestFinished(() => {

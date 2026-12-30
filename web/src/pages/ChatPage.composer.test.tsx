@@ -7830,6 +7830,41 @@ describe("Composer pending elicitation", () => {
     expect(screen.getByRole("button", { name: "Interrupt" })).toBeEnabled();
   });
 
+  it("keeps a quoted slash command in the draft while an elicitation is pending", () => {
+    setComposerState({
+      conversationId: "conv_pending_quote",
+      sessionHarness: "claude-native",
+      skills: [{ name: "deslop", description: "Remove AI slop" }],
+      blocks: [elicitationBlock()],
+    });
+    const onSend = vi.fn();
+    const onSendSlashCommand = vi.fn();
+    const ref = createRef<ComponentRef<typeof Composer>>();
+    render(
+      <Composer
+        {...composerProps({ onSend, onSendSlashCommand, isNativeWrapper: true })}
+        ref={ref}
+      />,
+    );
+
+    act(() => ref.current?.appendReplyQuote("Earlier answer"));
+    const info = vi.spyOn(toast, "info");
+    fireEvent.change(textarea(), { target: { value: "/deslop tighten it" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onSendSlashCommand).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith(PENDING_REQUEST_SEND_REASON);
+  });
+
+  it("queues a message that only starts like a path while an elicitation is pending", () => {
+    useChatStore.setState({ conversationId: "conv_pending_path", blocks: [elicitationBlock()] });
+    const onSend = vi.fn();
+    render(<Composer {...composerProps({ onSend })} />);
+    fireEvent.change(textarea(), { target: { value: "/usr/lib is missing" } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("/usr/lib is missing", undefined);
+  });
+
   it("offers Send for a draft typed during a pending elicitation, as mid-turn", () => {
     useChatStore.setState({ conversationId: "conv_interrupt_draft", blocks: [elicitationBlock()] });
     const onStop = vi.fn();

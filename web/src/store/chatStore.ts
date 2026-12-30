@@ -3218,6 +3218,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // The sidebar can still say idle while a compact control starts.
       const local = setterForState(conversationId);
       if (local !== null && holdsInitialDraft(local)) continue;
+      // The sidebar can say idle while the session's own card parks its turn.
+      if (local !== null && hasPendingOwnElicitation(local.blocks, conversationId)) continue;
       if (
         local?.sessionHarness === "codex-native" ||
         local?.sessionHarness === "claude-sdk" ||

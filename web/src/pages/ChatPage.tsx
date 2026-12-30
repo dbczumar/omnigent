@@ -2887,8 +2887,7 @@ function ComposerImpl(
   // the permission placeholder.
   const isReadOnly = isComposerReadOnly(permissionLevel, readOnlyReason, sendDisabledReason);
   // This session's own blocking card parks the turn, so a message sent now
-  // would sit unread: lock Send, but keep the textarea editable so focus and
-  // keystrokes aren't lost. Mirrored sub-agent and non-blocking cards don't lock it.
+  // queues until it's answered. Mirrored sub-agent and non-blocking cards don't hold it.
   const hasPendingElicitation = useChatStore((s) =>
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
@@ -4773,11 +4772,6 @@ function ComposerImpl(
       sendDisabledReason !== null
     )
       return;
-    // A message queues behind the card and goes once it's answered; a command can't wait there.
-    if (hasPendingElicitation && (command !== undefined || /^[/!]/.test(trimmed))) {
-      toast.info(PENDING_REQUEST_SEND_REASON);
-      return;
-    }
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
     if (sendBlockedReason !== null) {
       toast.error(sendBlockedReason);
@@ -4813,6 +4807,15 @@ function ComposerImpl(
       !usesNativeSideChatFork(sessionHarness) &&
       !sendsAsMessage &&
       (skill === null || skill.command === parts[0]);
+    // A message queues behind the card and goes once it's answered; a command would run now.
+    if (
+      hasPendingElicitation &&
+      (command !== undefined ||
+        ((skill !== null || isSlashCommandText(commandText)) && !sendsAsMessage))
+    ) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     if (
       opensGenericSideChat &&
       pendingSideChatSessionsRef.current.has(useChatStore.getState().conversationId ?? "")
