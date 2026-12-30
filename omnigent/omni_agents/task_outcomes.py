@@ -43,6 +43,8 @@ from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.omni_agents.budget import Budget
@@ -153,6 +155,26 @@ def _label(ticket: Ticket, key: str) -> str | None:
     )
 
 
+def _since_reopened(events: Sequence[TicketEvent]) -> list[TicketEvent]:
+    """*events*, newest first, back to the last move out of an end stage.
+
+    What a task said before it was reopened belongs to its earlier completion.
+    """
+    kept: list[TicketEvent] = []
+    for event in events:
+        payload = event.payload
+        if event.kind == "updated" and isinstance(payload.get("stage"), dict):
+            previous = payload.get("previous_stage")
+            if (
+                isinstance(previous, dict)
+                and previous.get("is_complete") is True
+                and payload["stage"].get("is_complete") is False
+            ):
+                break
+        kept.append(event)
+    return kept
+
+
 def _own_update(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
 ) -> str:
@@ -162,7 +184,9 @@ def _own_update(
     what was delivered, so none of those counts. With *full*, the latest update is the
     whole comment it was cut from.
     """
-    events = factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    events = _since_reopened(
+        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+    )
     written = [
         str(event.payload["text"]).strip()
         for event in events
@@ -309,7 +333,7 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             # Its task's own line counts it.
             return
         detail = _final_update(factory, project, ticket, outcome, full=True)
-        if outcome == "done":
+        if outcome == "done" and ticket.stage_id == stage_id:
             try:
                 _write_final_update(factory, project, ticket, event, detail)
             except Exception:
@@ -412,10 +436,20 @@ def _write_final_update(
     update empty. Written once per completion, as an activity entry that wakes no one.
     """
     from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED
+    from omnigent.factory.tickets import COMMENT_MAX_CHARS
     from omnigent.planes.project_records import EventActor
 
-    if not text.strip() or text == ticket.title or _has_final_update(factory, project, ticket):
+    if not text.strip() or text == ticket.title:
         return
+    later = factory.tickets.list_events(
+        project.id, ticket.id, since_position=event.position, limit=50
+    ).items
+    if any(e.kind == "updated" and "stage" in e.payload for e in later):
+        # Moved again since: this completion is over, and a final now would join the next.
+        return
+    if _has_final_update(factory, project, ticket):
+        return
+    text = text[:COMMENT_MAX_CHARS]
     factory.tickets.append_event(
         project.id,
         ticket.id,

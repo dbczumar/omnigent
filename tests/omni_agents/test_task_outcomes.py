@@ -632,3 +632,19 @@ def test_a_workers_own_final_update_is_kept(db_uri: str) -> None:
     # A short result shows whole on the line, so the line carries no second copy.
     [line] = _outcome_items(db_uri, chat_id)
     assert "detail" not in line.data.resource
+
+
+def test_a_task_reopened_before_its_done_is_handled_gets_no_final_update(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _comment(tickets, project.id, task.id, _REPORT)
+    _move(tickets, project.id, task.id, "done")
+    event = _last_event(tickets, project.id, task.id)
+    _move(tickets, project.id, task.id, "open")
+
+    post_outcome(factory, project, event)
+
+    assert _finals(tickets, project.id, task.id) == []
