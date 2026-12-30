@@ -68,6 +68,37 @@ def raises_ask(before: Iterable[Mapping[str, Any]], after: Iterable[Mapping[str,
     return raised is not None and raised != needs_human(before)
 
 
+#: The wording a person would be asked in when a commit sign-off is asked the old way.
+COMMIT_SIGN_OFF_QUESTION = "Review the pull request and sign it off."
+_APPROVED_LABEL_WORDING = re.compile(r"`approved`|\bapproved\s*=|\blabel\s+`?approved`?\b", re.I)
+_OWNER_OK_WORDING = re.compile(r"`owner-ok`|\bowner-ok\b", re.I)
+_COMMIT_SHA_WORDING = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+_MERGE_REQUEST = re.compile(
+    r"\s*(?:@\S+\s+)?(?:(?:please|(?:can|could|would|will)\s+you(?:\s+please)?)\s+)?merge\b",
+    re.I,
+)
+
+
+def commit_sign_off_ask(
+    reason: str, question: str | None, options: Sequence[str], *, agent: bool
+) -> tuple[str, str | None]:
+    """Reads an agent's question that asks a person to set the approval label or give a SHA
+    as the commit sign-off it is, so the row offers the sign-off buttons.
+
+    Older asks were stored as questions before the app recorded the head itself; the
+    wording stays in their text, so this is read when the ask is.
+    """
+    if reason != QUESTION or options or not agent or not question:
+        return reason, question
+    if _OWNER_OK_WORDING.search(question):
+        return reason, question
+    if _APPROVED_LABEL_WORDING.search(question) or (
+        _COMMIT_SHA_WORDING.search(question) and not _MERGE_REQUEST.match(question)
+    ):
+        return APPROVED_LABEL, COMMIT_SIGN_OFF_QUESTION
+    return reason, question
+
+
 @dataclass(frozen=True)
 class Ask:
     """An open ask: why it was raised, who it's routed to, and its question.
@@ -113,15 +144,24 @@ class Ask:
         question = event.payload.get("question")
         options = event.payload.get("options")
         by_person = event.actor.session_id is None
+        asked_options = (
+            tuple(option for option in options if isinstance(option, str))
+            if isinstance(options, list)
+            else ()
+        )
+        reason, text = commit_sign_off_ask(
+            str(event.payload.get("reason") or QUESTION),
+            question if isinstance(question, str) else None,
+            asked_options,
+            agent=not by_person,
+        )
         return cls(
-            reason=str(event.payload.get("reason") or QUESTION),
+            reason=reason,
             responders=tuple(str(user) for user in responders if isinstance(user, str))
             if isinstance(responders, list)
             else (),
-            question=question if isinstance(question, str) else None,
-            options=tuple(option for option in options if isinstance(option, str))
-            if isinstance(options, list)
-            else (),
+            question=text,
+            options=asked_options,
             position=event.position,
             raised_at=event.created_at,
             asker=event.actor.user_id if by_person else None,

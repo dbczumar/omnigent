@@ -546,9 +546,9 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
-owner signs off in the app, which records the pull request's current head. Never ask a
-person to set the label or give a SHA. A newer commit needs a new review. If the worker
+Otherwise the project's current Reviewer records `approved` for that commit, or the owner
+signs off in the app, which records the pull request's current head. Never ask a person to
+set the label or give a SHA. A newer commit needs a new review. If the worker
 and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
