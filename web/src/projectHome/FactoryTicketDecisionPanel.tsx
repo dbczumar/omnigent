@@ -19,7 +19,7 @@ import { personLabel } from "./factoryTicketLabels";
 const QUESTION_REASON = "question";
 const NO_PULL_REQUESTS: LoadedTicketPullRequests = { urls: [], complete: false };
 /** The server keeps at most this many code points of a question (`ASK_QUESTION_MAX_CHARS`). */
-const STORED_QUESTION_LIMIT = 500;
+export const STORED_QUESTION_LIMIT = 500;
 
 /** Characters as the server counts them: Unicode code points, not UTF-16 units. */
 function codePointLength(text: string): number {
