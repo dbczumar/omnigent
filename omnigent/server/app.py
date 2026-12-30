@@ -98,9 +98,11 @@ from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.memory import personal_root
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
+from omnigent.omni_agents.scope import agent_project_id
 from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_skill_changes
 from omnigent.omni_agents.skill_routes import create_omni_skill_router
 from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider, OmniSkillTools
@@ -322,6 +324,15 @@ _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 # The ``Retry-After`` a ``RATE_LIMITED`` error sends when the limit gave no hint, and
 # the most it sends: 60 s, matching its "try again in a minute".
 _RATE_LIMITED_RETRY_AFTER_S = 60
+
+
+def _omni_agent_memory_root(app: FastAPI, conversation: "Conversation") -> str | None:
+    """The memory subtree a session on an Omni Agent's board keeps to, else ``None``."""
+    factory = getattr(app.state, "factory", None)
+    if factory is None or not conversation.project_id:
+        return None
+    agent_id = agent_project_id(factory, conversation)
+    return personal_root(agent_id) if agent_id is not None else None
 
 
 def _rate_limited_retry_after_s(exc: OmnigentError) -> int:
@@ -6697,6 +6708,7 @@ def create_app(
                 conversation_store=conversation_store,
                 permission_store=permission_store,
                 user_settings_store=user_settings_store,
+                agent_root=lambda conversation: _omni_agent_memory_root(app, conversation),
             ),
             prefix="/v1",
             tags=["memory"],
