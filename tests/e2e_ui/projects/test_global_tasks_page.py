@@ -152,7 +152,7 @@ def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
         isolated_host(tmp_path / "host", base_url) as host,
     ):
         host.wait_online(client, timeout=60)
-        agent_id, task_id, title = _open_task_and_send(page, base_url, db_uri, suffix)
+        agent_id, task_id, title = _open_task_and_send(page, base_url, db_uri, suffix, touch=False)
         thread_id = client.get(f"/v1/omni-agents/{agent_id}/thread").json()["conversation_id"]
         assert thread_id
 
@@ -187,9 +187,11 @@ def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
 
 
 def _open_task_and_send(
-    page: Page, base_url: str, db_uri: str, suffix: str
+    page: Page, base_url: str, db_uri: str, suffix: str, *, touch: bool = True
 ) -> tuple[str, str, str]:
     """Open an agent's task before its thread exists and start the thread from it.
+
+    :param touch: Tap the task's row, as on a phone; else click it.
 
     :returns: The agent's id, the task's id and its title.
     """
@@ -211,7 +213,8 @@ def _open_task_and_send(
     page.goto(f"{base_url}/inbox")
     row = page.get_by_test_id(f"global-task-{task['id']}")
     expect(row).to_be_visible(timeout=60_000)
-    row.tap()
+    open_row = row.tap if touch else row.click
+    open_row()
 
     # Before the agent has a thread, the new-chat page carries the task in its tray.
     tray = page.get_by_test_id("composer-task-tray")
@@ -226,10 +229,9 @@ def _open_task_and_send(
 
     # Opening it again and sending a first message creates the thread, which opens focused on
     # the task with its detail, and the message carries the task.
-    row.tap()
+    open_row()
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
-    # A phone's composer drops the agent's name from its hint; the header names the agent.
-    page.get_by_placeholder("Ask anything…").fill("Start on this.")
+    page.get_by_test_id("new-chat-landing-input").fill("Start on this.")
     page.get_by_role("button", name="Start session", exact=True).click()
     expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
     expect(page.get_by_test_id("composer-task-tray")).to_have_text(
