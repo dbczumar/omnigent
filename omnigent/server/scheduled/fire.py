@@ -4993,6 +4993,8 @@ class _ClaimedRunRecorder:
             await _give_up_first_start(self._deps, task)
             return
         await self.finish("running", conversation_id=conv.id)
+        # Watched like a connected-host run, so a sandbox whose model never answers fails visibly.
+        _start_first_output_watch(self._deps, self.run_id, conv.id)
         # The runner launch after binding can fail before this write commits,
         # while the launch's own check still found no running run to fail.
         error = _managed_launch_failure(launch, launch_task)
