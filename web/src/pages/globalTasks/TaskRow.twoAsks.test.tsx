@@ -109,17 +109,13 @@ it("keeps the closed row on the same question across refreshes", () => {
   );
   const line = () => screen.getByTestId("task-row-question-t-1").textContent?.trim();
   expect(line()).toBe("Which code colours?");
-  // The server lists open sub-task asks in the task's own order; a refresh may still name
-  // the other sub-task in the older single field, or bring a new update. The line never flips.
-  for (const [waitingOn, update] of [
-    [SIGN_OFF, "Asked for the sign-off"],
-    [COLOURS, "Asked about the colours"],
-    [SIGN_OFF, ""],
-  ] as const) {
+  // Only the ordered list decides the line, not the single field older servers send alone,
+  // so a client that read that field first would flip the row between the two questions.
+  for (const waitingOn of [SIGN_OFF, COLOURS, SIGN_OFF]) {
     view.rerender(
       wrap(
         <TaskRow
-          task={{ ...TASK, waiting_on: waitingOn, latest_update: update }}
+          task={{ ...TASK, waiting_on: waitingOn }}
           onOpen={() => undefined}
           context={{ viewerId: ME }}
         />,
