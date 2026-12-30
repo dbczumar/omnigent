@@ -100,11 +100,27 @@ def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_of
 
 
 def test_a_follow_up_goes_on_its_task_or_the_chat_not_a_new_task() -> None:
-    assert "A change to work you did here is done here too" in skill_text("omni-quick-answers")
+    assert "A small change to work you did here is done here too" in skill_text(
+        "omni-quick-answers"
+    )
     follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
-    assert "a change to work you did here is done here, with nothing recorded" in follow_up
+    assert "a small change to work you did here is done here, with nothing recorded" in follow_up
     assert "goes on that task" in follow_up
     assert "Only new work is recorded as a new task" in follow_up
+
+
+def test_a_big_follow_up_to_finished_work_is_handed_off_and_a_small_one_stays_here() -> None:
+    # Same repo or not, the new work's size decides: a many-minute, multi-branch follow-up is
+    # one task with one hand-off line; a one-flag change runs in the chat.
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert "Size decides, not that it follows finished work" in follow_up
+    assert (
+        "a follow-up that will take more than a few minutes, or is several changes each on its "
+        "own branch or with tests or docs, is a job, handed off as above"
+    ) in follow_up
+    assert "A follow-up that is a job of its own is handed off" in skill_text("omni-quick-answers")
+    assert "A small change only the person sees" in skill_text("omni-quick-answers")
+    assert "same repo" not in (follow_up + skill_text("omni-quick-answers")).lower()
 
 
 def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
