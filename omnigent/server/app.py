@@ -13,7 +13,6 @@ import os
 import posixpath
 import re
 import tarfile
-import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
@@ -306,6 +305,7 @@ if TYPE_CHECKING:
     from omnigent.db.utils import SchemaOptions
     from omnigent.entities import Agent, Conversation, ScheduledTask
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
+    from omnigent.omni_agents.automations import OutcomeSweep
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import (
         RoleSessions,
@@ -401,6 +401,8 @@ class ServerInfoResponse(BaseModel):
     managed_sandboxes_enabled: bool
     factory_ticket_events_newest_first: bool = False
     durable_initial_input: bool = False
+    #: Whether a create bound to a host saves its ``initial_input`` like a managed one.
+    durable_host_initial_input: bool = False
     ticket_activity_push: bool = False
     factory_project_updates: bool = False
     # Whether the per-project updates socket pushes ``settings_changed`` for ``changes``.
@@ -3699,7 +3701,7 @@ def create_app(
 
         # The release flag selects one scheduler for the lifetime of this server.
         scheduler_start_retry: asyncio.Task[None] | None = None
-        outcome_sweep: threading.Timer | None = None
+        outcome_sweep: OutcomeSweep | None = None
         scheduled_task_scheduler: ScheduledTaskScheduler | PersistentTaskScheduler | None = None
         session_triggers.configure(
             scheduled_task_store if automations_enabled and automations_v2_enabled else None,
@@ -6004,6 +6006,7 @@ def create_app(
                 "factory_ticket_events_newest_first": app.state.factory is not None
                 and app.state.feature_flags.may_be_enabled(Feature.FACTORY),
                 "durable_initial_input": startup_inputs is not None,
+                "durable_host_initial_input": factory_inputs is not None,
                 "ticket_activity_push": (
                     app.state.factory is not None and app.state.factory.may_be_enabled()
                 ),

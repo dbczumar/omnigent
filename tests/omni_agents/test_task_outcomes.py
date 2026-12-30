@@ -11,6 +11,7 @@ import pytest
 from omnigent.factory.stages import CANCELLED
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from omnigent.factory.tickets import names_a_session
 from omnigent.omni_agents import task_outcomes
 from omnigent.omni_agents.hand_offs import ASKED_BY_LABEL, HAND_OFF_CHAT_LABEL
 from omnigent.omni_agents.task_outcomes import (
@@ -614,6 +615,67 @@ def test_a_done_task_with_no_final_update_gets_its_whole_result_as_one(db_uri: s
     [line] = _outcome_items(db_uri, chat_id)
     assert line.data.resource["detail"] == _REPORT.strip()
     assert "**" not in line.data.resource["text"]
+
+
+_OUTCOME = "Checked the note on the release task and accepted it: the changelog now lists the fix."
+_RELAY_FAILURE = (
+    "The send-back to session 2eb6e86c4f0a failed ('Conversation not found'). That session "
+    "isn't one of mine, so I can't relay it either."
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("The send-back to session 2eb6e86c4f0a failed.", True),
+        ("Session ID: 2eb6e86c4f0a didn't answer.", True),
+        ("session: `3f9a2c1b` is gone", True),
+        ("Reported to chat 123456789012 instead.", True),
+        ("Processed sessions 100000 times over.", False),
+        ("The conversation 500000 tokens long was trimmed.", False),
+        ("Thread 2 now answers first, see commit 42fed44b5.", False),
+        ("Sessions decided to keep the cafe menu.", False),
+    ],
+)
+def test_a_session_is_named_only_by_an_id_shaped_reference(text: str, named: bool) -> None:
+    assert names_a_session(text) is named
+
+
+def test_a_task_whose_report_back_failed_still_leads_with_its_outcome(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _comment(tickets, project.id, task.id, _OUTCOME)
+    _comment(tickets, project.id, task.id, _RELAY_FAILURE)
+    _move(tickets, project.id, task.id, "done")
+    event = _last_event(tickets, project.id, task.id)
+
+    post_outcome(factory, project, event)
+
+    assert [final.payload["text"] for final in _finals(tickets, project.id, task.id)] == [_OUTCOME]
+    [line] = _outcome_items(db_uri, chat_id)
+    shown = " ".join(str(value) for value in line.data.resource.values())
+    assert "Checked the note" in shown
+    assert "2eb6e86c" not in shown and "Conversation not found" not in shown
+
+
+def test_a_task_whose_only_note_is_about_delivery_shows_no_session_id(db_uri: str) -> None:
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    _comment(tickets, project.id, task.id, _RELAY_FAILURE)
+    _move(tickets, project.id, task.id, "done")
+    event = _last_event(tickets, project.id, task.id)
+
+    post_outcome(factory, project, event)
+
+    assert _finals(tickets, project.id, task.id) == []
+    [line] = _outcome_items(db_uri, chat_id)
+    assert "2eb6e86c" not in " ".join(str(value) for value in line.data.resource.values())
 
 
 def test_a_workers_own_final_update_is_kept(db_uri: str) -> None:

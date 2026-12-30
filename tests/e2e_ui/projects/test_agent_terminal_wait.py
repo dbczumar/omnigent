@@ -9,14 +9,16 @@ counts it, names it without host paths, and opens that session's Terminal view.
 from __future__ import annotations
 
 import os
-import uuid
 from pathlib import Path
 
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.e2e_ui.projects.test_agent_approvals_past_first_page import _agent_session
+from tests.e2e_ui.projects.test_agent_approvals_past_first_page import (
+    _agent_board,
+    _agent_session,
+)
 from tests.e2e_ui.projects.test_agent_chat_tasks_tab import (  # noqa: F401
     _AGENT_THREAD_LABEL,
     _DESKTOP,
@@ -43,16 +45,7 @@ def test_a_terminal_only_prompt_waits_on_you_and_opens_the_terminal(
     board_server: tuple[str, str],  # noqa: F811
 ) -> None:
     base_url, _db_uri = board_server
-    board = str(
-        _post(
-            base_url,
-            "/v1/projects",
-            {"name": f"agent-{uuid.uuid4().hex[:6]}", "config": {"host_type": "managed"}},
-        )["id"]
-    )
-    httpx.put(
-        f"{base_url}/v1/projects/{board}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    board = _agent_board(base_url)
     worker = _agent_session(base_url, board)
     thread = _agent_session(base_url, board, {_AGENT_THREAD_LABEL: board})
     _park_on_terminal_prompt(

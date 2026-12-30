@@ -10,7 +10,12 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from omnigent.db.utils import now_epoch
-from omnigent.entities import Conversation, ConversationItem
+from omnigent.entities import (
+    Conversation,
+    ConversationItem,
+    FunctionCallData,
+    FunctionCallOutputData,
+)
 from omnigent.server.feature_flags import DeploymentGate, deployment_gate_enabled
 from omnigent.server.runner_session_init import SESSION_HANDSHAKE_DEADLINE_S
 from omnigent.server.schemas import ErrorDetail
@@ -67,9 +72,9 @@ def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]
         data = item.data
         if item.type == "message" and getattr(data, "role", None) == "user":
             break
-        if item.type == "function_call_output":
+        if isinstance(data, FunctionCallOutputData):
             answered.add(data.call_id)
-        elif item.type == "function_call" and data.name == _QUESTION_TOOL:
+        elif isinstance(data, FunctionCallData) and data.name == _QUESTION_TOOL:
             if data.call_id in answered:
                 return []
             try:

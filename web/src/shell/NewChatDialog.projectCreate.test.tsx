@@ -466,13 +466,16 @@ describe("NewChatLandingScreen project-aware create (first-class project_id)", (
   );
 
   it("clears a retained project when the composer switches to another name", async () => {
-    landingDrafts.set(null, {
+    // Alpha's chat keeps its own draft, apart from Omni's.
+    landingDrafts.set("omnigent:project:Alpha", {
       draft: null,
       revision: 0,
       createdProject: { id: "old", name: "Other", projectsUpdatedAt: 0 },
     });
     renderLanding();
-    await waitFor(() => expect(landingDrafts.get(null)?.createdProject).toBeUndefined());
+    await waitFor(() =>
+      expect(landingDrafts.get("omnigent:project:Alpha")?.createdProject).toBeUndefined(),
+    );
   });
 
   it("shows the project's create error when a conflict has no matching project", async () => {

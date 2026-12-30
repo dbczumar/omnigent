@@ -8,6 +8,7 @@ session on a live runner, which the test seeds in the store.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import time
@@ -17,8 +18,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from PIL import Image
 from playwright.sync_api import Page, expect
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.automations import (
     OUTCOME_LABEL_PREFIX,
@@ -29,7 +32,12 @@ from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemySche
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
 from tests._helpers.live_server import isolated_local_server
 from tests._helpers.session import post_session_bundle
-from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+from tests.e2e_ui.conftest import (
+    _BUILD_OUTPUT,
+    _REPO_ROOT,
+    _build_hello_world_bundle,
+    seed_committed_items,
+)
 
 _DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1440, "height": 900})
 _PHONE = pytest.mark.browser_context_args(
@@ -303,9 +311,10 @@ def _run_sub_task_in_background(
     return sub_id, worker_id, idle_worker_id, chat_id
 
 
-# Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
-# by its computed top and margin, and a hit test at its top and bottom edges shows the target is
-# reachable there. The tray's own box is reported too, so a target can be checked against it.
+# Each task chip's and merged chip's tap target in the tray, measured from its ::after box: the
+# box is positioned by its computed top and margin, and a hit test at its top and bottom edges
+# shows the target is reachable there. The tray's own box is reported too, so a target can be
+# checked against it.
 _HIT_READOUT_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
   const trayRect = tray.getBoundingClientRect();
@@ -320,7 +329,9 @@ _HIT_READOUT_JS = """() => {
       const y = r.top + el.clientTop + px(after.top) + px(after.marginTop);
       const w = px(after.width);
       const h = px(after.height);
-      const group = el.closest('[data-testid="agent-activity-tasks"]');
+      const group = el.closest(
+        '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+      );
       const clip = group.getBoundingClientRect();
       const chip = el.parentElement.getBoundingClientRect();
       const visibleW = Math.max(0, Math.min(x + w, clip.right) - Math.max(x, clip.left));
@@ -555,9 +566,11 @@ def test_phone_long_watch_name_shows_its_source_whole_and_tasks_stay_reachable(
     chip = tray.get_by_test_id("agent-activity-watch").filter(has_text="PagerDuty")
     expect(chip).to_be_visible(timeout=60_000)
     expect(chip).to_have_attribute("title", _LONG_WATCH_NAME)
-    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(
-        2, timeout=60_000
+    # Both titles don't fit a phone row beside the source, so the tasks are one "2 new" chip.
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_have_text(
+        "2 new", timeout=60_000
     )
+    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(1)
     # The source label is whole and the chip sits inside the row.
     assert _label_fits(chip, "PagerDuty")
     tray_box = tray.bounding_box()
@@ -567,7 +580,7 @@ def test_phone_long_watch_name_shows_its_source_whole_and_tasks_stay_reachable(
         chip_box,
         tray_box,
     )
-    # Both task chips sit left of the source chip and each tap target is reachable.
+    # The task chip sits left of the source chip and each tap target is reachable.
     for task_chip in tray.get_by_test_id("agent-activity-tasks").get_by_role("button").all():
         task_box = task_chip.bounding_box()
         assert task_box and task_box["x"] + task_box["width"] <= chip_box["x"] + 1, (
@@ -588,16 +601,15 @@ def test_phone_task_chips_are_touch_sized_and_do_not_overlap(
     session_id, project_id, watch_id = _seed_agent_with_watch(
         base_url, f"Inbound mail {uuid.uuid4().hex[:6]}"
     )
-    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Triage the overnight alerts")
-    _file_task_by_watch(
-        base_url, db_uri, project_id, watch_id, "Reply to the vendor about the invoice"
-    )
+    # Short titles, which fit a phone row as chips of their own.
+    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Triage")
+    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Reply")
 
     page.goto(f"{base_url}/c/{session_id}")
     tray = page.get_by_test_id("agent-activity-tray")
-    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(
-        2, timeout=60_000
-    )
+    expect(
+        tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="filed"]')
+    ).to_have_count(2, timeout=60_000)
     expect(tray.get_by_test_id("agent-activity-watch").filter(has_text="Gmail")).to_be_visible()
     _check_touch_targets(page)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
@@ -620,11 +632,9 @@ def test_phone_running_task_keeps_room_beside_long_source_labels(
     tray = page.get_by_test_id("agent-activity-tray")
     running = tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="running"]')
     expect(running).to_be_visible(timeout=60_000)
-    expect(
-        tray.get_by_test_id("agent-activity-watch").filter(has_text="PagerDuty")
-    ).to_be_visible()
-    slack = tray.get_by_test_id("agent-activity-watch").filter(has_text="#release-notification-")
-    expect(slack).to_be_visible()
+    # The two sources don't fit beside the task, so they are one "Watching 2" chip.
+    expect(tray.get_by_test_id("agent-activity-watching")).to_have_text("Watching 2")
+    expect(tray.get_by_test_id("agent-activity-watch")).to_have_count(0)
 
     readout = _write_readout(page)
     running_item = next(item for item in readout["targets"] if item["kind"] == "running")
@@ -633,10 +643,10 @@ def test_phone_running_task_keeps_room_beside_long_source_labels(
         running_item["chipL"], running_item["groupL"]
     )
     assert chip_visible_w >= _RUNNING_CHIP_MIN_PX, running_item
-    # The source chips stay inside the row's right edge rather than pushing the tasks away.
+    # The sources' chip stays inside the row's right edge rather than pushing the task away.
     tray_box = tray.bounding_box()
     assert tray_box
-    for watch in tray.get_by_test_id("agent-activity-watch").all():
+    for watch in tray.get_by_test_id("agent-activity-watching").all():
         box = watch.bounding_box()
         assert box and box["x"] + box["width"] <= tray_box["x"] + tray_box["width"] + 0.5, (
             box,
@@ -712,3 +722,378 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     # Stop sends its requests together, so a second one would have arrived by now.
     page.wait_for_timeout(500)
     assert stopped == [worker_id], stopped
+
+
+_MANY_TASK_TITLES = [
+    "Show each task's agent avatar in the Tasks list",
+    "Keep the Tasks page filters when coming back from a task",
+    "Fix the chat composer losing its draft when switching agents",
+    "Find why the builder agents stop after their first hand-off",
+    "Drop the Activity card from the agent home page",
+    "Make an agent's Settings page remember its last tab",
+    "Ship the Skills tab empty state",
+    "Retry a failed sync once before asking",
+]
+_SECOND_SLACK_TEMPLATE = {**_SLACK_TEMPLATE, "scope": "product-feedback"}
+
+
+def _seed_busy_agent(base_url: str, db_uri: str) -> str:
+    """An agent with many running tasks and four watched sources. Returns its thread's id."""
+    session_id, project_id, _watch_id = _seed_agent_with_watch(
+        base_url, f"Inbound mail {uuid.uuid4().hex[:6]}"
+    )
+    _add_watch(base_url, project_id, _LONG_WATCH_NAME, _PAGERDUTY_TEMPLATE)
+    _add_watch(base_url, project_id, f"Channel watch {uuid.uuid4().hex[:6]}", _SLACK_TEMPLATE)
+    _add_watch(
+        base_url, project_id, f"Feedback watch {uuid.uuid4().hex[:6]}", _SECOND_SLACK_TEMPLATE
+    )
+    for title in _MANY_TASK_TITLES:
+        _run_task(base_url, db_uri, project_id, title)
+    return session_id
+
+
+# The tray's single-row readout: its box, its own and each group's scroll and client widths, and
+# the box of each chip it shows beside its group's edges.
+_ROW_READOUT_JS = """(tray) => {
+  const groups = [...tray.querySelectorAll(
+    '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+  )];
+  const chips = groups.flatMap((group) => {
+    const g = group.getBoundingClientRect();
+    return [...group.children].map((chip) => {
+      const r = chip.getBoundingClientRect();
+      return {
+        top: r.top, bottom: r.bottom, height: r.height, left: r.left, right: r.right,
+        groupLeft: g.left, groupRight: g.right, text: chip.textContent,
+      };
+    });
+  });
+  const r = tray.getBoundingClientRect();
+  return {
+    height: r.height,
+    right: r.right,
+    overflow: [tray, ...groups].map((el) => ({
+      scroll: el.scrollWidth, client: el.clientWidth, id: el.dataset.testid,
+    })),
+    chips,
+  };
+}"""
+
+
+def _check_one_row(page: Page) -> None:
+    """The tray is one row of chips that nothing overflows."""
+    readout = page.get_by_test_id("agent-activity-tray").evaluate(_ROW_READOUT_JS)
+    print(readout)
+    chips = readout["chips"]
+    assert chips, readout
+    # Every chip shares one line: their boxes overlap vertically, and the row is no taller than
+    # one chip with the row's padding, or a 44px phone row.
+    top = max(chip["top"] for chip in chips)
+    bottom = min(chip["bottom"] for chip in chips)
+    assert top < bottom, chips
+    tallest = max(chip["height"] for chip in chips)
+    assert readout["height"] <= max(tallest + 16, _TOUCH_MIN_PX + 1), readout
+    # A group clips what overflows it, which scroll widths don't show: every chip lies whole
+    # inside its group and the tray.
+    for chip in chips:
+        assert chip["left"] >= chip["groupLeft"] - 0.5, chip
+        assert chip["right"] <= chip["groupRight"] + 0.5, chip
+        assert chip["right"] <= readout["right"] + 0.5, (chip, readout["right"])
+    for box in readout["overflow"]:
+        assert box["scroll"] <= box["client"], box
+
+
+def _shoot(page: Page, name: str) -> None:
+    """A screenshot of the page, when a directory is asked for."""
+    if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
+        # An open menu fades in; the shot waits for it to settle.
+        page.wait_for_function(
+            """() => {
+              const menu = document.querySelector('[role="menu"]');
+              return menu === null || menu.getAnimations().length === 0;
+            }"""
+        )
+        page.screenshot(path=str(Path(shots) / name))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_many_chips_merge_sources_then_tasks_into_one_row(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    watching = tray.get_by_role("button", name=re.compile(r"^Watching 4 sources"))
+    expect(watching).to_be_visible(timeout=60_000)
+    expect(watching).to_have_text("Watching 4")
+    expect(tray.get_by_test_id("agent-activity-watch")).to_have_count(0)
+    more = tray.get_by_test_id("agent-activity-more")
+    expect(more).to_be_visible(timeout=60_000)
+    shown = tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="running"]')
+    expect(shown.first).to_be_visible()
+    hidden = len(_MANY_TASK_TITLES) - shown.count()
+    assert 1 <= hidden < len(_MANY_TASK_TITLES), hidden
+    expect(more).to_have_text(f"+{hidden} more")
+    noun = "task" if hidden == 1 else "tasks"
+    expect(more).to_have_attribute("aria-label", f"+{hidden} more running {noun}")
+    _check_one_row(page)
+
+    more.click()
+    menu = page.get_by_test_id("agent-activity-working-menu")
+    expect(menu).to_be_visible()
+    expect(menu.get_by_text(f"Working on {len(_MANY_TASK_TITLES)}")).to_be_visible()
+    expect(menu.get_by_role("menuitem")).to_have_count(len(_MANY_TASK_TITLES))
+    _shoot(page, "tray-desktop-working-on.png")
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+
+    # The menus are keyboard reachable: focus the merged chip and open it with Enter.
+    watching.focus()
+    page.keyboard.press("Enter")
+    sources = page.get_by_test_id("agent-activity-watching-menu")
+    expect(sources).to_be_visible()
+    expect(sources.get_by_text("Watching 4", exact=True)).to_be_visible()
+    expect(sources.get_by_test_id("agent-activity-menu-source")).to_have_count(4)
+    expect(sources.get_by_role("menuitem", name="Manage in Automations")).to_be_visible()
+    _shoot(page, "tray-desktop-watching.png")
+    sources.get_by_role("menuitem", name="Manage in Automations").click()
+    expect(page).to_have_url(re.compile(r"/automations$"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_many_chips_are_just_n_running_and_watching_n(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    running = tray.get_by_test_id("agent-activity-running-count")
+    expect(running).to_have_text(f"{len(_MANY_TASK_TITLES)} running", timeout=60_000)
+    watching = tray.get_by_test_id("agent-activity-watching")
+    expect(watching).to_have_text("Watching 4")
+    expect(tray.locator('[data-hit-kind="running"]')).to_have_count(0)
+    expect(tray.get_by_test_id("agent-activity-more")).to_have_count(0)
+    _check_one_row(page)
+    _check_touch_targets(page)
+
+    running.click()
+    menu = page.get_by_test_id("agent-activity-working-menu")
+    expect(menu.get_by_role("menuitem")).to_have_count(len(_MANY_TASK_TITLES))
+    _shoot(page, "tray-phone-working-on.png")
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+
+    watching.click()
+    sources = page.get_by_test_id("agent-activity-watching-menu")
+    expect(sources.get_by_test_id("agent-activity-menu-source")).to_have_count(4)
+    _shoot(page, "tray-phone-watching.png")
+
+
+# A reply several screens tall, so the transcript scrolls under the composer.
+_LONG_REPLY = "\n\n".join(
+    f"Paragraph {number}: the agent keeps going through the work step by step, so this reply "
+    "runs well past the bottom of a phone screen and ends on a line of its own."
+    for number in range(1, 13)
+)
+
+# How far above the transcript's end the reader sits: the reply's lines pass under the tray row.
+_SCROLLED_UP_PX = 300
+# The page background in the light theme, which the tray row shows between its chips.
+_PAGE_BACKGROUND = (255, 255, 255)
+_PAGE_BACKGROUND_TOLERANCE = 6
+
+# The scroller of the first reply, marked for the test.
+_MARK_SCROLLER_JS = """() => {
+  const replies = document.querySelectorAll(
+    '[data-testid="message-bubble"][data-role="assistant"]'
+  );
+  const reply = [...replies]
+    .find((bubble) => bubble.textContent.includes('Paragraph 1:'));
+  for (let node = reply?.parentElement; node; node = node.parentElement) {
+    const scrolls = ['auto', 'scroll'].includes(getComputedStyle(node).overflowY);
+    if (scrolls && node.scrollHeight > node.clientHeight) {
+      node.setAttribute('data-probe-scroller', '');
+      return true;
+    }
+  }
+  return false;
+}"""
+
+# The tray row's box, the gap points in it that no chip covers (relative to the row), what the
+# hit test returns at each, and the reply text whose line boxes sit inside the row.
+_TRAY_GAPS_JS = """() => {
+  const tray = document.querySelector('[data-testid="agent-activity-tray"]');
+  const row = tray.getBoundingClientRect();
+  // The row and its two groups are what show between the chips; a chip or its edge is not a gap.
+  const surfaces = [
+    tray,
+    ...tray.querySelectorAll(
+      '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+    ),
+  ];
+  const assistantReplies = () =>
+    document.querySelectorAll('[data-testid="message-bubble"][data-role="assistant"]');
+  const describe = (hit) => hit === null ? null
+    : `${hit.tagName.toLowerCase()}[${hit.getAttribute('data-testid') ?? ''}] ` +
+      String(hit.className).slice(0, 80);
+  const gaps = [];
+  for (let y = row.top + 2; y < row.bottom - 1; y += 4) {
+    for (let x = row.left + 1; x < row.right - 1; x += 4) {
+      const hit = document.elementFromPoint(x, y);
+      if (!surfaces.includes(hit)) continue;
+      gaps.push({
+        x: x - row.left,
+        y: y - row.top,
+        hit: describe(hit),
+      });
+    }
+  }
+  const textUnderRow = [];
+  const bubbles = assistantReplies();
+  for (const bubble of bubbles) {
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const box of range.getClientRects()) {
+        const overlaps = box.bottom > row.top && box.top < row.bottom;
+        if (overlaps && box.right > row.left && box.left < row.right) {
+          textUnderRow.push(node.textContent.slice(0, 40));
+        }
+      }
+    }
+  }
+  return {
+    row: { left: row.left, top: row.top, width: row.width, height: row.height },
+    gaps,
+    textUnderRow,
+    background: getComputedStyle(tray).backgroundColor,
+  };
+}"""
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+    seed_committed_items(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="resp_tray_surface",
+                data=MessageData(
+                    role="user",
+                    content=[{"type": "input_text", "text": "Write it all up."}],
+                ),
+            ),
+            NewConversationItem(
+                type="message",
+                response_id="resp_tray_surface",
+                data=MessageData(
+                    role="assistant",
+                    content=[{"type": "output_text", "text": _LONG_REPLY}],
+                    agent="hello_world",
+                ),
+            ),
+        ],
+        database_uri=db_uri,
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_have_text(
+        f"{len(_MANY_TASK_TITLES)} running", timeout=60_000
+    )
+    expect(page.get_by_text("Paragraph 12:")).to_be_attached(timeout=60_000)
+    assert page.evaluate(_MARK_SCROLLER_JS), "no scrolling transcript holds the reply"
+    page.evaluate(
+        """(offset) => {
+          const scroller = document.querySelector('[data-probe-scroller]');
+          scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - offset;
+        }""",
+        _SCROLLED_UP_PX,
+    )
+    # The transcript sticks to the bottom and re-renders, so measure only once the scroll has
+    # stayed this far above the end across two animation frames.
+    page.wait_for_function(
+        f"""() => new Promise((resolve) => requestAnimationFrame(() =>
+          requestAnimationFrame(() => {{
+          const scroller = document.querySelector('[data-probe-scroller]');
+          const fromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+          resolve(Math.abs(fromBottom - {_SCROLLED_UP_PX}) <= 40);
+        }})))""",
+        timeout=15_000,
+    )
+    geometry = page.evaluate(_TRAY_GAPS_JS)
+    row = geometry["row"]
+    print(f"row={row} background={geometry['background']}")
+    print(f"text under row: {geometry['textUnderRow']}")
+    hits = geometry["gaps"]
+    assert hits, "no uncovered point in the tray row to sample"
+    assert geometry["textUnderRow"], "no reply text sits behind the tray row; the probe is moot"
+
+    # What the reader sees: the pixels between and past the chips must be the page background.
+    shot = Image.open(
+        io.BytesIO(
+            page.screenshot(
+                clip={
+                    "x": row["left"],
+                    "y": row["top"],
+                    "width": row["width"],
+                    "height": row["height"],
+                }
+            )
+        )
+    ).convert("RGB")
+    scale = shot.width / row["width"]
+    showing_text = [
+        (
+            gap,
+            shot.getpixel(
+                (
+                    min(int(gap["x"] * scale), shot.width - 1),
+                    min(int(gap["y"] * scale), shot.height - 1),
+                )
+            ),
+        )
+        for gap in hits
+    ]
+    bad = [
+        (gap, pixel)
+        for gap, pixel in showing_text
+        if any(
+            abs(channel - expected) > _PAGE_BACKGROUND_TOLERANCE
+            for channel, expected in zip(pixel, _PAGE_BACKGROUND, strict=True)
+        )
+    ]
+    print(f"gap points={len(hits)} not page background={len(bad)} first={bad[:3]}")
+    assert not bad, f"reply text shows in the tray row's gaps: {bad[:5]}"
+
+
+@pytest.mark.browser_context_args(
+    viewport={"width": 320, "height": 700}, has_touch=True, is_mobile=True
+)
+@pytest.mark.timeout(300)
+def test_narrowest_phone_keeps_the_busy_tray_on_one_row(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_be_visible(timeout=60_000)
+    expect(tray.get_by_test_id("agent-activity-watching")).to_be_visible()
+    _check_one_row(page)
+    _check_touch_targets(page)
+    _shoot(page, "tray-phone-320.png")

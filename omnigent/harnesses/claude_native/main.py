@@ -160,6 +160,7 @@ from omnigent.models.claude_model_vocabulary import (
     claude_model_alias,
     served_canonical_overrides,
 )
+from omnigent.models.model_catalog_store import CONFIGURED_DEFAULT_KEY
 from omnigent.native._native_resume_backup import keep_original_resume_transcript
 from omnigent.native._native_resume_hint import echo_native_resume_hint
 from omnigent.native.native_coding_agents import native_shell_terminal_spec
@@ -295,6 +296,12 @@ _CLAUDE_TOOL_ENV_SCRIPT = "claude_tool_env.sh"
 # whose connection died silently (e.g. across host sleep) stalls the turn.
 _CLAUDE_CODE_API_TIMEOUT_ENV = "API_TIMEOUT_MS"
 _CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+# Claude Code starts stdio MCP servers a few at a time and Omnigent's own
+# server, passed with --mcp-config, comes last, so a user with many servers
+# delays the first turn (the runner waits for our server's tools/list).  Raising
+# the cap only changes how many start at once, not which ones load.
+_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV = "MCP_SERVER_CONNECTION_BATCH_SIZE"
+_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE = "64"
 # Claude Code env vars that pin each model-tier alias to a provider-specific
 # model ID.  When set, the /model picker shows these IDs as options rather
 # than normalising to canonical Anthropic names (which the Databricks gateway
@@ -1776,6 +1783,14 @@ async def claude_model_catalog(
 
     configured_pin = claude_config.model if claude_config is not None else None
     default_model = configured_pin or probe.default_model
+    # A default the user set, rather than Claude Code's own or one Omnigent picked.
+    managed = _managed_claude_model_config()
+    configured = (managed is not None and bool(managed.model)) or (
+        _user_configured_claude_model(_claude_model_probe_invocation(claude_config)[2]) is not None
+    )
+    default_marker: dict[str, object] = {"isDefault": True}
+    if configured:
+        default_marker[CONFIGURED_DEFAULT_KEY] = True
     marked = False
     out: list[dict[str, object]] = []
     for row in rows:
@@ -1784,11 +1799,16 @@ async def claude_model_catalog(
             and not marked
             and (row.get("model") == default_model or row.get("id") == default_model)
         )
+        cleaned = {
+            key: value
+            for key, value in row.items()
+            if key not in ("isDefault", CONFIGURED_DEFAULT_KEY)
+        }
         if is_default:
             marked = True
-            out.append({**row, "isDefault": True})
+            out.append({**cleaned, **default_marker})
         else:
-            out.append({key: value for key, value in row.items() if key != "isDefault"})
+            out.append(cleaned)
     if default_model and not marked and default_model not in probe.disabled_models:
         # Append the observed default as its own honest row — but never
         # claim a bare Anthropic id is launchable on an endpoint that
@@ -1815,10 +1835,38 @@ async def claude_model_catalog(
                     "id": default_model,
                     "model": default_model,
                     "displayName": label,
-                    "isDefault": True,
+                    **default_marker,
                 }
             )
     return out
+
+
+def _user_configured_claude_model(env: Mapping[str, str]) -> str | None:
+    """The model the user's own Claude Code settings pin, or ``None``.
+
+    ``ANTHROPIC_MODEL``, or the user ``settings.json``'s ``model`` (or its ``env`` block's
+    ``ANTHROPIC_MODEL``), read where Claude Code reads them for *env*.
+
+    :param env: The probe's launch environment.
+    """
+    if value := (env.get(_ANTHROPIC_MODEL_ENV) or "").strip():
+        return value
+    home = env.get("HOME") or str(Path.home())
+    path = Path(env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")) / "settings.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    settings_env = payload.get("env")
+    for value in (
+        payload.get("model"),
+        settings_env.get(_ANTHROPIC_MODEL_ENV) if isinstance(settings_env, dict) else None,
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def stored_claude_catalog_rows(
@@ -1968,6 +2016,9 @@ def build_native_claude_terminal_env(
     may not serve Claude Code's canonical refusal-fallback target. Model
     requests default to :class:`RetryPolicy`'s per-request timeout so an
     unanswered request is retried (see :data:`_CLAUDE_CODE_API_TIMEOUT_ENV`).
+    All configured MCP servers start at once so Omnigent's own server isn't
+    queued behind the user's (see
+    :data:`_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV`).
 
     :param claude_config: Optional provider/ucode launch config, e.g.
         one carrying ``{"ANTHROPIC_BASE_URL": "https://example.com"}``.
@@ -2018,6 +2069,12 @@ def build_native_claude_terminal_env(
 
         retry_env = RetryPolicy().claude_cli.env()
         terminal_env[_CLAUDE_CODE_API_TIMEOUT_ENV] = retry_env[_CLAUDE_CODE_API_TIMEOUT_ENV]
+    if _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV not in terminal_env and not os.environ.get(
+        _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV
+    ):
+        terminal_env[_CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE_ENV] = (
+            _CLAUDE_CODE_MCP_CONNECTION_BATCH_SIZE
+        )
     if (
         auto_compact_window is not None
         and _CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV not in terminal_env

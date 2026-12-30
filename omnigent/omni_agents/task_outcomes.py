@@ -234,8 +234,19 @@ def _own_update(
             latest = whole
         elif (note := _note_under_close(events, latest)) is not None:
             latest = f"{latest}\n\n{note}"
+    from omnigent.factory.tickets import names_a_session
+
+    # A note naming a session is about delivery plumbing, for engineers: the result is
+    # the newest note that isn't.
+    for_people = [text for text in for_people if not names_a_session(text)]
+    written = [text for text in written if not names_a_session(text)]
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
-        if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
+        if (
+            text
+            and not _COUNT_BRIEF.match(text)
+            and not _BOARD_SUMMARY.match(text)
+            and not names_a_session(text)
+        ):
             return text
     return ""
 

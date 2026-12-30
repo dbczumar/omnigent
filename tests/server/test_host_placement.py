@@ -112,6 +112,49 @@ def test_sessions_outrank_load() -> None:
     assert ranked == ["idle_heavy", "busy_light"]
 
 
+def test_an_overloaded_host_ranks_behind_a_busier_one_that_is_not() -> None:
+    # A host swamped by long-running work doesn't win just by having fewer sessions.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("swamped", sessions=3, load1=68.9, cpus=8),
+            _candidate("busy_ok", sessions=9, load1=11.8, cpus=8),
+        ]
+    )
+    assert ranked == ["busy_ok", "swamped"]
+
+
+def test_overloaded_hosts_still_rank_among_themselves_and_stay_eligible() -> None:
+    # With every host overloaded, the usual order applies, so work still lands somewhere.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("worse", sessions=2, load1=40.0, cpus=8),
+            _candidate("bad", sessions=1, load1=50.0, cpus=8),
+        ]
+    )
+    assert ranked == ["bad", "worse"]
+
+
+def test_short_memory_pushes_a_busy_host_over_the_overload_line() -> None:
+    # Load 1.2 per CPU plus the memory penalty crosses the overload line.
+    ranked = rank_placement_hosts(
+        [
+            _candidate("short", sessions=0, load1=4.8, cpus=4, mem_total=100, mem_available=5),
+            _candidate("roomy", sessions=4, load1=4.8, cpus=4, mem_total=100, mem_available=50),
+        ]
+    )
+    assert ranked == ["roomy", "short"]
+
+
+def test_an_unmeasured_host_beats_an_overloaded_one() -> None:
+    ranked = rank_placement_hosts(
+        [
+            _candidate("swamped", sessions=0, load1=30.0, cpus=8),
+            _candidate("unknown", sessions=2, load1=None),
+        ]
+    )
+    assert ranked == ["unknown", "swamped"]
+
+
 def test_lower_load_per_cpu_wins_at_equal_sessions() -> None:
     ranked = rank_placement_hosts(
         [
@@ -301,3 +344,25 @@ def _now() -> float:
     import time
 
     return time.time()
+
+
+def test_an_unattended_session_skips_a_host_that_needs_sign_in() -> None:
+    registry = HostRegistry()
+    _register(registry, "host_auth", configured={"claude-native": "needs-auth"})
+    _register(registry, "host_ready", configured={"claude-native": True})
+    attended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="claude-native",
+    )
+    unattended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="claude-native",
+        unattended=True,
+    )
+    # A person can sign in on the idle host; a worker can't, so it takes the busier one.
+    assert attended == "host_auth"
+    assert unattended == "host_ready"

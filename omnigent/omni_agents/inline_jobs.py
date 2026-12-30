@@ -10,6 +10,7 @@ there.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -37,6 +38,13 @@ INLINE_JOB_MESSAGE = (
 #: Measure outcomes: a write refused, or allowed because the person asked for the chat.
 REFUSED = "refused"
 OVERRIDDEN = "overridden"
+
+#: The guard's own record on a session: its outcomes counted once per person's turn.
+INLINE_JOB_GUARD_LABEL_KEY = "omnigent.inline_job_guard"
+_OUTCOME_CODES = {REFUSED: "r", OVERRIDDEN: "o"}
+#: Label values are capped at 256 characters; older turns drop off, the totals stay.
+_GUARD_VALUE_MAX = 256
+_GUARD_WRITE_TRIES = 3
 
 _FILE_WRITE_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch"})
 _SHELL_TOOLS = frozenset({"Bash", "shell", "exec_command"})
@@ -134,7 +142,22 @@ def inline_job_verdict(
     *,
     now: float | None = None,
 ) -> str | None:
-    """:data:`REFUSED` or :data:`OVERRIDDEN` for a write late in a person's turn, else ``None``.
+    """:data:`REFUSED` or :data:`OVERRIDDEN` for a write late in a person's turn, else ``None``."""
+    return inline_job_check(store, conversation_id, name, arguments, now=now)[0]
+
+
+def inline_job_check(
+    store: ConversationStore,
+    conversation_id: str,
+    name: object,
+    arguments: object,
+    *,
+    now: float | None = None,
+) -> tuple[str | None, float | None]:
+    """The verdict on a write, and when the turn it timed started.
+
+    The verdict is :data:`REFUSED` or :data:`OVERRIDDEN` for a write late in a person's turn,
+    else ``None``.
 
     Only a turn a person's own message started in their chat with an agent is marked,
     so other sessions, and turns an automation or another agent started, pass. The clock
@@ -143,27 +166,98 @@ def inline_job_verdict(
     leaves the call alone.
     """
     if not isinstance(name, str) or not writes_files(name, arguments):
-        return None
+        return None, None
     try:
         mark = store.get_labels(conversation_id, (TURN_PERSON_STARTED_LABEL_KEY,)).get(
             TURN_PERSON_STARTED_LABEL_KEY
         )
         started = marked_at(mark)
         if not person_started(mark) or started is None:
-            return None
+            return None, None
         now = time.time() if now is None else now
         if now - started < INLINE_JOB_WRITE_LIMIT_S:
-            return None
+            return None, None
         latest = _latest_person_message(store, conversation_id)
     except Exception:
         _logger.warning("Couldn't check a long chat turn in %s", conversation_id, exc_info=True)
-        return None
+        return None, None
     if latest is not None:
         text, sent_at = latest
         # A mark a stopped turn left behind doesn't time the person's next request.
-        if now - max(started, sent_at) < INLINE_JOB_WRITE_LIMIT_S:
-            return None
+        started = max(started, sent_at)
+        if now - started < INLINE_JOB_WRITE_LIMIT_S:
+            return None, None
         if asks_for_the_chat(text):
-            return OVERRIDDEN
+            return OVERRIDDEN, started
     _logger.info("Refused a late write in the person's turn in %s", conversation_id)
-    return REFUSED
+    return REFUSED, started
+
+
+def guard_record(value: str | None) -> tuple[dict[str, int], list[tuple[int, str]]]:
+    """Totals and recent turns from a session's guard label; empty for a missing or bad one.
+
+    Each recent turn is its start time and the outcome codes it saw (``r`` refused,
+    ``o`` overridden), oldest first.
+    """
+    totals = {REFUSED: 0, OVERRIDDEN: 0}
+    turns: list[tuple[int, str]] = []
+    if not value:
+        return totals, turns
+    try:
+        parsed = json.loads(value)
+        refused, overridden = parsed["n"]
+        totals = {REFUSED: int(refused), OVERRIDDEN: int(overridden)}
+        turns = [(int(turn), str(codes)) for turn, codes in parsed["t"]]
+    except (ValueError, TypeError, KeyError):
+        return {REFUSED: 0, OVERRIDDEN: 0}, []
+    return totals, turns
+
+
+def _guard_value(totals: Mapping[str, int], turns: list[tuple[int, str]]) -> str:
+    while True:
+        value = json.dumps(
+            {"n": [totals[REFUSED], totals[OVERRIDDEN]], "t": [list(turn) for turn in turns]},
+            separators=(",", ":"),
+        )
+        if len(value) <= _GUARD_VALUE_MAX or not turns:
+            return value
+        turns = turns[1:]
+
+
+def record_inline_job_verdict(
+    store: ConversationStore, conversation_id: str, verdict: str, turn_started: float
+) -> None:
+    """Count *verdict* on the session once per person's turn, so the scorecard can read it.
+
+    *turn_started* is when the turn the guard timed began, as :func:`inline_job_check` gives
+    it. A refused turn usually retries its write several times; it's one trigger. Never
+    raises: losing a count must not change what the guard decided.
+    """
+    code = _OUTCOME_CODES.get(verdict)
+    if code is None:
+        return
+    turn = int(turn_started)
+    try:
+        for _ in range(_GUARD_WRITE_TRIES):
+            old = store.get_labels(conversation_id, (INLINE_JOB_GUARD_LABEL_KEY,)).get(
+                INLINE_JOB_GUARD_LABEL_KEY
+            )
+            totals, turns = guard_record(old)
+            if turns and turns[-1][0] == turn:
+                if code in turns[-1][1]:
+                    return
+                turns[-1] = (turn, turns[-1][1] + code)
+            else:
+                turns.append((turn, code))
+            totals[verdict] += 1
+            if store.set_labels_if_match(
+                conversation_id,
+                {INLINE_JOB_GUARD_LABEL_KEY: old},
+                {INLINE_JOB_GUARD_LABEL_KEY: _guard_value(totals, turns)},
+            ):
+                return
+        _logger.warning(
+            "Couldn't count the long-turn guard in %s: it kept changing", conversation_id
+        )
+    except Exception:
+        _logger.warning("Couldn't count the long-turn guard in %s", conversation_id, exc_info=True)

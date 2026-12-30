@@ -1012,7 +1012,8 @@ def create_omni_agents_router(
             # checked against the question as read just now.
             assert stage is not None
             first = project_stages(factory_settings(project.config)).initial_stage_id
-            for ref in ask.get("cancel_ticket_ids", ask["ticket_ids"]):
+            cancel_refs = ask.get("cancel_ticket_ids")
+            for ref in ask["ticket_ids"] if cancel_refs is None else cancel_refs:
                 ticket = await asyncio.to_thread(
                     factory.tickets.get_ticket, project.id, ref["ticket_id"]
                 )
