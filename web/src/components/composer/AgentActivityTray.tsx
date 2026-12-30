@@ -20,6 +20,7 @@ import {
   watchSourceLabel,
   watchAccessibleName,
   watchSourceOf,
+  workerSessionIds,
   workerSessionsOf,
   workersToStop,
 } from "@/shell/agentTasks/agentActivity";
@@ -238,34 +239,54 @@ function TaskHoverDetail({
 }) {
   const queryClient = useQueryClient();
   // Only read while the card is open: the sessions of the task and its running sub-tasks. A
-  // running task's start is that of its earliest working session.
+  // running task's start is that of its earliest working session. Each is read anew when the
+  // card opens, so an earlier read doesn't show a start that has since changed.
   const workerRefs = workerSessionsOf(row);
+  const sessionIds = workerSessionIds(workerRefs);
   const workers = useQueries({
-    queries: workerRefs.map(({ sessionId }) => ({
+    queries: sessionIds.map((sessionId) => ({
       queryKey: ["agent-activity-session", sessionId],
       queryFn: () => getSession(sessionId),
+      staleTime: 0,
+      refetchOnMount: "always" as const,
     })),
   });
   const startedAt = runningWorkStartedAt(
     workerRefs,
-    workers.map((query) => query.data),
+    new Map(
+      sessionIds.map((sessionId, index) => {
+        const query = workers[index];
+        return [sessionId, query.isFetchedAfterMount ? query.data : undefined];
+      }),
+    ),
   );
   const nowMs = useNow().getTime();
   const subtasks = row.sub_tasks ?? [];
 
   const stop = async () => {
-    // Every worker of the task and its running sub-tasks, read now: only a session doing the
-    // running work, its turn or background work after one, and that the server labels as a
-    // worker of the task it was listed under, is stopped. Stopping it ends its background work.
+    // Every session of the task and its running sub-tasks, read now: only a session doing a
+    // running task's work, its turn or background work after one, and that the server labels
+    // as that task's worker, is stopped. Stopping it ends its background work too.
     // The current chat is left alone even when it is linked to the task.
-    const reads = await Promise.allSettled(
-      workerRefs.map(({ sessionId }) => getSession(sessionId)),
-    );
+    const reads = await Promise.allSettled(sessionIds.map((sessionId) => getSession(sessionId)));
     const failed = reads.some((read) => read.status === "rejected");
     const toStop = workersToStop(
       workerRefs,
-      reads.map((read) => (read.status === "fulfilled" ? read.value : undefined)),
+      new Map(
+        sessionIds.map((sessionId, index) => {
+          const read = reads[index];
+          return [sessionId, read.status === "fulfilled" ? read.value : undefined];
+        }),
+      ),
     ).filter((sessionId) => sessionId !== conversationId);
+    if (toStop.length === 0) {
+      toast.error(
+        failed
+          ? "Couldn't stop this task's worker."
+          : "Nothing to stop: this task's work isn't running in a worker.",
+      );
+      return;
+    }
     const stops = await Promise.allSettled(toStop.map((sessionId) => stopSession(sessionId)));
     if (stops.some((result) => result.status === "fulfilled")) {
       // The running state of the task and its sub-tasks is the list's, which the stop changes.

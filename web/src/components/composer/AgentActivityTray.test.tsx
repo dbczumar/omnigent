@@ -364,6 +364,58 @@ describe("AgentActivityTray", () => {
     expect(stopSession).toHaveBeenCalledTimes(1);
   });
 
+  it("says so when Stop finds no worker doing the task's running work", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["chat"],
+      }),
+    ]);
+    // The task runs through a linked chat that isn't its worker, so there is no worker to stop.
+    vi.mocked(getSession).mockImplementation(async () => worker("chat", "other-task"));
+    renderTray();
+    await hoverChip("Find why the stall happens");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Nothing to stop: this task's work isn't running in a worker.",
+      ),
+    );
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it("reads the start anew when the card opens rather than from an earlier read", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["w1"],
+      }),
+    ]);
+    let release: () => void = () => {};
+    const fresh = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(getSession).mockImplementation(async (id: string) => {
+      await fresh;
+      return worker(id, "r1");
+    });
+    const { client } = renderTray();
+    client.setQueryData(
+      ["agent-activity-session", "w1"],
+      worker("w1", "r1", "running", { createdAt: NOW_S - 3 * 3600 }),
+    );
+    await hoverChip("Find why the stall happens");
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Started /)).not.toBeInTheDocument();
+    act(() => release());
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+    expect(screen.queryByText("Started 3 h ago")).not.toBeInTheDocument();
+  });
+
   it("shows a parent with a running sub-task as running", () => {
     mockAgentTasks([
       task({

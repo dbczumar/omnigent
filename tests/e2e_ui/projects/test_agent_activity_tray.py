@@ -265,12 +265,13 @@ def _linked_session(base_url: str, project_id: str, ticket_id: str, involvement:
 
 def _run_sub_task_in_background(
     base_url: str, db_uri: str, project_id: str, title: str, sub_title: str
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     """A task whose sub-task's worker runs a shell in the background after its turn ended.
 
     The worker's status is idle and its runner reports background work, which is what makes
-    the board read the sub-task as running. A chat linked to the sub-task, not its worker, is
-    idle beside it. Returns (sub-task id, worker session id, linked chat id).
+    the board read the sub-task as running. An older worker of the sub-task, replaced by it,
+    and a chat linked to the sub-task, not its worker, are idle beside it. Returns (sub-task
+    id, worker session id, older worker id, linked chat id).
     """
     _enable_factory(base_url, project_id)
     tickets = f"{base_url}/v1/projects/{project_id}/tickets"
@@ -284,16 +285,18 @@ def _run_sub_task_in_background(
         json={"child_ticket_id": sub_id, "child_project_id": project_id},
         timeout=20.0,
     ).raise_for_status()
+    old_worker_id = _linked_session(base_url, project_id, sub_id, "worker")
     worker_id = _linked_session(base_url, project_id, sub_id, "worker")
     chat_id = _linked_session(base_url, project_id, sub_id, "discussion")
     store = SqlAlchemyConversationStore(db_uri)
     runner_id = f"e2e-runner-{uuid.uuid4().hex[:8]}"
+    store.set_labels(old_worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
     store.set_labels(worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
     store.set_runner_id(worker_id, runner_id)
     store.touch_runner_liveness([runner_id], int(time.time()))
     store.set_session_live_status(worker_id, "idle")
     store.set_background_work_running(worker_id, True)
-    return sub_id, worker_id, chat_id
+    return sub_id, worker_id, old_worker_id, chat_id
 
 
 # Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
@@ -647,7 +650,7 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
 ) -> None:
     base_url, db_uri = tray_server
     session_id, project_id, _watch_id = _seed_agent_with_watch(base_url)
-    sub_id, worker_id, chat_id = _run_sub_task_in_background(
+    sub_id, worker_id, old_worker_id, chat_id = _run_sub_task_in_background(
         base_url, db_uri, project_id, "Ship the export", "Write the export code"
     )
     # The list reports the sub-task running while every session linked to it reads idle.
@@ -660,9 +663,17 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     subs = [sub for row in listed.json()["data"] for sub in row.get("sub_tasks") or []]
     sub_row = next(sub for sub in subs if sub["id"] == sub_id)
     assert sub_row["running"] is True and sub_row["state"] == "in_progress", sub_row
-    for linked in (worker_id, chat_id):
-        status = httpx.get(f"{base_url}/v1/sessions/{linked}", timeout=20.0).json()["status"]
-        assert status == "idle", (linked, status)
+    snapshots = {
+        linked: httpx.get(f"{base_url}/v1/sessions/{linked}", timeout=20.0).json()
+        for linked in (worker_id, old_worker_id, chat_id)
+    }
+    for linked, snapshot in snapshots.items():
+        assert snapshot["status"] == "idle", (linked, snapshot["status"])
+    # The worker's own snapshot reports its background work, so the card follows that rather
+    # than the fallback to the task's newest worker.
+    assert snapshots[worker_id]["background_work_running"] is True, snapshots[worker_id]
+    assert snapshots[worker_id]["runner_online"] is True, snapshots[worker_id]
+    assert snapshots[old_worker_id]["background_work_running"] is False
 
     # Stop's requests are recorded and answered here: the seeded runner has no process to stop.
     stopped: list[str] = []

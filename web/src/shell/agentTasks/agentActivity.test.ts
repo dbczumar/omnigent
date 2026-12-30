@@ -14,7 +14,6 @@ import {
   isWorkingSession,
   JUST_FILED_MS,
   runningTasksOf,
-  runningWork,
   runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
@@ -22,6 +21,7 @@ import {
   watchAccessibleName,
   watchSourceLabel,
   watchSourceOf,
+  workerSessionIds,
   workerSessionsOf,
   workersToStop,
 } from "./agentActivity";
@@ -138,10 +138,13 @@ describe("worker sessions", () => {
         row({ id: "run-sub", running: true, worker_session_ids: ["s1", "p1"] }),
       ],
     });
-    expect(workerSessionsOf(parent)).toEqual([
+    const refs = workerSessionsOf(parent);
+    expect(refs).toEqual([
       { sessionId: "p1", ticketId: "parent", listedRunning: false },
       { sessionId: "s1", ticketId: "run-sub", listedRunning: true },
+      { sessionId: "p1", ticketId: "run-sub", listedRunning: true },
     ]);
+    expect(workerSessionIds(refs)).toEqual(["p1", "s1"]);
   });
 
   it("accepts a session only when the server labels it as that task's worker", () => {
@@ -154,77 +157,107 @@ describe("worker sessions", () => {
 });
 
 describe("working sessions", () => {
+  interface Read {
+    status: string;
+    backgroundWorkRunning?: boolean;
+    archived?: boolean;
+    createdAt: number;
+    labels: Record<string, string>;
+  }
   const session = (
     status: string,
-    backgroundWorkRunning: boolean | undefined,
-    ticketId = "sub",
-    createdAt = NOW_S,
-  ) => ({
+    options: { bg?: boolean; ticket?: string; ageS?: number; archived?: boolean } = {},
+  ): Read => ({
     status,
-    backgroundWorkRunning,
-    createdAt,
-    labels: { "omnigent.factory_ticket_worker": ticketId },
+    backgroundWorkRunning: options.bg,
+    archived: options.archived,
+    createdAt: NOW_S - (options.ageS ?? 0),
+    labels: { "omnigent.factory_ticket_worker": options.ticket ?? "sub" },
   });
   const ref = (sessionId: string, ticketId = "sub", listedRunning = true) => ({
     sessionId,
     ticketId,
     listedRunning,
   });
+  const reads = (entries: Record<string, Read | undefined>) => new Map(Object.entries(entries));
 
   it("counts a turn, a wait on agents, and background work after an idle turn", () => {
-    expect(isWorkingSession(session("running", false))).toBe(true);
-    expect(isWorkingSession(session("waiting", false))).toBe(true);
-    expect(isWorkingSession(session("idle", true))).toBe(true);
-    expect(isWorkingSession(session("idle", false))).toBe(false);
-    expect(isWorkingSession(session("idle", undefined))).toBe(false);
-    expect(isWorkingSession(session("failed", false))).toBe(false);
+    expect(isWorkingSession(session("running"))).toBe(true);
+    expect(isWorkingSession(session("waiting"))).toBe(true);
+    expect(isWorkingSession(session("idle", { bg: true }))).toBe(true);
+    expect(isWorkingSession(session("idle", { bg: false }))).toBe(false);
+    expect(isWorkingSession(session("idle"))).toBe(false);
+    expect(isWorkingSession(session("failed"))).toBe(false);
   });
 
   it("takes a running sub-task's idle-status worker with background work as its running work", () => {
     const refs = [ref("bg"), ref("idle"), ref("parent", "parent", false)];
-    const sessions = [
-      session("idle", true, "sub", NOW_S - 600),
-      session("idle", false, "sub", NOW_S - 3600),
-      session("idle", false, "parent", NOW_S - 7200),
-    ];
-    expect(runningWork(refs, sessions)).toEqual([true, false, false]);
+    const sessions = reads({
+      bg: session("idle", { bg: true, ageS: 600 }),
+      idle: session("idle", { ageS: 3600 }),
+      parent: session("idle", { ticket: "parent", ageS: 7200 }),
+    });
     expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
-    // A chat working under the parent, which the list doesn't report running, isn't its start.
-    const chat = session("running", false, "other-task", NOW_S - 60 * 60 * 24);
-    expect(runningWorkStartedAt([...refs, ref("chat", "parent", false)], [...sessions, chat])).toBe(
-      (NOW_S - 600) * 1000,
-    );
     expect(workersToStop(refs, sessions)).toEqual(["bg"]);
   });
 
-  it("takes a running task's labelled workers when none of its sessions reads as working", () => {
-    // The list reports the sub-task running, but its sessions' snapshots all read idle.
-    const refs = [ref("w1"), ref("w2"), ref("chat"), ref("parent", "parent", false)];
-    const sessions = [
-      session("idle", false, "sub", NOW_S - 600),
-      session("idle", false, "sub", NOW_S - 300),
-      session("idle", false, "other-task", NOW_S - 3600),
-      session("idle", false, "parent", NOW_S - 7200),
-    ];
-    expect(runningWork(refs, sessions)).toEqual([true, true, false, false]);
-    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
-    expect(workersToStop(refs, sessions)).toEqual(["w1", "w2"]);
+  it("takes only the newest labelled worker when none of a running task's sessions works", () => {
+    // The list reports the sub-task running, but its sessions' snapshots all read idle. w-old
+    // was replaced by w-new; the chat isn't a worker.
+    const refs = [ref("chat"), ref("w-new"), ref("w-old"), ref("parent", "parent", false)];
+    const sessions = reads({
+      chat: session("idle", { ticket: "other-task", ageS: 60 }),
+      "w-new": session("idle", { ageS: 300 }),
+      "w-old": session("idle", { ageS: 3600 }),
+      parent: session("idle", { ticket: "parent", ageS: 7200 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 300) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w-new"]);
   });
 
-  it("waits for every session of a running task before taking its idle workers", () => {
+  it("skips archived sessions, as working ones and as the newest worker", () => {
+    const refs = [ref("archived-bg"), ref("archived-new"), ref("w")];
+    const sessions = reads({
+      "archived-bg": session("idle", { bg: true, archived: true, ageS: 60 }),
+      "archived-new": session("idle", { archived: true, ageS: 120 }),
+      w: session("idle", { ageS: 900 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 900) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
+  });
+
+  it("waits for every session of a running task before taking its newest worker", () => {
     const refs = [ref("w1"), ref("w2")];
-    const sessions = [session("idle", false), undefined];
-    expect(runningWork(refs, sessions)).toEqual([false, false]);
+    const sessions = reads({ w1: session("idle"), w2: undefined });
     expect(runningWorkStartedAt(refs, sessions)).toBeNull();
     expect(workersToStop(refs, sessions)).toEqual([]);
   });
 
-  it("stops only labelled workers, even of a working session", () => {
+  it("stops only labelled workers, and a working chat leaves the idle worker alone", () => {
     const refs = [ref("chat"), ref("w1")];
-    const sessions = [session("running", false, "other-task"), session("idle", false)];
-    // The working chat explains the running sub-task, so the idle worker is left alone.
-    expect(runningWork(refs, sessions)).toEqual([true, false]);
+    const sessions = reads({
+      chat: session("running", { ticket: "other-task" }),
+      w1: session("idle"),
+    });
     expect(workersToStop(refs, sessions)).toEqual([]);
+  });
+
+  it("never stops a working coordinator of a task the list doesn't report running", () => {
+    const refs = [ref("coordinator", "parent", false), ref("w", "sub")];
+    const sessions = reads({
+      coordinator: session("waiting", { ticket: "parent", ageS: 7200 }),
+      w: session("idle", { bg: true, ageS: 60 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 60) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
+  });
+
+  it("takes a session linked under both a task and its sub-task as its labelled one's", () => {
+    // Listed under the parent first, labelled as the sub-task's worker.
+    const refs = [ref("w", "parent", false), ref("w", "sub")];
+    const sessions = reads({ w: session("idle", { bg: true, ageS: 600 }) });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
   });
 });
 
