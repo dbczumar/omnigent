@@ -52,6 +52,7 @@ from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
 from omnigent.factory.assignees import Roles, project_roles
 from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
+from omnigent.factory.recovery_asks import router_is_down
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
@@ -476,6 +477,8 @@ class FailureWatch:
         self._gave_up: set[tuple[str, str]] = set()
         # Board roles whose revives and flag were read back from their tickets since start.
         self._revives_loaded: set[tuple[str, str]] = set()
+        # Each board's open tasks and first stage as of this pass, for a board role's one flag.
+        self._board_open: dict[str, tuple[str, list[Ticket]]] = {}
         self._owner_scope = owner_scope
         self._owned_projects = owned_projects
         self._clock = clock
@@ -620,8 +623,11 @@ class FailureWatch:
             if not role_stages:
                 return
             roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
+            self._board_open.pop(project.id, None)
             try:
-                roles = await self._keep_board_roles(workspace, project, roles, role_stages)
+                roles = await self._keep_board_roles(
+                    workspace, project, roles, role_stages, initial=stages.initial.id
+                )
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
@@ -1683,7 +1689,13 @@ class FailureWatch:
             _logger.warning("Failure watch could not reach the coordinator", exc_info=True)
 
     async def _keep_board_roles(
-        self, workspace: int, project: Project, roles: Roles, in_flight: Sequence[str]
+        self,
+        workspace: int,
+        project: Project,
+        roles: Roles,
+        in_flight: Sequence[str],
+        *,
+        initial: str | None = None,
     ) -> Roles:
         """Revive the board's coordinator and back office when neither is running.
 
@@ -1696,6 +1708,8 @@ class FailureWatch:
         page = await asyncio.to_thread(
             self._factory.tickets.scan_ticket_page, project.id, in_flight
         )
+        if initial is not None:
+            self._board_open[project.id] = (initial, list(page.items))
         if not page.items:
             return roles
         anchor = _anchor_ticket(page.items)
@@ -1968,16 +1982,59 @@ class FailureWatch:
         identity_id: str | None,
         reason: str = "isn't running and couldn't be started",
     ) -> None:
-        """Flag *ticket* for a person: the board's *label* is down, for *reason*."""
+        """Flag one task for a person: the board's *label* is down, for *reason*.
+
+        One problem is one question: a board whose *label* is already flagged on a task isn't
+        flagged again, and a task the board's "isn't running, so N tasks can't start" question
+        covers is left to it. The flag goes on *ticket* unless it's covered, else on the
+        oldest task that isn't, and says how many tasks wait.
+        """
+        # The board's open tickets, from this pass's scan: a ticket that has since moved to
+        # an end stage isn't among them, so it's never flagged.
+        initial, open_tickets = self._board_open.get(project.id, (None, [ticket]))
+        if not open_tickets:
+            return
+        prefix = f"the {label} "
+        if any((label_value(t, STUCK_LABEL) or "").startswith(prefix) for t in open_tickets):
+            return
+        covers_new = False
+        if label == "coordinator" and identity_id is not None and initial is not None:
+            roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
+            covers_new = await asyncio.to_thread(
+                router_is_down,
+                self._factory,
+                project,
+                identity_id,
+                roles.sessions.get(identity_id),
+            )
+        unstarted: set[str] = set()
+        if covers_new:
+            # The same tasks the not-started question names: in the first stage, no session.
+            waiting = [t.id for t in open_tickets if t.stage_id == initial]
+            totals = await asyncio.to_thread(
+                self._factory.tickets.card_session_totals, project.id, waiting
+            )
+            unstarted = {ticket_id for ticket_id in waiting if not totals.get(ticket_id)}
+        waiting_on_it = [t for t in open_tickets if t.id not in unstarted]
+        candidates = [
+            t
+            for t in waiting_on_it
+            if not has_label(t, STUCK_LABEL) and not has_label(t, NEEDS_HUMAN_LABEL)
+        ]
+        if not candidates:
+            return
+        target = min(candidates, key=lambda t: (t.created_at, t.number))
+        count = len(waiting_on_it)
+        waiting = f"so {count} task{'s' if count != 1 else ''} can't go on"
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
         await self._flag_stuck(
             project,
-            ticket,
+            target,
             actor,
             reason=f"the {label} {reason}",
             question=(
-                f"The {label} for this board {reason}. Check its session, then remove the "
-                "stuck label to let it be tried again."
+                f"The {label} for this board {reason}, {waiting}. Check its session, then "
+                "remove the stuck label to let it be tried again."
             ),
             marker={"kind": "stuck", "cycle": "board", "identity": identity_id},
         )
