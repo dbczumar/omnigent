@@ -19,7 +19,7 @@ import {
   isBoardBookkeeping,
   isNotStarted,
   listTasks,
-  PAUSED_BUDGET_LABEL,
+  PAUSED_BUDGET_REASON,
   taskAsks,
   type TaskListScope,
 } from "@/lib/globalTasksApi";
@@ -495,6 +495,7 @@ function rowHover(
           address: task.ask != null,
         }));
   return [
+    task.paused === "budget" && PAUSED_BUDGET_REASON,
     update,
     task.via && `via ${task.via}`,
     hasProject(task) && task.project_name,
@@ -639,11 +640,6 @@ export function TaskRow({
           {titleAfter != null && <span className="flex shrink-0 items-center">{titleAfter}</span>}
           {task.task_project && <ProjectLink task={task} project={task.task_project} />}
           <UrgentMark priority={task.priority} />
-          {task.paused === "budget" && (
-            <span className={cn(CHIP_CLASS, "shrink-0")} data-testid={`task-row-paused-${task.id}`}>
-              {PAUSED_BUDGET_LABEL}
-            </span>
-          )}
           {overdue && (
             <span
               className={cn(CHIP_CLASS, "shrink-0")}

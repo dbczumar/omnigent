@@ -86,3 +86,17 @@ async def test_a_plain_question_is_answered_inline_and_a_late_helper_adds_little
         "saying what's new",
         "Never repeat or reword the answer you already gave",
     )
+
+
+async def test_small_inline_work_runs_in_the_foreground_without_meanwhile_narration() -> None:
+    # A small change done in the chat once ran as a background task, leaving an orphan
+    # "Meanwhile I'll write the project." line and a harness completion row in the chat.
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "Do a small change here in the foreground, not as a background task",
+        "don't narrate work running behind you",
+        "no \"Meanwhile I'll …\" or \"while that runs\" lines",
+        "Say what you did once it's done",
+    )
+    # The always-loaded guidance never invites a "meanwhile" line for chat work.
+    assert "meanwhile i'll" not in flat(OMNI_GUIDANCE).lower()

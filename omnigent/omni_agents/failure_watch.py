@@ -40,6 +40,7 @@ import contextlib
 import hashlib
 import logging
 import math
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -63,6 +64,7 @@ from omnigent.factory.stall import (
     genuine_activity,
     parse_wait,
     stall_rules,
+    system_event,
     wait_branch,
     wait_ticket_number,
 )
@@ -414,6 +416,44 @@ def _without_urgent_ask(labels: Sequence[dict[str, Any]]) -> list[dict[str, Any]
     return [label for label in labels if not ours(label)]
 
 
+#: The restart limit's flag and question exactly as the watch writes them, so lifting them
+#: leaves a person's own flag or question alone. Both fit well within a label's 200 characters.
+_RESTARTS_DIDNT_HELP = re.compile(r"(urgent, and )?\d+ restarts? didn't help: .*", re.S)
+_STILL_DOWN_QUESTION = (
+    r"The worker on {reference} is still down after \d+ restarts?\. Check its session, then "
+    r"remove the stuck label to let it be retried\."
+)
+
+
+def _restart_flag_label(ticket: Ticket, label: dict[str, Any]) -> bool:
+    key, value = label.get("key"), str(label.get("value") or "")
+    if key == STUCK_LABEL:
+        return _RESTARTS_DIDNT_HELP.fullmatch(value) is not None
+    question = _STILL_DOWN_QUESTION.format(reference=re.escape(_reference(ticket)))
+    return key == NEEDS_HUMAN_LABEL and re.fullmatch(question, value) is not None
+
+
+def _restart_flagged(ticket: Ticket) -> bool:
+    """*ticket* carries the Stuck flag the watch sets once its restarts ran out."""
+    return (
+        not has_label(ticket, URGENT_ASK_LABEL)
+        and label_value(ticket, STUCK_VIA_LABEL) is None
+        and any(
+            label.get("key") == STUCK_LABEL and _restart_flag_label(ticket, label)
+            for label in ticket.labels
+        )
+    )
+
+
+def _restart_flag_event(events: Sequence[TicketEvent]) -> TicketEvent | None:
+    """The watch's restart-limit flag line, when it's the newest Stuck or recovered line."""
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if isinstance(marker, dict) and marker.get("kind") in ("recovered", "stuck"):
+            return event if marker.get("kind") == "stuck" and "tries" in marker else None
+    return None
+
+
 def _restart_limit(ticket: Ticket) -> int:
     return (
         URGENT_MAX_RESTARTS if is_urgent_ticket(ticket.labels, ticket.priority) else MAX_RESTARTS
@@ -652,6 +692,8 @@ class FailureWatch:
                         or (
                             has_label(ticket, STUCK_LABEL)
                             and not has_label(ticket, URGENT_ASK_LABEL)
+                            # Read on, only so the flag lifts once its worker is back.
+                            and not _restart_flagged(ticket)
                         )
                     ):
                         continue
@@ -1468,6 +1510,23 @@ class FailureWatch:
             stall_seconds=math.inf if _waits_on_someone(ticket) else stall_seconds,
         )
         actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        if _restart_flagged(ticket):
+            # The flag waits on a person and is never retried here, but once the worker is
+            # back and working its warning is stale. Only the worker's own lines count.
+            flag = _restart_flag_event(events)
+            if (
+                flag is not None
+                and found.health == "ok"
+                and worker is not None
+                and any(
+                    event.position > flag.position
+                    and event.actor.session_id == worker.id
+                    and not system_event(event)
+                    for event in events
+                )
+            ):
+                await self._withdraw_restart_flag(project, ticket, actor, flag)
+            return
         if _ends_by_itself(ticket) and found.health == "dead":
             # A timed or "on" wait ends by itself, so its worker restarts then. Any other
             # worker that is down is restarted now, as a wait the watch can't end would have it.
@@ -2113,6 +2172,33 @@ class FailureWatch:
                     "text": "Not stuck: the worker is back up, so the question is withdrawn.",
                     "system_actor": SYSTEM_ACTOR_NAME,
                     MARKER_KEY: {"kind": "urgent_ask_withdrawn"},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _withdraw_restart_flag(
+        self, project: Project, ticket: Ticket, actor: EventActor, flag: TicketEvent
+    ) -> None:
+        """Lift the restart limit's flag and its question once the worker is back up."""
+        cycle = flag.payload[MARKER_KEY].get("cycle")
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not _restart_flagged(locked):
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    label for label in locked.labels if not _restart_flag_label(locked, label)
+                ],
+                payload={
+                    "text": "Not stuck: the worker is back up, so the question is withdrawn.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    # Ends the cycle, so a later failure gets its restarts again.
+                    MARKER_KEY: {"kind": "recovered", "cycle": cycle},
                 },
             )
 
