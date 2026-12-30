@@ -80,6 +80,15 @@ describe("FactoryTaskCost", () => {
     expect(screen.getByTestId("factory-ticket-task-cost")).toHaveTextContent(/^\$5\.75/);
   });
 
+  it("shows no total while another agent's share is still being priced", async () => {
+    renderCost([{ key: "omni-task" }], 200, "ready", {
+      "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: null }],
+    });
+    expect(await screen.findByTestId("factory-ticket-task-cost")).toHaveTextContent(
+      /^\$3\.25 here · cost pending by Authoring PRs$/,
+    );
+  });
+
   it("shows what another agent paid before this agent's own costs are calculated", async () => {
     renderCost([{ key: "omni-task" }], 200, "untracked", {
       "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 1_000_000 }],

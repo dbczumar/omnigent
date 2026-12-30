@@ -43,6 +43,7 @@ export function FactoryTaskCost({
   const own = tasks.status === "ready" ? (tasks.by_task[ticketId] ?? 0) : null;
   const total =
     own == null ? null : own + paidBy.reduce((sum, paid) => sum + (paid.micros ?? 0), 0);
+  // A share still being priced would make any total wrong, so the lines stand alone until then.
   const pending = paidBy.some((paid) => paid.micros == null);
   // "$0" beside another agent's bill reads as free, so the headline is the whole task.
   const soleOther = own === 0 && paidBy.length === 1 && !pending ? paidBy[0] : null;
@@ -53,7 +54,7 @@ export function FactoryTaskCost({
         data-testid="factory-ticket-task-cost"
         title="Approximate: what the sessions linked to this task and its tickets spent this month."
       >
-        {total != null && (total > 0 || !pending) && formatUsd(total)}
+        {total != null && !pending && formatUsd(total)}
         {paidBy.length > 0 && (
           <span
             className="block text-muted-foreground"
