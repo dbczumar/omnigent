@@ -1080,6 +1080,28 @@ it("names the task the receiving agent filed it as, once it acknowledged", async
   expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress");
 });
 
+it("names only the agent when its acknowledgement names no task of its own", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [...server.ticket.labels, { key: "omni-via", value: "Builder" }],
+  };
+  server.handOff = {
+    agent: "Builder",
+    session_id: "conv_thread",
+    started: true,
+    acknowledged: true,
+    their_task: null,
+    since: 0,
+    stalled: false,
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-handed-to")).toHaveTextContent(/^Builder$/),
+  );
+  expect(screen.getByTestId("factory-ticket-panel")).not.toHaveTextContent("acknowledged");
+});
+
 it("still shows what a handed-off task waits on once that's more than the hand-off", async () => {
   server.ticket = {
     ...server.ticket,

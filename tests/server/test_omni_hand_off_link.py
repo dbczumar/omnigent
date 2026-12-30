@@ -844,3 +844,99 @@ async def test_a_question_on_the_receivers_sub_task_is_pointed_at(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == hand.sender.id)
     assert row["hand_off"]["asking"] == {"project_id": builder_id, "ticket_id": sub_task.id}
+
+
+def _older_request(
+    db_uri: str, omni_id: str, chat_id: str, thread_id: str, title: str, *, sent_by: str
+) -> Ticket:
+    """A request handed off before the server recorded each delivery: only its message is
+    in the thread, as the peer message *sent_by*'s session sent it."""
+    sender = SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        omni_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[
+            {"key": HANDED_OFF_LABEL, "value": "Builder"},
+            {"key": WAITING_LABEL, "value": "on Builder, which does it"},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread_id},
+        ],
+    )
+    text = (
+        f"[Message from session {sent_by}]\n"
+        f"Omni recorded this as T-{sender.number} and handed it to you.\n\n{title}"
+    )
+    data = MessageData(role="user", content=[{"type": "input_text", "text": text}])
+    SqlAlchemyConversationStore(db_uri).append(
+        thread_id, [NewConversationItem(response_id="turn-1", type="message", data=data)]
+    )
+    return sender
+
+
+def _filed_from_thread(db_uri: str, builder_id: str, thread_id: str, title: str) -> Ticket:
+    return SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        builder_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, builder_id),
+        labels=[{"key": HAND_OFF_CHAT_LABEL, "value": thread_id}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_request_sent_before_delivery_records_links_by_its_message_and_title(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    menus = _older_request(db_uri, omni_id, chat.id, thread.id, "Composer menus", sent_by=chat.id)
+    other = _older_request(db_uri, omni_id, chat.id, thread.id, "Thread messages", sent_by=chat.id)
+    receiver = _filed_from_thread(db_uri, builder_id, thread.id, "Composer menus")
+
+    for _ in range(2):
+        await _watch(factory, db_uri, receiver.created_at + 60).check_once()
+
+    assert _labels(db_uri, omni_id, menus.id)[HAND_OFF_TASK_LABEL] == (
+        f"{builder_id}:{receiver.id}"
+    )
+    assert HAND_OFF_TASK_LABEL not in _labels(db_uri, omni_id, other.id)
+    with patch("omnigent.factory.global_tasks.now_epoch", return_value=receiver.created_at + 60):
+        listed = list_tasks(factory, ALICE)["data"]
+    assert [row["title"] for row in listed].count("Composer menus") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_message_from_another_session_is_no_proof(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    sender = _older_request(
+        db_uri, omni_id, chat.id, thread.id, "Composer menus", sent_by="someone-else"
+    )
+    receiver = _filed_from_thread(db_uri, builder_id, thread.id, "Composer menus")
+
+    await _watch(factory, db_uri, receiver.created_at + 60).check_once()
+
+    assert HAND_OFF_TASK_LABEL not in _labels(db_uri, omni_id, sender.id)
