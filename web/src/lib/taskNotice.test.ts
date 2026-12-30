@@ -94,6 +94,35 @@ describe("task outcome lines", () => {
   });
 });
 
+describe("a done line with the task's whole result", () => {
+  const DETAIL = "## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry.";
+  const ITEM = {
+    ...NOTICE_ITEM,
+    event_type: TASK_OUTCOME_EVENT_TYPE,
+    resource: {
+      text: "T-12 is done: What changed Each writer gets its own folder…",
+      outcome: "done",
+      detail: DETAIL,
+    },
+  };
+
+  it("carries the result to the line's bubble, persisted or live", () => {
+    expect(readTaskNotice(ITEM)).toMatchObject({ detail: DETAIL });
+    const persisted = buildBubbles(itemsToBlocks([ITEM as unknown as ConversationItem]), null);
+    expect(persisted).toEqual([expect.objectContaining({ kind: "task_notice", detail: DETAIL })]);
+    expect(parseEvent("response.output_item.done", { item: ITEM })).toMatchObject({
+      type: "task_notice",
+      detail: DETAIL,
+    });
+  });
+
+  it("reads no result on a line without one", () => {
+    expect(
+      readTaskNotice({ ...ITEM, resource: { ...ITEM.resource, detail: " " } }),
+    ).not.toHaveProperty("detail");
+  });
+});
+
 describe("a stuck line the spend limit settles", () => {
   const STUCK = "T-6 is stuck: Work on it hasn't started after 9 min.";
   const PAUSED =

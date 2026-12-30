@@ -28,7 +28,7 @@ from tests.server.routes.test_project_text_refresh import (
     _settle,
 )
 from tests.server.test_factory_beta import make as beta_make
-from tests.server.test_factory_beta_mandates import _rpc
+from tests.server.test_factory_beta_mandates import propose_in_process
 from tests.server.test_factory_beta_text_history import _mark_agent
 
 make = beta_make
@@ -161,7 +161,7 @@ async def test_a_revision_of_another_subject_is_not_a_role_to_restore(
 async def test_a_running_coordinator_and_front_lead_get_the_agents_edits(
     make: Any, db_uri: str
 ) -> None:
-    app, client, project, session_id = await make("factory", opted_in=True)
+    app, _client, project, session_id = await make("factory", opted_in=True)
     _mark_agent(db_uri, project)
     lead = app.state.factory.identities.get_lead(project, actor_user_id=None)
     unregister = register_session_instructions_provider(
@@ -177,8 +177,7 @@ async def test_a_running_coordinator_and_front_lead_get_the_agents_edits(
             await _initialize(app, db_uri, running)
         requests.clear()
 
-        params = {"name": "mandate_propose", "arguments": {"text": "Ship on Fridays."}}
-        result = (await _rpc(client, session_id, "tools/call", params)).json()["result"]
+        result = await propose_in_process(app, session_id, {"text": "Ship on Fridays."})
         assert not result.get("isError"), result
         await _settle()
     finally:

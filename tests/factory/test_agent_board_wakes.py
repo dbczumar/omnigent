@@ -663,3 +663,38 @@ async def test_the_coordinator_closing_a_ticket_itself_does_not_wake_it(
     )
     await board.worker.after_write(changes)
     assert router not in board.sent.to()
+
+
+async def test_a_wake_whose_first_delivery_fails_retries_on_its_backoff(
+    board: _Board, clock: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed wake retries after its own backoff; the digest window doesn't hold it back."""
+    project = _agent_board(board)
+    ticket, worker, router = _assigned(board, project)
+    reserve_batch = board.factory.tickets.reserve_notification_batch
+    refused = [True]
+
+    def refuse_first(events, **options):
+        if refused[0]:
+            refused[0] = False
+            raise ticket_store.TicketStoreError("batch cannot be reserved")
+        return reserve_batch(events, **options)
+
+    monkeypatch.setattr(board.factory.tickets, "reserve_notification_batch", refuse_first)
+    changes = _written(
+        lambda: tickets.update_ticket(
+            board.factory,
+            board.agent(project, worker),
+            ticket,
+            stage_id=_end_stage(project),
+            comment=_FINAL_UPDATE,
+            final=True,
+        )
+    )
+    await board.worker.after_write(changes)
+    assert board.sent.to() == []
+    clock[0] += notifications.RETRY_SECONDS
+    await board.worker.run_pass()
+    await board.worker.run_pass()
+    assert board.sent.to() == [router]
+    assert "→ Done" in board.sent.turns[0].text

@@ -311,6 +311,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _get_session_snapshot,
     _host_row_offline,
     _keep_agent_chat_timezone,
+    _keep_agent_thread_on_its_agent,
     _labels_for_viewer,
     _mark_session_moving,
     _NativeTerminalCheck,
@@ -3206,6 +3207,14 @@ def register_core_routes(
             }
         _scope_muted_label_seed(parsed_metadata.labels, user_id)
         if parsed_metadata.labels:
+            resolved_project = project_resolution.project
+            _keep_agent_thread_on_its_agent(
+                parsed_metadata.labels,
+                resolved_project
+                if resolved_project is not None
+                and resolved_project.id == project_resolution.project_id
+                else None,
+            )
             _keep_agent_chat_timezone(parsed_metadata.labels, request)
         stamp_provenance_tracking(
             request, parsed_metadata.labels, parent_session_id=parsed_metadata.parent_session_id
@@ -5192,6 +5201,17 @@ def register_core_routes(
                         except Exception:
                             _logger.warning(
                                 "hosts-changed push failed; client will rely on fallback poll",
+                                exc_info=True,
+                            )
+                elif evt_type == "automations_changed":
+                    async with emit_lock:
+                        try:
+                            await _send({"type": "automations_changed"})
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "automations-changed push failed; client will rely on fallback poll",
                                 exc_info=True,
                             )
                 elif evt_type == "projects_changed":

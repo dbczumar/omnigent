@@ -1735,6 +1735,13 @@ class ClaudeNativeToolRelay:
         self._advertised_tool_names = _relay_info_tool_names(relay_info)
         self._tool_executor = tool_executor
 
+    def advertised(self) -> bool:
+        """Whether ``tool_relay.json`` still advertises this relay, not a newer session's."""
+        relay_file = self._bridge_dir / _TOOL_RELAY_FILE
+        return not self._closed.is_set() and (
+            _read_json_file(relay_file).get("url") == self._advertised_url
+        )
+
     def close(self) -> None:
         """
         Stop the relay's HTTP server and remove its advertisement file.

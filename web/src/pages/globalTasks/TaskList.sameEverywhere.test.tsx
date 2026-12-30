@@ -113,13 +113,13 @@ const recoveryAsks: RecoveryAsk[] = [
   },
 ];
 
-function serve() {
+function serve(data: GlobalTask[] = [...tasks, ...stalled]) {
   fetchMock.mockImplementation(async (path) => {
     const url = String(path);
     if (url.startsWith("/v1/factory/tasks?"))
       return new Response(
         JSON.stringify({
-          data: [...tasks, ...stalled],
+          data,
           projects: [],
           truncated: false,
           recovery_asks: recoveryAsks,
@@ -262,6 +262,73 @@ describe("one task list everywhere", () => {
       "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
       "/v1/factory/tasks?show=all&done_days=7&project=p-build",
     ]);
+  });
+
+  it("names the agent a task was handed to in both lists, and its own agent when it wasn't", async () => {
+    const handed = task({
+      id: "t-handed",
+      number: 8,
+      title: "Draft the release notes",
+      agent: "Builder",
+      agent_id: "p-agent",
+      hand_off: {
+        agent: "Tester",
+        agent_id: "p-tester",
+        agent_icon: "pogo",
+        session_id: "s-2",
+        since: 0,
+        started: true,
+        stalled: false,
+      },
+    });
+    const own = task({ id: "t-own", number: 9, title: "Answer the release question" });
+    serve([handed, own]);
+    mount(<GlobalTasksPage />);
+    const pageCell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(pageCell).toHaveAttribute("title", "Tester");
+    expect(screen.getByTestId("task-row-agent-t-own")).toHaveAttribute("title", "Builder");
+    const pageAvatar = pageCell.innerHTML;
+    cleanup();
+
+    serve([handed, own]);
+    mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
+    const panelCell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(panelCell).toHaveAttribute("title", "Tester");
+    expect(panelCell.innerHTML).toBe(pageAvatar);
+    expect(screen.getByTestId("task-row-agent-t-own")).toHaveAttribute("title", "Builder");
+  });
+
+  it("leaves the agent cell empty only where no agent has the task", async () => {
+    // A hand-off with no receiving agent names none, rather than the agent that filed it.
+    const nameless = task({
+      id: "t-nameless",
+      number: 8,
+      title: "Hand it on",
+      agent: "Builder",
+      agent_id: "p-agent",
+      hand_off: { agent: "", session_id: null, since: 0, started: null, stalled: false },
+    });
+    const unassigned = task({
+      id: "t-unassigned",
+      number: 9,
+      title: "Nobody has it",
+      agent: null,
+      agent_id: null,
+      project_id: "p-build",
+      project_name: "New build",
+    });
+    serve([nameless, unassigned]);
+    mount(<GlobalTasksPage />);
+    expect(await screen.findByTestId("task-row-agent-t-nameless")).not.toHaveAttribute("title");
+    expect(screen.getByTestId("task-row-agent-t-nameless")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("task-row-agent-t-unassigned")).toBeEmptyDOMElement();
+    cleanup();
+
+    serve([nameless, unassigned]);
+    mount(<AgentTasksPanel projectId="p-agent" conversationId="conv_1" />);
+    expect(await screen.findByTestId("task-row-agent-t-nameless")).not.toHaveAttribute("title");
+    expect(screen.getByTestId("task-row-agent-t-nameless")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("task-row-agent-t-unassigned")).toBeEmptyDOMElement();
   });
 
   it("shows the viewer's question without its @address on the Tasks page and in the agent's tab", async () => {

@@ -174,3 +174,34 @@ async def test_a_forged_reference_never_links(
         assert HAND_OFF_TASK_LABEL not in _labels(db_uri, omni_id, sender.id)
     row = _row(factory, omni_id, delivered.id, delivered.created_at + 60)
     assert row["hand_off"]["their_task"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_link_made_by_reference_holds_on_later_passes(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    chat, thread = _chat_and_thread(db_uri, omni_id, builder_id)
+    _record(db_uri, omni_id, chat.id, thread.id, builder_id, "Ship the fixes")
+    # Not the only hand-off to that agent, and the receiver is titled differently.
+    second = _record(db_uri, omni_id, chat.id, thread.id, builder_id, "Tag the release")
+    receiver = _file(db_uri, builder_id, chat.id, f"{omni_id}:{second.id}")
+    assert link_by_reference(factory, receiver) is not None
+
+    for minutes in (1, 5, 9):
+        await _watch(factory, db_uri, second.created_at + 60 * minutes).check_once()
+
+    events = SqlAlchemyProjectTicketStore(db_uri).list_events(omni_id, second.id, limit=100)
+    kinds = [
+        event.payload.get("failure_watch", {}).get("kind")
+        for event in events.items
+        if isinstance(event.payload, dict)
+    ]
+    assert "hand_off_unlinked" not in kinds
+    assert kinds.count("hand_off_linked") == 1
+    assert _labels(db_uri, omni_id, second.id)[HAND_OFF_TASK_LABEL] == (
+        f"{builder_id}:{receiver.id}"
+    )

@@ -116,6 +116,7 @@ import { localTimezone } from "@/lib/timezones";
 import { DEFAULT_RUN_HISTORY_DAYS } from "@/lib/runHistory";
 import { groupRunsBySession } from "@/lib/runSessionGroups";
 import {
+  BUDGET_EXHAUSTED_RUN_ERROR,
   describeRunFailure,
   describeSchedule,
   formatNextRunAt,
@@ -1486,7 +1487,9 @@ function RunRow({
  * Sits outside the row's session link, so the task link isn't nested in it.
  */
 function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
-  const outcome = run.agentOutcome?.trim() || null;
+  // A budget stop's error line already says why it stopped.
+  const outcome =
+    run.errorCode === BUDGET_EXHAUSTED_RUN_ERROR ? null : run.agentOutcome?.trim() || null;
   const ticket = run.agentTicket ?? null;
   if (!outcome && !ticket) return null;
   return (
