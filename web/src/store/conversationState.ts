@@ -77,7 +77,7 @@ const CONVERSATION_STATE_KEY_MAP: Record<keyof ConversationState, true> = {
   restoredSendDraft: true,
   sendLatchedAt: true,
   sendLatchSeenRunning: true,
-  sendLatchTranscriptTail: true,
+  sendLatchStableId: true,
   historyGeneration: true,
   awaitingSideChatFor: true,
 };
@@ -159,7 +159,7 @@ export function createInitialConversationState(): ConversationState {
     restoredSendDraft: null,
     sendLatchedAt: null,
     sendLatchSeenRunning: null,
-    sendLatchTranscriptTail: null,
+    sendLatchStableId: null,
     historyGeneration: 0,
     awaitingSideChatFor: null,
   };
