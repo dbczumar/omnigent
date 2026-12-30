@@ -2658,7 +2658,7 @@ body {
  * space. width:max-content sizes the wrapper to the table's unwrapped width,
  * min-width keeps tables narrower than the column at today's full column
  * width, and max-width caps the growth at the pane's right flank (minus a
- * 2.5rem inset), so the scroller never gains horizontal overflow: the flank
+ * 3.25rem inset, the jump-to-first-message gutter), so the scroller never gains horizontal overflow: the flank
  * already excludes the centered column, so indentation cancels out and a
  * starved pane (pane <= column) computes no breakout at all. A table wider
  * than the cap still scrolls inside its wrapper, as before. */
@@ -2666,7 +2666,7 @@ body {
   .chat-markdown [data-streamdown="table-wrapper"] {
     --chat-table-breakout: max(
       0px,
-      (100cqw - min(var(--chat-column-width, 48rem), 100cqw)) / 2 - 2.5rem
+      (100cqw - min(var(--chat-column-width, 48rem), 100cqw)) / 2 - 3.25rem
     );
     width: max-content;
     min-width: 100%;

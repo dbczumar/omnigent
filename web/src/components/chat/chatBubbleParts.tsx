@@ -3069,7 +3069,7 @@ export function ConversationScrollRefBridge({
 
 /**
  * Hover-revealed "Jump to top" pill. Hovering near the top edge surfaces a pill
- * at the fade border; clicking it pages in every older history block and then
+ * in the right gutter beside the text; clicking it pages in every older history block and then
  * scrolls to the very first message.
  *
  * @param containerEl - The conversation wrapper; hover/anchor reference.
@@ -3194,12 +3194,12 @@ export const JumpToTopButton = memo(function JumpToTopButton({
 
   return (
     <div
-      // top 50px centers the pill on the chat-scroll-fade border, just below the
-      // h-14 ChatHeader. z-40 > header z-30. On iOS the header/fade shift down by
-      // the safe-area inset, so add --omnigent-inset-top (0px off-shell).
+      // Just below the h-14 ChatHeader, in the right gutter beside the scrollbar
+      // (right-1 w-3), which the transcript keeps clear of text. z-40 > header
+      // z-30. On iOS add the safe-area inset (0px off-shell).
       style={{ top: "calc(50px + var(--omnigent-inset-top))" }}
       className={cn(
-        "chat-jump-to-top pointer-events-none absolute inset-x-0 z-40 flex justify-center transition-opacity duration-150 max-md:hidden",
+        "chat-jump-to-top pointer-events-none absolute right-5 z-40 flex transition-opacity duration-150 max-md:hidden",
         visible ? "opacity-100" : "opacity-0",
       )}
     >

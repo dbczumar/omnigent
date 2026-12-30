@@ -72,7 +72,7 @@ import {
   McpStartupIndicator,
   SandboxActionBanner,
 } from "@/pages/ChatIndicators";
-import { CHAT_COLUMN_WIDTH } from "@/pages/chatLayout";
+import { CHAT_COLUMN_WIDTH, CHAT_TRANSCRIPT_DESKTOP_PADDING } from "@/pages/chatLayout";
 import {
   type ConversationScroller,
   BubbleView,
@@ -675,7 +675,8 @@ function TranscriptImpl({
             scrollClassName="transcript-hide-native-scrollbar"
             data-clears-header={hasPinnedBanner ? undefined : ""}
             className={cn(
-              "chat-conversation-content mx-auto w-full gap-4 px-4 pb-6 md:px-[clamp(0px,calc((var(--chat-column-width)+3.5rem-100cqi)*0.5),1.75rem)]",
+              "chat-conversation-content mx-auto w-full gap-4 px-4 pb-6",
+              CHAT_TRANSCRIPT_DESKTOP_PADDING,
               hasPinnedBanner ? "pt-4" : "pt-20",
               // In a chat pane, the panes view and the pane's strip already clear the header.
               "in-data-chat-pane-body-host:pt-4",

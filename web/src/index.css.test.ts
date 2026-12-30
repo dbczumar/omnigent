@@ -876,10 +876,12 @@ describe("index.css chat table breakout", () => {
     // The breakout budget is derived from the pane (100cqw) minus the column,
     // and the constant inset must exceed the column's largest padding
     // (1.75rem) plus the scroll gutter, or wide tables would clip or scroll.
+    // It matches the transcript's 3.25rem right gap, so tables stop short of
+    // the jump-to-first-message button in that gutter.
     expect(breakoutRule).toContain("max(");
     expect(breakoutRule).toContain("100cqw");
     expect(breakoutRule).toContain("var(--chat-column-width, 48rem)");
-    expect(breakoutRule).toContain("2.5rem");
+    expect(breakoutRule).toContain("/ 2 - 3.25rem");
   });
 
   it("keeps the chat column container-free so pane units resolve for chat content", () => {
