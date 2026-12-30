@@ -25,6 +25,7 @@ import pytest
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
+from omnigent.omni_agents.skill_tools import CHAT_REPLY_RULE
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.e2e.test_omni_agent_person_scope_e2e import factory_server  # noqa: F401
@@ -182,6 +183,7 @@ async def test_a_chats_reply_beside_the_save_card_says_only_what_the_skill_does(
     async def ask(tool: str, **arguments: Any) -> None:
         failed, asked = await _call(client, front_lead, tool, **arguments)
         assert not failed and asked["status"] == "needs_ok", asked
+        assert asked["say"] == CHAT_REPLY_RULE, asked
         replies[tool + str(len(replies))] = asked["reply"]
         save = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
         answered = await client.post(save, json={"choice": "everyone"}, headers=_as(ALICE))

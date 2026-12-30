@@ -73,6 +73,15 @@ NO_ACCESS_SKILL = (
 )
 
 
+#: Beside a chat's save card the model tends to restate the card ("it needs your OK below"),
+#: which reads wrong once the card is answered, so the result spells out what to say.
+CHAT_REPLY_RULE = (
+    "Reply with exactly `reply` and nothing more. The card shown with it asks for their OK "
+    "and then shows their answer, while your words stay as written, so don't say it needs "
+    "their OK, isn't saved yet, or what happens once they approve."
+)
+
+
 def _chat_reply(change: SkillChange, *, delete: bool, exists: bool) -> str:
     """The one line a chat replies with beside the save card.
 
@@ -291,6 +300,7 @@ class OmniSkillTools:
                         delete=delete,
                         exists=read_skill(self._factory, project_id, change.name) is not None,
                     ),
+                    "say": CHAT_REPLY_RULE,
                 }
             )
         project = self._factory.project(project_id, refresh_gate=False)
