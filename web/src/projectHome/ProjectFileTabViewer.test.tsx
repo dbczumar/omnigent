@@ -1,7 +1,8 @@
 // The panel's project-file tab runs the real file viewer over the network it would use, so a
 // dialog-only control or a refetch loop shows here rather than behind a stub.
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { factoryKeys } from "@/lib/factoryApi";
 import { ProjectFileTabViewer } from "./ProjectFileViewer";
 import { comment, mount, serve } from "./projectFileViewerTestUtils";
 
@@ -91,4 +92,56 @@ it("reads a viewer's file at read-only when the project's level cannot be read",
   );
   expect(screen.queryByLabelText("File comment")).toBeNull();
   expect(screen.getByText("You have read-only access to this project's files.")).toBeVisible();
+});
+
+it("asks through the host's leave guard before an editor's unsaved edit leaves the tab", async () => {
+  const state = await serve();
+  state.permissionLevel = 2;
+  state.content = "# Original notes";
+  let guard: (() => Promise<"leave" | "cancel">) | undefined;
+  const registerLeaveGuard = vi.fn((next: () => Promise<"leave" | "cancel">) => {
+    guard = next;
+    return () => {
+      if (guard === next) guard = undefined;
+    };
+  });
+
+  mount(
+    <ProjectFileTabViewer
+      projectId="project"
+      fileId="file"
+      onClose={() => undefined}
+      registerLeaveGuard={registerLeaveGuard}
+    />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.change(await screen.findByLabelText("Document text"), {
+    target: { value: "# Revised notes" },
+  });
+  await waitFor(() => expect(guard).toBeDefined());
+
+  const answer = guard!();
+  expect(await screen.findByText("Unsaved changes")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+  await expect(answer).resolves.toBe("cancel");
+  expect(state.requests.filter((row) => row.method === "PUT")).toEqual([]);
+});
+
+it("drops write access once a refused settings read replaces the last level", async () => {
+  const state = await serve();
+  state.permissionLevel = 3;
+  const client = mount(tab());
+
+  await waitFor(() => expect(client.getQueryData(factoryKeys.settings("project"))).toBeDefined());
+  await screen.findByText("Release checklist before publishing");
+  await waitFor(() => expect(screen.getByLabelText("File comment")).toBeVisible());
+
+  state.settingsStatus = 403;
+  await client.refetchQueries({ queryKey: factoryKeys.settings("project"), exact: true });
+
+  await waitFor(() =>
+    expect(screen.getByText("You have read-only access to this project's files.")).toBeVisible(),
+  );
+  expect(screen.queryByLabelText("File comment")).toBeNull();
 });

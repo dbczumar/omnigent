@@ -70,6 +70,7 @@ import {
 } from "./ProjectFiles";
 import { ProjectLinkForm } from "./ProjectLinks";
 import { readFactorySettings, useFactoryFeature } from "./useFactoryProject";
+import { isLastingRefusal } from "@/lib/queryRetry";
 
 import { allowedVideoType } from "@/lib/videoFetch";
 import { FACTORY_MEDIA_MAX_BYTES } from "./factoryTicketMediaFormat";
@@ -667,7 +668,7 @@ function ProjectDocumentBody({
   /** Controls shown beside the close button, such as a panel's own toggle. */
   toolbarTrailing?: ReactNode;
   onReadDenied: (refusedAt?: number) => void;
-  registerLeaveGuard: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
 }) {
   const owner = useWorkspaceDraftOwner();
   const client = useQueryClient();
@@ -858,19 +859,23 @@ function ProjectDocumentBody({
 /**
  * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
  * is not on the project page, so the caller's level comes from the project's Factory
- * settings, the same read the page uses; read-only until that read answers, and on failure.
+ * settings, the same read the page uses; read-only while that read is pending, after a
+ * lasting refusal, and on other failures.
  */
 export function ProjectFileTabViewer({
   projectId,
   fileId,
   onClose,
   toolbarTrailing,
+  registerLeaveGuard,
 }: {
   projectId: string;
   fileId: string;
   onClose: () => void;
   /** The panel's own controls, kept beside the file's toolbar. */
   toolbarTrailing?: ReactNode;
+  /** The host's registrar, which asks before the tab leaves unsaved edits. */
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
 }) {
   const file = useQuery({
     queryKey: factoryKeys.file(projectId, fileId),
@@ -885,8 +890,9 @@ export function ProjectFileTabViewer({
     staleTime: 30_000,
     retry: false,
   });
+  // A refused read may still hold the last level; a refusal means no write access now.
   const level =
-    featureOn && settings.data?.permission_level != null
+    featureOn && !isLastingRefusal(settings.error) && settings.data?.permission_level != null
       ? settings.data.permission_level
       : LEVEL_READ;
   const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
@@ -943,14 +949,11 @@ export function ProjectFileTabViewer({
       onDeleted={onClose}
       fullScreen={false}
       toolbarTrailing={toolbarTrailing}
-      registerLeaveGuard={noopLeaveGuard}
+      registerLeaveGuard={registerLeaveGuard}
       onReadDenied={revalidateReadDenial}
     />
   );
 }
-
-/** A panel tab has no edits to guard, so leaving it never waits on a decision. */
-const noopLeaveGuard = () => () => undefined;
 
 /** Titles of the project files open as panel tabs, from the same cache the viewer reads. */
 export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<string, string> {
