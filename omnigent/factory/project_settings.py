@@ -50,6 +50,7 @@ from omnigent.db.utils import (
 )
 from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.board_team import TEAM_MAX_MEMBERS, TEAM_SETTING, team_entries
 from omnigent.factory.file_lifecycle import FILES_DELETING
 from omnigent.factory.helper_limit import (
     MAX_CONCURRENT_HELPERS_SETTING,
@@ -152,6 +153,7 @@ NON_OWNER_SETTINGS: Mapping[str, int] = MappingProxyType(
         REVIEWER_CHOICE_OPEN_SETTING: LEVEL_MANAGE,
         RETIRED_SETTING: LEVEL_MANAGE,
         MAX_CONCURRENT_HELPERS_SETTING: LEVEL_MANAGE,
+        TEAM_SETTING: LEVEL_MANAGE,
     }
 )
 #: Setting naming the Space shown in the project's Home tab (owner-only).
@@ -1030,6 +1032,72 @@ class SqlAlchemyFactorySettingsStore:
         project = run_write_transaction(self._session, "set_factory_identity_retired", write)
         self._committed(project)
         return project
+
+    def set_team_member(
+        self,
+        project_id: str,
+        kind: str,
+        agent_id: str | None,
+        *,
+        actor_user_id: str | None,
+        actor_level: int | None = None,
+    ) -> tuple[Project | None, bool]:
+        """Record *agent_id* as the team member for *kind*, or remove *kind*'s member with
+        ``None``. A kind that already has a member keeps it. Requires Manager access.
+
+        :returns: The project (``None`` when it doesn't exist), and whether the team changed.
+        :raises OmnigentError: ``FORBIDDEN`` below Manager access; ``INVALID_INPUT`` for a
+            full team or a config with no room left.
+        """
+        parsed = parse_id(project_id)
+        if parsed is None:
+            return None, False
+        project_id = parsed
+        changed = False
+
+        def write(session: Session) -> Project | None:
+            nonlocal changed
+            require_active_account(session, actor_user_id)
+            row = session.get(
+                SqlProject, (current_workspace_id(), project_id), with_for_update=True
+            )
+            if row is None:
+                return None
+            _require_allowed(row, [TEAM_SETTING], actor_user_id, actor_level)
+            config = decode_config(row.config)
+            settings = factory_settings(config)
+            members = team_entries(settings)
+            current = next((entry for entry in members if entry["kind"] == kind), None)
+            if agent_id is None:
+                if current is None:
+                    return project_entity(row)
+                members.remove(current)
+            elif current is not None:
+                return project_entity(row)
+            else:
+                if len(members) >= TEAM_MAX_MEMBERS:
+                    raise _invalid(
+                        f"A team has at most {TEAM_MAX_MEMBERS} members; remove one first"
+                    )
+                members.append({"kind": kind, "agent_id": agent_id, "added_at": now_epoch()})
+            if members:
+                settings[TEAM_SETTING] = members
+            else:
+                settings.pop(TEAM_SETTING, None)
+            config[FACTORY_CONFIG_KEY] = settings
+            try:
+                row.config = encode_config(config)
+            except OmnigentError as exc:
+                lead = "Not enough room to record this team member"
+                raise _invalid(_room_refusal(exc, lead, "the mandate", lead)) from exc
+            row.updated_at = now_epoch()
+            changed = True
+            return project_entity(row)
+
+        project = run_write_transaction(self._session, "set_factory_team_member", write)
+        if changed:
+            self._committed(project)
+        return project, changed
 
     def update_stages(
         self,

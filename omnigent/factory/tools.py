@@ -39,6 +39,17 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import file_comments, file_folders, files, identities, tickets
 from omnigent.factory.access import FactoryCaller, agent_caller, not_found
 from omnigent.factory.board_reads import BoardRead, read_board
+from omnigent.factory.board_team import (
+    TEAM_ADD_TOOL_NAME,
+    TEAM_LIST_TOOL_NAME,
+    TEAM_REMOVE_TOOL_NAME,
+    TeamAdd,
+    TeamList,
+    TeamRemove,
+    add_team_member,
+    list_team,
+    remove_team_member,
+)
 from omnigent.factory.deploy_hold import hold_for_deploy, moves_to_done, stage_name
 from omnigent.factory.file_routes import LinkCreate, LinkEdit
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_SETTING, max_concurrent_helpers
@@ -1256,6 +1267,31 @@ TOOLS: tuple[_Tool, ...] = (
         "it before adding one, to reuse a suitable role." + _SCOPE,
         _IdentityPage,
         _in_thread(identities.list_identities, with_launch_request=True),
+    ),
+    _Tool(
+        TEAM_LIST_TOOL_NAME,
+        "List this board's team: the Omni Agents that do its kinds of work, one per kind, "
+        "each with its agent_id (its board's project id), name and whether you can file "
+        "on its board yet (can_file). Pass kind to get the member for that kind of work, "
+        "and give that work to it; an empty list means the kind has no member yet." + _SCOPE,
+        TeamList,
+        _in_thread(list_team),
+    ),
+    _Tool(
+        TEAM_ADD_TOOL_NAME,
+        "Record an Omni Agent as this board's team member for a kind of work (Manager), "
+        "so later work of that kind goes to it. A kind keeps the member it has: when one "
+        "is already recorded it's returned with recorded false, and the work goes to it. "
+        "The agent must be one the board's owner can use." + _SCOPE,
+        TeamAdd,
+        _in_thread(add_team_member, "agent_id", "kind"),
+    ),
+    _Tool(
+        TEAM_REMOVE_TOOL_NAME,
+        "Take a kind's member off this board's team (Manager). Its board and the tickets "
+        "already filed there stay." + _SCOPE,
+        TeamRemove,
+        _in_thread(remove_team_member, "kind"),
     ),
     _Tool(
         "identity_create",

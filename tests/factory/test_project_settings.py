@@ -21,6 +21,7 @@ from omnigent.db.db_models import (
 from omnigent.db.envelope import FACTORY_ENVELOPE_DOMAIN, set_envelope_cipher
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import identity_store, project_settings, redaction, ticket_store
+from omnigent.factory.board_team import TEAM_SETTING
 from omnigent.factory.helper_limit import (
     MAX_CONCURRENT_HELPERS_CEILING,
     MAX_CONCURRENT_HELPERS_SETTING,
@@ -829,6 +830,7 @@ def test_manager_settings_need_manage_from_anyone_but_the_owner(
         REVIEWER_CHOICE_OPEN_SETTING: LEVEL_MANAGE,
         "retired_roles": LEVEL_MANAGE,
         MAX_CONCURRENT_HELPERS_SETTING: LEVEL_MANAGE,
+        TEAM_SETTING: LEVEL_MANAGE,
     }
     # No key needs more than MANAGE, so the owner's rights are only the owner-only keys.
     assert set(NON_OWNER_SETTINGS.values()) <= set(GRANTABLE_LEVELS)

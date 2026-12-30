@@ -195,6 +195,8 @@ function serveProject({
           ),
         );
       }
+      // The header's team chips read each board's team; these boards have none.
+      if (url.pathname.endsWith("/team")) return Response.json({ data: [] });
       if (url.pathname === "/v1/projects" && init?.method === "POST") {
         state.name = (JSON.parse(String(init.body)) as { name: string }).name;
         return Response.json({ id: "project-1", name: state.name });
