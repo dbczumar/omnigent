@@ -186,7 +186,7 @@ function ScheduledTaskRowContent({
       </span>
       {/* Only the schedule text shortens on a narrow row, so the agent stays in view. */}
       <span
-        className="flex min-w-0 items-center text-ui text-muted-foreground/80"
+        className="flex min-w-0 items-center text-ui text-muted-foreground"
         data-testid="task-schedule-line"
       >
         <span className="min-w-0 truncate" data-testid="task-schedule-text">
