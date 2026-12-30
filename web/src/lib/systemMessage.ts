@@ -433,10 +433,18 @@ const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
   "about 30 seconds in all",
 );
 const TRIGGER_SCOPE =
+  "If this check finds one or more separate items, don't handle them here: list each on its own line,\n" +
+  "  MATCH: <the item's id or link and a short summary>\n" +
+  "and end there. Each item then runs on its own. Otherwise:\n";
+// Briefs stored before a single item was listed as a MATCH line too.
+const TRIGGER_SCOPE_BEFORE_SINGLE_ITEM =
   "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
   "  MATCH: <the item's id or link and a short summary>\n" +
   "and end there. Each item then runs on its own. Otherwise:\n";
 const MATCH_SCOPE_HEAD =
+  "An earlier check of this automation found one or more items; this run handles only this one:\n  ";
+// Match runs stored before a single item was listed said "several".
+const MATCH_SCOPE_HEAD_BEFORE_ONE =
   "An earlier check of this automation found several items; this run handles only this one:\n  ";
 const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
 const BRIEF_TASK_LINE =
@@ -490,7 +498,7 @@ const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
-    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
+    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
 );
 

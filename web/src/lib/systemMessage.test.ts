@@ -501,13 +501,13 @@ function agentRunBrief(name: string, scope = ""): string {
 }
 
 const TRIGGER_SCOPE = [
-  "If this check finds more than one separate item, don't handle them here: list each on its own line,",
+  "If this check finds one or more separate items, don't handle them here: list each on its own line,",
   "  MATCH: <the item's id or link and a short summary>",
   "and end there. Each item then runs on its own. Otherwise:",
 ].join("\n");
 
 const MATCH_SCOPE = [
-  "An earlier check of this automation found several items; this run handles only this one:",
+  "An earlier check of this automation found one or more items; this run handles only this one:",
   "  INC-7 checkout is down",
   "Don't check for other items, and don't list items with MATCH lines.",
 ].join("\n");
@@ -521,6 +521,24 @@ describe("stripAgentRunBrief", () => {
   it("hides a trigger check's brief", () => {
     const text = `Watch PagerDuty.\n\n${agentRunBrief("Triage", TRIGGER_SCOPE)}`;
     expect(stripAgentRunBrief(text)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides a trigger check's brief stored before a single item was listed", () => {
+    const older = agentRunBrief(
+      "Triage",
+      TRIGGER_SCOPE.replace("one or more separate items", "more than one separate item"),
+    );
+    expect(older).toContain("finds more than one separate item");
+    expect(stripAgentRunBrief(`Watch PagerDuty.\n\n${older}`)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides a match run's brief stored before a single item was listed as one", () => {
+    const older = agentRunBrief(
+      "Triage",
+      MATCH_SCOPE.replace("one or more items", "several items"),
+    );
+    expect(older).toContain("found several items");
+    expect(stripAgentRunBrief(`Watch PagerDuty.\n\n${older}`)).toBe("Watch PagerDuty.");
   });
 
   it("hides a match run's brief", () => {

@@ -40,13 +40,14 @@ GUARDS = [
     "stopped you.\n",
 ]
 TRIGGER_SCOPE = [
-    "If this check finds more than one separate item, don't handle them here: "
+    "If this check finds one or more separate items, don't handle them here: "
     "list each on its own line,\n",
     "  MATCH: <the item's id or link and a short summary>\n",
     "and end there. Each item then runs on its own. Otherwise:\n",
 ]
 MATCH_SCOPE = [
-    "An earlier check of this automation found several items; this run handles only this one:\n  ",
+    "An earlier check of this automation found one or more items; "
+    "this run handles only this one:\n  ",
     "\nDon't check for other items, and don't list items with MATCH lines.\n",
 ]
 CLOSING = [
