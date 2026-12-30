@@ -2,9 +2,8 @@
 
 Claude Code shows the model only a preview of hook context over its size cap. An update
 over that cap reaches a running Claude in several hook pieces, each under the cap, so a
-mandate edit of any size the product accepts arrives whole. The chat's "may not see all of
-the updated instructions" notice is for an update too long even for those pieces, so it
-must not appear here.
+long mandate edit arrives whole. The chat's "may not see all of the updated instructions"
+notice is for an update too long even for those pieces, so it must not appear here.
 
 Runs the resilience lab: a real server with Factory on, the real ``omnigent host``
 daemon, the real Claude Code TUI and the shared mock model.
@@ -67,6 +66,9 @@ def test_a_running_claude_gets_a_long_mandate_edit_whole_with_no_preview_notice(
     assert followed and all(_RULE in body and _TAIL in body for body in followed)
 
     # The runner posts the notice in the background while the edited turn runs, so a later
-    # turn lets one land before checking that none did.
+    # turn and a short watch give a late one time to land before checking that none did.
     _turn(lab, session_id)
+    deadline = time.monotonic() + 10
+    while not _notices(lab, session_id) and time.monotonic() < deadline:
+        time.sleep(0.5)  # custom-lint: disable=sleep-then-assert -- watching for a late post
     assert not _notices(lab, session_id)
