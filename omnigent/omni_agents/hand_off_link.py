@@ -166,6 +166,41 @@ def _taken_by_others(
     return taken
 
 
+def _title_key(ticket: Ticket) -> str:
+    return " ".join(ticket.title.casefold().split()).rstrip(" .…")
+
+
+def _same_request(sender: Ticket, receiver: Ticket) -> bool:
+    """Whether *receiver*'s title is *sender*'s: an agent files the request it was handed as is."""
+    sent, filed = _title_key(sender), _title_key(receiver)
+    return bool(sent and filed) and (
+        sent == filed or sent.startswith(filed) or filed.startswith(sent)
+    )
+
+
+def _only_hand_off(factory: FactoryRuntime, sender: Ticket, chat_id: str, board_id: str) -> bool:
+    """Whether *sender* is the one task its chat ever handed to that agent."""
+    store = factory.conversation_store
+    chat = store.get_conversation(chat_id) if store is not None else None
+    if chat is None:
+        return False
+    return all(other.id == sender.id for other in sent_hand_offs(factory, chat, board_id))
+
+
+def _link_holds(
+    factory: FactoryRuntime, sender: Ticket, receiver: Ticket, acknowledged: str | None
+) -> bool:
+    """Whether a link still has what made it: the agent named the ticket, or it is the
+    request by its title, or nothing else of the chat's went to that agent."""
+    named = _named_number(acknowledged) if acknowledged is not None else None
+    if named is not None:
+        return named == receiver.number
+    if _same_request(sender, receiver):
+        return True
+    hand_off = _hand_off_of(factory, sender)
+    return hand_off is not None and _only_hand_off(factory, sender, hand_off[0], hand_off[2])
+
+
 def _receiver_for(
     factory: FactoryRuntime, sender: Ticket, acknowledged: str | None
 ) -> Ticket | None:
@@ -173,9 +208,11 @@ def _receiver_for(
 
     Boards count their own numbers, so the number can't be the key: the receiver is the
     board's ticket filed from the chat, or for its thread, after the hand-off. When the
-    acknowledgement names a number, only that candidate counts. Without one, including when the
-    agent filed its ticket but never replied in the chat, a candidate is taken only when it is
-    the one receiver no other hand-off of the chat is linked to.
+    acknowledgement names a number, only that candidate counts. Without one, as when the agent
+    filed its ticket but never replied in the chat, a candidate no other hand-off of the chat is
+    linked to is taken only when it is the one with the request's title, or the one there is
+    when the chat handed that agent nothing else: the order the pass reads hand-offs in mustn't
+    give one request another's ticket.
     """
     hand_off = _hand_off_of(factory, sender)
     if hand_off is None:
@@ -189,7 +226,12 @@ def _receiver_for(
         return next((ticket for ticket in candidates if ticket.number == named), None)
     taken = _taken_by_others(factory, sender, chat_id, board_id)
     free = [ticket for ticket in candidates if (ticket.project_id, ticket.id) not in taken]
-    return free[0] if len(free) == 1 else None
+    titled = [ticket for ticket in free if _same_request(sender, ticket)]
+    if len(titled) == 1:
+        return titled[0]
+    if len(free) == 1 and not titled and _only_hand_off(factory, sender, chat_id, board_id):
+        return free[0]
+    return None
 
 
 def _actor(project: Project) -> EventActor:
@@ -226,6 +268,19 @@ def _link(factory: FactoryRuntime, project: Project, sender: Ticket, receiver: T
                 {"key": HAND_OFF_TASK_LABEL, "value": f"{target[0]}:{target[1]}"},
             ],
             payload=_marker("hand_off_linked"),
+        )
+
+    written = factory.tickets.edit_ticket(project.id, sender.id, actor=_actor(project), edit=edit)
+    if written is not None and written[1]:
+        factory.ticket_events_written(written[0], written[1])
+
+
+def _unlink(factory: FactoryRuntime, project: Project, sender: Ticket) -> None:
+    def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+        if link_of(locked) is None:
+            return TicketChange()
+        return TicketChange(
+            labels=_without(locked, HAND_OFF_TASK_LABEL), payload=_marker("hand_off_unlinked")
         )
 
     written = factory.tickets.edit_ticket(project.id, sender.id, actor=_actor(project), edit=edit)
@@ -406,6 +461,10 @@ def sync_hand_off(
         the chat's ticket.
     """
     receiver = _linked(factory, sender)
+    if receiver is not None and not _link_holds(factory, sender, receiver, acknowledged):
+        # Linked by an earlier, looser guess to another request's ticket: drop it and look again.
+        _unlink(factory, project, sender)
+        receiver = None
     if receiver is None:
         receiver = _receiver_for(factory, sender, acknowledged)
         if receiver is None:
