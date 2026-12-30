@@ -13,6 +13,8 @@ import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
 import { useSessionHostOnline } from "@/hooks/RunnerHealthProvider";
 import { useSession } from "@/hooks/useSession";
+import { useAvailableAgents } from "@/hooks/useAvailableAgents";
+import { useProjectConfig } from "@/hooks/useConversations";
 import { useHosts, type Host } from "@/hooks/useHosts";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
@@ -31,7 +33,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatStatusModelLabel, normalizeEffortLabel } from "@/lib/composerModelLabel";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { SANDBOX_HOST_CHOICE } from "@/lib/hostPreferences";
-import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
+import {
+  nativeCodingAgentForAvailableAgent,
+  nativeCodingAgentForHarness,
+  nativeCodingAgentForWrapper,
+  WRAPPER_LABEL_KEY,
+} from "@/lib/nativeCodingAgents";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import {
   agentDestination,
@@ -247,16 +254,22 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     setSaving(true);
     setError(null);
     try {
-      await refresh(await updateOmniAgent(agent.id, patch));
+      const updated = await updateOmniAgent(agent.id, patch);
+      const launchChanged = "model" in patch || "effort" in patch;
+      // Dropped before the page shows the new pair, so "Default · …" never names the old one.
+      const launchDefaultsRefetched = launchChanged
+        ? queryClient.resetQueries({ queryKey: ["agent-launch-defaults"] })
+        : null;
+      await refresh(updated);
       if ("monthly_limit_micros" in patch) {
         await queryClient.invalidateQueries({ queryKey: omniAgentSpendQueryKey(agent.id) });
       }
-      if ("model" in patch || "effort" in patch) {
+      if (launchChanged) {
         // The saved pair replaces the last start, as a project settings save does, and
         // the composer's cached defaults re-read it.
         clearProjectLaunchDefaults(agent.project_id);
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["agent-launch-defaults"] }),
+          launchDefaultsRefetched,
           queryClient.invalidateQueries({ queryKey: ["project-config", agent.project_id] }),
         ]);
       }
@@ -836,7 +849,11 @@ function SlackSettings({ agentId }: { agentId: string }) {
 const DEFAULT_CHOICE = "__default__";
 
 /** The agent's chat as its header shows it: the thread's session, peeked so nothing turns on. */
-function useAgentChatHost(agent: OmniAgent): { sessionId: string | null; hostId: string | null } {
+function useAgentChat(agent: OmniAgent): {
+  sessionId: string | null;
+  hostId: string | null;
+  wrapper: string | null;
+} {
   const { data: thread } = useQuery({
     // The hover card's key and loader, so both share one request.
     queryKey: [...OMNI_AGENTS_QUERY_KEY, "thread-peek", agent.id],
@@ -845,7 +862,32 @@ function useAgentChatHost(agent: OmniAgent): { sessionId: string | null; hostId:
   });
   const sessionId = thread?.conversation_id ?? null;
   const { session } = useSession(sessionId);
-  return { sessionId, hostId: session?.hostId ?? null };
+  return {
+    sessionId,
+    hostId: session?.hostId ?? null,
+    wrapper: session?.labels?.[WRAPPER_LABEL_KEY] ?? null,
+  };
+}
+
+/**
+ * The harness the agent's new chat starts on, which the saved model and effort apply
+ * to: the project's saved chat agent, as the composer and the server's thread pick it,
+ * else the harness its chat already runs, else Claude Code. The workers' harness is
+ * set apart and can differ.
+ */
+function useAgentChatHarness(agent: OmniAgent, chatWrapper: string | null): string {
+  const { data: config } = useProjectConfig(agent.project_id);
+  const savedAgentId = config?.agent_id || null;
+  const { data: agents } = useAvailableAgents({
+    enabled: savedAgentId !== null,
+    pinnedAgentIds: savedAgentId ? [savedAgentId] : undefined,
+  });
+  const saved = savedAgentId ? agents?.find((entry) => entry.id === savedAgentId) : undefined;
+  return (
+    nativeCodingAgentForAvailableAgent(saved)?.harness ??
+    nativeCodingAgentForWrapper(chatWrapper)?.harness ??
+    DEFAULT_WORKER_HARNESS
+  );
 }
 
 /**
@@ -858,11 +900,13 @@ function AgentHostValue({
   chatSessionId,
   chatHostId,
   hosts,
+  hostsPending,
 }: {
   agent: OmniAgent;
   chatSessionId: string | null;
   chatHostId: string | null;
   hosts: Host[] | undefined;
+  hostsPending: boolean;
 }) {
   const hostId = chatHostId ?? (agent.host_id === SANDBOX_HOST_CHOICE ? null : agent.host_id);
   const host = hostId ? hosts?.find((h) => h.host_id === hostId) : undefined;
@@ -871,14 +915,29 @@ function AgentHostValue({
   const online =
     liveOnline === undefined ? (host ? host.status === "online" : undefined) : liveOnline;
   const badge = resolveHostBadge({ hostId, host, online });
+  const sandbox =
+    agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
   if (!badge) {
-    const sandbox =
-      agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
     return <span data-testid="agent-settings-host">{sandbox ? "Sandbox" : "Not set"}</span>;
   }
-  const Icon = host?.sandbox_provider ? MonitorCloudIcon : LaptopIcon;
-  // A Manager's own hosts don't include the owner's, so that host reads by role.
-  const label = host ? badge.label : "The owner's host";
+  // Named once the host list is in, so a name never stands in for a moment.
+  if (!host && hostsPending) {
+    return (
+      <span data-testid="agent-settings-host" className="text-muted-foreground">
+        Loading…
+      </span>
+    );
+  }
+  const Icon = host?.sandbox_provider || (!host && sandbox) ? MonitorCloudIcon : LaptopIcon;
+  // A host missing from the viewer's own list: a sandbox's, the owner's for someone
+  // the agent is shared with, else its id, as the chat header's badge shows it.
+  const label = host
+    ? badge.label
+    : sandbox
+      ? "Sandbox"
+      : agent.access && agent.access !== "owner"
+        ? "The owner's host"
+        : badge.label;
   return (
     <span data-testid="agent-settings-host" className="flex min-w-0 items-center gap-1.5">
       <span className="flex items-center text-muted-foreground">
@@ -907,7 +966,7 @@ function ModelSettings({
   saving: boolean;
   onSave: (patch: { model?: string | null; effort?: string | null }) => Promise<boolean>;
 }) {
-  const chat = useAgentChatHost(agent);
+  const chat = useAgentChat(agent);
   const hosts = useHosts({ includeSandbox: true, enabled: canEdit || chat.hostId !== null });
   const onlineHost = (hostId: string | null | undefined) =>
     hostId
@@ -917,7 +976,7 @@ function ModelSettings({
   // Live model lists and the resolved defaults come from where a new chat starts:
   // the board's saved host, else the chat's, when this viewer can reach it.
   const catalogHostId = onlineHost(agent.host_id) ?? onlineHost(chat.hostId);
-  const harness = agent.worker_harness ?? DEFAULT_WORKER_HARNESS;
+  const harness = useAgentChatHarness(agent, chat.wrapper);
   const choices = useAgentModelChoices({ name: agent.name, harness }, catalogHostId, {
     poll: false,
   });
@@ -942,8 +1001,8 @@ function ModelSettings({
       : (choices.modelOptions.find((m) => m.id === model)?.label ?? model);
   const managed =
     agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
-  // Workers follow the board's saved host; with none, or another one, they can land elsewhere.
-  const workersElsewhere = chat.hostId !== null && !managed && agent.host_id !== chat.hostId;
+  // With no saved host, workers start on any online host rather than the chat's.
+  const workersElsewhere = chat.hostId !== null && !managed && !agent.host_id;
 
   return (
     <SettingsGroup title="Model" testId="agent-settings-model">
@@ -1029,6 +1088,7 @@ function ModelSettings({
           chatSessionId={chat.sessionId}
           chatHostId={chat.hostId}
           hosts={hosts.data}
+          hostsPending={hosts.isLoading}
         />
       </Row>
       <p className="mt-2 text-sm text-muted-foreground" data-testid="agent-settings-model-helper">

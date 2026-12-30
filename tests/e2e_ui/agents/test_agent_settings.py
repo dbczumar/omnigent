@@ -9,21 +9,18 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests._helpers.host import isolated_host
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.conftest import _build_hello_world_bundle
 from tests.e2e_ui.sessions._sidebar_helpers import patch_session
-from tests.e2e_ui.start_session.test_agent_first_chat_defaults import (  # noqa: F401
-    _online_host_id,
-    claude_host,
-)
 
 _DESKTOP = {"width": 1280, "height": 800}
 _PHONE = {"width": 390, "height": 844}
@@ -193,11 +190,26 @@ def test_agent_settings_show_its_model_effort_and_host(
     _screenshot(page, f"{shot}-picked")
 
 
+@pytest.fixture
+def online_host(live_server: str, mock_llm_server_url: str, tmp_path: Path) -> Iterator[str]:
+    """A real ``omnigent host`` daemon on the mock LLM; yields its host id once online."""
+    with (
+        httpx.Client(base_url=live_server) as client,
+        isolated_host(
+            tmp_path / "host",
+            live_server,
+            env={"OPENAI_BASE_URL": f"{mock_llm_server_url}/v1", "OPENAI_API_KEY": "mock-key"},
+        ) as host,
+    ):
+        host.wait_online(client, timeout=90, poll_interval=1)
+        yield host.host_id
+
+
 @pytest.mark.timeout(600)
 def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
     page: Page,
     live_server: str,
-    claude_host: subprocess.Popen[str],  # noqa: F811
+    online_host: str,
     tmp_path: Path,
 ) -> None:
     """An agent whose board saves no host still shows the host its chat runs on.
@@ -206,7 +218,7 @@ def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
     server makes for a new chat.
     """
     base_url = live_server
-    host_id = _online_host_id(base_url)
+    host_id = online_host
     created = httpx.post(
         f"{base_url}/v1/omni-agents",
         json={"name": f"Host agent {uuid.uuid4().hex[:6]}"},
@@ -235,14 +247,14 @@ def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
         json={"conversation_id": chat_id},
         timeout=10.0,
     ).raise_for_status()
-    # This rig's Claude Code can't list models (no CLI on the scrubbed PATH), so the
-    # host's catalog and the server's pick from it are answered in the browser.
+    # The rig's host has no Claude Code to list models, so the host's catalog and the
+    # server's pick from it are answered in the browser.
     page.route(
-        re.compile(r".*/harnesses/claude-native/model-options$"),
+        re.compile(r".*/harnesses/[^/]+/model-options$"),
         lambda route: route.fulfill(json={"status": "ok", "models": _CATALOG}),
     )
     page.route(
-        re.compile(r".*/harnesses/claude-native/agent-defaults\?.*"),
+        re.compile(r".*/harnesses/[^/]+/agent-defaults\?.*"),
         lambda route: route.fulfill(json={"model": "claude-opus-5-5", "effort": "medium"}),
     )
     host_name = next(
