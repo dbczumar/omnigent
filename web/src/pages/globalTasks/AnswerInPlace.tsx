@@ -66,6 +66,21 @@ function useWaitingPrompt(sessionId: string, promptKey: string, answered: boolea
   return { items, loaded: snapshot.data != null, version: snapshot.dataUpdatedAt };
 }
 
+/** "Don't ask again for <kind>": approve, and keep approving that scope for the person's later workers. */
+function RememberButton({ kind, onClick }: { kind: string; onClick: () => void }) {
+  return (
+    <Button
+      size="xs"
+      className="mobile-hit-area mobile-touch-target max-w-full whitespace-normal text-left"
+      variant="outline"
+      componentId="global-tasks.remember-approval"
+      onClick={onClick}
+    >
+      Don't ask again for {kind}
+    </Button>
+  );
+}
+
 /**
  * Approve and Deny for a task's permission prompt, delivered as the session's own card
  * delivers them. A prompt that needs more than yes or no opens the session instead.
@@ -115,11 +130,16 @@ function AnswerApproval({
     isEditorLevel(item.row.permission_level) &&
     failure?.reason !== "forbidden" &&
     (verdict != null || delivery?.state !== "unconfirmed");
-  const answer = (action: "accept" | "decline") => {
+  const answer = (action: "accept" | "decline", remember = false) => {
     if (!item) return;
     setAnswered(true);
     const { elicitationId, nativeDelivery } = item.elicitation;
-    makeSubmit(item)(elicitationId, action, undefined, withNativeDeliveryAttempt(nativeDelivery));
+    makeSubmit(item)(
+      elicitationId,
+      action,
+      remember ? { remember: true } : undefined,
+      withNativeDeliveryAttempt(nativeDelivery),
+    );
   };
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const review = (
@@ -127,7 +147,7 @@ function AnswerApproval({
       size="xs"
       variant={answerable ? "outline" : "default"}
       className={cn(
-        "mobile-hit-area",
+        "mobile-hit-area mobile-touch-target",
         !answerable && "bg-primary text-primary-foreground hover:bg-primary/90",
       )}
       componentId="global-tasks.review-approval"
@@ -160,7 +180,7 @@ function AnswerApproval({
         <>
           <Button
             size="xs"
-            className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
+            className="mobile-hit-area mobile-touch-target bg-primary text-primary-foreground hover:bg-primary/90"
             componentId="global-tasks.approve-approval"
             onClick={() => answer("accept")}
           >
@@ -168,13 +188,16 @@ function AnswerApproval({
           </Button>
           <Button
             size="xs"
-            className="mobile-hit-area"
+            className="mobile-hit-area mobile-touch-target"
             variant="outline"
             componentId="global-tasks.deny-approval"
             onClick={() => answer("decline")}
           >
             Deny
           </Button>
+          {approval.remember_kind && (
+            <RememberButton kind={approval.remember_kind} onClick={() => answer("accept", true)} />
+          )}
         </>
       ) : null}
       {review}
@@ -197,10 +220,13 @@ function AnswerThroughAgent({
 }) {
   const queryClient = useQueryClient();
   const answer = useMutation({
-    mutationFn: (action: "accept" | "decline") => answerTaskPrompt(approval, action),
+    mutationFn: ({ action, remember }: { action: "accept" | "decline"; remember: boolean }) =>
+      answerTaskPrompt(approval, action, { remember }),
     // Answered or not, the list says where the prompt stands now.
     onSettled: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
   });
+  const send = (action: "accept" | "decline", remember = false) =>
+    answer.mutate({ action, remember });
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   // A resend after an unconfirmed delivery must repeat the answer already sent.
   const pinned = approval.native_delivery_action ?? null;
@@ -223,16 +249,16 @@ function AnswerThroughAgent({
         <span className="text-xs text-muted-foreground">Needs more than approve or deny</span>
       ) : answer.isPending || answer.isSuccess ? (
         <span className="text-xs text-muted-foreground" data-testid={`answer-sending-${task.id}`}>
-          {answer.variables === "accept" ? "Approving…" : "Denying…"}
+          {answer.variables?.action === "accept" ? "Approving…" : "Denying…"}
         </span>
       ) : (
         <>
           {pinned !== "decline" && (
             <Button
               size="xs"
-              className="mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90"
+              className="mobile-hit-area mobile-touch-target bg-primary text-primary-foreground hover:bg-primary/90"
               componentId="global-tasks.approve-approval"
-              onClick={() => answer.mutate("accept")}
+              onClick={() => send("accept")}
             >
               Approve
             </Button>
@@ -240,13 +266,16 @@ function AnswerThroughAgent({
           {pinned !== "accept" && (
             <Button
               size="xs"
-              className="mobile-hit-area"
+              className="mobile-hit-area mobile-touch-target"
               variant="outline"
               componentId="global-tasks.deny-approval"
-              onClick={() => answer.mutate("decline")}
+              onClick={() => send("decline")}
             >
               Deny
             </Button>
+          )}
+          {approval.remember_kind && pinned !== "decline" && (
+            <RememberButton kind={approval.remember_kind} onClick={() => send("accept", true)} />
           )}
         </>
       )}

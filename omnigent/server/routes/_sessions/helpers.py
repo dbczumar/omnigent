@@ -462,6 +462,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
+    from omnigent.omni_agents.standing_approvals import StandingApproval
     from omnigent.server.host_session_recovery import HostSessionRecoverer
     from omnigent.server.runner_session_init import RunnerSessionInitializer
     from omnigent.session_recovery import SessionRecovery
@@ -4024,7 +4025,7 @@ async def _save_card_standing_approval(
     data: Mapping[str, Any],
     *,
     user_id: str | None,
-) -> None:
+) -> StandingApproval | None:
     """Save a task worker's "Don't ask again" for the person who answered it.
 
     The live session already got its rule from the verdict; this keeps it for that
@@ -4035,13 +4036,14 @@ async def _save_card_standing_approval(
     :param pending_event: The card as published, read before it resolved.
     :param data: The answer, e.g. ``{"action": "accept", "content": {"remember": True}}``.
     :param user_id: The authenticated person who answered.
+    :returns: The rule saved, or ``None`` when the answer saved none.
     """
     if factory is None or conversation is None:
-        return
+        return None
     from omnigent.omni_agents.standing_approvals import save_from_answer
 
     try:
-        await asyncio.to_thread(
+        return await asyncio.to_thread(
             save_from_answer, factory, conversation, pending_event, data, user_id=user_id
         )
     except Exception:  # noqa: BLE001
@@ -4049,6 +4051,7 @@ async def _save_card_standing_approval(
         _logger.warning(
             "Could not save the standing approval for %s", conversation.id, exc_info=True
         )
+        return None
 
 
 async def _store_owner_card_permission_mode(

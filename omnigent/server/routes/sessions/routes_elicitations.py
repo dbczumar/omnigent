@@ -13,6 +13,7 @@ from fastapi import (
 )
 from starlette.responses import JSONResponse
 
+from omnigent.omni_agents.standing_approvals import StandingApproval
 from omnigent.runner.routing import RunnerRouter
 from omnigent.runtime import (
     pending_elicitations,
@@ -71,6 +72,49 @@ ELICITATION_RESOLVE_LEVEL: int = LEVEL_EDIT
 CHILD_QUESTION_ANSWER_MAX_BYTES = 32 * 1024
 
 
+async def clear_covered_prompts(
+    factory: Any,
+    conversation_store: ConversationStore,
+    runner_router: RunnerRouter | None,
+    saved: StandingApproval | None,
+    *,
+    answered: tuple[str, str],
+    resolved_by: str | None,
+) -> None:
+    """Approve the other waiting prompts that a rule just saved with "Don't ask again" allows.
+
+    Each goes through the normal resolve path, as an accept the session's own card would
+    send. Only the rule's person's worker sessions on its agent count; see
+    :func:`~omnigent.omni_agents.standing_approvals.covered_prompts`.
+
+    :param saved: The rule saved by the answer, or ``None`` when it saved none.
+    :param answered: The ``(session_id, elicitation_id)`` the person answered.
+    """
+    if factory is None or saved is None:
+        return
+    from omnigent.omni_agents.standing_approvals import covered_prompts
+
+    try:
+        pairs = await asyncio.to_thread(
+            covered_prompts, factory, conversation_store, saved, exclude=answered
+        )
+    except Exception:
+        # The answer is delivered; the other prompts just keep waiting.
+        _logger.warning("Could not find the prompts a standing approval covers", exc_info=True)
+        return
+    for session_id, elicitation_id in pairs:
+        try:
+            await _resolve_elicitation(
+                session_id,
+                {"elicitation_id": elicitation_id, "action": "accept"},
+                runner_router,
+                conversation_store,
+                resolved_by=resolved_by,
+            )
+        except Exception:
+            _logger.warning("Could not approve a prompt a standing approval covers", exc_info=True)
+
+
 async def answer_elicitation(
     session_id: str,
     elicitation_id: str,
@@ -112,7 +156,15 @@ async def answer_elicitation(
         permission_store=permission_store,
         conversation_store=conversation_store,
     )
-    await _save_card_standing_approval(factory, conv, card, resolve_data, user_id=user_id)
+    saved = await _save_card_standing_approval(factory, conv, card, resolve_data, user_id=user_id)
+    await clear_covered_prompts(
+        factory,
+        conversation_store,
+        runner_router,
+        saved,
+        answered=(session_id, elicitation_id),
+        resolved_by=_attribution_user(user_id),
+    )
     await settle_pending_count_writes()
     # Apply any policy writes deferred by the relay tool-call ASK gate
     # (e.g. a cost-budget checkpoint) now that the verdict is in.

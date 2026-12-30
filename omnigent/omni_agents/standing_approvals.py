@@ -29,6 +29,7 @@ from omnigent.omni_agents import agent_block
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.stores import ConversationStore
 
 _logger = logging.getLogger(__name__)
 
@@ -122,6 +123,15 @@ def rule_label(rule: Mapping[str, Any]) -> str:
     if rule["type"] == "command_prefix":
         return f"Commands starting with `{' '.join(rule['command'])}`"
     return f"Any {rule['tool']} call"
+
+
+def rule_kind(rule: Mapping[str, Any]) -> str:
+    """The scope a prompt names for the rule, e.g. ``"Bash"`` or ``"WebFetch(domain:x.com)"``."""
+    if rule["type"] == "domain":
+        return f"WebFetch(domain:{rule['domain']})"
+    if rule["type"] == "command_prefix":
+        return " ".join(rule["command"])
+    return str(rule["tool"])
 
 
 def _rule_hash(harness: str, rule: Mapping[str, Any]) -> str:
@@ -337,6 +347,70 @@ def save_from_answer(
         return None
     harness, rule = offered
     return save_rule(factory, worker[0], user_id, harness, rule, session_id=conversation.id)
+
+
+def covers_prompt(
+    approval: StandingApproval,
+    prompt_harness: str,
+    prompt_rule: Mapping[str, Any],
+    session_person: tuple[str, str] | None,
+) -> bool:
+    """Whether *approval* allows a prompt that offers *prompt_rule*, and nothing wider.
+
+    *session_person* is the ``(agent_id, person)`` the prompt's session works for, from
+    :func:`worker_person`. A tool-wide rule covers every call of its tool, a WebFetch
+    domain rule only that domain, and a command prefix only that exact prefix, so a
+    prompt the rule would allow only in part keeps waiting.
+    """
+    if session_person != (approval.agent_id, approval.owner) or prompt_harness != approval.harness:
+        return False
+    rule = approval.rule
+    if rule["type"] == "tool":
+        return (
+            prompt_rule.get("type") in ("tool", "domain")
+            and prompt_rule.get("tool") == rule["tool"]
+        )
+    return dict(prompt_rule) == dict(rule)
+
+
+def covered_prompts(
+    factory: FactoryRuntime,
+    conversation_store: ConversationStore,
+    approval: StandingApproval,
+    *,
+    exclude: tuple[str, str],
+) -> list[tuple[str, str]]:
+    """The ``(session_id, elicitation_id)`` prompts still waiting that *approval* allows.
+
+    Read from this replica's pending index, as the task rows are. Only plain approve or
+    deny prompts count, as a form or question can't be answered by the rule.
+    """
+    from omnigent.factory.task_approvals import plain_yes_no
+    from omnigent.runtime import pending_elicitations
+
+    found: list[tuple[str, str]] = []
+    for session_id in pending_elicitations.pending_session_ids():
+        # Only the prompts a rule could cover need their session's links read.
+        candidates = []
+        for event in pending_elicitations.snapshot_for(session_id):
+            elicitation_id = event.get("elicitation_id")
+            if not isinstance(elicitation_id, str) or (session_id, elicitation_id) == exclude:
+                continue
+            offered = offered_rule(event.get("params"))
+            if offered is not None and plain_yes_no(event):
+                candidates.append((elicitation_id, *offered))
+        if not candidates:
+            continue
+        conversation = conversation_store.get_conversation(session_id)
+        if conversation is None:
+            continue
+        person = worker_person(factory, conversation)
+        found.extend(
+            (session_id, elicitation_id)
+            for elicitation_id, harness, prompt_rule in candidates
+            if covers_prompt(approval, harness, prompt_rule, person)
+        )
+    return found
 
 
 # ── Applying them at launch ────────────────────────────────────────────────
