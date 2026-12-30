@@ -1889,7 +1889,7 @@ function TaskProjectRow({
   });
   // A project the viewer can't open has no name to show, and its id says nothing. As on the
   // Tasks list, the project must name this task back, so a label pointed elsewhere links nowhere.
-  const linked = project.data?.config?.omni_task as
+  const linked = (project.data?.config as Record<string, unknown> | undefined)?.omni_task as
     { board?: unknown; ticket_id?: unknown } | undefined;
   if (!project.data || linked?.board !== boardId || linked?.ticket_id !== ticketId) return null;
   return (
