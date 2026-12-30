@@ -7483,14 +7483,9 @@ def register_core_routes(
         )
 
         if not continue_source:
-            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
-
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
-            # A fork is a new chat, never the task's own; a clear continues it.
-            if TASK_CHAT_LABEL_KEY in source.labels:
-                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always

@@ -31,9 +31,17 @@ import {
   claudePermissionModeLabel,
 } from "@/lib/claudePermissionMode";
 import { codexApprovalModeFromSession, codexApprovalModeLabel } from "@/lib/codexApprovalMode";
-import { formatStatusEffortLabel, formatStatusModelLabel } from "@/lib/composerModelLabel";
+import {
+  claudeModelNameFromId,
+  formatStatusEffortLabel,
+  formatStatusModelLabel,
+} from "@/lib/composerModelLabel";
 import { OMNI_AGENTS_QUERY_KEY, getOmniAgentThread, type OmniAgent } from "@/lib/omniAgentsApi";
-import { nativeCodingAgentForWrapper, WRAPPER_LABEL_KEY } from "@/lib/nativeCodingAgents";
+import {
+  nativeCodingAgentForHarness,
+  nativeCodingAgentForWrapper,
+  WRAPPER_LABEL_KEY,
+} from "@/lib/nativeCodingAgents";
 import { sessionLocationLabel } from "@/lib/sessionLocation";
 import { getSessionSlim } from "@/lib/sessionsApi";
 import type { Session } from "@/lib/types";
@@ -200,20 +208,21 @@ function ThreadDetailRows({ session }: { session: Session }) {
   // The harness label as the composer names it: the native agent, else the harness's picker label.
   const harness =
     nativeCodingAgentForWrapper(wrapper)?.displayName ??
+    nativeCodingAgentForHarness(session.harness)?.displayName ??
     (session.harness ? (harnessLabels[session.harness] ?? session.harness) : null);
-  const model = formatStatusModelLabel(
-    session.modelOverride ?? session.llmModel ?? null,
-    session.codexModelOptions ?? [],
-  );
+  const modelId = session.modelOverride ?? session.llmModel ?? null;
+  const model = formatStatusModelLabel(modelId, session.codexModelOptions ?? []);
+  // With no catalog loaded the label is the raw id; a Claude id still reads as its name.
+  const modelName = model === modelId && model ? (claudeModelNameFromId(model) ?? model) : model;
   const effort = formatStatusEffortLabel(session.reasoningEffort ?? null);
-  const modelLine = [harness, model, effort].filter(Boolean).join(" · ");
+  const modelLine = [harness, modelName, effort].filter(Boolean).join(" · ");
   const mode =
     claudePermissionModeLabel(claudePermissionModeFromSession(session)) ||
     codexApprovalModeLabel(codexApprovalModeFromSession(session));
   return (
     <>
       {modelLine && (
-        <SessionCardDetail label="Model" icon={CpuIcon} testId="agent-card-model">
+        <SessionCardDetail label="Model" icon={CpuIcon} testId="agent-card-model" wrap>
           {modelLine}
         </SessionCardDetail>
       )}

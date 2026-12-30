@@ -19,6 +19,8 @@ from tests.e2e_ui.conftest import _server_state, configure_mock_llm
 _MARKER = "send-across-restart"
 _REPLY = {"text": "Answered after the restart."}
 _WAITING_TITLE = "Reconnecting to the server"
+_RESTART_TOAST = "Omnigent is restarting"
+_QUEUED_CHIP = "Waiting for server"
 
 
 def _server_reachable(base_url: str) -> bool:
@@ -77,6 +79,15 @@ def test_a_message_sent_during_a_server_restart_is_answered_once(
     page.get_by_role("button", name="Send", exact=True).click()
     expect(page.get_by_text(_WAITING_TITLE)).to_be_visible(timeout=30_000)
     expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    # The banner shows the restart toast after three consecutive failed requests. Report three
+    # now, the same signal the app derives from the failed sends, so the toast would show here.
+    page.evaluate(
+        "for (let i = 0; i < 3; i++) window.dispatchEvent(new Event('omnigent:server-restart'))"
+    )
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    expect(page.get_by_text(_RESTART_TOAST)).to_be_hidden()
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0)
+    expect(page.get_by_text(_QUEUED_CHIP)).to_be_visible()
     _shot(page, viewport, "waiting")
 
     restart_server()

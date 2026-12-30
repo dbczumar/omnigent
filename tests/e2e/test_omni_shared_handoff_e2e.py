@@ -132,7 +132,7 @@ async def test_bobs_omni_hands_a_task_to_an_agent_shared_with_him(
     )
     assert not failed, task
     assert task["handed_to"]["name"] == "Deploys"
-    assert task["reply"] == "Handed to Deploys."
+    assert task["reply"] == "Handed to Deploys. It'll report back when it's done."
     thread_id = task["handed_to"]["session_id"]
     mine = await client.get(f"/v1/omni-agents/{deploys['id']}/thread", headers=_as(BOB))
     assert mine.status_code == 200 and mine.json()["conversation_id"] == thread_id

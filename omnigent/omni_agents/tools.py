@@ -197,7 +197,7 @@ class TaskRecord(BaseModel):
         description=(
             "One or two words for the kind of work this is, at most "
             f'{CATEGORY_CHIP_CHARS} characters, such as "Incidents", "Releases" or '
-            "\"Upgrades\". Reuse one of the board's `categories` when it covers the work; "
+            '"Upgrades". Reuse one of the board\'s `categories` when it covers the work; '
             "name a new one only when none does."
         ),
     )
@@ -615,13 +615,13 @@ def hand_off_line(
         recorded = f'I\'ve added "{title}" to your tasks.'
         if paused:
             return f"{recorded} It's paused for budget, so no work starts yet."
-        # Recorded isn't started: whether work runs is the tray's to show, as it happens.
-        return f"{recorded} Follow along in the tray."
+        # Recorded isn't started, so the line promises a report rather than progress.
+        return f"{recorded} It'll report back when it's done."
     if failure is not None:
         return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
     if paused:
-        return f"Handed to {via}, but it's paused for budget, so no work starts yet."
-    return f"Handed to {via}."
+        return f"Handed to {via}. It's paused for budget, so no work starts yet."
+    return f"Handed to {via}. It'll report back when it's done."
 
 
 _MANDATE_WRITE_ATTEMPTS = 3
