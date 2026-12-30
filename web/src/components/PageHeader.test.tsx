@@ -22,7 +22,8 @@ describe("PageHeader", () => {
       newButton: "New thing",
     });
     // The subtitle is a sibling of the title row, not inside it, so a phone can't squeeze it.
-    const row = screen.getByRole("heading", { name: "Things" }).closest("div");
+    const row = screen.getByTestId("page-header").firstElementChild;
+    expect(row?.contains(screen.getByRole("heading", { name: "Things" }))).toBe(true);
     expect(row?.contains(screen.getByText("Everything in one place."))).toBe(false);
     expect(screen.getByTestId("accessory")).toBeInTheDocument();
   });
