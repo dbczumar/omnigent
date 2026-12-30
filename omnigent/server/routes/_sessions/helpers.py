@@ -15104,6 +15104,9 @@ async def _runner_client_for_mcp(
     """
     from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
+    from omnigent.server.routes._host_launch import (  # noqa: FlagLocalImports
+        _deployment_is_sharded,
+    )
 
     client = await _get_runner_client(session_id, runner_router)
     if client is None:
@@ -15124,10 +15127,14 @@ async def _runner_client_for_mcp(
     if (
         host_id is not None
         and runner_router is not None
+        and _deployment_is_sharded()
         and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
     ):
         # The tunnel is live on another replica, so waiting here can't find it.
         return McpRunnerLookup(None, reconnectable=False)
+    # Unsharded, a host that's online but not here is mid-move: during an app
+    # rollout the old process holds every tunnel until it recycles them onto this
+    # one, so wait for the tunnel rather than fail a call that never ran.
     client = await _wait_for_runner_client(
         session_id,
         runner_router,
