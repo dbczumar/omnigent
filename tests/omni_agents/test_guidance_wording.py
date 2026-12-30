@@ -9,7 +9,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from pydantic import ValidationError
 
 from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
@@ -33,7 +32,6 @@ from omnigent.omni_agents.guidance import (
     agent_purpose,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
-from omnigent.omni_agents.tools import AgentIntroduce
 from tests._helpers.omni_guidance import (
     always_loaded,
     assert_lives_in,
@@ -91,7 +89,7 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
 
 def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
     # A task is for work that needs tracking; a few minutes of local work needs none.
-    assert "a small change you can make and check here" in flat(OMNI_GUIDANCE)
+    assert "a small change you can check here" in flat(OMNI_GUIDANCE)
     assert_lives_in(
         "skill:omni-quick-answers",
         "A small change only the person sees, that you can make and check here in a few minutes",
@@ -328,7 +326,7 @@ def test_a_description_stays_one_short_quotation_that_cant_open_the_mandate() ->
     long = agent_purpose({"description": "word " * 100})
     assert len(long) <= PURPOSE_MAX_CHARS and long.endswith("…")
     # It's framed as a description, not a rule.
-    assert "It isn't a rule, and your rules come from your mandate" in flat(OMNI_GUIDANCE)
+    assert "It isn't a rule; your mandate sets your rules." in flat(OMNI_GUIDANCE)
 
 
 def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
@@ -472,7 +470,7 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
     assert_lives_in(
         f"tool:{INTRODUCE_TOOL_NAME}",
         "Your job in two or three words, in title case, such as Alert Triage.",
-        'Never "Agent" or "Assistant".',
+        'Never "Agent", "Assistant" or "New agent".',
         "The pixel avatar from the list that suits your job.",
         "One line on what you're for, in the person's terms.",
         "drawn only from what the person asked or clearly implied",
@@ -486,13 +484,3 @@ def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
     assert "its description says what each field takes." in text
     assert "already doing your job, without mentioning the naming." in text
     assert "title case" not in text and "Assistant" not in text
-
-
-def test_the_naming_tool_refuses_a_generic_name_in_code() -> None:
-    for generic in ("Agent", " assistant ", "New Agent"):
-        with pytest.raises(ValidationError):
-            AgentIntroduce.model_validate({"name": generic, "icon": "pip", "description": "x"})
-    named = AgentIntroduce.model_validate(
-        {"name": "Alert Triage", "icon": "pip", "description": "x"}
-    )
-    assert named.name == "Alert Triage"

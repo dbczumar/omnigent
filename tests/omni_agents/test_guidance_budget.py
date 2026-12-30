@@ -24,6 +24,7 @@ from omnigent.omni_agents.guidance import (
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.server.omni_agents import OmniAgentService
 from omnigent.server.session_instructions import (
     current_session_instructions,
     register_session_instructions_provider,
@@ -33,6 +34,7 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 # The server fixtures this real-app measurement needs, as tests under tests/server get them.
 from tests.server.conftest import *  # noqa: F403
 from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
     HEADERS,
     _agent_in,
     client_for,  # noqa: F401
@@ -104,17 +106,48 @@ async def test_always_loaded_guidance_fits_budget(
     )
 
 
+#: The most a new agent's first chat may load. Its naming step, with the name and description
+#: a person's naming at send sets, is the longest the first chat gets.
+NEW_AGENT_FIRST_CHAT_MAX_CHARS = 5_850
+
+#: A realistic name and one-line description, as a model writes them for a first naming.
+WORST_NAME = "Flaky Test Fixer"
+WORST_DESCRIPTION = (
+    "Finds flaky tests in the nightly run, fixes what it can, and reports the result."
+)
+assert len(WORST_DESCRIPTION) == 80
+
+
+@pytest.mark.parametrize(
+    "first_chat",
+    [
+        # The worst cases: a name and look the first message or the person gave it.
+        "named_at_send",
+        "name_and_icon_chosen",
+        # An agent made with nothing picked, whose first turn names it.
+        "no_name",
+    ],
+)
 async def test_a_new_agents_first_chat_fits_budget(
+    first_chat: str,
     client_for: Any,  # noqa: F811
     db_uri: str,
     record_property: Any,
 ) -> None:
-    """The worst case: an agent made without a name, in its first chat."""
     client = client_for("factory")
     factory = client._transport.app.state.factory
-    created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+    body: dict[str, Any] = {}
+    if first_chat == "name_and_icon_chosen":
+        body = {"chosen_name": WORST_NAME, "icon": "rivet", "description": WORST_DESCRIPTION}
+    created = await client.post("/v1/omni-agents", headers=HEADERS, json=body)
     assert created.status_code == 200, created.text
     agent_id = created.json()["id"]
+    if first_chat == "named_at_send":
+        # What the first message's naming sets, before the agent's own first turn.
+        named = OmniAgentService(factory.project_store).name_at_send(
+            ALICE, agent_id, name=WORST_NAME, icon="rivet", description=WORST_DESCRIPTION
+        )
+        assert named is not None
     activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
     thread = _agent_in(db_uri, agent_id)
@@ -124,13 +157,13 @@ async def test_a_new_agents_first_chat_fits_budget(
     assert chat is not None
 
     omni = (OmniGuidanceProvider(factory).current_instructions(chat) or "").strip()
-    # Measured only once the naming step is really there. The naming step also sets the
+    # Measured only while the naming step is really there. The naming step also sets the
     # description, so the empty-description note isn't added on top of it.
     assert omni.startswith(NEW_AGENT_GUIDANCE)
     assert EMPTY_DESCRIPTION_NOTE not in omni
-    record_property("new_agent_first_chat_guidance_chars", len(omni))
-    print(f"A new agent's first chat: {len(omni):,} characters")
-    assert len(omni) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS, (
-        f"A new agent's first chat loads {len(omni):,} characters of Omni's fixed guidance, "
-        f"over the {ALWAYS_LOADED_GUIDANCE_MAX_CHARS:,} budget."
+    record_property(f"new_agent_first_chat_{first_chat}_chars", len(omni))
+    print(f"A new agent's first chat ({first_chat}): {len(omni):,} characters")
+    assert len(omni) <= NEW_AGENT_FIRST_CHAT_MAX_CHARS, (
+        f"A new agent's first chat ({first_chat}) loads {len(omni):,} characters of Omni's "
+        f"fixed guidance, over the {NEW_AGENT_FIRST_CHAT_MAX_CHARS:,} budget."
     )

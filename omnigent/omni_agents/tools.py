@@ -360,12 +360,13 @@ _SHARE_REVIEW_SCHEMA = {
 class AgentIntroduce(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The server's name limit: a name a person chose or the first message named can be longer.
     name: str = Field(
         min_length=1,
-        max_length=40,
+        max_length=120,
         description=(
             "Your job in two or three words, in title case, such as Alert Triage. "
-            'Never "Agent" or "Assistant".'
+            'Never "Agent", "Assistant" or "New agent".'
         ),
     )
     icon: str = Field(description="The pixel avatar from the list that suits your job.")
@@ -385,13 +386,6 @@ class AgentIntroduce(BaseModel):
         ),
     )
 
-    @field_validator("name")
-    @classmethod
-    def _not_generic(cls, value: str) -> str:
-        if value.strip().lower() in GENERIC_AGENT_NAMES:
-            raise ValueError('name must name the job, not "Agent" or "Assistant"')
-        return value
-
 
 def _introduce_schema() -> dict[str, Any]:
     from omnigent.server.omni_agents import AGENT_ICONS
@@ -401,10 +395,10 @@ def _introduce_schema() -> dict[str, Any]:
     return {
         "name": INTRODUCE_TOOL_NAME,
         "description": (
-            "Set your own name, icon and one-line description, and on your first naming your "
-            "starting instructions. The person's header and Agents list show the name and "
-            "icon at once. Only in a person's chat with you, for its owner or a Manager. "
-            "Returns your new name and icon. Only works in an Omni Agent's sessions."
+            "Set your own name, icon, one-line description and starting instructions. The "
+            "person's header and Agents list show the name and icon at once. Only in a "
+            "person's chat with you, for its owner or a Manager. Returns your new name and "
+            "icon. Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }
@@ -1937,7 +1931,8 @@ class OmniTaskTools:
         except OmnigentError as exc:
             return _error(exc.message)
         project = caller.project
-        if agent_block(project.config) is None:
+        block = agent_block(project.config)
+        if block is None:
             return _error(f"{INTRODUCE_TOOL_NAME} only works in an Omni Agent's sessions")
         # Its name and look are its Managers' to set, as on its Settings page; the team's
         # sessions run as the owner, so only a person's chat with it renames it.
@@ -1951,6 +1946,13 @@ class OmniTaskTools:
             return _error("This agent wasn't found")
         if agent.builtin is not None:
             return _error("Omni keeps its own name")
+        from omnigent.server.omni_agents import NAME_CHOSEN_KEY
+
+        # A name the first message gave, or the person chose, stays: the name passed here
+        # is ignored, so only a name this call sets must name the job.
+        keeps_name = agent.named_at_send or (agent.unnamed and block.get(NAME_CHOSEN_KEY) is True)
+        if not keeps_name and spec.name.strip().lower() in GENERIC_AGENT_NAMES:
+            return _error('name must name the job, not "Agent", "Assistant" or "New Agent"')
         instructions = seeded_mandate(spec.instructions)
         if instructions and not agent.awaiting_introduction:
             return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
