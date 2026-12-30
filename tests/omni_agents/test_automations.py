@@ -14,6 +14,7 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.native.unprompted_tools import UNPROMPTED_OMNIGENT_TOOLS
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     MATCH_TRIGGER_PREFIX,
@@ -1123,6 +1124,18 @@ def test_a_run_reads_only_and_checks_for_late_mcp_tools_before_giving_up() -> No
         in brief
     )
     assert brief.index("Investigating is read-only") < brief.index("Finish your final reply")
+
+
+def test_a_run_that_could_not_do_its_job_is_told_to_report_it_as_failed() -> None:
+    """Without a report, a run whose folder or service was missing was saved as succeeded."""
+    brief = " ".join(agent_run_brief(_task()).split())
+    assert "first report the run with sys_scheduled_run_report, blocked or failed" in brief
+    assert "then end with an OUTCOME line saying what stopped you." in brief
+    assert brief.index("sys_scheduled_run_report") < brief.index("Finish your final reply")
+    # Native runs get the tool without the brief having to load it.
+    assert "sys_scheduled_run_report" in UNPROMPTED_OMNIGENT_TOOLS
+    # A run that continues a session is saved once its prompt is in; it can't report.
+    assert "sys_scheduled_run_report" not in agent_run_brief(_task(), can_report=False)
 
 
 def test_a_task_without_a_thread_adds_to_the_open_task_with_its_title(

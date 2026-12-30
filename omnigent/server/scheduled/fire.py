@@ -1866,7 +1866,10 @@ async def _continue_session(
         host_registry=deps.host_registry,
     )
     # A run as an agent ends with the outcome line its run history shows.
-    omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
+    # This run is saved once its prompt is in, so it can't report a job it couldn't do.
+    omni_agent_automations.note_agent_run(
+        await _continued_agent_project(deps, task), task, can_report=False
+    )
     if is_trigger_automation(task):
         # The prompt starts the check; the session's turn is what keeps the automation
         # "checking" until it ends, so the session is registered before the prompt goes in.

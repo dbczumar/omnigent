@@ -34,6 +34,10 @@ GUARDS = [
     "Before you conclude that a service has no tools here, search for them with tool search "
     "if your harness has it. If its MCP server is still connecting, wait and check again, for "
     "up to two minutes in all; only then say the service is unreachable.\n",
+    "If you couldn't do what this automation asks (something it needs is missing, "
+    "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
+    "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
+    "stopped you.\n",
 ]
 TRIGGER_SCOPE = [
     "If this check finds more than one separate item, don't handle them here: "
@@ -118,4 +122,8 @@ def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
     assert agent_run_brief(trigger) == expected("Triage incidents", "".join(TRIGGER_SCOPE))
     assert agent_run_brief(trigger, match=match) == expected(
         "Triage incidents", MATCH_SCOPE[0] + match + MATCH_SCOPE[1]
+    )
+    # A run that continues a session can't report, so the web must hide it without that line.
+    assert agent_run_brief(_task(), can_report=False) == expected("Triage incidents", "").replace(
+        GUARDS[2], ""
     )
