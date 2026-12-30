@@ -64,7 +64,8 @@ async def test_a_worker_saves_under_its_role_name_into_its_own_ticket(
                 client, worker, "memory_write", parse_json=False, path=path, text="Step 2 of 4."
             )
             assert not failed and text == f"Memory saved at {checkpoint}.", (path, text)
-        assert memory.read(checkpoint)["text"] == "Step 2 of 4."
+        saved = memory.read(checkpoint)
+        assert saved is not None and saved["text"] == "Step 2 of 4."
         assert memory.read(f"/identities/{role}/working-state") is None
 
         # Its notes, named in full or relative, are kept with its ticket.
@@ -103,7 +104,9 @@ async def test_a_save_in_a_persons_own_memory_shape_lands_on_the_board(
         memory = _shared(client, project_id)
         tickets = SqlAlchemyProjectTicketStore(db_uri)
         task = await _task(client, _session(db_uri, project_id, ALICE), "Fix the fork checks")
-        number = tickets.get_ticket(project_id, task).number
+        ticket = tickets.get_ticket(project_id, task)
+        assert ticket is not None
+        number = ticket.number
         worker = _worker(client, db_uri, project_id, task, name="Engineer", ticket_worker=True)
 
         # `content` is the text, `description` is dropped and said so, and a task's
@@ -121,6 +124,7 @@ async def test_a_save_in_a_persons_own_memory_shape_lands_on_the_board(
         assert not failed and text.startswith("Memory saved for everyone"), text
         assert text.endswith(DESCRIPTION_DROPPED), text
         entry = memory.read("/project/gotchas/fork-checks")
+        assert entry is not None
         assert entry["text"].startswith("Fork PRs get no secrets")
         assert entry["source"]["kind"] == "ticket"
 
@@ -153,7 +157,9 @@ async def test_a_ticket_no_one_owns_isnt_shared_or_steered_into_role_notes(
         memory = _shared(client, project_id)
         tickets = SqlAlchemyProjectTicketStore(db_uri)
         task = await _task(client, _session(db_uri, project_id, ALICE), "Any task")
-        stage = tickets.get_ticket(project_id, task).stage_id
+        ticket = tickets.get_ticket(project_id, task)
+        assert ticket is not None
+        stage = ticket.stage_id
         plain = tickets.create_ticket(
             project_id, title="Board chore", description="", stage_id=stage, actor=EventActor()
         )
