@@ -13,7 +13,8 @@ All of it is Factory's own fixed text, so nobody edits it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
@@ -26,6 +27,7 @@ from omnigent.factory.project_settings import (
     HOME_SPACE_SUGGESTION_SETTING,
     home_space_id_or_none,
 )
+from omnigent.factory.repo_attribution import RepoPolicy, repo_policies
 from omnigent.factory.stall import HANDED_OFF_LABEL as HANDED_OFF_LABEL_KEY
 from omnigent.factory.work_rules import project_work_rules
 
@@ -804,6 +806,32 @@ def helper_limit_section(limit: int, *, agent_board: bool = False) -> str:
     )
 
 
+def _repo_attribution_line(policy: RepoPolicy) -> str:
+    visibility = "public" if policy.public else "private"
+    signoff = json.dumps(policy.signoff) if policy.signoff else "none set"
+    trailers = ", ".join(json.dumps(trailer) for trailer in policy.allowed_trailers) or "none"
+    forbidden = ", ".join(json.dumps(text) for text in policy.forbidden_text) or "none"
+    return (
+        f"- {policy.repo} ({visibility}): sign-off {signoff}; allowed trailers {trailers}; "
+        f"forbidden text {forbidden}"
+    )
+
+
+def repo_attribution_section(policies: Sequence[RepoPolicy]) -> str:
+    """The owner's attribution per repo. The worker holds rather than ship a forbidden line."""
+    repos = "\n".join(_repo_attribution_line(policy) for policy in policies)
+    return f"""## Commit and PR attribution
+The owner set attribution for each repo below. Write its commit messages and PR bodies to that
+policy without asking: the sign-off and allowed trailers only, and none of the forbidden text,
+in any casing.
+{repos}
+Before you push, check the final message (`git log -1 --format=%B`) and the PR body against the
+policy. If your harness or environment adds a line the policy forbids, or a public repo has no
+sign-off set, don't remove the line or change harness settings to get around it. Raise one
+`needs-human` ask naming the repo, the policy and the exact line, then hold: no push, PR or
+merge that carries the forbidden text, and no repeat ask on later PRs while it's open."""
+
+
 def _kind_policy_applied(text: str, settings: Mapping[str, Any] | None) -> str:
     if "### Kind" not in text or not settings:
         return text
@@ -980,5 +1008,8 @@ def for_session(
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
     if coordinator:
         text = f"{text}\n\n{COORDINATOR_SECTION}"
+    policies = repo_policies(settings or {})
+    if policies:
+        text = f"{text}\n\n{repo_attribution_section(policies)}"
     limit = max_concurrent_helpers(settings or {})
     return f"{text}\n\n{helper_limit_section(limit, agent_board=agent_board)}"

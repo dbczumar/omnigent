@@ -40,6 +40,11 @@ from omnigent.factory.project_settings import (
     factory_turned_on,
     home_space_id_or_none,
 )
+from omnigent.factory.repo_attribution import (
+    REPO_ATTRIBUTION_SETTING,
+    RepoAttribution,
+    repo_policies,
+)
 from omnigent.factory.role_agents import mint_lead_agent
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.share_provider import SHARE_PAGE_MAX
@@ -114,6 +119,8 @@ class FactorySettingsChange(BaseModel):
     work_rules: WorkRules | KindEdit | None = None
     # The settings store checks its range.
     max_concurrent_helpers: StrictInt | None = None
+    # The settings store checks each repo and the total size.
+    repo_attribution: RepoAttribution | None = None
 
     @field_validator("work_rules", mode="before")
     @classmethod
@@ -172,6 +179,9 @@ def settings_view(
         view["work_rules_fingerprint"] = work_rules_fingerprint(settings)
     if caller.acts_as_owner:
         view["board_readers"] = list(settings.get("board_readers") or [])
+        view[REPO_ATTRIBUTION_SETTING] = {
+            "repos": [policy.model_dump(mode="json") for policy in repo_policies(settings)]
+        }
         home_space_id = settings.get(HOME_SPACE_SETTING)
         view["home_space_id"] = home_space_id if isinstance(home_space_id, str) else None
         view[HOME_SPACE_SUGGESTION_SETTING] = home_space_id_or_none(

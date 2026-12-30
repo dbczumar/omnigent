@@ -21,6 +21,7 @@ from omnigent.factory.instructions import (
     identity_block,
     mandate_block,
 )
+from omnigent.factory.repo_attribution import REPO_ATTRIBUTION_SETTING, RepoPolicy
 from omnigent.factory.role_guidance import (
     _MESSAGE_HANDOFF,
     _MESSAGE_HANDOFF_BULLET,
@@ -38,6 +39,7 @@ from omnigent.factory.role_guidance import (
     for_session,
     helper_limit_section,
     home_space_section,
+    repo_attribution_section,
 )
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.spec.skill_sources import FRAMEWORK_SKILLS_DIR
@@ -879,3 +881,43 @@ def test_roles_follow_human_ticket_priorities(text: str) -> None:
         "Filing at a requester's stated priority counts as that request",
     ):
         assert required in flat
+
+
+ATTRIBUTION_HEADING = "## Commit and PR attribution"
+ATTRIBUTION_POLICY = {
+    "repos": [
+        {
+            "repo": "example-org/example-repo",
+            "public": True,
+            "signoff": "Jane Example <jane@example.com>",
+            "forbidden_text": ["Example Assistant"],
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("identity", [LEAD, SimpleNamespace(id="reviewer-id", is_lead=False)])
+def test_the_attribution_section_reaches_each_role_only_when_a_repo_is_configured(
+    identity: SimpleNamespace,
+) -> None:
+    configured = for_session(
+        identity, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING in configured
+    assert (
+        repo_attribution_section(
+            [
+                RepoPolicy.model_validate(ATTRIBUTION_POLICY["repos"][0]),
+            ]
+        )
+        in configured
+    )
+    for settings in ({}, {REPO_ATTRIBUTION_SETTING: {"repos": []}}, {REPO_ATTRIBUTION_SETTING: 3}):
+        assert ATTRIBUTION_HEADING not in for_session(identity, router_id=None, settings=settings)
+
+
+def test_a_session_with_no_role_gets_no_attribution_section() -> None:
+    text = for_session(
+        None, router_id=None, settings={REPO_ATTRIBUTION_SETTING: ATTRIBUTION_POLICY}
+    )
+    assert ATTRIBUTION_HEADING not in text
