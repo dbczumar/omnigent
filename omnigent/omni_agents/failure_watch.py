@@ -67,6 +67,7 @@ from omnigent.factory.stall import (
     WAITING_LABEL,
     assignee_role,
     genuine_activity,
+    held_for_go,
     parse_wait,
     stall_rules,
     system_event,
@@ -1331,7 +1332,8 @@ class FailureWatch:
     ) -> None:
         """Start, flag or clear a task the chat kept for this agent's own workers."""
         waited = self._clock() - ticket.created_at
-        if waited < OWN_WORK_RETRY_SECONDS:
+        # Not started because the person said not to start it yet.
+        if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
             return
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]

@@ -1338,6 +1338,52 @@ async def test_a_queued_hand_off_is_sent_again_within_seconds_and_says_where_it_
 
 
 @pytest.mark.asyncio
+async def test_own_work_the_person_said_not_to_start_yet_is_neither_started_nor_flagged(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=project_id
+    )
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Write a one-line haiku about tea",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, project_id),
+        labels=[
+            {"key": TASK_LABEL_KEY, "value": ""},
+            {"key": "assignee", "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": "waiting", "value": "go"},
+        ],
+    )
+    started: list[tuple[str, str]] = []
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        started.append((project_id, ticket_id))
+
+    clock = [float(ticket.created_at + HAND_OFF_STALL_SECONDS + 1)]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, reconcile=reconcile, clock=lambda: clock[0]
+    )
+    await watch.check_once()
+    await watch.check_once()
+    assert started == [] and delivery.sent == []
+    stored = tickets.get_ticket(project_id, ticket.id)
+    assert stored is not None
+    assert STUCK_LABEL not in [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
 async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and_cleared(
     client_for: Any,  # noqa: F811
     db_uri: str,

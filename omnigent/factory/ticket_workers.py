@@ -46,7 +46,7 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
@@ -748,6 +748,9 @@ class TicketWorkers:
                 await self._archive(project, ticket, session, involvement)
         if ended:
             return None
+        if current is None and held_for_go(ticket.labels):
+            # The person said not to start it yet; removing the wait starts it.
+            role_id = None
         worker = (
             await self._reconcile_one(project, ticket, role_id, current, review=None)
             if role_id is not None
