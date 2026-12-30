@@ -184,9 +184,16 @@ def _own_update(
     what was delivered, so none of those counts. With *full*, the latest update is the
     whole comment it was cut from.
     """
-    events = _since_reopened(
-        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    )
+    from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
+
+    events = [
+        event
+        for event in _since_reopened(
+            factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+        )
+        # The server's note on where the worker started, posted as the worker: never a result.
+        if not (event.kind == "comment" and event.payload.get("text") == NO_WORKTREE_COMMENT)
+    ]
     written = [
         str(event.payload["text"]).strip()
         for event in events
