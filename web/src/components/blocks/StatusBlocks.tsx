@@ -1337,7 +1337,7 @@ const TASK_NOTICE_LINK_COMPONENTS = { a: TaskNoticeLink };
  * A task's result as Markdown. Its file names link to the files the task attached: the
  * chat's workspace does not hold them, the ticket does.
  */
-function TaskNoticeResult({
+export function TaskNoticeResult({
   text,
   detail,
   projectId,

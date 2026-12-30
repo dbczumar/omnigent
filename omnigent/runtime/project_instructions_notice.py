@@ -1,5 +1,6 @@
 """Compose project instruction updates for Claude's hidden runtime context."""
 
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -30,16 +31,16 @@ PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE = (
     "Omnigent: this session's guidance changed after it launched. Each section below "
     "replaces the section with the same heading that Omnigent supplied earlier "
     + _PRESERVED_CONTEXT_NOTICE
-    + "A replaced section keeps its place and rank. Follow them from now on. "
-    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+    + "A replaced section keeps its place and rank. A ### section replaces only its own "
+    "subsection. Follow them from now on. " + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
 PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE = (
     "Omnigent: this session's project instructions changed after it launched. Each section "
     "below replaces the section with the same heading in the guidance Omnigent supplied at "
     "launch "
     + _PRESERVED_CONTEXT_NOTICE
-    + "A replaced section keeps its place and rank. Follow them from now on. "
-    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+    + "A replaced section keeps its place and rank. A ### section replaces only its own "
+    "subsection. Follow them from now on. " + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
 PROJECT_INSTRUCTIONS_REST_NOTICE = (
     "Omnigent: more of this session's guidance changed after it launched. The sections "
@@ -83,27 +84,76 @@ PROJECT_IDENTITY_HEADING = "## Project identity: "
 # The rules that bind most go first, so even a saved-output preview carries them.
 _BINDING_HEADINGS = (AGENT_MANDATE_HEADING, PROJECT_MANDATE_HEADING)
 _SECTION_BREAK = re.compile(r"\n\n(?=## )")
+# Subsections of a "##" section, which an edit to one of them resends alone.
+_SUBSECTION_BREAK = re.compile(r"\n\n(?=### )")
 # Wrapped project text, such as a mandate, whose own headings don't start a section. Its
 # tags and markers are defused inside, so the text can't close the block early.
 _WRAPPED_BLOCK = re.compile(r"<([a-z_]+)>\n.*?\n</\1>|<<<([A-Z_]+)\n.*?\n\2>>>", re.DOTALL)
+# A fenced code block's "#" lines are code, not headings, so a break inside one is not a break.
+# Backtick and tilde fences, indented or not, close with the fence that opened them.
+_FENCED_BLOCK = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
-def _sections(text: str) -> list[str]:
-    wrapped = [match.span() for match in _WRAPPED_BLOCK.finditer(text)]
+def _split_at(pattern: re.Pattern[str], text: str) -> list[str]:
+    """*text* cut before each *pattern* break that is not inside a wrapped or fenced block."""
+    protected = [
+        match.span() for regex in (_WRAPPED_BLOCK, _FENCED_BLOCK) for match in regex.finditer(text)
+    ]
     starts = [
         0,
         *(
             match.end()
-            for match in _SECTION_BREAK.finditer(text)
-            if not any(a < match.start() < b for a, b in wrapped)
+            for match in pattern.finditer(text)
+            if not any(a < match.start() < b for a, b in protected)
         ),
     ]
     pieces = (text[a:b] for a, b in zip(starts, [*starts[1:], len(text)], strict=True))
     return [piece.strip("\n") for piece in pieces if piece.strip()]
 
 
+def _sections(text: str) -> list[str]:
+    """The sections of *text*: each "##" section, with a non-binding one cut at its "###"s.
+
+    A mandate or role stays whole, so its subsections keep the binding rules together.
+    """
+    sections: list[str] = []
+    for section in _split_at(_SECTION_BREAK, text):
+        # Text before any heading is a notice that frames what follows, so its subsections
+        # are still cut off from it.
+        if _is_binding(section) and _heading(section) is not None:
+            sections.append(section)
+        else:
+            sections.extend(_split_at(_SUBSECTION_BREAK, section))
+    return sections
+
+
 def _heading(section: str) -> str | None:
-    return section.split("\n", 1)[0] if section.startswith("## ") else None
+    return section.split("\n", 1)[0] if section.startswith(("## ", "### ")) else None
+
+
+def _section_keys(sections: list[str]) -> list[tuple[str, str] | None]:
+    """Each section's identity: its heading under the "##" section it sits in.
+
+    A "###" title can repeat under two "##" parents, so the parent is part of the key. Text
+    before any heading has no key, and nothing matches it.
+    """
+    parent = ""
+    keys: list[tuple[str, str] | None] = []
+    for section in sections:
+        heading = _heading(section)
+        if heading is None:
+            keys.append(None)
+        elif heading.startswith("## "):
+            parent = heading
+            keys.append(("", heading))
+        else:
+            keys.append((parent, heading))
+    return keys
+
+
+def _repeats(keys: Sequence[tuple[str, str] | None]) -> bool:
+    named = [key for key in keys if key is not None]
+    return len(set(named)) != len(named)
 
 
 def _binding_first(sections: list[str]) -> list[str]:
@@ -212,24 +262,134 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     original order. Otherwise each part is its own payload, so the binding part is never
     behind the launch text in a preview.
 
+    The line that names removed subsections, which an update ends with, drops those from the
+    launch copy.
+
     :param update: The session's saved update notice and text, or ``""``.
     :param launch: The launch text, or ``""``.
     """
-    update_sections = _sections(update)
-    update_headings = {h for h in map(_heading, update_sections) if h}
+    body, closing_line, removed = _split_removed(update)
+    update_sections = _sections(body)
     update_binding = [s for s in update_sections if _is_binding(s)]
-    kept_launch = [
-        s
-        for s in _sections(launch)
-        if not (update_binding and _is_binding(s)) and _heading(s) not in update_headings
-    ]
-    whole = "\n\n".join([*update_sections, *kept_launch])
+    launch_sections = _sections(launch)
+    merged = _merge_into_launch(
+        update_sections,
+        _section_keys(update_sections),
+        launch_sections,
+        _section_keys(launch_sections),
+        removed,
+    )
+    closing = [closing_line] if closing_line else []
+    whole = "\n\n".join([*update_binding, *merged, *closing])
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
         return whole, ""
-    binding = [*update_binding, *(s for s in kept_launch if _is_binding(s))]
-    rest = [s for s in update_sections if not _is_binding(s)]
-    rest += [s for s in kept_launch if not _is_binding(s)]
+    binding = [*update_binding, *(s for s in merged if _is_binding(s))]
+    rest = [*(s for s in merged if not _is_binding(s)), *closing]
+    # Each part is cut into hook pieces by hook_chunks, so it is not capped here.
     return "\n\n".join(binding), "\n\n".join(rest)
+
+
+def _merge_into_launch(
+    update_sections: list[str],
+    update_keys: list[tuple[str, str] | None],
+    launch_sections: list[str],
+    launch_keys: list[tuple[str, str] | None],
+    removed: list[str],
+) -> list[str]:
+    """The launch sections in their place, each replaced by the update's section under its key.
+
+    A section the update doesn't resend stays as the launch wrote it, so an edit to one
+    subsection leaves its siblings alone. A launch subsection the update names as removed is
+    dropped. A new subsection goes after the last section of its "##" parent, and a new "##"
+    goes at the end. A binding update section replaces the launch's binding sections, which
+    the update carries first.
+
+    :param removed: The titles from the update's no-longer-apply line, see :func:`_removal_title`.
+    """
+    if _repeats(update_keys) or (_repeats(launch_keys) and update_sections):
+        # A repeated key can't be matched one to one, so the update's sections stand in for
+        # the launch's. compose resends the whole text when the launch repeats a key.
+        return [s for s in update_sections if not _is_binding(s)]
+    update_has_binding = any(_is_binding(s) for s in update_sections)
+    # A bare "##" in the update has lost its intro, so it replaces the launch's intro too.
+    resent = {
+        key: section
+        for section, key in zip(update_sections, update_keys, strict=True)
+        if key is not None and not _is_binding(section)
+    }
+    gone = _removed_keys(launch_keys, set(update_keys), removed)
+    merged: list[tuple[tuple[str, str] | None, str]] = []
+    for section, key in zip(launch_sections, launch_keys, strict=True):
+        if (update_has_binding and _is_binding(section)) or key in gone:
+            continue
+        merged.append((key, resent.get(key, section)))
+    launch_key_set = set(launch_keys)
+    for section, key in zip(update_sections, update_keys, strict=True):
+        if key is None or _is_binding(section) or key in launch_key_set:
+            continue
+        if key[0]:
+            merged.insert(_block_end(merged, key[0]), (key, section))
+        else:
+            merged.append((key, section))
+    return [section for _, section in merged]
+
+
+def _block_end(merged: list[tuple[tuple[str, str] | None, str]], parent: str) -> int:
+    """The index just after *parent*'s block: the "##" section and the subsections under it."""
+    end = len(merged)
+    for index, (key, _) in enumerate(merged):
+        if key is not None and (key == ("", parent) or key[0] == parent):
+            end = index + 1
+    return end
+
+
+def _removed_keys(
+    launch_keys: list[tuple[str, str] | None],
+    update_keys: set[tuple[str, str] | None],
+    removed: list[str],
+) -> set[tuple[str, str]]:
+    """The launch sections that *removed* names and the update doesn't resend.
+
+    A bare title is named only when no section shares it, so it stands for every launch copy
+    with that title.
+    """
+    gone: set[tuple[str, str]] = set()
+    for key in launch_keys:
+        if key is None or key in update_keys:
+            continue
+        parent, title = key
+        if title in removed or (parent and f"{title} under {parent}" in removed):
+            gone.add(key)
+    return gone
+
+
+def _lost_keys(
+    keys: list[tuple[str, str] | None], earlier: Sequence[str | None]
+) -> list[tuple[str, str]] | None:
+    """The sections of the *earlier* texts whose keys *keys* lacks, or ``None`` when they
+    can't be matched by heading."""
+    removed_keys: list[tuple[str, str]] = []
+    for earlier_text in earlier:
+        before_keys = _section_keys(_sections(earlier_text or ""))
+        if None in before_keys and earlier_text:
+            return None
+        if len(set(before_keys)) != len(before_keys):
+            return None
+        removed_keys += [
+            key
+            for key in before_keys
+            if key is not None and key not in keys and key not in removed_keys
+        ]
+    return removed_keys
+
+
+def _removal_line(keys: list[tuple[str, str] | None], removed_keys: list[tuple[str, str]]) -> str:
+    """The line naming *removed_keys*, or ``""`` when none were removed."""
+    if not removed_keys:
+        return ""
+    titles = [key[1] for key in (*keys, *removed_keys) if key is not None]
+    names = [_removal_title(key, titles) for key in removed_keys]
+    return _REMOVED_LINE_LEAD + ", ".join(_quoted(name) for name in names) + "."
 
 
 def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[str], str] | None:
@@ -239,28 +399,103 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     a heading used twice, or a change that no section shows.
     """
     current = _sections(text)
-    headings = [_heading(section) for section in current]
-    if None in headings or len(set(headings)) != len(headings):
+    keys = _section_keys(current)
+    if None in keys or len(set(keys)) != len(keys):
         return None
-    removed: list[str] = []
-    changed: list[str] = []
+    removed_keys = _lost_keys(keys, earlier)
+    if removed_keys is None:
+        return None
+    changed: set[int] = set()
     for earlier_text in earlier:
         before = _sections(earlier_text or "")
-        before_headings = [_heading(section) for section in before]
-        if None in before_headings and earlier_text:
-            return None
-        if len(set(before_headings)) != len(before_headings):
-            return None
-        changed += [s for s in current if s not in before and s not in changed]
-        removed += [h for h in before_headings if h and h not in headings and h not in removed]
-    if not changed and not removed:
+        # Compared by (heading, text) pairs: the same body under another parent is a change.
+        before_pairs = set(zip(_section_keys(before), before, strict=True))
+        changed.update(
+            i for i, pair in enumerate(zip(keys, current, strict=True)) if pair not in before_pairs
+        )
+    if not changed and not removed_keys:
         # Only the order or spacing changed, which no section can say.
         return None
-    tail = ""
-    if removed:
-        gone = ", ".join(f'"{heading}"' for heading in removed)
-        tail = f"These sections Omnigent supplied earlier no longer apply: {gone}."
-    return _binding_first([s for s in current if s in changed]), tail
+    return _binding_first(_with_parents(current, keys, changed)), _removal_line(keys, removed_keys)
+
+
+def _whole_text_removal(text: str, launched: tuple[str | None]) -> str:
+    """The removal line for a whole-text update: the launched guidance sections *text* lacks.
+
+    Only guidance the process launched with can be named, so sections the launch added on
+    its own, such as memory guidance, are never dropped.
+    """
+    keys = _section_keys(_sections(text))
+    if None in keys or len(set(keys)) != len(keys):
+        return ""
+    removed_keys = _lost_keys(keys, launched)
+    return _removal_line(keys, removed_keys or [])
+
+
+# Opens the line that names the sections an update removed. Each name is a JSON string, so a
+# title with a quote in it still reads back as one name.
+_REMOVED_LINE_LEAD = "These sections Omnigent supplied earlier no longer apply: "
+
+
+def _quoted(name: str) -> str:
+    return json.dumps(name, ensure_ascii=False)
+
+
+def _removal_title(key: tuple[str, str], titles: list[str]) -> str:
+    """A removed section's name: its title, led by its "##" parent when another section
+    shares the title, so the name says which one is gone."""
+    parent, title = key
+    if parent and titles.count(title) > 1:
+        return f"{title} under {parent}"
+    return title
+
+
+def _split_removed(text: str) -> tuple[str, str, list[str]]:
+    """*text* without its no-longer-apply line, that line, and the titles it names.
+
+    The line counts only as one paragraph ending in a list of strings. Guidance that quotes
+    the lead without that shape is text, so it can't fail the hook. A guidance paragraph that
+    is exactly the removal line's form would still be read as it, since the two can't be told
+    apart from the text alone.
+    """
+    start = text.rfind(_REMOVED_LINE_LEAD)
+    if start == -1 or (start > 0 and not text[:start].endswith("\n\n")):
+        return text, "", []
+    line = text[start:]
+    if "\n" in line or not line.endswith("."):
+        return text, "", []
+    try:
+        names = json.loads("[" + line[len(_REMOVED_LINE_LEAD) : -1] + "]")
+    except ValueError:
+        return text, "", []
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return text, "", []
+    return text[:start].rstrip("\n"), line, names
+
+
+def _with_parents(
+    current: list[str], keys: list[tuple[str, str] | None], changed: set[int]
+) -> list[str]:
+    """The changed sections, each subsection led by its "##" section when that isn't sent.
+
+    A "###" title alone doesn't say which section it belongs to, so the "##" piece goes first.
+    That piece is its intro as it stands, or its heading alone when it has none. Sending the
+    intro as it is replaces the launch copy with the same text, so only a "##" that really
+    lost its intro removes one.
+    """
+    sent = {keys[i] for i in changed}
+    piece_by_key = {key: current[i] for i, key in enumerate(keys) if key is not None}
+    out: list[str] = []
+    led: set[tuple[str, str]] = set()
+    for i in sorted(changed):
+        key = keys[i]
+        if key is not None and key[0]:
+            parent = ("", key[0])
+            if parent not in sent and parent not in led:
+                out.append(piece_by_key[parent])
+                led.add(parent)
+        out.append(current[i])
+    return out
 
 
 def _update_parts(notice: str, sections: list[str], tail: str) -> tuple[str, str]:
@@ -328,7 +563,10 @@ def compose_session_start_update(text: str | None, *, launched: tuple[str | None
         return ""
     if not text:
         return PROJECT_INSTRUCTIONS_REMOVED_NOTICE
-    whole = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text
+    removal = _whole_text_removal(text, launched) if launched is not None else ""
+    whole = (
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + text + (f"\n\n{removal}" if removal else "")
+    )
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
         return whole
     changed = _changed_sections(text, launched) if launched is not None else None

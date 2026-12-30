@@ -1660,6 +1660,16 @@ def test_a_fresh_session_run_is_told_its_previous_runs_report(db_uri: str) -> No
         finished_at=1798670000,
         conversation_id=_conversation_with_reply(db_uri, reply),
     )
+    # A later run that failed may not have checked, so it isn't the baseline either.
+    tasks.create_run(
+        uuid.uuid4().hex,
+        task.id,
+        "failed",
+        scheduled_at=1798670400,
+        fired_at=1798670410,
+        finished_at=1798670500,
+        conversation_id=_conversation_with_reply(db_uri, "NOT CHECKED: the chat service"),
+    )
     # A later run whose session never started doesn't count as the previous one.
     tasks.create_run(
         uuid.uuid4().hex, task.id, "failed", scheduled_at=1798670700, finished_at=1798670701
@@ -1691,3 +1701,26 @@ def test_a_run_handling_one_listed_item_isnt_told_of_the_previous_run() -> None:
         assert previous_run_note(object(), Any, _task(), None) is None  # type: ignore[arg-type]
     finally:
         AGENT_RUN_MATCH.reset(token)
+
+
+def test_a_run_after_only_failed_runs_treats_everything_as_unreported(db_uri: str) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Chat watch",
+        "Watch the chat.",
+        "FREQ=HOURLY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    tasks.create_run(
+        uuid.uuid4().hex,
+        task.id,
+        "failed",
+        scheduled_at=1798669800,
+        finished_at=1798670000,
+        conversation_id=_conversation_with_reply(db_uri, "NOT CHECKED: the chat service"),
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, None)
+    assert note is not None and "treat everything you find as not yet reported" in note

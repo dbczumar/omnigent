@@ -434,6 +434,9 @@ const PREVIOUS_UNREADABLE =
   "This automation's earlier runs couldn't be read for this run. Say so in your " +
   "reply, and don't report anything as new that an earlier run may already have " +
   "reported.\n";
+const PREVIOUS_NONE_SUCCEEDED =
+  "None of this automation's earlier runs finished its check, so treat everything you " +
+  "find as not yet reported.\n";
 const PREVIOUS_HEAD = "This automation's previous run started ";
 const PREVIOUS_TAIL =
   "What it reported is already reported: don't report it again as new. Report only " +
@@ -508,7 +511,7 @@ function escapeRegExp(text: string): string {
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
-    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*${escapeRegExp(PREVIOUS_TAIL)})?` +
+    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*${escapeRegExp(PREVIOUS_TAIL)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
