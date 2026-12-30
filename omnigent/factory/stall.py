@@ -26,6 +26,7 @@ WAIT_FORMS = (
     "optionally followed by a note",
     "question, while the ticket has an open question",
     "budget, while the spend budget holds it",
+    "go, until the person who asked says to start it",
     "on T-12, while another ticket in this project is not done",
     "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
 )
@@ -33,6 +34,8 @@ _WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
 _WAIT_ON_BRANCH = re.compile(
     r"on ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@(\S+) past ([0-9a-fA-F]{7,40})"
 )
+#: A task the person said not to start yet waits on this until they say go.
+WAIT_FOR_GO = "go"
 #: The text the task hand-off writes, naming the agent that does the work.
 _HAND_OFF_WAIT = re.compile(r"on .+, which does it")
 
@@ -149,8 +152,10 @@ def stall_watched(
     :param linked: Whether the ticket has at least one linked session.
     :param prose_wait_ok: Allow a role's initial-stage wait with no parsed timestamp.
     """
-    if stage_id not in watched or any(
-        label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels
+    if (
+        stage_id not in watched
+        or held_for_go(labels)
+        or any(label.get("key") in (NEEDS_HUMAN_LABEL, HANDED_OFF_LABEL) for label in labels)
     ):
         return False
     if any(label.get("key") == WAITING_LABEL for label in labels):
@@ -159,6 +164,14 @@ def stall_watched(
     if assignee_role(labels) in roles or handled:
         return True
     return needs_link(labels, stage_id, watched) and linked
+
+
+def held_for_go(labels: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the person who asked said not to start this ticket until they say go."""
+    return any(
+        label.get("key") == WAITING_LABEL and str(label.get("value", "")).strip() == WAIT_FOR_GO
+        for label in labels
+    )
 
 
 def wait_ticket_number(value: str) -> int | None:
@@ -204,7 +217,7 @@ def check_wait_value(value: str) -> str:
     """
     text = value.strip()
     if (
-        text in ("question", "budget")
+        text in ("question", "budget", WAIT_FOR_GO)
         or wait_ticket_number(text) is not None
         or wait_branch(text) is not None
     ):
@@ -258,6 +271,7 @@ def untimed_wait_watched(
         and assignee_role(labels) in roles
         and any(label.get("key") == WAITING_LABEL for label in labels)
         and parse_wait(labels) is None
+        and not held_for_go(labels)
         and not any(label.get("key") == NEEDS_HUMAN_LABEL for label in labels)
     )
 

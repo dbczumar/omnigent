@@ -132,3 +132,41 @@ async def test_a_thread_made_before_the_fix_gets_its_labels_when_the_person_open
     finally:
         for undo in unregister:
             undo()
+
+
+async def test_a_thread_opened_directly_by_its_session_url_shows_its_harness_labels(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A chat loaded by its own URL must come back with the labels on that first read."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        omni_id = await _omni_with_team(client, db_uri)
+        asking = _native_session(db_uri, omni_id, ALICE)
+        failed, made = await _call(
+            client,
+            asking,
+            AGENT_CREATE_TOOL_NAME,
+            name="Deploys",
+            description="Ships releases through staging",
+        )
+        assert not failed, made
+        conversations = SqlAlchemyConversationStore(db_uri)
+        thread = conversations.create_conversation(
+            title="Deploys", agent_id=NATIVE_AGENT_ID, project_id=made["id"]
+        )
+        conversations.set_labels(thread.id, {THREAD_LABEL_KEY: made["id"]})
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, thread.id, LEVEL_OWNER)
+        assert WRAPPER_LABEL_KEY not in _labels(db_uri, thread.id)
+
+        loaded = await client.get(f"/v1/sessions/{thread.id}", headers=HEADERS)
+        assert loaded.status_code == 200, loaded.text
+        labels = loaded.json()["labels"]
+        assert labels[WRAPPER_LABEL_KEY] == _WRAPPER
+        assert labels[UI_MODE_LABEL_KEY] == UI_MODE_TERMINAL_VALUE
+        assert _labels(db_uri, thread.id)[WRAPPER_LABEL_KEY] == _WRAPPER
+        await _set_auto_mode(client, thread.id)
+    finally:
+        for undo in unregister:
+            undo()

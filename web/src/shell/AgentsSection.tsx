@@ -749,7 +749,7 @@ function AgentRowMenu({
         </DropdownMenuItem>
         {ordering && (
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger data-testid={`${testId}-move`}>
+            <DropdownMenuSubTrigger className="mobile-touch-target" data-testid={`${testId}-move`}>
               <ArrowUpDownIcon />
               Move
             </DropdownMenuSubTrigger>

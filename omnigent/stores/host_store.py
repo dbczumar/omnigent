@@ -170,6 +170,9 @@ class Host:
         ``{"claude-sdk": True, "codex": False}``. ``None`` when the
         host has never reported it (older host build) — unknown, not
         "nothing configured".
+    :param build_commit: Full commit the host's code was built from, as
+        reported by its latest connect, e.g. ``"06936ea9..."``. ``None`` when
+        that connect didn't report one.
     """
 
     host_id: str
@@ -184,6 +187,7 @@ class Host:
     terminating_sandbox_id: str | None = None
     deleted_at: int | None = None
     account_generation: str | None = None
+    build_commit: str | None = None
 
 
 ManagedSandboxScanCursor = tuple[str, int, str]
@@ -266,6 +270,7 @@ def _row_to_host(row: SqlHost) -> Host:
         deleted_at=row.deleted_at,
         account_generation=row.account_generation,
         configured_harnesses=_parse_configured_harnesses(row.configured_harnesses),
+        build_commit=row.build_commit,
     )
 
 
@@ -452,6 +457,7 @@ class HostStore:
         *,
         allow_host_id_reown: bool = False,
         configured_harnesses: dict[str, HarnessAvailability] | None = None,
+        build_commit: str | None = None,
         managed_token: str | None = None,
     ) -> Host:
         """
@@ -492,6 +498,9 @@ class HostStore:
             Written on every connect — including ``None`` from an older
             host that doesn't report it, which correctly resets any
             stale value back to "unknown".
+        :param build_commit: The host's build commit from its ``host.hello``
+            frame. Written on every connect like *configured_harnesses*, so a
+            value from an earlier connect is never served; ``None`` clears it.
         :param managed_token: Raw launch token for a managed host. When set,
             registration atomically revalidates the current credential instead
             of performing the external-host upsert path.
@@ -524,6 +533,7 @@ class HostStore:
                             status=encode_host_status("online"),
                             updated_at=now,
                             configured_harnesses=harnesses_json,
+                            build_commit=build_commit,
                         )
                     ),
                 )
@@ -558,6 +568,7 @@ class HostStore:
                 row.status = encode_host_status("online")
                 row.updated_at = now
                 row.configured_harnesses = harnesses_json
+                row.build_commit = build_commit
                 return _row_to_host(row)
 
             # host_id is new — check whether (workspace_id, user_id, name)
@@ -574,6 +585,7 @@ class HostStore:
                     generation=generation,
                     now=now,
                     configured_harnesses_json=harnesses_json,
+                    build_commit=build_commit,
                 )
                 if reowned is not None:
                     return reowned
@@ -601,6 +613,7 @@ class HostStore:
                     host_id,
                     now,
                     harnesses_json,
+                    build_commit,
                 )
                 return _row_to_host(row)
 
@@ -617,6 +630,7 @@ class HostStore:
                 created_at=now,
                 updated_at=now,
                 configured_harnesses=harnesses_json,
+                build_commit=build_commit,
             )
             session.add(row)
             return _row_to_host(row)
@@ -637,6 +651,7 @@ class HostStore:
         new_host_id: str,
         now: int,
         harnesses_json: str | None,
+        build_commit: str | None = None,
     ) -> SqlHost:
         """Replace a host row's host_id while repointing its conversations and tasks.
 
@@ -659,6 +674,7 @@ class HostStore:
         :param new_host_id: The host_id the host reconnected with.
         :param now: Unix epoch seconds for the updated_at timestamp.
         :param harnesses_json: JSON-encoded harness readiness, or None.
+        :param build_commit: The reconnecting host's build commit, or None.
         :returns: The newly inserted :class:`SqlHost` row.
         """
         old_host_id = row.host_id
@@ -716,6 +732,7 @@ class HostStore:
             sandbox_id=sandbox_id,
             terminating_sandbox_id=terminating_sandbox_id,
             configured_harnesses=harnesses_json,
+            build_commit=build_commit,
         )
         session.add(new_row)
         session.flush()
@@ -796,6 +813,7 @@ class HostStore:
         generation: str | None,
         now: int,
         configured_harnesses_json: str | None = None,
+        build_commit: str | None = None,
     ) -> Host | None:
         """Re-own an existing host_id row under a new ``(user_id, name)``.
 
@@ -847,6 +865,7 @@ class HostStore:
                 status=encode_host_status("online"),
                 updated_at=now,
                 configured_harnesses=configured_harnesses_json,
+                build_commit=build_commit,
             )
         )
         return Host(
@@ -860,6 +879,7 @@ class HostStore:
             sandbox_provider=existing.sandbox_provider,
             sandbox_id=existing.sandbox_id,
             configured_harnesses=_parse_configured_harnesses(configured_harnesses_json),
+            build_commit=build_commit,
         )
 
     def set_offline(self, host_id: str, *, cancelled: Callable[[], bool] | None = None) -> None:

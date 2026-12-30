@@ -802,6 +802,45 @@ async def test_removing_the_limit_tells_the_router_only_about_held_tickets(agent
 
 
 @pytest.mark.asyncio
+async def test_removing_the_limit_leaves_a_task_held_until_the_persons_go(agent: Any) -> None:
+    """Guards that the limit lifting doesn't start a task the person said not to start yet:
+    it gets no worker and isn't put to the router to triage."""
+    created = await agent.client.post(
+        f"/v1/projects/{agent.id}/tickets",
+        json={
+            "title": "Write a haiku about tea",
+            "labels": [{"key": TASK_LABEL_KEY}, {"key": "waiting", "value": "go"}],
+        },
+        headers=HEADERS,
+    )
+    assert created.status_code == 200, created.text
+    held = created.json()["id"]
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    router = _router(agent)
+    _spend(agent, worker, 1.5)
+    _turn_end(agent, worker)
+    await _settle(agent)
+    reconciled: list[str] = []
+
+    class Workers:
+        async def reconcile(self, _project_id: str, ticket_id: str) -> str | None:
+            reconciled.append(ticket_id)
+            return None
+
+    agent.app.state.ticket_workers = Workers()
+
+    with _Sent(agent) as sent:
+        removed = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _settle(agent)
+
+    assert held not in reconciled
+    assert [text for session, text in sent.turns if session == router] == []
+
+
+@pytest.mark.asyncio
 async def test_a_persons_answer_to_the_heads_up_wakes_no_router(agent: Any) -> None:
     """Guards that a person answering the heads-up below the limit closes it and starts no
     turn on the board's live router."""

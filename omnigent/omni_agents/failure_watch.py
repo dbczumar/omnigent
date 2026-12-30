@@ -67,6 +67,7 @@ from omnigent.factory.stall import (
     WAITING_LABEL,
     assignee_role,
     genuine_activity,
+    held_for_go,
     parse_wait,
     stall_rules,
     system_event,
@@ -76,6 +77,7 @@ from omnigent.factory.stall import (
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    first_worker_at,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -1331,7 +1333,8 @@ class FailureWatch:
     ) -> None:
         """Start, flag or clear a task the chat kept for this agent's own workers."""
         waited = self._clock() - ticket.created_at
-        if waited < OWN_WORK_RETRY_SECONDS:
+        # Not started because the person said not to start it yet.
+        if waited < OWN_WORK_RETRY_SECONDS or held_for_go(ticket.labels):
             return
         unstarted_prefix = own_work_stall_reason(0).rsplit(" after ", 1)[0]
         quiet_prefix = own_work_quiet_reason(0).rsplit(" ", 3)[0]
@@ -1410,6 +1413,11 @@ class FailureWatch:
                     and current.runner_id is None
                     and self._clock() - current.created_at >= STRANDED_AFTER_SECONDS
                 )
+        if started is False and waited >= HAND_OFF_STALL_SECONDS:
+            # A task held until the person's go is timed from its first worker, made then.
+            first = await asyncio.to_thread(first_worker_at, self._factory, project, ticket.id)
+            if first is not None:
+                waited = min(waited, self._clock() - first)
         if started is None or (not started and not hostless and waited < HAND_OFF_STALL_SECONDS):
             return
         moving = started and quiet is None
@@ -2432,7 +2440,9 @@ class FailureWatch:
                 self._factory.tickets.card_session_totals, project.id, waiting
             )
             unstarted = {ticket_id for ticket_id in waiting if not totals.get(ticket_id)}
-        waiting_on_it = [t for t in open_tickets if t.id not in unstarted]
+        waiting_on_it = [
+            t for t in open_tickets if t.id not in unstarted and not held_for_go(t.labels)
+        ]
         candidates = [
             t
             for t in waiting_on_it
