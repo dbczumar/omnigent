@@ -91,6 +91,12 @@ export interface GlobalTask {
    * whose sub-task runs isn't itself running; read its `sub_tasks`. Older servers omit it.
    */
   running?: boolean;
+  /**
+   * Whether the task is in hand: in progress and assigned to an agent, neither waiting on a
+   * person nor stuck, with or without a live worker. A task spins while any of its sub-tasks
+   * does. Always false once it's done. Older servers omit it.
+   */
+  spinning?: boolean;
   /** What a running session says it's doing, from its own task list; null when it says nothing. */
   step?: string | null;
   /**

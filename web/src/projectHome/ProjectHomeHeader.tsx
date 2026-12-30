@@ -20,7 +20,14 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { create } from "zustand";
 import { ProjectLandingIcon } from "@/components/ProjectIconPicker";
 import { useProjectHomePaletteCommands } from "@/projectHome/useProjectHomePaletteCommands";
@@ -491,7 +498,7 @@ export function ProjectHomeHeaderActions({ projectName }: { projectName: string 
       {projectId !== null && (
         <>
           {/* Phones keep their compact Lead control. */}
-          {boardOpen && isMobile && (
+          {isMobile && (
             <ProjectLeadButton
               projectId={projectId}
               plain={isPhone}
@@ -731,6 +738,15 @@ function ProjectHomeActionsMenu({
       : null;
   const [sharing, setSharing] = useState<string | null>(null);
   if (sharing !== null && sharing !== shareProjectId) setSharing(null);
+  // A session's Project Share link opens this dialog, and is consumed only once it can.
+  const shareRequested = searchParams.get("share") === "open";
+  useEffect(() => {
+    if (!shareRequested || shareProjectId === null) return;
+    setSharing(shareProjectId);
+    const next = new URLSearchParams(searchParams);
+    next.delete("share");
+    replaceSearchParams(next);
+  }, [shareRequested, shareProjectId, searchParams, replaceSearchParams]);
   // Set as the menu closes, so its focus return doesn't pull focus out of the dialog.
   const opening = useRef<
     "stages" | "mandate" | "share" | "homeSpace" | "tool" | "connections" | null
@@ -1104,6 +1120,8 @@ export function useProjectTicketSearchNavigation() {
     if (query.trim() !== "" && ["home", "rules"].includes(searchParams.get("tab") ?? "")) {
       const next = new URLSearchParams(searchParams);
       next.delete("tab");
+      // The view's chat stays with that view; the Board brings back its own.
+      next.delete(PROJECT_PANEL_SESSION_PARAM);
       replaceSearchParams(next);
     }
   };

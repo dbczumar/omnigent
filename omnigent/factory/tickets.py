@@ -886,12 +886,14 @@ def _with_ask(
     raised: TicketEvent | None = None,
     *,
     previous_stage_id: str | None = None,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     """*ticket* with its open ask, why, who it's routed to and its question, when it
     finished (see :func:`completed_at`), and its parent and ordered children.
 
     Reads the latest ``ask`` event, by index, only while ``needs-human`` is set, and its
-    stage moves only while it's in an end stage.
+    stage moves only while it's in an end stage. *receiving* also reads the receiving ticket
+    of a hand-off, which only a read of the ticket needs.
     """
     ask = None
     if needs_human(ticket.labels) is not None:
@@ -911,7 +913,7 @@ def _with_ask(
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket, receiving=receiving)
 
 
 # ── Sign-offs and asks ──────────────────────────────────────────────────────
@@ -1418,6 +1420,11 @@ def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
     return None if after == before else after or "reopened"
 
 
+def _check_position(ticket: Ticket, expected: int | None) -> None:
+    if expected is not None and ticket.next_event_position - 1 != expected:
+        raise OmnigentError("Ticket changed; reload before writing", code=ErrorCode.CONFLICT)
+
+
 def update_ticket(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -1426,6 +1433,8 @@ def update_ticket(
     title: str | None = None,
     description: str | None = None,
     stage_id: str | None = None,
+    priority: str | int | None = None,
+    expected_last_position: int | None = None,
     add_labels: Sequence[Mapping[str, Any]] = (),
     remove_labels: Sequence[str] = (),
     related_ids: Sequence[str] | None = None,
@@ -1434,7 +1443,6 @@ def update_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
-    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """Edit a ticket's fields, move it, change its labels, post a comment and add its
     outputs (the pull requests its work opened), at once.
@@ -1495,7 +1503,10 @@ def update_ticket(
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
     requested = (new_title, new_description, stage_id, new_priority, related, posted)
-    if all(value is None for value in requested) and not (added or removed or linked or options):
+    no_changes = all(value is None for value in requested) and not (
+        added or removed or linked or options
+    )
+    if no_changes and expected_last_position is None:
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
     current, current_reads = caller, reads
@@ -1521,6 +1532,9 @@ def update_ticket(
     decided: list[Ask] = []
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
+        if no_changes:
+            return TicketChange()
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
         stages = _stages(project) if project is not None else None
@@ -1639,6 +1653,8 @@ def update_ticket(
     if written is None:
         raise _ticket_not_found()
     ticket, events = written
+    if no_changes:
+        return _with_ask(factory, caller, ticket)
     asked = next((event for event in events if event.kind == ASK_EVENT), None)
     cascade = _agent_task_cancel_change(caller, events)
     if cascade is not None:
@@ -1735,6 +1751,7 @@ def comment_on_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
+    expected_last_position: int | None = None,
 ) -> dict[str, Any]:
     """Comment on a ticket (Editor), adding any *outputs* it reports; *final* posts its
     final update for the human.
@@ -1752,6 +1769,7 @@ def comment_on_ticket(
     decided: list[Ask] = []
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))
         settled = _settle(
@@ -2140,11 +2158,25 @@ def final_result(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str)
     return {**response, "state": "absent"}
 
 
+def get_ticket_url(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str
+) -> dict[str, Any]:
+    """Return authorized coordinates; only the connected client can supply a browser base."""
+    require_level(caller, LEVEL_READ)
+    ticket = _found(factory, caller, ticket_id)
+    return {
+        "ticket_url": None,
+        "workspace_id": current_workspace_id(),
+        "project_id": caller.project.id,
+        "number": ticket.number,
+    }
+
+
 def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -> dict[str, Any]:
     """A ticket, with its open ask and when it finished (see :func:`completed_at`)."""
     require_level(caller, LEVEL_READ)
     if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
-        return _with_ask(factory, caller, _found(factory, caller, ticket_id))
+        return _with_ask(factory, caller, _found(factory, caller, ticket_id), receiving=True)
     ticket, names, latest = factory.tickets.get_ticket_with_context(caller.project.id, ticket_id)
     if ticket is None:
         raise _ticket_not_found()
@@ -2170,16 +2202,30 @@ def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -
         "completed_at": completed_at(factory, ticket, _stages(caller.project)),
     }
     escalation.with_escalations(factory, caller.project, [view])
-    return _with_family(factory, caller, view)
+    return _with_family(factory, caller, view, ticket, receiving=True)
 
 
 def _with_family(
-    factory: FactoryRuntime, caller: FactoryCaller, view: dict[str, Any]
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    view: dict[str, Any],
+    ticket: Ticket,
+    *,
+    receiving: bool = False,
 ) -> dict[str, Any]:
     family = factory.tickets.get_family(caller.project.id, view["id"])
-    if family is None:
-        return {**view, "parent": None, "children": []}
-    return {**view, **family_view(factory, caller, family)}
+    shown = (
+        {**view, "parent": None, "children": []}
+        if family is None
+        else {**view, **family_view(factory, caller, family)}
+    )
+    if not receiving:
+        return shown
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import receiving_view
+
+    receiving_ticket = receiving_view(factory, caller, ticket)
+    return shown if receiving_ticket is None else {**shown, "receiving_ticket": receiving_ticket}
 
 
 _TICKET_NUMBER_REFERENCE = re.compile(r"T-([1-9][0-9]{0,14})", re.IGNORECASE)

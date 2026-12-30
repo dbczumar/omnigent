@@ -13929,6 +13929,26 @@ async def test_session_snapshot_reports_its_permission_mode(
     assert snapshot.json()["permission_mode"] == expected
 
 
+async def test_an_approval_skipping_mode_label_at_create_starts_in_the_launch_mode(
+    client: httpx.AsyncClient,
+) -> None:
+    """Readers that trust the label, such as a worker's permission ceiling, never see it."""
+    agent = await create_test_agent(
+        client, executor={"type": "omnigent", "config": {"harness": "codex-native"}}
+    )
+    session = await _create_session(
+        client,
+        agent["id"],
+        labels={"omnigent.codex_native.approval_mode": "full-access"},
+        terminal_launch_args=_APPROVE_FOR_ME,
+    )
+
+    snapshot = await client.get(f"/v1/sessions/{session['id']}")
+
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["labels"]["omnigent.codex_native.approval_mode"] == "approve-for-me"
+
+
 async def test_unreadable_claude_pane_reports_no_mode_over_saved_args(
     client: httpx.AsyncClient,
 ) -> None:

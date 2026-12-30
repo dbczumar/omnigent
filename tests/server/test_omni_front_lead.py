@@ -68,12 +68,12 @@ def test_guidance_lets_the_person_override_the_mode() -> None:
     )
 
 
-def test_guidance_never_blocks_the_chat() -> None:
-    _, _, rules = GUIDANCE.partition("**Never block the chat.**")
+def test_guidance_shows_approvals_as_a_card() -> None:
+    _, _, rules = GUIDANCE.partition("**Approvals show a card.**")
     rules = flat(rules.partition("\n- ")[0])
-    assert "Don't open a blocking question, approval prompt or elicitation" in rules
-    assert "permission prompt" in rules and "handed off" in rules
+    assert "shows a card the person answers in place" in rules
     assert "skips approvals" in rules
+    assert "Never tell a person to run a command" in rules
 
 
 def test_hand_off_line_is_one_line_naming_the_task() -> None:

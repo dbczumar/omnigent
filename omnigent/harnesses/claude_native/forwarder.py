@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapp
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, NotRequired, Protocol, TypedDict, cast, override
+from typing import TYPE_CHECKING, Literal, NotRequired, Protocol, TypedDict, cast, override
 
 import httpx
 
@@ -63,6 +63,7 @@ from omnigent.harnesses.claude_native.bridge import (
     read_transcript_items_since_with_position,
     read_transcript_path,
     sandboxed_transcript_root,
+    stat_transcript,
     stop_hook_feedback_cancels,
     tally_transcript_cost,
     transcript_has_forked_from_marker,
@@ -1065,6 +1066,11 @@ class ServedClaudeModels(Protocol):
         ...
 
 
+#: What one answer probe says about a model: it replied, the provider refused it as
+#: not served, or the probe can't tell (a rate limit, an overload, a timeout, a crash).
+ClaudeModelAnswer = Literal["answered", "unserved", "unknown"]
+
+
 @dataclass(frozen=True)
 class UnservedModel:
     """
@@ -1248,6 +1254,16 @@ class _ForwardDedupeState:
     model_check_task: asyncio.Task[UnservedModel | None] | None = None
     unserved_model_pending: tuple[int, UnservedModel] | None = None
     unserved_model_post_retry_at: float = 0.0
+    # The report id of the latest prompt's API-retry failure: that turn's own Stop or
+    # StopFailure posts under the same id, so the parent takes the turn once.
+    api_retry_report_id: str | None = None
+    # Source ids of the latest turn's output in the latest read, mirrored yet or not. Prompts
+    # and local commands are no turn's output, though they are read after the turn ends.
+    turn_output_sources: frozenset[str] = frozenset()
+    # That output and the report id of the latest turn end whose post failed, as one refused
+    # for want of a dispatch: an item of it dropped later reports under the same id, so the
+    # parent takes the turn once.
+    refused_turn_report: tuple[frozenset[str], str] | None = None
     # Session already logged as moved off this runner, so the notice is not
     # repeated for every item dropped afterwards.
     session_not_bound_logged_for: str | None = None
@@ -1869,6 +1885,7 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
+                        _cancel_model_check(dedupe)
                         dedupe = _ForwardDedupeState()
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
@@ -1915,6 +1932,7 @@ async def forward_claude_transcript_to_session(
                         # A rotated session is a fresh dedupe context — reseed
                         # so the new session's first model observation doesn't
                         # post against the prior session's baseline.
+                        _cancel_model_check(dedupe)
                         dedupe = _ForwardDedupeState()
                         # The rotated session resolves to a new transcript +
                         # subagents/ dir, so prior cost entries are dead; drop
@@ -2087,6 +2105,7 @@ async def forward_claude_transcript_to_session(
                             # The fork is a fresh dedupe context: its first usage, model
                             # and cost observations must post against no baseline.
                             old_release = dedupe.old_session_release
+                            _cancel_model_check(dedupe)
                             dedupe = _ForwardDedupeState()
                             dedupe.old_session_release = old_release
                             cost_cache = {}
@@ -2922,6 +2941,16 @@ async def _post_external_conversation_items(
             batch_capability.supported = True
 
 
+def _contained_transcript_size(path: Path, transcript_root: Path | None) -> int | None:
+    """Size of a sub-agent transcript, or ``None`` when it's missing or outside its root."""
+    if transcript_root is not None and contained_transcript_path(path, transcript_root) is None:
+        return None
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 async def _forward_one_subagent(
     *,
     client: httpx.AsyncClient,
@@ -2949,14 +2978,9 @@ async def _forward_one_subagent(
     if transcript_root is not None and not _SANDBOXED_PLAIN_ID_RE.fullmatch(entry.subagent_id):
         return
     jsonl_path = subagents_dir / f"agent-{entry.subagent_id}.jsonl"
-    if (
-        transcript_root is not None
-        and contained_transcript_path(jsonl_path, transcript_root) is None
-    ):
-        return
-    try:
-        size = jsonl_path.stat().st_size
-    except OSError:
+    # A slow or hung filesystem must not stall the runner's event loop.
+    size = await asyncio.to_thread(_contained_transcript_size, jsonl_path, transcript_root)
+    if size is None:
         return
     if (
         size == entry.byte_offset
@@ -3503,10 +3527,12 @@ _UNRESOLVED_SUBAGENT_METAS_MAX_ENTRIES = 1024
 _SUBAGENT_RESOLVE_ATTEMPTS = 8
 
 
-def _file_change_key(path: Path) -> tuple[str, int, int] | tuple[str]:
+def _file_change_key(
+    path: Path, transcript_root: Path | None
+) -> tuple[str, int, int] | tuple[str]:
     """Name, size and mtime of *path*, or just its name when it cannot be stat'd."""
     try:
-        stat = path.stat()
+        stat = stat_transcript(path, transcript_root)
     except OSError:
         return (path.name,)
     return (path.name, stat.st_size, stat.st_mtime_ns)
@@ -3516,13 +3542,17 @@ def _subagent_resolve_inputs(
     transcript_path: Path,
     subagents_dir: Path,
     meta_paths: list[Path],
+    transcript_root: Path | None,
 ) -> dict[Path, tuple[object, ...]]:
     """Stat the files resolving each meta reads: the meta itself and every transcript."""
     transcripts = tuple(
-        _file_change_key(path)
+        _file_change_key(path, transcript_root)
         for path in [transcript_path, *sorted(subagents_dir.glob("agent-*.jsonl"))]
     )
-    return {meta_path: (_file_change_key(meta_path), transcripts) for meta_path in meta_paths}
+    return {
+        meta_path: (_file_change_key(meta_path, transcript_root), transcripts)
+        for meta_path in meta_paths
+    }
 
 
 def _subagent_meta_set_aside(meta_path: Path, inputs: tuple[object, ...]) -> bool:
@@ -3722,7 +3752,11 @@ async def _forward_available_subagents(
     # Stat before reading, so a write landing during this pass makes the next one retry.
     resolve_inputs = (
         await asyncio.to_thread(
-            _subagent_resolve_inputs, transcript_path, subagents_dir, candidate_meta_paths
+            _subagent_resolve_inputs,
+            transcript_path,
+            subagents_dir,
+            candidate_meta_paths,
+            transcript_root,
         )
         if candidate_meta_paths
         else {}
@@ -4147,7 +4181,7 @@ def _transcript_cost_size_cached(
     ):
         return None
     try:
-        size = transcript_path.stat().st_size
+        size = stat_transcript(transcript_path, transcript_root).st_size
     except OSError:
         return None
     cached = cache.get(transcript_path)
@@ -6143,6 +6177,7 @@ async def _forward_available_status_events(
                 record, parent_claude_session_ids=parent_claude_session_ids
             ):
                 dedupe.prompt_submit_cursor = record.event_cursor
+                dedupe.api_retry_report_id = None
                 with contextlib.suppress(Exception):
                     # This proves Claude saw a submit; later hooks can still block the turn.
                     _logger.info(
@@ -6511,12 +6546,19 @@ async def _forward_available_status_events(
                 sandboxed_transcript_root(bridge_dir),
             )
             observe(session_id, "claude_boundary", boundary)
+        # A failed post re-reads this hook record, so its retries share this id; a
+        # turn whose API-retry failure was posted first ends as that report again.
+        report_id = (
+            dedupe.api_retry_report_id
+            or f"hook:{record.event_cursor}:{record.byte_offset}:{record.recorded_at}"
+        )
         try:
             await post_external_session_status(
                 client,
                 session_id=session_id,
                 status=status,
                 response_id=status_response_id,
+                report_id=report_id,
                 # The ``Stop`` hook fires exactly once per finished turn and
                 # never on an interrupt, so its ``idle`` edge is a confirmed
                 # turn completion, unlike quiescence-derived idles.
@@ -6544,6 +6586,12 @@ async def _forward_available_status_events(
                 output=record.completion_output if status == "idle" else None,
             )
         except httpx.HTTPError as exc:
+            turn = dedupe.turn_output_sources
+            refused = dedupe.refused_turn_report
+            # Any failure: a refusal whose answer is lost still left its record on the runner.
+            if turn and (refused is None or refused[1] != report_id):
+                # Its retries come after later reads: keep the turn it ended.
+                dedupe.refused_turn_report = (turn, report_id)
             # A hook status is retried until it lands: it has no dead letter to keep it in.
             decision = retry_tracker.record_failure(
                 retry_key, exc, session_id=session_id, give_up_after_budget=False
@@ -6765,6 +6813,7 @@ def _promote_pending_settle(
     *,
     transcript_path: Path,
     byte_offset: int,
+    transcript_root: Path | None = None,
 ) -> bool:
     """
     Activate a pending turn settle once the transcript is quiescent.
@@ -6780,6 +6829,8 @@ def _promote_pending_settle(
     :param items: Transcript items read this poll (may be empty).
     :param transcript_path: Transcript file that supplied the batch.
     :param byte_offset: Offset after the last complete record read.
+    :param transcript_root: A sandboxed session's transcript root; a refused file
+        isn't quiescent.
     :returns: ``True`` when the pending settle was activated.
     """
     pending = dedupe.pending_settled_response_id
@@ -6788,9 +6839,13 @@ def _promote_pending_settle(
     if any(item.response_id == pending for item in items):
         return False
     try:
-        if transcript_path.stat().st_size != byte_offset:
+        if stat_transcript(transcript_path, transcript_root).st_size != byte_offset:
             return False
     except FileNotFoundError:
+        return False
+    except OSError:
+        if transcript_root is None:
+            raise
         return False
     dedupe.settled_response_id = pending
     dedupe.settled_at = dedupe.pending_settled_at
@@ -7095,6 +7150,7 @@ async def _forward_available_items(
                 items,
                 transcript_path=state.transcript_path,
                 byte_offset=result.byte_offset,
+                transcript_root=transcript_root,
             )
             if (
                 promoted
@@ -7105,6 +7161,18 @@ async def _forward_available_items(
                 await _write_forward_state_async(bridge_dir, state)
             return state
     current_response_id = result.current_response_id
+    turn_output = [
+        item
+        for item in items
+        if item.item_type not in ("slash_command", "terminal_command")
+        and not (item.item_type == "message" and item.data.get("role") == "user")
+    ]
+    if turn_output:
+        # By source: a later read can give an unmirrored item a later group's response id.
+        latest = turn_output[-1].response_id
+        dedupe.turn_output_sources = frozenset(
+            item.source_id for item in turn_output if item.response_id == latest
+        )
     seen_source_ids = list(state.seen_source_ids)
     seen = set(seen_source_ids)
     # This function publishes no session status. Claude's own
@@ -7394,6 +7462,7 @@ async def _forward_available_items(
                         dedupe, session_id=session_id, source_id=item.source_id
                     )
                 else:
+                    refused = dedupe.refused_turn_report
                     await _post_forwarder_failed_status(
                         client,
                         session_id=session_id,
@@ -7405,6 +7474,10 @@ async def _forward_available_items(
                         source_id=retry_key,
                         http_error=exc,
                         response_id=current_response_id,
+                        # An item of a turn whose end was refused reports as that turn's end.
+                        report_id=refused[1]
+                        if refused is not None and item.source_id in refused[0]
+                        else None,
                     )
                 seen.add(item.source_id)
                 seen_source_ids.append(item.source_id)
@@ -7510,6 +7583,7 @@ async def _forward_available_items(
         items,
         transcript_path=state.transcript_path,
         byte_offset=result.byte_offset,
+        transcript_root=transcript_root,
     )
     fingerprint = _jsonl_cursor_fingerprint(
         state.transcript_path, result.byte_offset, transcript_root=transcript_root
@@ -8382,7 +8456,17 @@ async def _forward_pane_signals(
             dedupe=dedupe,
             response_id=response_id,
             unserved_model_check=unserved_model_check,
+            retrying=signals.api_retry is not None
+            or (rate_limit_gate is not None and rate_limit_gate.remaining_s() > 0),
         )
+
+
+def _cancel_model_check(dedupe: _ForwardDedupeState) -> None:
+    """Cancel *dedupe*'s running model check, whose verdict nothing will read."""
+    task = dedupe.model_check_task
+    dedupe.model_check_task = None
+    if task is not None and not task.done():
+        task.cancel()
 
 
 def _turn_is_silent(dedupe: _ForwardDedupeState, cursor: int | None) -> bool:
@@ -8404,6 +8488,7 @@ async def _stop_turn_on_unserved_model(
     dedupe: _ForwardDedupeState,
     response_id: str | None,
     unserved_model_check: UnservedModelCheck,
+    retrying: bool = False,
 ) -> None:
     """
     Fail and interrupt a silent turn whose model the provider has stopped serving.
@@ -8412,7 +8497,9 @@ async def _stop_turn_on_unserved_model(
     has gone :data:`_SILENT_TURN_MODEL_CHECK_S` without a hook, its model is checked
     in the background so the forwarder keeps polling. Each prompt is checked at most
     once, since the check may ask the model itself. The turn fails only if it is still
-    that prompt's and still silent when the check answers.
+    that prompt's and still silent when the check answers. A check still running when
+    its prompt settles or hears a hook is cancelled. While Claude Code shows a retry
+    or the session is rate limited, no check starts and no verdict is acted on.
 
     :param client: Omnigent HTTP client.
     :param session_id: Omnigent session/conversation id.
@@ -8420,6 +8507,8 @@ async def _stop_turn_on_unserved_model(
     :param dedupe: Shared per-session dedupe state; mutated in place.
     :param response_id: Active turn's response id, or ``None`` when unknown.
     :param unserved_model_check: Re-checks the turn's model against the provider.
+    :param retrying: Whether the pane shows an API retry or the session's posts are
+        rate limited.
     """
     cursor = dedupe.prompt_submit_cursor
     pending = dedupe.unserved_model_pending
@@ -8437,7 +8526,7 @@ async def _stop_turn_on_unserved_model(
         return
     task = dedupe.model_check_task
     if task is None:
-        if not _turn_is_silent(dedupe, cursor):
+        if retrying or not _turn_is_silent(dedupe, cursor):
             return
         assert cursor is not None and dedupe.hook_activity_at is not None
         if dedupe.model_check_key is not None and dedupe.model_check_key[0] == cursor:
@@ -8458,6 +8547,13 @@ async def _stop_turn_on_unserved_model(
         dedupe.model_check_task = task
         return
     if not task.done():
+        checked = dedupe.model_check_key
+        if (
+            checked is None
+            or checked != (cursor, dedupe.hook_activity_at)
+            or not (_turn_is_silent(dedupe, cursor))
+        ):
+            _cancel_model_check(dedupe)
         return
     dedupe.model_check_task = None
     if task.cancelled():
@@ -8474,7 +8570,8 @@ async def _stop_turn_on_unserved_model(
         return
     checked = dedupe.model_check_key
     stale = (
-        checked is None
+        retrying
+        or checked is None
         or checked != (cursor, dedupe.hook_activity_at)
         or not _turn_is_silent(dedupe, cursor)
     )
@@ -8624,6 +8721,10 @@ async def _stop_rejected_api_retry(
             f"rejected request (attempt {retry.attempt} of {retry.max_retries}).",
             is_api_error=True,
         )
+        failure_id = native_failure_id(
+            "claude_api_retry", session_id, dedupe.api_retry_prompt_cursor, response_id
+        )
+        dedupe.api_retry_report_id = failure_id
         try:
             await post_external_session_status(
                 client,
@@ -8631,10 +8732,10 @@ async def _stop_rejected_api_retry(
                 status="failed",
                 response_id=response_id,
                 failure_detail=detail,
+                # Until it lands, this report is posted again on each poll, with this id.
+                report_id=failure_id,
                 failure_context={
-                    "failure_id": native_failure_id(
-                        "claude_api_retry", session_id, dedupe.api_retry_prompt_cursor, response_id
-                    ),
+                    "failure_id": failure_id,
                     "failure_source": "claude_api_retry",
                     "native_harness": "claude-native",
                     "detail_source": "pane_retry_status",
@@ -9620,6 +9721,7 @@ async def _post_forwarder_failed_status(
     source_id: str,
     http_error: httpx.HTTPError,
     response_id: str | None = None,
+    report_id: str | None = None,
 ) -> None:
     """
     Best-effort publish a failed status after dropping a poison event.
@@ -9634,6 +9736,8 @@ async def _post_forwarder_failed_status(
         edge closes the streaming ``activeResponse`` for the matching
         turn rather than leaving its tool cards spinning. ``None`` when
         no turn id is known.
+    :param report_id: The report id of the turn end this failure stands for, so the
+        parent takes that turn once; ``None`` when it stands for none.
     :returns: None.
     """
     try:
@@ -9643,6 +9747,7 @@ async def _post_forwarder_failed_status(
             status="failed",
             output=reason,
             response_id=response_id,
+            report_id=report_id,
             failure_context={
                 "failure_id": native_failure_id("forwarder_delivery", session_id, source_id),
                 "failure_source": "forwarder_delivery",

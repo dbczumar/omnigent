@@ -56,7 +56,8 @@ RESCAN_INTERVAL_S = 4.0
 # An idle socket's rescan wait doubles up to this many intervals, capped at its heartbeat.
 IDLE_RESCAN_MAX_FACTOR = 8
 HEARTBEAT_INTERVAL_S = 30.0
-MAX_WATCHED_TICKETS = 10
+# Room for an open task's own ticket and its sub-tasks plus a task list's open tasks.
+MAX_WATCHED_TICKETS = 25
 MAX_WATCH_ENTRIES = 2 * MAX_WATCHED_TICKETS
 SWEEP_INTERVAL_S = 60.0
 # One sweep pass's budgets, covering its preparation, reads and handovers; the rest wait

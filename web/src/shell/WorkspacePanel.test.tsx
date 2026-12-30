@@ -633,6 +633,42 @@ describe("WorkspacePanel surface presentation", () => {
     expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
   });
 
+  it("names an open project file's tab by its title, not its path token", async () => {
+    const fileId = "a".repeat(32);
+    const token = `temp:project-file:${"b".repeat(32)}:${fileId}`;
+    const projectFile = {
+      id: fileId,
+      revision: "r",
+      filename: "final-report.md",
+      title: "Final report",
+      description: "",
+      kind: "upload",
+      content_type: "text/markdown",
+      bytes: 4,
+      folder: "",
+      ticket_id: null,
+      session_id: null,
+      user_id: null,
+      created_at: 0,
+      url: "",
+    };
+    vi.spyOn(identity, "authenticatedFetch").mockImplementation(
+      async (input) =>
+        new Response(
+          JSON.stringify(
+            String(input).includes("/files/")
+              ? projectFile
+              : { data: [], projects: [], truncated: false },
+          ),
+          { status: 200 },
+        ),
+    );
+    renderWorkspace({ rightRailTab: "files", openFiles: [token], selectedFilePath: token });
+
+    expect(await screen.findByRole("button", { name: "Final report" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: token })).toBeNull();
+  });
+
   it("gives an agent chat with a plan a Plan tab beside its Tasks, showing the chat's steps", () => {
     vi.spyOn(identity, "authenticatedFetch").mockResolvedValue(
       new Response(JSON.stringify({ data: [], projects: [], truncated: false }), { status: 200 }),
