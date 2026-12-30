@@ -133,7 +133,13 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
         agent_id,
         lambda rows: rows[running]["paused"] == "budget" and rows[new]["paused"] == "budget",
     )
-    assert len(_questions(rows)) == 1
+    # The 80% heads-up is reworded in place, never a second item, and still names no dollars.
+    (reached,) = _questions(rows)
+    assert reached["id"] == question["id"]
+    assert reached["title"] == "This agent has reached its monthly spend limit"
+    reworded = reached["ask"]["question"]
+    assert "has reached its monthly spend limit, so its new work is paused" in reworded
+    assert "$" not in reworded
 
     # No role session starts on the agent's board.
     identities = await client.get(f"/v1/projects/{agent_id}/identities", headers=HEADERS)
