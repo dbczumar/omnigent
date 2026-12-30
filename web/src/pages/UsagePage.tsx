@@ -2,6 +2,7 @@ import { useDocumentTitle } from "@/lib/documentTitle";
 import { useMemo, useState } from "react";
 import { CalendarIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useOmnigentAnalytics } from "@/lib/analytics";
+import { PAGE_COLUMN_MAX_WIDTH, PAGE_COLUMN_PADDING, PageHeader } from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { CostTimelineChart } from "@/components/usage/CostTimelineChart";
 import { UsageBreakdownCharts } from "@/components/usage/UsageBreakdownCharts";
@@ -104,117 +105,118 @@ export function UsagePage() {
   }, [filteredCosts, filteredSessions]);
 
   return (
-    <PageScroll>
-      <div className="mx-auto w-full max-w-4xl px-4 py-8 max-md:pt-2">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold">Usage</h1>
-          <div
-            role="group"
-            aria-label="Date range"
-            className="grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:items-center"
+    <PageScroll
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      className="[scrollbar-gutter:stable]"
+      contentClassName={PAGE_COLUMN_PADDING}
+    >
+      <PageHeader title="Usage" subtitle="What your sessions have cost, by day and by session." />
+      {/* Below the header, like the other pages' filters, so a phone keeps all five on one row. */}
+      <div
+        role="group"
+        aria-label="Date range"
+        className="mb-6 grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:items-center"
+      >
+        {RANGE_PRESETS.map(({ key, label, shortLabel }) => (
+          <button
+            type="button"
+            key={key}
+            aria-pressed={rangeKey === key}
+            className={cn(
+              "mobile-touch-target whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+              rangeKey === key
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:bg-muted/80",
+            )}
+            onClick={() => {
+              trackClick(`usage.range_${key}`, "button");
+              setRangeKey(key);
+            }}
           >
-            {RANGE_PRESETS.map(({ key, label, shortLabel }) => (
-              <button
-                type="button"
-                key={key}
-                aria-pressed={rangeKey === key}
-                className={cn(
-                  "mobile-touch-target whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                  rangeKey === key
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:bg-muted/80",
-                )}
-                onClick={() => {
-                  trackClick(`usage.range_${key}`, "button");
-                  setRangeKey(key);
-                }}
-              >
-                <span className="sm:hidden">{shortLabel}</span>
-                <span className="hidden sm:inline">{label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {rangeKey === "custom" && (
-          <div className="mb-6 flex items-center gap-2 text-sm">
-            <CalendarIcon className="h-4 w-4 text-muted-foreground" />
-            <input
-              type="date"
-              value={customStart}
-              max={customEnd < today ? customEnd : today}
-              onChange={(e) => {
-                const v = e.target.value;
-                setCustomStart(v);
-                if (v > customEnd) setCustomEnd(v);
-              }}
-              className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-            />
-            <span className="text-muted-foreground">to</span>
-            <input
-              type="date"
-              value={customEnd}
-              min={customStart}
-              max={today}
-              onChange={(e) => {
-                const v = e.target.value;
-                setCustomEnd(v);
-                if (v < customStart) setCustomStart(v);
-              }}
-              className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-            />
-          </div>
-        )}
-
-        {isLoading && (
-          <div className="flex h-64 items-center justify-center">
-            <Loader2Icon className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        )}
-
-        {isError && (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-            <TriangleAlertIcon className="h-5 w-5" />
-            <p>Failed to load usage data</p>
-            <button
-              type="button"
-              className="text-primary underline"
-              onClick={() => {
-                trackClick("usage.retry", "button");
-                void refetch();
-              }}
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {data && (
-          <div className="flex flex-col gap-8">
-            <div className="rounded-lg border border-border bg-card p-4">
-              <p className="text-xs text-muted-foreground">Total cost</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">
-                {formatSessionCostUsd(totalCost)}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {filteredSessions.length} session{filteredSessions.length !== 1 && "s"}
-              </p>
-            </div>
-
-            <section>
-              <h2 className="mb-3 text-sm font-medium text-muted-foreground">Daily cost</h2>
-              <CostTimelineChart dailyCosts={filteredCosts} />
-            </section>
-
-            <UsageBreakdownCharts sessions={filteredSessions} />
-
-            <section>
-              <h2 className="mb-3 text-sm font-medium text-muted-foreground">Sessions</h2>
-              <UsageSessionTable sessions={filteredSessions} />
-            </section>
-          </div>
-        )}
+            <span className="sm:hidden">{shortLabel}</span>
+            <span className="hidden sm:inline">{label}</span>
+          </button>
+        ))}
       </div>
+
+      {rangeKey === "custom" && (
+        <div className="mb-6 flex items-center gap-2 text-sm">
+          <CalendarIcon className="h-4 w-4 text-muted-foreground" />
+          <input
+            type="date"
+            value={customStart}
+            max={customEnd < today ? customEnd : today}
+            onChange={(e) => {
+              const v = e.target.value;
+              setCustomStart(v);
+              if (v > customEnd) setCustomEnd(v);
+            }}
+            className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+          />
+          <span className="text-muted-foreground">to</span>
+          <input
+            type="date"
+            value={customEnd}
+            min={customStart}
+            max={today}
+            onChange={(e) => {
+              const v = e.target.value;
+              setCustomEnd(v);
+              if (v < customStart) setCustomStart(v);
+            }}
+            className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+          />
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="flex h-64 items-center justify-center">
+          <Loader2Icon className="h-5 w-5 animate-spin text-muted-foreground" />
+        </div>
+      )}
+
+      {isError && (
+        <div className="flex h-64 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+          <TriangleAlertIcon className="h-5 w-5" />
+          <p>Failed to load usage data</p>
+          <button
+            type="button"
+            className="text-primary underline"
+            onClick={() => {
+              trackClick("usage.retry", "button");
+              void refetch();
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {data && (
+        <div className="flex flex-col gap-8">
+          <div className="rounded-lg border border-border bg-card p-4">
+            <p className="text-xs text-muted-foreground">Total cost</p>
+            <p className="mt-1 text-2xl font-semibold tabular-nums">
+              {formatSessionCostUsd(totalCost)}
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {filteredSessions.length} session{filteredSessions.length !== 1 && "s"}
+            </p>
+          </div>
+
+          <section>
+            <h2 className="mb-3 text-sm font-medium text-muted-foreground">Daily cost</h2>
+            <CostTimelineChart dailyCosts={filteredCosts} />
+          </section>
+
+          <UsageBreakdownCharts sessions={filteredSessions} />
+
+          <section>
+            <h2 className="mb-3 text-sm font-medium text-muted-foreground">Sessions</h2>
+            <UsageSessionTable sessions={filteredSessions} />
+          </section>
+        </div>
+      )}
     </PageScroll>
   );
 }

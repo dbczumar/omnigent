@@ -3,11 +3,11 @@ import { ListChecksIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import {
-  AGENT_TASKS_DONE_DAYS,
   agentBoardScope,
   type AgentTaskFilter,
   type GlobalTask,
   type TaskListScope,
+  TASKS_DONE_DAYS,
   type TaskShow,
 } from "@/lib/globalTasksApi";
 import {
@@ -20,7 +20,8 @@ import { useNavigate } from "@/lib/routing";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openAgentTask, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
+import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
@@ -82,30 +83,25 @@ interface AgentTaskView {
   show: TaskShow;
   filters: TaskFilters;
   grouping: GroupBy;
-  doneDays: number;
 }
 
 const DEFAULT_AGENT_TASK_VIEW: AgentTaskView = {
   show: "mine",
   filters: EMPTY_TASK_FILTERS,
   grouping: "state",
-  doneDays: AGENT_TASKS_DONE_DAYS,
 };
 
 /**
  * What the panel reads under *show*. Omni's Mine is its board's central list, the Tasks
  * page's Mine, so its Everything I can see is the Tasks page's too.
  */
-export function agentPanelScope(
-  projectId: string,
-  isOmni: boolean,
-  show: TaskShow,
-  doneDays: number,
-): TaskListScope {
+export function agentPanelScope(projectId: string, isOmni: boolean, show: TaskShow): TaskListScope {
   if (isOmni) {
-    return show === "all" ? { show: "all", doneDays } : agentBoardScope(projectId, "all", doneDays);
+    return show === "all"
+      ? { show: "all", doneDays: TASKS_DONE_DAYS }
+      : agentBoardScope(projectId, "all");
   }
-  return agentBoardScope(projectId, show, doneDays);
+  return agentBoardScope(projectId, show);
 }
 
 /** How many questions and tool approvals are waiting on the viewer, for the tab's count. */
@@ -118,8 +114,8 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
 }
 
 /**
- * The Tasks tab in an agent's chat: the Tasks page's list and its Show, Filter and Display
- * row, filtered to the agent. Opening a task shows its detail here and focuses the chat on it.
+ * The Tasks tab in an agent's chat: the Tasks page's list and its Show, Filter, Sort and
+ * Display row, filtered to the agent. Opening a task shows its detail here and focuses the chat on it.
  */
 export function AgentTasksPanel({
   projectId,
@@ -190,10 +186,8 @@ function AgentTaskList({
   const navigate = useNavigate();
   const agent = useBoardAgent(projectId) ?? null;
   const isOmni = agent?.builtin === "omni";
-  const { show, filters: taskFilters, doneDays } = view;
-  const { data, error, isLoading } = useTaskList(
-    agentPanelScope(projectId, isOmni, show, doneDays),
-  );
+  const { show, filters: taskFilters } = view;
+  const { data, error, isLoading } = useTaskList(agentPanelScope(projectId, isOmni, show));
   const spend = useAgentSpend(projectId).data;
   const agentName = agent?.name ?? null;
   const viewerId = useViewerId();
@@ -208,11 +202,12 @@ function AgentTaskList({
   const [doneOpen, setDoneOpen] = useState(false);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => applyTaskFilters(rows, taskFilters), [rows, taskFilters]);
+  const [sort, setSort] = useTaskSort();
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
   const grouping: GroupBy = view.grouping === "project" && !hasProjects ? "state" : view.grouping;
   const groups = useMemo(
-    () => groupTasks(filtered, grouping, data?.recovery_asks),
-    [filtered, grouping, data?.recovery_asks],
+    () => groupTasks(filtered, grouping, data?.recovery_asks, sort),
+    [filtered, grouping, data?.recovery_asks, sort],
   );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
@@ -279,13 +274,14 @@ function AgentTaskList({
           idPrefix="agent-tasks"
         />
       )}
+      {rows.length > 0 && (
+        <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
+      )}
       <div className="ml-auto">
         <TaskDisplayMenu
           grouping={grouping}
           onGrouping={(next) => onView({ grouping: next })}
           hasProjects={hasProjects}
-          doneDays={doneDays}
-          onDoneDays={(next) => onView({ doneDays: next })}
           idPrefix="agent-tasks"
         />
       </div>
@@ -344,7 +340,6 @@ function AgentTaskList({
         <TaskList
           groups={groups}
           grouping={grouping}
-          doneDays={doneDays}
           doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
           needsYouLead={
             approvals.count > 0

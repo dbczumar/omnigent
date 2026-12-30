@@ -44,9 +44,11 @@ on:
     branches:
       - omni-agents
   pull_request:
-    # omni-agents runs these on push after merge (see push below).
-    branches-ignore:
-      - omni-agents
+    # omni-agents and the PRs stacked on it run these on push after merge (see
+    # push below); only PRs into upstream-facing branches run them as PRs.
+    branches:
+      - main
+      - 'release/v[0-9]*'
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:

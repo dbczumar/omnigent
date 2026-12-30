@@ -15,6 +15,7 @@ import pytest
 
 from omnigent.errors import OmnigentError
 from omnigent.factory.beta.kinds import AGENT_SKILL_MAX_BYTES
+from omnigent.factory.beta.store import PAGE_MAX
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.omni_agents.skill_routes import MANAGERS_ONLY
@@ -23,6 +24,7 @@ from omnigent.omni_agents.skill_tools import (
     OmniSkillTools,
 )
 from omnigent.omni_agents.skills import (
+    SAVE_KIND,
     SKILL_FILE,
     SKILL_INDEX_MAX_BYTES,
     SKILLS_GUIDANCE,
@@ -516,13 +518,8 @@ def test_a_change_merges_into_the_current_folder() -> None:
         SkillChange.parse({"name": "x"}).applied(None, by=None)
 
 
-async def test_a_new_agents_first_chat_saves_skills_and_rules_with_its_own_tools(
-    app_client: Any, db_uri: str
-) -> None:
-    """Guards that the first chat the composer files into a just-made agent gets the skill
-    and rule tools, so "save this as a skill" lands in the agent, not in a file the harness
-    writes."""
-    client = app_client
+async def _first_chat(client: Any, db_uri: str) -> tuple[str, dict[str, str]]:
+    """Alice's just-made agent and the headers of her first chat with it."""
     created = await client.post("/v1/omni-agents", json={"name": "Release desk"}, headers=HEADERS)
     assert created.status_code == 200, created.text
     agent_id = created.json()["id"]
@@ -540,13 +537,25 @@ async def test_a_new_agents_first_chat_saves_skills_and_rules_with_its_own_tools
     SqlAlchemyConversationStore(db_uri).set_runner_id(
         chat.json()["id"], token_bound_runner_id(token)
     )
-    session = {
+    return agent_id, {
         "X-Forwarded-Email": ALICE,
         ORCHESTRATION_SOURCE_HEADER: chat.json()["id"],
         RUNNER_TUNNEL_TOKEN_HEADER: token,
     }
 
-    conversation = SqlAlchemyConversationStore(db_uri).get_conversation(chat.json()["id"])
+
+async def test_a_new_agents_first_chat_saves_skills_and_rules_with_its_own_tools(
+    app_client: Any, db_uri: str
+) -> None:
+    """Guards that the first chat the composer files into a just-made agent gets the skill
+    and rule tools, so "save this as a skill" lands in the agent, not in a file the harness
+    writes."""
+    client = app_client
+    agent_id, session = await _first_chat(client, db_uri)
+
+    conversation = SqlAlchemyConversationStore(db_uri).get_conversation(
+        session[ORCHESTRATION_SOURCE_HEADER]
+    )
     assert conversation is not None
     assert SKILLS_GUIDANCE in (current_session_instructions(conversation) or "")
 
@@ -589,3 +598,146 @@ async def test_a_new_agents_first_chat_saves_skills_and_rules_with_its_own_tools
     assert "- Ship on Fridays only after a dry run." in (
         factory_settings(project.config).get("mandate") or ""
     )
+
+
+def _mandate(db_uri: str, agent_id: str) -> str:
+    project = SqlAlchemyProjectStore(db_uri).get(agent_id, user_id=ALICE)
+    assert project is not None
+    return factory_settings(project.config).get("mandate") or ""
+
+
+async def test_the_mandate_never_names_a_skill_so_a_discard_or_delete_leaves_no_stale_rule(
+    app_client: Any, db_uri: str
+) -> None:
+    client = app_client
+    agent_id, session = await _first_chat(client, db_uri)
+    factory = client._transport.app.state.factory
+    assert "Never name a skill in the mandate" in SKILLS_GUIDANCE
+    assert "don't call it saved before they OK it" in SKILLS_GUIDANCE
+
+    failed, made = await _call(
+        client,
+        session,
+        "omni_skill_write",
+        name="release-notes",
+        description="How to write the weekly release notes",
+        instructions=CHECKLIST,
+    )
+    assert not failed and made["status"] == "needs_ok", made
+    # While the card waits, a rule pointing at the skill is refused.
+    failed, text = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_section",
+        section="Release notes",
+        text="- Follow the `release-notes` skill every time.",
+    )
+    assert failed and "don't name a skill" in text, text
+    # Written plainly, the waiting skill's name is still known, in a new heading too.
+    failed, text = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_section",
+        section="Release notes skill",
+        text="- Follow it every time.",
+    )
+    assert failed and "don't name a skill" in text, text
+    route = f"/v1/omni-agents/{agent_id}/skill-saves/{made['save']}"
+    discarded = await client.post(route, json={"choice": "discard"}, headers=HEADERS)
+    assert discarded.status_code == 200 and discarded.json()["status"] == "discarded"
+    assert read_skills(factory, agent_id) == []
+    assert "release-notes" not in _mandate(db_uri, agent_id)
+
+    # Saved, it's still refused by name, written any way.
+    failed, made = await _call(
+        client,
+        session,
+        "omni_skill_write",
+        name="release-notes",
+        description="How to write the weekly release notes",
+        instructions=CHECKLIST,
+    )
+    assert not failed, made
+    route = f"/v1/omni-agents/{agent_id}/skill-saves/{made['save']}"
+    saved = await client.post(route, json={"choice": "everyone"}, headers=HEADERS)
+    assert saved.status_code == 200 and saved.json()["status"] == "saved", saved.text
+    failed, text = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_section",
+        section="Release notes",
+        text="- Before tagging, run release-notes; that skill has the steps.",
+    )
+    assert failed and "don't name a skill" in text, text
+    # The rule itself, without the skill's name, is saved.
+    failed, receipt = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        operation="add_section",
+        section="Release notes",
+        text="- Put breaking changes first.",
+    )
+    assert not failed and receipt["saved"] is True, receipt
+
+    failed, asked = await _call(client, session, "omni_skill_delete", name="release-notes")
+    assert not failed and asked["status"] == "needs_ok", asked
+    route = f"/v1/omni-agents/{agent_id}/skill-saves/{asked['save']}"
+    deleted = await client.post(route, json={"choice": "everyone"}, headers=HEADERS)
+    assert deleted.status_code == 200 and deleted.json()["status"] == "deleted", deleted.text
+    assert read_skills(factory, agent_id) == []
+    mandate = _mandate(db_uri, agent_id)
+    assert "- Put breaking changes first." in mandate
+    assert "release-notes" not in mandate and "skill" not in mandate.lower()
+
+
+async def test_a_waiting_skill_is_known_by_name_past_many_answered_saves(
+    app_client: Any, db_uri: str
+) -> None:
+    """Guards that answered saves, which are kept, can't hide a waiting one's name."""
+    client = app_client
+    agent_id, session = await _first_chat(client, db_uri)
+    factory = client._transport.app.state.factory
+    # Keys sort first, so the waiting save lands past the first page. The write limit is
+    # lifted only while seeding: it's per second, and months of answered saves aren't.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(factory.beta, "_take_write", lambda *_: None)
+        for index in range(PAGE_MAX + 20):
+            factory.beta.put_doc(
+                agent_id,
+                SAVE_KIND,
+                f"{index:032x}",
+                {
+                    "v": 1,
+                    "person": ALICE,
+                    "session_id": session[ORCHESTRATION_SOURCE_HEADER],
+                    "change": {"name": f"old-{index}", "description": "Old", "instructions": "x"},
+                    "answered": "discarded",
+                },
+            )
+    failed, made = await _call(
+        client,
+        session,
+        "omni_skill_write",
+        name="release-notes",
+        description="How to write the weekly release notes",
+        instructions=CHECKLIST,
+    )
+    assert not failed and made["status"] == "needs_ok", made
+    failed, text = await _call(
+        client,
+        session,
+        "omni_mandate_edit",
+        parse_json=False,
+        operation="add_section",
+        section="Release notes",
+        text="- Follow the release-notes skill every time.",
+    )
+    assert failed and "don't name a skill" in text, text
+    assert "release-notes" not in _mandate(db_uri, agent_id)

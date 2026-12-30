@@ -1300,7 +1300,7 @@ it("says To do when the Tasks list says nobody has picked the task up", async ()
 });
 
 const seedTasksPageRow = (client: QueryClient) =>
-  client.setQueryData(globalTaskKeys.list("mine", 7), {
+  client.setQueryData(globalTaskKeys.list("mine", 365), {
     truncated: false,
     projects: [],
     agents: [],

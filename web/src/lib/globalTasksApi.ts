@@ -419,27 +419,26 @@ export const globalTaskKeys = {
 
 export { TARGET_DATE_LABEL };
 
-/** How long done tasks stay listed in an agent's Tasks tab. */
-export const AGENT_TASKS_DONE_DAYS = 7;
+/**
+ * How far back every task list reads done tasks: the most the server serves. Done folds
+ * away under its own heading, so it isn't cut to a recent window.
+ */
+export const TASKS_DONE_DAYS = 365;
 
-/** An agent's Tasks tab: its board under *filter*, with done tasks from the past *doneDays*. */
+/** An agent's Tasks tab: its board under *filter*, with its done tasks. */
 export function agentBoardScope(
   projectId: string,
   filter: AgentTaskFilter = "mine",
-  doneDays: number = AGENT_TASKS_DONE_DAYS,
 ): TaskListScope {
-  return { project: projectId, filter, doneDays };
+  return { project: projectId, filter, doneDays: TASKS_DONE_DAYS };
 }
-
-/** How long done tasks stay listed on a project page's List. */
-export const PROJECT_TASKS_DONE_DAYS = 7;
 
 /**
  * A project page's List: every ticket on its board, with the agent task the project
  * realizes, if any.
  */
 export function projectTasksScope(projectId: string): TaskListScope {
-  return { project: projectId, show: "all", doneDays: PROJECT_TASKS_DONE_DAYS };
+  return { project: projectId, show: "all", doneDays: TASKS_DONE_DAYS };
 }
 
 /** The tasks in *scope*, read in one request across every board it covers. */

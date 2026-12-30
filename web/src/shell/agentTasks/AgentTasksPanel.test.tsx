@@ -82,6 +82,8 @@ const board: GlobalTask[] = [
     number: 3,
     title: "Session export works for large transcripts",
     target_date: "2026-12-29",
+    // Moved most recently, so it leads Waiting on you.
+    updated_at: now - 5,
     needs_you: true,
     needs_human: "OK to merge PR #123?",
     ask: { reason: "question", question: "OK to merge PR #123?", responders: ["me"] },
@@ -607,7 +609,7 @@ describe("AgentTasksPanel", () => {
       String(path).startsWith("/v1/factory/tasks"),
     );
     expect(tasksCalls.map(([path]) => path)).toEqual([
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=mine",
     ]);
     const cards = within(waiting).getAllByTestId(/^global-task-/);
     expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
@@ -1045,7 +1047,7 @@ describe("AgentTasksPanel", () => {
     await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-theirs")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=all",
       expect.anything(),
     );
     // The panel is as narrow as a phone, so the menu keeps its short name there.
@@ -1070,18 +1072,21 @@ describe("AgentTasksPanel", () => {
     expect(await screen.findByTestId("global-task-t-step")).toBeInTheDocument();
   });
 
-  it("reads the past month's done tasks when Display asks for them", async () => {
+  it("regroups the list from Display and sorts it from Sort, as the Tasks page does", async () => {
     renderPanel(board, "conv_1", undefined, { access: "owner" });
     const user = userEvent.setup();
-    await screen.findByTestId("global-task-t-work");
+    const list = await screen.findByTestId("global-tasks-list");
+    const headings = () =>
+      within(list)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent?.replace(/\d+$/, ""));
+    const byState = headings();
+    expect(screen.getByTestId("global-tasks-sort")).toBeInTheDocument();
+
     await user.click(screen.getByTestId("agent-tasks-display"));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Past 30 days" }));
-    await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(
-        "/v1/factory/tasks?done_days=30&project=p-agent&filter=mine",
-        expect.anything(),
-      ),
-    );
+    expect(screen.queryByRole("menuitemradio", { name: "Past 30 days" })).toBeNull();
+    await user.click(await screen.findByRole("menuitemradio", { name: "Agent" }));
+    await waitFor(() => expect(headings()).not.toEqual(byState));
   });
 
   it("gives Omni the Tasks page's row: Mine is its central list, All the Tasks page's", async () => {
@@ -1106,7 +1111,7 @@ describe("AgentTasksPanel", () => {
     await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-elsewhere")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/factory/tasks?show=all&done_days=7",
+      "/v1/factory/tasks?show=all&done_days=365",
       expect.anything(),
     );
   });

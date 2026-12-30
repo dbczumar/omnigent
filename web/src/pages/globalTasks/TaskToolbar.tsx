@@ -7,18 +7,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { TaskShow } from "@/lib/globalTasksApi";
 import { PHONE_TAP_HEIGHT } from "@/pages/globalTasks/TaskFilterMenu";
 import type { GroupBy } from "@/pages/globalTasks/taskGrouping";
-
-export const DONE_WINDOWS = [
-  { days: 1, label: "Today" },
-  { days: 7, label: "This week" },
-  { days: 30, label: "Past 30 days" },
-] as const;
 
 /** The Show menu over a task list: the viewer's own tasks, or everything they can see. */
 export function TaskShowMenu({
@@ -80,21 +73,17 @@ export function TaskShowMenu({
   );
 }
 
-/** The Display menu over a task list: how it groups, and how far back done tasks go. */
+/** The Display menu over a task list: how it groups. */
 export function TaskDisplayMenu({
   grouping,
   onGrouping,
   hasProjects,
-  doneDays,
-  onDoneDays,
   idPrefix = "global-tasks",
 }: {
   grouping: GroupBy;
   onGrouping: (grouping: GroupBy) => void;
   /** Grouping by project is offered only when some task is on a project. */
   hasProjects: boolean;
-  doneDays: number;
-  onDoneDays: (days: number) => void;
   idPrefix?: string;
 }) {
   return (
@@ -128,22 +117,6 @@ export function TaskDisplayMenu({
           <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
             Agent
           </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={String(doneDays)}
-          onValueChange={(value) => onDoneDays(Number(value))}
-        >
-          {DONE_WINDOWS.map((window) => (
-            <DropdownMenuRadioItem
-              key={window.days}
-              value={String(window.days)}
-              className="mobile-touch-target"
-            >
-              {window.label}
-            </DropdownMenuRadioItem>
-          ))}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

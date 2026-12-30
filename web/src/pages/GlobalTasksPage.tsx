@@ -1,12 +1,18 @@
-import { AlertTriangleIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { AlertTriangleIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
-import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
+import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -14,6 +20,7 @@ import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDial
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
 import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
@@ -32,9 +39,9 @@ export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
   const [show, setShow] = useState<TaskShow>("mine");
-  const [doneDays, setDoneDays] = useState(7);
   const [doneOpen, setDoneOpen] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
+  const [sort, setSort] = useTaskSort();
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
@@ -45,7 +52,7 @@ export function GlobalTasksPage() {
   const [retrying, setRetrying] = useState(false);
 
   const viewerId = useViewerId();
-  const tasks = useTaskList({ show, doneDays });
+  const tasks = useTaskList({ show, doneDays: TASKS_DONE_DAYS });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => {
@@ -58,8 +65,9 @@ export function GlobalTasksPage() {
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
   const grouping: GroupBy = groupBy === "project" && !hasProjects ? "state" : groupBy;
   const groups = useMemo(
-    () => leadWith(groupTasks(filtered, grouping, tasks.data?.recovery_asks), fresh?.ticket.id),
-    [filtered, grouping, fresh, tasks.data?.recovery_asks],
+    () =>
+      leadWith(groupTasks(filtered, grouping, tasks.data?.recovery_asks, sort), fresh?.ticket.id),
+    [filtered, grouping, sort, fresh, tasks.data?.recovery_asks],
   );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -109,28 +117,23 @@ export function GlobalTasksPage() {
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
-      contentClassName="px-4 md:px-8"
+      contentClassName={PAGE_COLUMN_PADDING}
     >
-      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
-      <div className="mb-6 flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-medium">Tasks</h1>
-          <Button
-            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+      <PageHeader
+        title="Tasks"
+        subtitle="Work you've handed to agents, and what they need from you."
+        action={
+          <PageHeaderNewButton
             componentId="global-tasks.new"
             data-testid="global-tasks-new"
             onClick={() => setNewOpen(true)}
           >
-            <PlusIcon />
             New task
-          </Button>
-        </div>
-        <p className="text-ui text-muted-foreground">
-          Work you've handed to agents, and what they need from you.
-        </p>
-      </div>
+          </PageHeaderNewButton>
+        }
+      />
 
       <div className="relative mb-4">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -154,15 +157,10 @@ export function GlobalTasksPage() {
           options={options}
           onChange={setFilters}
         />
+        <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
 
         <div className="ml-auto">
-          <TaskDisplayMenu
-            grouping={grouping}
-            onGrouping={setGroupBy}
-            hasProjects={hasProjects}
-            doneDays={doneDays}
-            onDoneDays={setDoneDays}
-          />
+          <TaskDisplayMenu grouping={grouping} onGrouping={setGroupBy} hasProjects={hasProjects} />
         </div>
       </div>
 
@@ -211,7 +209,6 @@ export function GlobalTasksPage() {
       <TaskList
         groups={groups}
         grouping={grouping}
-        doneDays={doneDays}
         doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
         lit={lit}
         onOpen={open}

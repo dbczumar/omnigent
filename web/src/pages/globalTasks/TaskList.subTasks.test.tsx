@@ -54,7 +54,6 @@ function renderList(tasks: GlobalTask[], onOpen = vi.fn()) {
         <TaskList
           groups={groupTasks(tasks, "state")}
           grouping="state"
-          doneDays={7}
           doneFold={{ open: true, onOpenChange: () => undefined }}
           onOpen={onOpen}
         />
@@ -156,7 +155,6 @@ it("updates the count as a sub-task finishes", () => {
             "state",
           )}
           grouping="state"
-          doneDays={7}
           doneFold={{ open: true, onOpenChange: () => undefined }}
           onOpen={() => undefined}
         />

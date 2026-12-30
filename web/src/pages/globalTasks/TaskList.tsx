@@ -25,6 +25,7 @@ import {
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
@@ -165,7 +166,6 @@ export function TaskList({
   groups: TaskGroups;
   /** How the groups were made; every section heads the same way whatever it is. */
   grouping: GroupBy;
-  doneDays: number;
   /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
   needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */
@@ -428,9 +428,6 @@ export function questionSentence(text: string): string {
   return source;
 }
 
-// "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
-const ABBREVIATION_END = /(\b[a-z]\.[a-z]\.|\b(?:etc|vs|cf|approx)\.)$/i;
-
 /** A task realized through a project links to its page; the nav calls it a project. */
 function ProjectLink({
   task,
@@ -664,7 +661,9 @@ export function TaskRow({
       <div className={cn("relative", TASK_ROW_GRID)} data-testid={`task-row-line-${task.id}`}>
         {leading != null && (
           <span
-            className="absolute top-1/2 -left-[22px] flex size-[18px] -translate-y-1/2 items-center justify-center"
+            // Placed in the state icon's cell, so a wrapped phone row centers it on that icon's
+            // line rather than on the whole row.
+            className="absolute top-1/2 -left-[22px] col-start-1 col-end-2 row-start-1 row-end-2 flex size-[18px] -translate-y-1/2 items-center justify-center"
             onClick={stop}
             onKeyDown={stop}
           >

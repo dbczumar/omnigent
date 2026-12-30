@@ -1,4 +1,4 @@
-"""E2E: a created agent's Tasks panel has the Tasks page's Show, Filter and Display row.
+"""E2E: a created agent's Tasks panel has the Tasks page's Show, Filter, Sort and Display row.
 
 Real multi-user server and SPA. The owner makes an agent, opens it (which turns its
 board on) and shares it with a teammate as Editor; each of them asks it for a task.

@@ -47,6 +47,88 @@ describe("questionForViewer", () => {
       "Run `git log --author=@ada.l@example.com`?",
     );
   });
+
+  it("drops a viewer address that starts a sentence after a sentence end", () => {
+    expect(
+      questionForViewer(
+        "Nothing has been merged or pushed. @ann@example.com Do you approve merging …?",
+        "ann@example.com",
+      ),
+    ).toBe("Nothing has been merged or pushed. Do you approve merging …?");
+    expect(questionForViewer("Nothing pushed. @ada.l@example.com, do you approve?", me)).toBe(
+      "Nothing pushed. Do you approve?",
+    );
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com and @bob@example.com, which?", me),
+    ).toBe("Nothing pushed. You and @bob@example.com, which?");
+  });
+
+  it("drops a viewer address that starts a line", () => {
+    expect(questionForViewer("Pushed the branch.\n@ada.l@example.com Which color?", me)).toBe(
+      "Pushed the branch.\nWhich color?",
+    );
+    expect(questionForViewer("Status\n@ada.l@example.com: which color?", me)).toBe(
+      "Status\nWhich color?",
+    );
+  });
+
+  it("keeps a mid-sentence reference as you", () => {
+    expect(questionForViewer("Pick the color assigned to @ada.l@example.com.", me)).toBe(
+      "Pick the color assigned to you.",
+    );
+    expect(questionForViewer("Pushed. Ask @ada.l@example.com Which color?", me)).toBe(
+      "Pushed. Ask you Which color?",
+    );
+    expect(questionForViewer("Done. @ada.l@example.com.", me)).toBe("Done. You.");
+  });
+
+  it("reads a sentence-start mention before a lowercase verb as its subject", () => {
+    expect(questionForViewer("CI failed. @ada.l@example.com reverted the config.", me)).toBe(
+      "CI failed. You reverted the config.",
+    );
+    expect(questionForViewer("Blocked. @ada.l@example.com, reverted the config?", me)).toBe(
+      "Blocked. Reverted the config?",
+    );
+  });
+
+  it("reads a sentence-start annotation or dash after the mention as its subject", () => {
+    expect(questionForViewer("Review:\n@ada.l@example.com (design)", me)).toBe(
+      "Review:\nYou (design)",
+    );
+    expect(questionForViewer("Blocked.\n@ada.l@example.com — which?", me)).toBe(
+      "Blocked.\nYou — which?",
+    );
+    expect(questionForViewer("@ada.l@example.com (design)", me)).toBe("You (design)");
+  });
+
+  it("keeps a mid-sentence mention before a lowercase word as you", () => {
+    expect(questionForViewer("Pick the one @ada.l@example.com reverted.", me)).toBe(
+      "Pick the one you reverted.",
+    );
+  });
+
+  it("does not start a sentence after an abbreviation's period", () => {
+    expect(questionForViewer("Pick one. e.g. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. e.g. you For the mock?",
+    );
+    expect(questionForViewer("Pick one. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. For the mock?",
+    );
+  });
+
+  it("leaves a mention inside backticks as written after a sentence end", () => {
+    expect(questionForViewer("Nothing pushed. `@ada.l@example.com Which?`", me)).toBe(
+      "Nothing pushed. `@ada.l@example.com Which?`",
+    );
+  });
+
+  it("keeps a sentence-start address as its subject when address is false", () => {
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com approved the plan.", me, {
+        address: false,
+      }),
+    ).toBe("Nothing pushed. You approved the plan.");
+  });
 });
 
 describe("briefForViewer", () => {
@@ -67,6 +149,15 @@ describe("briefForViewer", () => {
     expect(
       briefForViewer("Question on a sub-task on another board: @ada.l@example.com Which?", me),
     ).toBe("Question on a sub-task on another board: Which?");
+  });
+
+  it("reads a status line shown under an open ask as its subject, not an address", () => {
+    expect(briefForViewer("Blocked. @ada.l@example.com reverted the config.", me)).toBe(
+      "Blocked. You reverted the config.",
+    );
+    expect(briefForViewer("Waiting.\n@ada.l@example.com (design) reviewing", me)).toBe(
+      "Waiting.\nYou (design) reviewing",
+    );
   });
 
   it("reads any other brief as a status line", () => {

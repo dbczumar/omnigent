@@ -1,6 +1,7 @@
 // Tests for /automations: lists, filters, gallery tabs, and row actions.
 // Scheduled-task hooks are mocked; the creation dialog exposes its seed props and close action.
 
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -302,6 +303,17 @@ describe("TasksPage list", () => {
     setTasks([]);
     view.rerender(content());
     expect(screen.getByText(step!)).toBeVisible();
+  });
+
+  it("renders the shared page header with its info button and New button", () => {
+    setTasks([task()]);
+    renderPage();
+    expectSharedPageHeader({
+      title: "Automations",
+      subtitle: "Work that runs on a schedule or when something happens.",
+      newButton: "New",
+    });
+    expect(screen.getByRole("button", { name: "About automations" })).toBeInTheDocument();
   });
 
   it("renders the title and task rows with schedule text", () => {

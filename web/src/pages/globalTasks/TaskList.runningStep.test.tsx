@@ -50,7 +50,6 @@ function renderList(tasks: GlobalTask[]) {
         <TaskList
           groups={groupTasks(tasks, "state")}
           grouping="state"
-          doneDays={7}
           doneFold={{ open: true, onOpenChange: () => undefined }}
           onOpen={() => undefined}
         />
