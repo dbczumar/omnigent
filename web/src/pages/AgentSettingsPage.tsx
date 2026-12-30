@@ -385,7 +385,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           </label>
           <label className="flex flex-col gap-1 text-ui">
             <span className="text-muted-foreground">Description</span>
-            <Input
+            <Textarea
               aria-label="Description"
               value={description}
               maxLength={500}

@@ -445,6 +445,9 @@ describe("AgentSettingsPage", () => {
 
     expect(await screen.findByTestId("agent-settings-read-only")).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toBeDisabled();
+    const description = screen.getByLabelText("Description");
+    expect(description).toBeDisabled();
+    expect(description.tagName).toBe("TEXTAREA");
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     await screen.findByTestId("agent-settings-mandate");
     expect(screen.queryByRole("button", { name: "Edit instructions" })).not.toBeInTheDocument();
@@ -571,8 +574,11 @@ describe("AgentSettingsPage", () => {
     api.getOmniAgent.mockResolvedValue(agent());
     renderPage();
 
-    expect(await screen.findByLabelText("Description")).toHaveValue("ships releases");
-    expect(screen.queryByText("ships releases")).not.toBeInTheDocument();
+    const field = await screen.findByLabelText("Description");
+    expect(field).toHaveValue("ships releases");
+    // A multi-line field that grows, so a long description reads in full.
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(screen.getAllByText("ships releases")).toEqual([field]);
   });
 
   it("saves Omni's description without renaming it", async () => {
