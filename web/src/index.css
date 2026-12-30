@@ -579,6 +579,37 @@
   @apply mobile-touch-target;
 }
 
+/* Settings pages: every control is a tap target on a phone, including a Retry inside an alert.
+   Switches and checkboxes keep their size and get the same 44px as an invisible hit area. */
+.settings-touch
+  :is(
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea,
+    [role="button"],
+    [role="combobox"]
+  ):not([role="switch"], [role="checkbox"], [data-streamdown], [data-streamdown] *) {
+  @apply mobile-touch-target;
+}
+
+.settings-touch :is([role="switch"], [role="checkbox"]) {
+  @variant max-md {
+    position: relative;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: auto;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 .composer-add-menu [role="menuitem"].mobile-touch-target {
   @variant max-md {
     @apply h-7 rounded-md px-2 py-[3px] text-ui leading-4;
