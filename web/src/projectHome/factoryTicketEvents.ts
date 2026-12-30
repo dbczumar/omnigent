@@ -2,7 +2,13 @@
 // and which repeated entries fold together.
 
 import type { TicketEvent, TicketLabel } from "@/lib/factoryApi";
-import { ASSIGNEE_LABEL, NEEDS_HUMAN_LABEL, labelText } from "./factoryTicketLabels";
+import {
+  ASSIGNEE_LABEL,
+  NEEDS_HUMAN_LABEL,
+  WAITING_LABEL,
+  labelText,
+  recordedWaitText,
+} from "./factoryTicketLabels";
 
 /**
  * A note written for other agents, by a session or by a person aimed at the agents; the
@@ -241,6 +247,15 @@ function askEnded(clearedBy: unknown): string {
   return typeof clearedBy === "string" ? "settled the ask" : "cleared the ask";
 }
 
+function isRecordedWait(label: TicketLabel): boolean {
+  return label.key === WAITING_LABEL && Boolean(label.value.trim());
+}
+
+/** A recorded wait as the wait line words it: "on T-104" reads "is waiting on T-104". */
+function waitingPhrase(value: string): string {
+  return `is w${recordedWaitText(value).slice(1)}`;
+}
+
 /**
  * What a label change did, in phrases: "assigned it to Engineer", "added kind: fix".
  * The ask's own label reads as the ask, which its own entry words; *clearedBy* says what
@@ -259,6 +274,8 @@ export function labelChanges(
     if (previous?.value === label.value) continue;
     if (label.key === NEEDS_HUMAN_LABEL) phrases.push("raised an ask");
     else if (label.key === ASSIGNEE_LABEL) phrases.push(`assigned it to ${label.value}`);
+    // A recorded wait reads as the wait line words it: "is waiting on T-104".
+    else if (isRecordedWait(label)) phrases.push(waitingPhrase(label.value));
     else if (previous === undefined) phrases.push(`added ${labelText(label)}`);
     else phrases.push(`set ${labelText(label)}`);
   }
@@ -369,12 +386,13 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
         phrases.push(askEnded(clearedBy));
       } else if (labels !== undefined) {
         // The ask's label goes by name; its question is the ask entry's to show.
-        const shown = labels.map((label) =>
-          label.key === NEEDS_HUMAN_LABEL ? label.key : labelText(label),
-        );
-        phrases.push(
-          shown.length > 0 ? `set the labels to ${shown.join(", ")}` : "cleared the labels",
-        );
+        const wait = labels.find(isRecordedWait);
+        const shown = labels
+          .filter((label) => label !== wait)
+          .map((label) => (label.key === NEEDS_HUMAN_LABEL ? label.key : labelText(label)));
+        if (shown.length > 0) phrases.push(`set the labels to ${shown.join(", ")}`);
+        else if (!wait) phrases.push("cleared the labels");
+        if (wait) phrases.push(waitingPhrase(wait.value));
         if (clearedBy !== undefined) phrases.push(askEnded(clearedBy));
       }
       if ("related_ids" in fields) phrases.push("changed the related tickets");

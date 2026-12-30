@@ -2,6 +2,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it } from "vitest";
+import { recordedWaitText } from "./factoryTicketLabels";
 import { deployWaitText, FactoryTicketWaitCard, recordedTicketWait } from "./FactoryTicketWaitCard";
 
 const PROJECT_ID = "project with spaces";
@@ -35,7 +36,7 @@ it.each(["  until T-55 and T-46 / #17264 merge  ", "\n until T-55 and T-46 / #17
       ["T-46", "/projects/project%20with%20spaces/T-46"],
     ]);
     expect(within(card).queryByRole("link", { name: "#17264" })).toBeNull();
-    expect(card).toHaveTextContent("Waiting: until T-55");
+    expect(card).toHaveTextContent("Waiting until T-55");
     expect(within(card).queryByRole("button")).toBeNull();
   },
 );
@@ -119,15 +120,24 @@ it.each([
 });
 
 it.each([
-  ["on a deployed check of dbczumar/omnigent@3569deef5d23 (#817)", "#817"],
-  // A wait stored before the server named its pull request reads by the commit.
-  ["on a deployed check of dbczumar/omnigent@3569deef5d23", "3569deef5d23"],
+  [
+    "on a deployed check of acme/app@3569deef5d23 (#817)",
+    "Waiting for the deploy that includes #817",
+  ],
+  // A wait stored before the server named its pull request reads by the short commit.
+  ["on a deployed check of acme/app@3569deef5d23", "Waiting for the deploy of 3569dee"],
 ])("names a deploy wait by its pull request, else its commit", (waiting, shown) => {
-  expect(deployWaitText(waiting)).toBe(`Waiting for the deploy that includes ${shown}`);
+  expect(deployWaitText(waiting)).toBe(shown);
+  expect(recordedWaitText(waiting)).toBe(shown);
   render(<WaitCard waiting={waiting} />);
   const card = screen.getByRole("region", { name: "Recorded wait" });
-  expect(card.textContent).toBe(`Waiting for the deploy that includes ${shown}`);
-  expect(card).not.toHaveTextContent("dbczumar/omnigent");
+  expect(card.textContent).toBe(shown);
+  expect(card).not.toHaveTextContent("acme/app");
+});
+
+it("words a generic recorded wait as the status line does", () => {
+  expect(recordedWaitText(" on T-104 ")).toBe("Waiting on T-104");
+  expect(recordedWaitText("Capacity queue")).toBe("Waiting: Capacity queue");
 });
 
 it("leaves other waits to their recorded text", () => {

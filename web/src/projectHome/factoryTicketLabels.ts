@@ -32,9 +32,8 @@ export const SLACK_THREAD_LABEL = "omni-slack-thread";
 export const STUCK_LABEL = "stuck";
 /**
  * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
- * reads back, keyed by ids, that say nothing a person acts on. Cards hide them, and so does
- * the ticket panel in an agent's chat or on a handed-off task; the label editor still edits
- * them. Person-facing labels, such as `category` and `needs-human`, aren't here.
+ * reads back, keyed by ids, that say nothing a person acts on. Cards and the ticket panel hide
+ * them; the label editor still edits them. Person-facing labels, such as `category` and `needs-human`, aren't here.
  */
 export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-task",
@@ -53,6 +52,42 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   STUCK_LABEL,
   BUDGET_LABEL,
 ]);
+
+/** The server's hold on Done until the app runs a merge: "… of owner/repo@sha (#817)". */
+const DEPLOY_WAIT = /^on a deployed check of [\w.-]+\/[\w.-]+@([0-9a-f]{7,40})(?: \(#(\d+)\))?$/i;
+
+/**
+ * A deploy wait as a person reads it, by the pull request the ticket lists rather than the
+ * commit the server checks; a wait that doesn't name its pull request falls back to the short
+ * commit.
+ * Null for any other wait.
+ */
+export function deployWaitText(value: string): string | null {
+  const match = DEPLOY_WAIT.exec(value.trim());
+  if (!match) return null;
+  return match[2]
+    ? `Waiting for the deploy that includes #${match[2]}`
+    : `Waiting for the deploy of ${match[1].slice(0, 7)}`;
+}
+
+/** The recorded wait label, when it contains visible text. */
+export function recordedTicketWait(labels: readonly TicketLabel[]): string | null {
+  const value = labels.find((label) => label.key === WAITING_LABEL)?.value;
+  return value?.trim() ? value : null;
+}
+
+/** What a generic recorded wait reads after: "on T-55" follows "Waiting ", anything else "Waiting: ". */
+export function recordedWaitLead(value: string): string {
+  return /^(?:on|for|until)\b/i.test(value.trim()) ? "Waiting " : "Waiting: ";
+}
+
+/**
+ * A `waiting` label's value as the wait it records, the one wording every surface shows:
+ * a deploy wait reads by its pull request, and "on T-55" reads "Waiting on T-55".
+ */
+export function recordedWaitText(value: string): string {
+  return deployWaitText(value) ?? `${recordedWaitLead(value)}${value.trim()}`;
+}
 
 /** Whether the task was filed from Slack, and its thread's link when that's a safe web link. */
 export function slackSource(labels: readonly TicketLabel[]): { threadUrl: string | null } | null {

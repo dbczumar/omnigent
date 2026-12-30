@@ -1838,7 +1838,8 @@ describe("Factory ticket label picker", () => {
       const longValue = "upstream half is T-329 and the managed PR passes after the sync";
       let labels = [
         { key: "priority", value: "soon" },
-        { key: "waiting", value: longValue },
+        { key: "note", value: longValue },
+        { key: "waiting", value: "on T-12" },
         { key: "assignee", value: storedValue },
       ];
       const ticketPath = `/v1/projects/${PROJECT_ID}/tickets/${TICKET_ID}`;
@@ -1880,18 +1881,21 @@ describe("Factory ticket label picker", () => {
       renderHome(true);
       const panel = await openTicketCard();
       await within(panel).findByText("priority: soon");
-      const longChip = within(panel).getByText(`waiting: ${longValue}`);
+      // A recorded wait reads on its own line, never as a raw chip; the editor still lists it.
+      expect(within(panel).queryByText("waiting: on T-12")).toBeNull();
+      const longChip = within(panel).getByText(`note: ${longValue}`);
       expect(longChip).toHaveClass("truncate");
       longChip.closest<HTMLElement>("[tabindex='0']")?.focus();
-      expect(await screen.findByRole("tooltip")).toHaveTextContent(`waiting: ${longValue}`);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(`note: ${longValue}`);
       const trigger = within(panel).getByRole("button", { name: "Add or remove labels" });
       await user.click(trigger);
       expect(screen.queryByPlaceholderText("Change or add labels…")).toBeNull();
       const priority = screen.getByRole("option", { name: "priority: soon" });
       expect(within(priority).getByText("priority", { exact: true })).toBeInTheDocument();
       expect(within(priority).getByText("soon", { exact: true })).toBeInTheDocument();
-      const waiting = screen.getByRole("option", { name: `waiting: ${longValue}` });
-      const waitingKey = within(waiting).getByText("waiting", { exact: true });
+      expect(screen.getByRole("option", { name: "waiting: on T-12" })).toBeInTheDocument();
+      const waiting = screen.getByRole("option", { name: `note: ${longValue}` });
+      const waitingKey = within(waiting).getByText("note", { exact: true });
       expect(waitingKey).toHaveClass("shrink-0", "max-w-1/2");
       expect(waitingKey).not.toHaveClass("truncate");
       expect(within(waiting).getByText(longValue)).toHaveAttribute("title", longValue);

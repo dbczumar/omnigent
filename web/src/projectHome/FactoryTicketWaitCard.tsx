@@ -3,28 +3,9 @@ import { Button } from "@/components/ui/button";
 import type { TicketLabel } from "@/lib/factoryApi";
 import { Link } from "@/lib/routing";
 import { factoryTicketPath, TICKET_REFERENCE } from "@/lib/factoryTicketReferences";
+import { deployWaitText, recordedTicketWait, recordedWaitLead } from "./factoryTicketLabels";
 
-const WAITING_LABEL = "waiting";
-
-/** The server's hold on Done until the app runs a merge: "… of owner/repo@sha (#817)". */
-const DEPLOY_WAIT = /^on a deployed check of [\w.-]+\/[\w.-]+@([0-9a-f]{7,40})(?: \(#(\d+)\))?$/i;
-
-/**
- * A deploy wait as a person reads it, by the pull request the ticket lists rather than the
- * commit the server checks; a wait that doesn't name its pull request falls back to the commit.
- * Null for any other wait.
- */
-export function deployWaitText(value: string): string | null {
-  const match = DEPLOY_WAIT.exec(value.trim());
-  if (!match) return null;
-  return `Waiting for the deploy that includes ${match[2] ? `#${match[2]}` : match[1]}`;
-}
-
-/** The recorded wait label, when it contains visible text. */
-export function recordedTicketWait(labels: readonly TicketLabel[]): string | null {
-  const value = labels.find((label) => label.key === WAITING_LABEL)?.value;
-  return value?.trim() ? value : null;
-}
+export { deployWaitText, recordedTicketWait } from "./factoryTicketLabels";
 
 function RecordedWaitText({
   projectId,
@@ -96,7 +77,7 @@ export function FactoryTicketWaitCard({
       className="flex min-w-0 flex-col items-start gap-1 text-sm text-muted-foreground"
     >
       <p id={contentId}>
-        Waiting:{" "}
+        {recordedWaitLead(wait)}
         <RecordedWaitText projectId={projectId} text={expanded ? wait : preview} whole={wait} />
         {more && !expanded && "…"}
       </p>

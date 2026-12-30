@@ -189,6 +189,28 @@ describe("askingComments", () => {
 });
 
 describe("eventSummary", () => {
+  it("words a recorded wait as the wait line does, never as the raw label", () => {
+    const before = [{ key: "kind", value: "fix" }];
+    const waiting = (value: string) =>
+      event(2, "updated", { changes: { labels: [...before, { key: "waiting", value }] } });
+    expect(
+      eventSummary(waiting("on a deployed check of acme/app@1132f2ae49df (#832)"), before),
+    ).toBe("is waiting for the deploy that includes #832");
+    expect(eventSummary(waiting("on a deployed check of acme/app@1132f2ae49df"), before)).toBe(
+      "is waiting for the deploy of 1132f2a",
+    );
+    expect(eventSummary(waiting("on T-104"), before)).toBe("is waiting on T-104");
+    // Without the labels before it, the change lists the rest and still words the wait.
+    expect(eventSummary(waiting("on T-104"))).toBe(
+      "set the labels to kind: fix and is waiting on T-104",
+    );
+    // Other labels keep their wording.
+    const kindChange = event(3, "updated", {
+      changes: { labels: [{ key: "kind", value: "chore" }] },
+    });
+    expect(eventSummary(kindChange, before)).toBe("set kind: chore");
+  });
+
   const child = (action: string) =>
     event(1, "updated", {
       changes: { children: { action, project_id: "p", ticket_id: "t", position: 0 } },
