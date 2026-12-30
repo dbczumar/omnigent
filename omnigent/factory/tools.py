@@ -63,6 +63,7 @@ from omnigent.factory.identity_store import (
     api_identity_id,
     identity_key,
 )
+from omnigent.factory.in_flight import in_flight
 from omnigent.factory.intake import FileTicket, PreparedIntake, file_ticket, prepare_intake
 from omnigent.factory.notifications import OPENER_PROOF_ACTOR_KEY, tool_turn
 from omnigent.factory.project_settings import factory_settings
@@ -1051,6 +1052,11 @@ async def _file_comments(call: _Call, arguments: BaseModel) -> _ToolText:
     return _ToolText(files.fenced(comment))
 
 
+def _board_summary(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
+    """The stage counts, with what the board's tasks are doing."""
+    return {**tickets.ticket_summary(factory, caller), **in_flight(factory, caller)}
+
+
 TOOLS: tuple[_Tool, ...] = (
     _Tool(
         "project_ticket_file",
@@ -1126,9 +1132,13 @@ TOOLS: tuple[_Tool, ...] = (
         "ticket_summary",
         "Count the tickets in each stage, up to a bound per stage, with each stage's "
         "is_complete and outcome, and how many are in done end stages (delivered) and in "
-        "cancelled end stages. A ticket counts by the stage it's in now." + _SCOPE,
+        "cancelled end stages. A ticket counts by the stage it's in now. Also returns "
+        "in_flight: the tasks really running (in_flight.count), held on an open question "
+        "(held, with each question once in held.blockers), stale (open and stuck), and "
+        "done_without_pr. Stage counts include the held, stale and unshipped ones, so count "
+        "work in flight from in_flight, not from stages." + _SCOPE,
         _NoArguments,
-        _in_thread(tickets.ticket_summary),
+        _in_thread(_board_summary),
     ),
     _Tool(
         "ticket_get_url",
