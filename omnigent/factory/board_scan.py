@@ -10,7 +10,7 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -85,6 +85,8 @@ ACTIVE_BOARDS_PER_TICK = 4
 #: Board keys one tick reads. A board whose factory is off costs a few reads but doesn't
 #: take an active board's slot, so the rotation reaches boards behind many.
 BOARD_KEYS_PER_TICK = 24
+#: Boards a tick scans out of turn because a timed wait the scan already read is due.
+DUE_BOARDS_PER_TICK = 4
 SYSTEM_ACTOR = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:board-stall-scanner").hex
 #: The most linked pull requests whose state one tick reads per project.
 MERGE_CHECKS_PER_TICK = 10
@@ -309,6 +311,9 @@ class BoardScan:
         self._project_after: tuple[int, str] | None = None
         self._cycles: dict[tuple[int, str], tuple[str | None, str, set[str]]] = {}
         self._finished_after: dict[tuple[int, str], str | None] = {}
+        # Each timed wait the scan has read, by board and ticket: when it's due. A due one
+        # sends its board ahead of the rotation, so the wake isn't a whole rotation late.
+        self._timed_waits: dict[tuple[int, str, str], float] = {}
         self._github_transport = github_transport
         self._github_credential = github_credential or _public_credential
         # Merged links this process already reminded about; the event id is the durable dedupe.
@@ -399,7 +404,7 @@ class BoardScan:
         self._scan_tick += 1
         deadline = self._monotonic() + 90
         # One line per tick, so a scan that never reaches a board shows why on a deployment.
-        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0}
+        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0, "due": 0}
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         self._tick_inactive = Counter()
         try:
@@ -410,12 +415,13 @@ class BoardScan:
         finally:
             inactive = ", ".join(f"{n} {why}" for why, n in sorted(self._tick_inactive.items()))
             _logger.info(
-                "Board scan tick %s: %s; %s board keys, %s visited, %s active%s; "
+                "Board scan tick %s: %s; %s board keys, %s visited%s, %s active%s; "
                 "branch waits %s checked, %s ended; rotation after %s",
                 self._scan_tick,
                 tick["outcome"],
                 tick["keys"],
                 tick["visited"],
+                f", {tick['due']} due" if tick["due"] else "",
                 self._tick_counts["active"],
                 f" (inactive: {inactive})" if inactive else "",
                 self._tick_counts["checked"],
@@ -483,7 +489,8 @@ class BoardScan:
                 tick["outcome"] = "closed"
                 return
             try:
-                await self._scan_boards(resolve, deadline, tick)
+                done = await self._scan_due_boards(resolve, deadline, tick)
+                await self._scan_boards(resolve, deadline, tick, skip=done)
             finally:
                 # A tick that didn't move the rotation has nothing to save.
                 if rotation_saved and self._project_after != saved_after:
@@ -513,7 +520,11 @@ class BoardScan:
             _logger.warning("Board scan could not save its rotation", exc_info=True)
 
     async def _scan_boards(
-        self, resolve: ResolveProjects | None, deadline: float, tick: dict[str, Any]
+        self,
+        resolve: ResolveProjects | None,
+        deadline: float,
+        tick: dict[str, Any],
+        skip: Collection[tuple[int, str]] = (),
     ) -> None:
         """Scan up to four active boards from the rotation, recording in *tick* how far it got."""
         keys = await asyncio.to_thread(
@@ -542,7 +553,7 @@ class BoardScan:
             if self._tick_counts["active"] >= ACTIVE_BOARDS_PER_TICK:
                 return
             self._project_after = (workspace, project_id)
-            if owned is not None and project_id not in owned:
+            if (owned is not None and project_id not in owned) or (workspace, project_id) in skip:
                 continue
             tick["visited"] += 1
             try:
@@ -560,11 +571,85 @@ class BoardScan:
         if len(keys) <= BOARD_KEYS_PER_TICK:
             self._project_after = None
 
+    def _due_boards(self) -> list[tuple[int, str]]:
+        """Boards with a timed wait the scan has read that is due now, oldest first."""
+        now = self._clock()
+        due: dict[tuple[int, str], float] = {}
+        for (workspace, project_id, _ticket_id), at in self._timed_waits.items():
+            key = (workspace, project_id)
+            if at <= now:
+                due[key] = min(at, due.get(key, at))
+        return sorted(due, key=due.__getitem__)[:DUE_BOARDS_PER_TICK]
+
+    async def _scan_due_boards(
+        self, resolve: ResolveProjects | None, deadline: float, tick: dict[str, Any]
+    ) -> set[tuple[int, str]]:
+        """Scan each board whose timed wait is due now, with its own reminder budget.
+
+        A wait still due after its board's scan, because it couldn't be delivered or the scan
+        didn't reach its page, is left to the rotation rather than retried every tick.
+        Returns the boards it scanned, which the rotation then passes over this tick.
+        """
+        due = self._due_boards()
+        scanned: set[tuple[int, str]] = set()
+        if not due:
+            return scanned
+        owned = None
+        if resolve is not None:
+            if not await asyncio.to_thread(self._open):
+                return scanned
+            owned = (await resolve([project_id for _, project_id in due])).owned
+        budget = _ReminderBudget()
+        # A board scanned out of turn doesn't take one of the rotation's active-board slots.
+        active = self._tick_counts["active"]
+        for workspace, project_id in due:
+            if not budget.remaining or self._monotonic() >= deadline:
+                break
+            if not await asyncio.to_thread(self._open):
+                break
+            if owned is not None and project_id not in owned:
+                self._forget_waits(workspace, project_id)
+                continue
+            scanned.add((workspace, project_id))
+            tick["due"] += 1
+            # Read before the scan: a wait falling due mid-scan, after its page, stays noted.
+            scanned_at = self._clock()
+            try:
+                with background_scope(workspace):
+                    await self._project(workspace, project_id, deadline, budget)
+            except Exception as exc:
+                _logger.warning(
+                    "Board stall scan deferred due project %s (%s)",
+                    project_id,
+                    type(exc).__name__,
+                    exc_info=self._delivery is None,
+                    extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
+                )
+            self._forget_waits(workspace, project_id, due_by=scanned_at)
+        self._tick_counts["active"] = active
+        return scanned
+
+    def _forget_waits(self, workspace: int, project_id: str, *, due_by: float = math.inf) -> None:
+        """Forget the board's timed waits, or only those due by *due_by*."""
+        for key, at in list(self._timed_waits.items()):
+            if key[:2] == (workspace, project_id) and at <= due_by:
+                del self._timed_waits[key]
+
+    def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
+        """Remember when each timed wait on *page* is due, and forget the ones that ended."""
+        for ticket in page:
+            wait = parse_wait(ticket.labels)
+            if wait is None:
+                self._timed_waits.pop((workspace, project_id, ticket.id), None)
+            else:
+                self._timed_waits[(workspace, project_id, ticket.id)] = wait[1]
+
     async def _project(
         self, workspace: int, project_id: str, deadline: float, budget: _ReminderBudget
     ) -> None:
         project = await asyncio.to_thread(self._runtime.project, project_id)
         if project is None:
+            self._forget_waits(workspace, project_id)
             self._tick_inactive["deleted"] += 1
             self._cycles.pop((workspace, project_id), None)
             self._finished_after.pop((workspace, project_id), None)
@@ -573,6 +658,7 @@ class BoardScan:
         scope = await project_owner_scope(self._runtime, project, self._owner_scope)
         with scope:
             if not await asyncio.to_thread(self._runtime.project_active, project):
+                self._forget_waits(workspace, project_id)
                 self._tick_inactive[await asyncio.to_thread(self._inactive_reason, project)] += 1
                 return
             self._tick_counts["active"] += 1
@@ -642,6 +728,7 @@ class BoardScan:
                     finished_stages if finished else list(scan_stages),
                     after=self._finished_after.get((workspace, project_id)) if finished else after,
                 )
+                self._note_waits(workspace, project_id, page.items)
                 if not finished and not ceiling and page.items:
                     first = page.items[0]
                     ceiling = f"{first.created_at}:{first.id}"

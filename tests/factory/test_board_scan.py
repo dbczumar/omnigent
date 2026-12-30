@@ -172,6 +172,86 @@ def _lead_delivery(board: _Board, project):
 
 
 @pytest.mark.asyncio
+async def test_a_due_timed_wait_wakes_on_the_next_tick_not_the_boards_next_turn(scan_board):
+    # A board's turn in the rotation can be many minutes away. A timed wait the scan has
+    # already read must still wake within a tick of its time.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    until = datetime.fromtimestamp(clock() + 150, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    scan = board.worker._board_scan
+    for _ in range(2):  # The second tick reads the waiting board, before the wait is due.
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+    assert _reminders(board, waiting_board, ticket) == []
+    clock.now += 61
+    # This tick's rotation is past the waiting board; the wait is due all the same.
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+    clock.now += 61
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_undeliverable_due_wait_is_left_to_the_rotation_after_one_early_scan(
+    scan_board, monkeypatch
+):
+    # A wake that can't be written keeps its label, and must not pull its board forward on
+    # every tick, which would crowd out every wait that comes due after it.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    until = datetime.fromtimestamp(clock() + 150, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    scan = board.worker._board_scan
+    for _ in range(2):
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+
+    async def unwritten(_ticket, **_fields):
+        return False
+
+    monkeypatch.setattr(scan, "_append_reminder", unwritten)
+    scanned: list[str] = []
+    project_scan = scan._project
+
+    async def recording(workspace, project_id, deadline, budget):
+        scanned.append(project_id)
+        await project_scan(workspace, project_id, deadline, budget)
+
+    monkeypatch.setattr(scan, "_project", recording)
+    clock.now += 61
+    await scan.maybe_scan(leased=False)
+    assert scanned.count(waiting_board.id) == 1
+    scanned.clear()
+    clock.now += 61
+    await scan.maybe_scan(leased=False)  # The rotation is back at the first four boards.
+    assert waiting_board.id not in scanned
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["open", "done"])
 async def test_due_wait_reaches_its_setter_once_across_scanner_restarts(scan_board, stage):
     # Finished tickets and a second scanner expose gaps hidden by active-only, local deduplication.
