@@ -1877,7 +1877,7 @@ def _relay(factory: Any, project_id: str, ticket_id: str, seen: set[str]) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_once(
+async def test_a_failed_sub_task_worker_flags_it_and_its_task_but_leaves_the_hand_off(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -2006,18 +2006,14 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
     assert delivery.sent == []
     reference = f"T-{sub_task.number}"
     assert stuck(builder_id, task.id) == f"Work on {reference} stopped: model error (budget)"
-    assert stuck(omni_id, handed.id) == (
-        f"Builder's T-{task.number} is stuck: work on {reference} stopped: model error (budget)"
-    )
-    # Each chat hears it once: the agent's from the sub-task, Omni's from its hand-off.
+    # Builder's own stuck work is its coordinator's to handle: Omni's hand-off isn't
+    # flagged and Omni's chat isn't told.
+    assert stuck(omni_id, handed.id) is None
     assert _outcome_lines(conversations, thread.id) == [
         f"{reference} (part of T-{task.number}) is stuck: Work on it stopped: model error "
         "(budget)."
     ]
-    assert _outcome_lines(conversations, omni_chat.id) == [
-        f"T-{handed.number} is stuck: Builder's T-{task.number} is stuck: work on {reference} "
-        "stopped: model error (budget)."
-    ]
+    assert _outcome_lines(conversations, omni_chat.id) == []
 
     # A person fixes the budget and clears the flag: the worker gets a restart, not a
     # second flag for the error it already showed, and the task and hand-off clear.
@@ -2040,9 +2036,6 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
     assert _watch_events(tickets, builder_id, task.id)[-1].payload["text"] == (
         "Its sub-tasks are moving again."
     )
-    assert _watch_events(tickets, omni_id, handed.id)[-1].payload["text"] == (
-        "Builder is moving on it again."
-    )
 
     # Still failing after that restart, it's named again rather than restarted twice more.
     clock[0] += RESTART_COOLDOWN_S + 1
@@ -2052,7 +2045,7 @@ async def test_a_failed_sub_task_worker_flags_it_its_task_and_the_hand_off_at_on
     for _ in range(2):
         await watch.check_once()
     assert stuck(builder_id, task.id) == f"Work on {reference} stopped: model error (budget)"
-    assert stuck(omni_id, handed.id) is not None
+    assert stuck(omni_id, handed.id) is None
 
     # Someone finishes the sub-task by hand without clearing its flag: closed work isn't
     # stuck, so its task and the hand-off clear.
@@ -2373,6 +2366,42 @@ async def test_a_board_role_that_cannot_be_started_is_flagged_on_the_ticket_not_
     await watch.check_once()
     assert len(starts.calls) == 1
     assert len(_watch_events(board.tickets, board.project_id, board.ticket.id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_task_handed_to_another_agent_gets_no_worker_restart_here(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    # The other agent owns the work, so this board's worker for it being gone isn't a stall.
+    board.tickets.update_ticket(
+        board.project_id,
+        board.ticket.id,
+        labels=[*stored.labels, {"key": HANDED_OFF_LABEL, "value": "Accessibility"}],
+        actor=EventActor(user_id=ALICE),
+    )
+    board.conversations.archive_conversation_if_project(
+        board.worker, expected_project_id=board.project_id
+    )
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=_RoleStarts(db_uri),
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(board.tickets, board.project_id, board.ticket.id)
+    ]
+    assert "restart" not in kinds
+    assert not [request for _, request in delivery.sent if "Restarting" in request.text]
 
 
 @pytest.mark.asyncio
