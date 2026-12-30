@@ -977,7 +977,8 @@ describe("GlobalTasksPage", () => {
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ taskChat: "forbidden" });
+    // The server refuses both reads for an agent the viewer can't chat with.
+    renderPage({ taskChat: "forbidden", omniThread: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),

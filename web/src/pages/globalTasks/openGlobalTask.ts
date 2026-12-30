@@ -1,3 +1,4 @@
+import { ApiError } from "@/lib/apiError";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { UI_MODE_LABEL_KEY, WRAPPER_LABEL_KEY } from "@/lib/nativeCodingAgents";
 import {
@@ -61,7 +62,10 @@ export async function openAgentTask(
   // didn't ask for: it opens in their thread with the agent instead.
   const ownChat = await getOmniAgentTaskChat(agent.id, task.ticketId).then(
     ({ conversation_id }) => conversation_id,
-    () => undefined,
+    (error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) return undefined;
+      throw error;
+    },
   );
   let chatId = ownChat;
   if (!chatId) {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/apiError";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import {
   claimOmniAgentTaskChat,
@@ -32,6 +33,7 @@ const TASK = {
   title: "Ship it",
 } as GlobalTask;
 
+const NOT_FOUND = new ApiError("Not found", 404, null);
 const FOCUSED = { projectId: "p-board", ticketId: "t-1", number: 7, title: "Ship it" };
 
 const THREAD = {
@@ -142,7 +144,7 @@ describe("openGlobalTask", () => {
   });
 
   it("opens a task that can't have a chat of its own in the agent's thread", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new Error("not found"));
+    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(NOT_FOUND);
     vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
@@ -162,9 +164,18 @@ describe("openGlobalTask", () => {
     expect(navigate).toHaveBeenCalledWith("/c/thread_1");
   });
 
+  it("opens the task on its board when reading its chat fails for another reason", async () => {
+    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new ApiError("Server error", 500, null));
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    const navigate = vi.fn();
+    await openGlobalTask(TASK, navigate);
+    expect(getFocusedTask("thread_1")).toBeNull();
+    expect(navigate).toHaveBeenCalledWith(`/projects/p-board/T-${TASK.number}`);
+  });
+
   it("opens the task on its board when neither its chat nor the thread can be read", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new Error("not found"));
-    vi.mocked(getOmniAgentThread).mockRejectedValue(new Error("not found"));
+    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(NOT_FOUND);
+    vi.mocked(getOmniAgentThread).mockRejectedValue(NOT_FOUND);
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith(`/projects/p-board/T-${TASK.number}`);
