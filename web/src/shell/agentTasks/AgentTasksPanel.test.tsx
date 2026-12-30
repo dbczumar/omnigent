@@ -737,7 +737,7 @@ describe("AgentTasksPanel", () => {
     ]);
     expect(await screen.findByTestId("task-row-category-t-pager")).toHaveTextContent("Incidents");
     // A task with no category shows nothing in its place.
-    expect(screen.queryByTestId("task-row-category-t-plain")).toBeNull();
+    expect(screen.getByTestId("task-row-category-t-plain")).toBeEmptyDOMElement();
     await userEvent.click(screen.getByTestId("agent-tasks-filter"));
     await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
     await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Incidents/ }));
