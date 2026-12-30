@@ -938,10 +938,12 @@ function FactoryTicketPanelBody({
         {pendingSignOffs}
       </FactoryTicketDecision>
     ) : null;
-  // The board's own bookkeeping, such as "Updated the ticket", says nothing about the work.
+  // The board's own bookkeeping, such as "Updated the ticket", says nothing about the work. An
+  // agent's chat never shows stages, so any move is bookkeeping there, even before stages load.
   const latestUpdate =
     ticket.latest_update &&
     !isBoardBookkeeping(ticket.latest_update, stage?.name) &&
+    !(agent && ticket.latest_update.trim().startsWith("Moved to ")) &&
     plainBrief(
       briefForViewer(currentBriefWording(ticket.latest_update), viewerId, {
         address: ticket.ask != null,
