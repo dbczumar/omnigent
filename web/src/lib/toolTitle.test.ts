@@ -804,5 +804,6 @@ describe("summarizeArgs MCP names", () => {
       "select:sys_scheduled_task_delete",
     );
     expect(summarizeArgs({ tools: ["mcp__linear__get_issue", "Read"] })).toBe("get_issue, Read");
+    expect(summarizeArgs({ tools: ["mcp__claude_ai_Slack__send_message"] })).toBe("send_message");
   });
 });

@@ -569,7 +569,7 @@ export function isPlumbingToolName(name: string): boolean {
 
 // An MCP tool name can ride inside argument text, e.g. a tool-search query
 // `select:mcp__omnigent__x`; the chat shows the bare name instead.
-const MCP_NAME_PREFIX_RE = /\bmcp__(?:[A-Za-z0-9-]+__)?/g;
+const MCP_NAME_PREFIX_RE = /\bmcp__(?:[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__)?/g;
 
 function stripMcpNamePrefix(text: string): string {
   return text.replace(MCP_NAME_PREFIX_RE, "");
