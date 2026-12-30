@@ -104,7 +104,7 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     low = _post(
         base_url,
         f"/v1/projects/{project_id}/tickets",
-        {"title": "Tidy the runbook", "priority": "low"},
+        {"title": "Tidy the runbook", "priority": 4},  # Low
     )
     me = str(low["requested_by"])
 
@@ -135,7 +135,7 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     expect(rows.nth(1).get_by_test_id("urgent-mark")).to_have_count(0)
     tickets = httpx.get(f"{base_url}/v1/projects/{project_id}/tickets", timeout=20.0).json()
     urgent = next(t for t in tickets["data"] if t["title"] == "Checkout is down")
-    assert urgent["priority"] == "urgent"
+    assert urgent["priority"] == 1  # Urgent
 
     _ask(db_uri, project_id, str(low["id"]), me, "Keep the old section?")
     _ask(db_uri, project_id, str(urgent["id"]), me, "Roll back or patch forward?")
