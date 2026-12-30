@@ -590,3 +590,27 @@ async def test_a_turn_cut_by_an_app_restart_is_named_as_one(
         if record.getMessage().startswith(f"session turn failed for {root.id} ")
     ]
     assert published == [expected_code]
+
+
+async def test_a_turn_this_process_saw_start_is_a_runner_drop_after_a_restart(
+    budget_app: FastAPI,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A turn the restarted server re-adopts is one it saw start, so a later host drop
+    # is still a host drop, even though its prompt predates this process.
+    prompt_at = time.time()
+    root = _running_root(budget_app)
+    monkeypatch.setattr(shutdown_state, "SERVER_STARTED_AT", prompt_at + 3600.0, raising=False)
+    orchestration._session_last_running_intake[root.id] = _next_status_intake()
+    try:
+        async with _reconnect(budget_app, caplog, fake_init=True, turn_running=False):
+            pass
+    finally:
+        orchestration._session_last_running_intake.pop(root.id, None)
+    published = [
+        record.args[2]
+        for record in caplog.records
+        if record.getMessage().startswith(f"session turn failed for {root.id} ")
+    ]
+    assert published == ["runner_disconnected"]

@@ -6315,6 +6315,7 @@ async def _publish_runner_recovered_status_impl(
     # reconnect proves the runner is reachable again, which invalidates a
     # disconnect failure but says nothing about a genuine task error —
     # leave that one alone. Explicit rebinds skip this guard.
+    cleared_code: str | None = None
     if require_disconnect_code:
         conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
         last_error = _last_task_error_from_labels(conv.labels) if conv is not None else None
@@ -6323,6 +6324,7 @@ async def _publish_runner_recovered_status_impl(
             SERVER_RESTARTED_ERROR_CODE,
         }:
             return
+        cleared_code = last_error["code"]
     if _session_last_applied_intake.get(session_id, 0) > status_intake:
         # INFO: a dropped edge can leave a chat showing a finished turn as running.
         _logger.info(
@@ -6347,11 +6349,9 @@ async def _publish_runner_recovered_status_impl(
         error=None,
     )
     session_stream.publish(session_id, event.model_dump())
-    if require_disconnect_code:
+    if cleared_code is not None:
         # Only a passive reconnect can show the same turn resuming on its own.
-        disconnect_outcome.note_disconnect_failure_cleared(
-            session_id, failure_code="runner_disconnected"
-        )
+        disconnect_outcome.note_disconnect_failure_cleared(session_id, failure_code=cleared_code)
     await _persist_session_status_error_labels(
         session_id, None, conversation_store, keep_run_interruption=require_disconnect_code
     )
@@ -13518,29 +13518,68 @@ def latest_user_turn_started_at(
     """
     Return when the turn a lost runner was running started, from its stored prompt.
 
-    A prompt still queued for the runner is that turn's own, so the earliest queued
-    prompt wins. Otherwise the latest stored user message is the one it ran on.
+    A startup input that hasn't failed is the running turn's prompt until it is
+    stored as a message, so the earliest such input wins. Otherwise the latest stored
+    user message is the one it ran on. Agent turns store many assistant messages, so
+    the walk back pages until it reaches that prompt.
 
     :returns: The prompt's epoch time, or ``None`` when the session has no prompt.
     """
-    queued = [item.created_at for item in conversation_store.list_pending_inputs(session_id)]
-    if queued:
-        return float(min(queued))
-    page = conversation_store.list_items(session_id, limit=5, order="desc", type="message")
-    for item in page.data:
-        if getattr(item.data, "role", None) == "user":
-            return float(item.created_at)
-    return None
+    # A failed input is a leftover from an earlier turn, not the one that was running.
+    pending = [
+        item.created_at
+        for item in conversation_store.list_pending_inputs(session_id)
+        if item.status != "failed"
+    ]
+    if pending:
+        return float(min(pending))
+    after: str | None = None
+    while True:
+        page = conversation_store.list_items(
+            session_id, limit=100, after=after, order="desc", type="message"
+        )
+        for item in page.data:
+            if getattr(item.data, "role", None) == "user":
+                return float(item.created_at)
+        if not page.has_more or not page.data:
+            return None
+        after = page.last_id
 
 
-def _turn_lost_error(turn_started_at: float | None) -> ErrorDetail:
+def turn_started_at_or_none(
+    conversation_store: ConversationStore, session_id: str
+) -> float | None:
+    """
+    Return the lost turn's start, or ``None`` when the store can't say.
+
+    A failed read must not stop the turn from being failed: an unknown start keeps the
+    runner-disconnect cause.
+    """
+    try:
+        return latest_user_turn_started_at(conversation_store, session_id)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not read the start of session %s's lost turn", session_id, exc_info=True
+        )
+        return None
+
+
+def _turn_lost_error(session_id: str, turn_started_at: float | None) -> ErrorDetail:
     """
     Name why a lost turn stopped: the app restarting, or the runner going away.
+
+    A turn that started before this process did, and that this process never saw
+    running, was cut off by the restart. A turn this process saw start is a host drop
+    even if it outlived a restart, since the replacement server re-adopts it.
 
     :param turn_started_at: When the turn's prompt was stored, or ``None`` if unknown; an
         unknown start keeps the runner-disconnect cause.
     """
-    if turn_started_at is not None and turn_started_at < shutdown_state.SERVER_STARTED_AT:
+    if (
+        turn_started_at is not None
+        and turn_started_at < shutdown_state.SERVER_STARTED_AT
+        and session_id not in _session_last_running_intake
+    ):
         return _SERVER_RESTARTED_ERROR
     return _RUNNER_DISCONNECT_ERROR
 
@@ -13570,7 +13609,7 @@ def _publish_turn_lost_with_runner(
         # Newer status or activity supersedes this observation; it ends no turn.
         return None
     turn_id = _session_active_response_cache.get(session_id)
-    error = _turn_lost_error(turn_started_at)
+    error = _turn_lost_error(session_id, turn_started_at)
     _publish_status(
         session_id,
         "failed",
@@ -13630,8 +13669,11 @@ async def _fail_turn_lost_with_runner(
     status_intake: int | None = None,
 ) -> None:
     """Fail a turn whose runner is gone, as a runner disconnect, recording it if it applied."""
+    # Allocate the intake before the read, so an edge applied during it still supersedes.
+    if status_intake is None:
+        status_intake = _next_status_intake()
     turn_started_at = await asyncio.to_thread(
-        latest_user_turn_started_at, conversation_store, session_id
+        turn_started_at_or_none, conversation_store, session_id
     )
     failure = _publish_turn_lost_with_runner(
         session_id, status_intake=status_intake, turn_started_at=turn_started_at
