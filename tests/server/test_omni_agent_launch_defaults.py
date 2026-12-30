@@ -1345,6 +1345,68 @@ ALIAS_TO_NEWER_OPUS_ROWS = [
 ]
 
 
+@pytest.mark.usefixtures("agent_projects")
+class TestAgentSavedModelAndEffort:
+    """An owner's saved model and effort are the agent's defaults; nothing saved keeps the pick."""
+
+    async def test_a_saved_model_and_effort_win_over_the_strongest_pick(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(model="sonnet", effort="low")
+        store = _Store(_Conv())
+        await _apply(store)
+        assert store.updates == [{"reasoning_effort": "low", "model_override": "sonnet"}]
+
+    async def test_a_saved_model_the_host_no_longer_lists_falls_back_to_the_pick(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(model="retired-model", effort="low")
+        store = _Store(_Conv())
+        await _apply(store)
+        # The saved effort went with the saved model, so the pick runs at Medium.
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+    async def test_a_saved_effort_alone_applies_to_the_strongest_pick(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(effort="low")
+        store = _Store(_Conv())
+        await _apply(store)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "low")
+
+    async def test_a_saved_model_waits_while_the_host_lists_nothing_yet(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(model="sonnet")
+
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            return []
+
+        # Unlisted, it may be another harness's model; the usual retry pins it later.
+        assert await default_model("claude-native", cold, saved="sonnet") is None
+
+    async def test_a_saved_effort_the_harness_lacks_falls_back_to_medium(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(effort="not-a-level")
+        store = _Store(_Conv())
+        await _apply(store)
+        assert store.conv.reasoning_effort == DEFAULT_AGENT_EFFORT
+
+    async def test_a_model_the_person_picked_beats_the_saved_one(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(model="sonnet")
+        store = _Store(_Conv(model_override="haiku"))
+        await _apply(store)
+        assert store.conv.model_override == "haiku"
+
+    async def test_nothing_saved_keeps_the_strongest_model_at_medium(self) -> None:
+        store = _Store(_Conv())
+        await _apply(store)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+
 async def _alias_to_newer_opus(_harness: str) -> list[dict[str, Any]]:
     return ALIAS_TO_NEWER_OPUS_ROWS
 

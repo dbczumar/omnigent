@@ -755,6 +755,54 @@ async def test_resolve_project_id_pages_to_an_existing_project():
     assert [r.url.params.get("after") for r in requests] == [None, other["id"]]
 
 
+async def test_resolve_project_id_takes_an_existing_projects_id_without_creating():
+    requests: list[httpx.Request] = []
+    agent_project = {"id": PROJECT_ID, "name": "Builder A"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET", "a known project id must not become a new project"
+        return httpx.Response(200, json={"data": [agent_project], "has_more": False})
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == (PROJECT_ID, False)
+    assert len(requests) == 1
+
+
+async def test_resolve_project_id_prefers_a_name_match_over_an_id_match():
+    named_like_an_id = {"id": "1" * 32, "name": PROJECT_ID}
+    with_that_id = {"id": PROJECT_ID, "name": "Builder A"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("after") == with_that_id["id"]:
+            return httpx.Response(200, json={"data": [named_like_an_id], "has_more": False})
+        return httpx.Response(
+            200, json={"data": [with_that_id], "has_more": True, "last_id": PROJECT_ID}
+        )
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == ("1" * 32, False)
+
+
+async def test_resolve_project_id_creates_rather_than_reuse_a_deleted_agents_project():
+    requests: list[httpx.Request] = []
+    deleted = {
+        "id": PROJECT_ID,
+        "name": "Builder A (deleted)",
+        "config": {"omni_agent": {"deleted": {"at": 1}}},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "2" * 32, "name": PROJECT_ID})
+        return httpx.Response(200, json={"data": [deleted], "has_more": False})
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == ("2" * 32, True)
+    assert [r.method for r in requests] == ["GET", "POST"]
+
+
 async def test_resolve_project_id_stops_at_the_page_cap_without_creating():
     requests: list[httpx.Request] = []
 

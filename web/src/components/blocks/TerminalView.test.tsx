@@ -106,6 +106,8 @@ const terminalSessionMock = vi.hoisted(() => ({
     dispose: ReturnType<typeof vi.fn>;
     setTheme: ReturnType<typeof vi.fn>;
     setClipboardEnabled: ReturnType<typeof vi.fn>;
+    setInputEnabled: ReturnType<typeof vi.fn>;
+    setInputLabel: ReturnType<typeof vi.fn>;
     focus: ReturnType<typeof vi.fn>;
     pasteCommand: ReturnType<typeof vi.fn>;
     sendTouchKey: ReturnType<typeof vi.fn>;
@@ -124,6 +126,8 @@ vi.mock("./TerminalSession", async (importOriginal) => ({
     dispose = vi.fn();
     setTheme = vi.fn();
     setClipboardEnabled = vi.fn();
+    setInputEnabled = vi.fn();
+    setInputLabel = vi.fn();
     focus = vi.fn();
     pasteCommand = vi.fn((_text: string, onResult: (error: string | null) => void) => {
       onResult(null);
@@ -168,6 +172,8 @@ vi.mock("./TerminalSession", async (importOriginal) => ({
         dispose: this.dispose,
         setTheme: this.setTheme,
         setClipboardEnabled: this.setClipboardEnabled,
+        setInputEnabled: this.setInputEnabled,
+        setInputLabel: this.setInputLabel,
         focus: this.focus,
         pasteCommand: this.pasteCommand,
         sendTouchKey: this.sendTouchKey,
@@ -764,6 +770,36 @@ describe("terminal clipboard", () => {
       }
     },
   );
+
+  it("keeps a hidden terminal inert and its input off until it is shown", async () => {
+    const view = render(
+      <TerminalView sessionId="conv_abc" terminalId="terminal_claude_main" active={false} />,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    const [inst] = terminalSessionMock.instances;
+    expect(screen.getByTestId("terminal-view")).toHaveAttribute("inert");
+    expect(inst.setInputEnabled).toHaveBeenLastCalledWith(false);
+    expect(inst.setInputLabel).toHaveBeenCalledWith("Terminal input: claude main");
+
+    view.rerender(<TerminalView sessionId="conv_abc" terminalId="terminal_claude_main" />);
+    expect(screen.getByTestId("terminal-view")).not.toHaveAttribute("inert");
+    expect(inst.setInputEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it("keeps a grid's unselected cell usable: on screen, though not shown", async () => {
+    render(
+      <TerminalView
+        sessionId="conv_abc"
+        terminalId="terminal_claude_main"
+        active={false}
+        shown={false}
+        takesDrops
+      />,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    expect(screen.getByTestId("terminal-view")).not.toHaveAttribute("inert");
+    expect(terminalSessionMock.instances[0].setInputEnabled).toHaveBeenLastCalledWith(true);
+  });
 
   it("does not copy selections from an inactive terminal", async () => {
     writeTerminalClipboardPreference("allow");

@@ -96,8 +96,8 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
     expect(needs_you.get_by_text(question)).to_be_visible()
-    not_started = page.get_by_test_id("global-tasks-group-not-started")
-    expect(not_started.get_by_text("Draft the launch post")).to_be_visible()
+    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
+    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
     # The nav's Tasks row counts what needs you, not the old Inbox's sources.
     tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(tasks_badge).to_have_text("1")
@@ -160,6 +160,53 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(row).to_be_visible(timeout=30_000)
 
 
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_an_open_reply_shows_a_reworded_question_and_says_it_changed(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"rename-{uuid.uuid4().hex[:6]}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Name the beta"})
+    me = str(asked["requested_by"])
+    store = SqlAlchemyProjectTicketStore(db_uri)
+
+    def ask(question: str) -> None:
+        store.edit_ticket(
+            board,
+            str(asked["id"]),
+            actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+            edit=lambda _project, ticket, _event: TicketChange(
+                labels=[*ticket.labels, {"key": "needs-human", "value": "beta name"}],
+                events=[(ASK_EVENT, Ask(QUESTION, (me,), question).payload())],
+            ),
+        )
+
+    ask("Call it Beta or Preview?")
+    page.goto(f"{base_url}/inbox")
+    row = page.get_by_test_id(f"global-task-{asked['id']}")
+    question = page.get_by_test_id(f"task-row-question-{asked['id']}")
+    expect(question).to_have_text("Call it Beta or Preview?", timeout=60_000)
+    row.get_by_role("button", name="Reply", exact=True).click()
+    page.get_by_label("Reply to Name the beta").fill("Preview")
+
+    # The agent rewords the question while the reply is open; the next refresh brings it.
+    ask("Call it Preview or Early access?")
+    expect(question).to_have_text("Call it Preview or Early access?", timeout=60_000)
+    changed = row.locator("[data-testid^='task-ask-question-changed-']")
+    expect(changed).to_have_text("This question changed while you had it open.")
+    # The draft stays, and the answer goes to the question now shown.
+    expect(page.get_by_label("Reply to Name the beta")).to_have_value("Preview")
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-question-changed.png"))
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(row.get_by_role("button", name="Reply", exact=True)).to_be_hidden(timeout=30_000)
+    events = httpx.get(
+        f"{base_url}/v1/projects/{board}/tickets/{asked['id']}/events", timeout=20.0
+    ).json()["data"]
+    assert any(e["kind"] == "comment" and e["payload"].get("text") == "Preview" for e in events)
+
+
 def _ask_with_context(page: Page, board_server: tuple[str, str]) -> str:
     """Raises an ask that carries Waiting/Meanwhile context; returns the ticket id."""
     base_url, db_uri = board_server
@@ -185,10 +232,10 @@ def _ask_with_context(page: Page, board_server: tuple[str, str]) -> str:
     return str(asked["id"])
 
 
-def _expect_the_question_alone(page: Page, ticket_id: str, shot: str) -> None:
-    question = page.get_by_test_id(f"task-row-subtitle-{ticket_id}")
+def _expect_question_without_context(page: Page, ticket_id: str, shot: str) -> None:
+    # The row's line is the question alone; the waiting and meanwhile context stays with the task.
+    question = page.get_by_test_id(f"task-row-question-{ticket_id}")
     expect(question).to_have_text("Rotate the key tonight or after the release?", timeout=60_000)
-    # Its Waiting/Meanwhile context stays in the task.
     row = page.get_by_test_id(f"global-task-{ticket_id}")
     expect(row).not_to_contain_text("Waiting: the rotation step")
     expect(row).not_to_contain_text("Meanwhile: drafting the runbook")
@@ -198,19 +245,17 @@ def _expect_the_question_alone(page: Page, ticket_id: str, shot: str) -> None:
 
 @_DESKTOP
 @pytest.mark.timeout(300)
-def test_an_asks_row_shows_its_question_without_its_waiting_and_meanwhile(
+def test_an_asks_row_shows_its_question_and_leaves_the_context_to_the_task(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
-    _expect_the_question_alone(page, ticket_id, "tasks-page-ask-context.png")
+    _expect_question_without_context(page, ticket_id, "tasks-page-ask-question.png")
 
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_an_asks_question_wraps_to_at_most_two_lines(
+def test_phone_an_asks_row_shows_its_question_without_the_context(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
-    _expect_the_question_alone(page, ticket_id, "tasks-page-phone-ask-context.png")
-    question = page.get_by_test_id(f"task-row-subtitle-{ticket_id}").locator("span").first
-    expect(question).to_have_css("-webkit-line-clamp", "2")
+    _expect_question_without_context(page, ticket_id, "tasks-page-phone-ask-question.png")
