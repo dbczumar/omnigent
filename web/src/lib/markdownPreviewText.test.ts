@@ -116,6 +116,12 @@ describe("markdownPreviewText", () => {
     expect(markdownPreviewText("![only](a.png)", { images: "drop" })).toBe("");
   });
 
+  it("reads a linked image as its image", () => {
+    const badge = "CI [![build](https://ci/badge.svg)](https://ci/run/1) green";
+    expect(markdownPreviewText(badge)).toBe("CI build green");
+    expect(markdownPreviewText(badge, { images: "drop" })).toBe("CI green");
+  });
+
   it("is empty when no text remains", () => {
     expect(markdownPreviewText("")).toBe("");
     expect(markdownPreviewText("---\n\n  \n-\n")).toBe("");

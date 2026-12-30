@@ -35,7 +35,13 @@ export type MarkdownImageText = "alt" | "drop";
 const ENDS_WITH_PUNCTUATION = /[.!?:;,]["')\]]*$/;
 
 // An image: its alt text, then its address and optional title.
-const IMAGE = /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)/g;
+const IMAGE_SOURCE = String.raw`!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)`;
+const IMAGE = new RegExp(IMAGE_SOURCE, "g");
+// A link whose label is only an image, such as a badge: it reads as the image does.
+const LINKED_IMAGE = new RegExp(
+  String.raw`\[[ \t]*${IMAGE_SOURCE}[ \t]*\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"]*")?\)`,
+  "g",
+);
 
 const INLINE_RULES: readonly (readonly [RegExp, string])[] = [
   // A link shows its label.
@@ -61,7 +67,8 @@ function inlinePlainText(source: string, images: MarkdownImageText): string {
       codes.push(code);
       return `${before}${PLACEHOLDER}${codes.length - 1}${PLACEHOLDER}`;
     });
-  text = text.replace(IMAGE, images === "drop" ? "" : "$1");
+  const image = images === "drop" ? "" : "$1";
+  text = text.replace(LINKED_IMAGE, image).replace(IMAGE, image);
   for (const [pattern, replacement] of INLINE_RULES) text = text.replace(pattern, replacement);
   return text.replace(PLACEHOLDER_PATTERN, (_placeholder, index: string) => codes[Number(index)]);
 }

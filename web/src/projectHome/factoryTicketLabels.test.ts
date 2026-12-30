@@ -132,6 +132,20 @@ describe("questionForViewer", () => {
   });
 });
 
+describe("questionForViewer in a list", () => {
+  const me = "ada.l@example.com";
+
+  it("reads a mention that starts a list item as the start of a sentence", () => {
+    expect(questionForViewer("Done:\n- @ada.l@example.com reverted it", me)).toBe(
+      "Done:\n- You reverted it",
+    );
+    expect(
+      questionForViewer("- @ada.l@example.com Approve?\n1. @ada.l@example.com, ship?", me),
+    ).toBe("- Approve?\n1. Ship?");
+    expect(questionForViewer("Done:\n- see @ada.l@example.com", me)).toBe("Done:\n- see you");
+  });
+});
+
 describe("briefForViewer", () => {
   const me = "ada.l@example.com";
 
@@ -193,6 +207,32 @@ describe("plainBrief", () => {
     expect(plainBrief("Charted it ![the chart](chart.png) below.")).toBe("Charted it below.");
   });
 
+  it("leaves out a linked image, such as a badge, whole or cut off", () => {
+    expect(plainBrief("CI is green [![build](https://ci/badge.svg)](https://ci/run/1) now")).toBe(
+      "CI is green now",
+    );
+    expect(plainBrief("CI is green [![build](https://ci/badge.svg)](https://ci/ru")).toBe(
+      "CI is green",
+    );
+    expect(plainBrief("CI is green [![build](https://ci/bad")).toBe("CI is green");
+  });
+
+  it("shows a link cut off in its label or title as its label", () => {
+    expect(plainBrief("Wrote it. [notes.m")).toBe("Wrote it. notes.m");
+    expect(plainBrief("Wrote it. [notes.md]")).toBe("Wrote it. notes.md");
+    expect(plainBrief('Wrote it. [notes.md](/v1/projects/p1/files/f1/content "Ti')).toBe(
+      "Wrote it. notes.md",
+    );
+  });
+
+  it("leaves a link inside code as code, even when the code is cut off", () => {
+    expect(plainBrief("Ran `foo[x](bar")).toBe("Ran foo[x](bar");
+    expect(plainBrief("Ran `foo[x](bar` then [notes.md](/v1/projects/p1/fi")).toBe(
+      "Ran foo[x](bar then notes.md",
+    );
+    expect(plainBrief("Ran:\n\n```sh\nmake [x](y")).toBe("Ran: make [x](y");
+  });
+
   it("reads a list and its lines as one line", () => {
     expect(plainBrief(`Wrote the notes. [notes.md](${fileLink})\n- step one\n- step two`)).toBe(
       "Wrote the notes. notes.md · step one · step two",
@@ -207,9 +247,15 @@ describe("plainBrief", () => {
     expect(plainBrief("Ran:\n\n```sh\nmake test\n```")).toBe("Ran: make test");
   });
 
-  it("keeps a bare URL as written", () => {
+  it("keeps a bare URL or path as written", () => {
     expect(plainBrief("Opened https://example.com/pull/12_a for review.")).toBe(
       "Opened https://example.com/pull/12_a for review.",
+    );
+    expect(plainBrief("See https://x.com/_foo_/bar and https://x.com/a/__init__.py.")).toBe(
+      "See https://x.com/_foo_/bar and https://x.com/a/__init__.py.",
+    );
+    expect(plainBrief("Edited src/pkg/__init__.py and **src/a/b**, _not/this_.")).toBe(
+      "Edited src/pkg/__init__.py and src/a/b, not/this.",
     );
   });
 
@@ -221,7 +267,10 @@ describe("plainBrief", () => {
     );
     expect(brief("Question: @ada.l@example.com which `color`?")).toBe("Question: Which color?");
     expect(brief("CI failed.\n- @ada.l@example.com reverted it", false)).toBe(
-      "CI failed. you reverted it",
+      "CI failed. You reverted it",
+    );
+    expect(brief("Two asks:\n- @ada.l@example.com Approve it?\n2. @ada.l@example.com, ship?")).toBe(
+      "Two asks: Approve it? Ship?",
     );
     expect(brief("Ran `@ada.l@example.com` as the user.", false)).toBe(
       "Ran @ada.l@example.com as the user.",
