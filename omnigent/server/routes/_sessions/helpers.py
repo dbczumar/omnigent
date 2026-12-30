@@ -13866,6 +13866,13 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.factory.worker_shipping import SHIPPING_ISSUED_LABEL_KEY
+
+    if any(key.casefold() == SHIPPING_ISSUED_LABEL_KEY for key in labels):
+        # The merge guard judges a run by it; clearing it would leave the run's rules unheld.
+        raise OmnigentError(
+            "The worker shipping label is server-owned", code=ErrorCode.INVALID_INPUT
+        )
     from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
 
     for key in list(labels):
