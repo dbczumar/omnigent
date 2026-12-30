@@ -863,8 +863,11 @@ function TicketAgentAndEscalation({
   agentId: string;
   escalationId: string;
 }) {
-  const assignee = ticketAssignee(ticket.labels);
-  const agentLabel = assignee ? `Agent: ${assignee.value}` : "Agent";
+  // A handed-off task names the agent doing it, not the board's default assignee.
+  const doing =
+    ticket.labels.find((label) => label.key === HANDED_TO_LABEL)?.value?.trim() ||
+    ticketAssignee(ticket.labels)?.value;
+  const agentLabel = doing ? `Agent: ${doing}` : "Agent";
   const text = escalationText(escalation);
   return (
     <span className="flex shrink-0 items-center gap-1" data-slot="ticket-card-agent">
