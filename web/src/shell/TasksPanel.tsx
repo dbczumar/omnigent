@@ -974,6 +974,7 @@ function TasksHeader({
   workflowId,
   progress,
   paused,
+  continuable,
   stuck,
   onSelect,
   onSaveWorkflow,
@@ -988,6 +989,8 @@ function TasksHeader({
   workflowId: string | null;
   progress: readonly StepProgress[];
   paused: PausedLabel | null;
+  /** Whether the plan can be continued: idle with tasks to run, even after a reply. */
+  continuable: boolean;
   stuck: boolean;
   onSelect: (stepId: string) => void;
   /** Opens the composer's Save as workflow dialog; absent when the agent can't save. */
@@ -1059,7 +1062,7 @@ function TasksHeader({
                 />
               ) : (
                 onContinuePlan &&
-                paused && (
+                continuable && (
                   <PlanRunButton
                     control="play"
                     size="icon-xs"
@@ -1393,6 +1396,7 @@ export function TasksPanel({
               workflowId={workflowId}
               progress={progress}
               paused={tasks.paused}
+              continuable={tasks.continuable}
               stuck={stuck}
               onSelect={jumpToStep}
               onSaveWorkflow={
