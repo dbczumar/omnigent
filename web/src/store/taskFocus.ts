@@ -2,6 +2,7 @@
 // reload keeps it and another tab starts unfocused.
 import { useSyncExternalStore } from "react";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
+import { markTaskOpened } from "@/store/taskOpened";
 
 export type { FocusedTaskRef } from "@/lib/taskFocusHint";
 
@@ -70,6 +71,7 @@ function write(conversationId: string, task: FocusedTaskRef | null) {
 
 /** Focus *conversationId*'s chat on *task*, replacing any task it was focused on. */
 export function openTask(conversationId: string, task: FocusedTaskRef): void {
+  markTaskOpened(task.ticketId);
   const current = read(conversationId);
   if (
     current &&
@@ -91,7 +93,10 @@ export function clearTaskFocus(conversationId: string): void {
 
 /** Show the focused task's detail in *conversationId*'s Tasks panel. */
 export function showTaskDetail(conversationId: string): void {
-  if (read(conversationId) === null || detailShown.has(conversationId)) return;
+  const focusedTask = read(conversationId);
+  if (focusedTask === null || detailShown.has(conversationId)) return;
+  // Showing a task's detail is opening it, whichever surface asked for it.
+  markTaskOpened(focusedTask.ticketId);
   detailShown.add(conversationId);
   notify();
 }

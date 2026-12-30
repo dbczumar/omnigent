@@ -343,6 +343,8 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
+import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
+import { agentBoardOfSession } from "@/shell/agentTasks/agentActivity";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -2973,6 +2975,9 @@ function ComposerImpl(
   // A send held while the host was offline goes out once the host is back.
   useReleaseHostHeldSends(composerSessionId);
   const { session: composerSession } = useSession(composerSessionId);
+  // An agent's own thread shows the agent's activity above its composer. The board is the one
+  // AppShell's Tasks panel reads, so the tray and the panel agree.
+  const agentBoardId = agentBoardOfSession(composerSession);
   // The question the Lead's newest reply ends on, as plain values so streaming text doesn't
   // re-render the composer. A queued answer counts as sent. None under the sub-agent tray.
   const leadSession = useIsFactoryLeadSession(composerSession);
@@ -5522,6 +5527,10 @@ function ComposerImpl(
             question={openQuestion.question}
             suggested={suggested}
           />
+        )}
+        {/* The agent's activity tray sits on the page above the workspace bar, outside the composer card. */}
+        {agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
         )}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
         <ComposerGitStatusSource {...composerGitArgs}>
