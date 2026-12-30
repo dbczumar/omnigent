@@ -631,7 +631,12 @@ already uploaded or registered an agent. The response is the full
 
   initial_input (object or null)
     When `/v1/info` advertises `durable_initial_input: true`, managed creates
-    can include one user `message` or SDK skill `slash_command` event. For example:
+    can include one user `message` or SDK skill `slash_command` event. When it
+    advertises `durable_host_initial_input: true`, so can a JSON create with a
+    `host_id`: the input is saved the same way and delivered once the runner
+    launched on that host starts. If that launch fails, or the create fails
+    after the input was saved, the input is marked failed with the reason in
+    the transcript rather than delivered later. For example:
     `{"type":"message","data":{"role":"user","content":[{"type":"input_text","text":"Run the tests"}]}}`.
     The server saves the input before accepting the create (a create whose input
     can't be saved is refused and leaves no session), then dispatches it
@@ -656,7 +661,7 @@ already uploaded or registered an agent. The response is the full
     `interrupt` and `stop_session` cancel inputs that have not been submitted,
     keeping them out of runner recovery history and forks.
 
-    To include files, send `multipart/form-data` with the same JSON request in a
+    To include files with a managed create, send `multipart/form-data` with the same JSON request in a
     `metadata` part and repeated `initial_files` file parts. Upload validation,
     quotas and session file ownership match the ordinary file upload endpoint.
     Bundled managed creates can also include `initial_input` in their metadata
