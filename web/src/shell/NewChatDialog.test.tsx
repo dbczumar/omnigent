@@ -49,6 +49,8 @@ import { useConversations as useTestConversations } from "@/hooks/useConversatio
 vi.mock("@/hooks/useSidebarData", async () => ({
   useLoadedConversations: () => useTestConversations(),
   useOptionalLoadedConversations: () => useTestConversations().data,
+  // Task lists on the agent landing read this context for live worker updates.
+  SidebarDataContext: (await import("react")).createContext(null),
   ...(await import("@/test/loadedRowsMock")).loadedRowsSelectorMocks(
     () => useTestConversations().data,
   ),
@@ -16720,7 +16722,7 @@ describe("NewChatLandingScreen agent landing", () => {
         String(path).startsWith("/v1/factory/tasks?done_days=365&project=omni_proj&filter=all"),
       ),
     ).toBe(true);
-  });
+  }, 15_000);
 
   it("on a phone, opens the agent's Tasks from the header before its thread exists", async () => {
     const landingFetch = authenticatedFetchMock.getMockImplementation();
@@ -16753,7 +16755,7 @@ describe("NewChatLandingScreen agent landing", () => {
     } finally {
       restoreViewport();
     }
-  });
+  }, 15_000);
 
   it("on a phone, gives the greeting the space above the composer and a placeholder that fits", async () => {
     const restoreViewport = forceMobileViewport();

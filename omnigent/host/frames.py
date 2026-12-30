@@ -44,6 +44,7 @@ from omnigent.harness_availability import (
     is_harness_availability,
 )
 from omnigent.host.harness_startup import HarnessStartup
+from omnigent.host.host_load import HostLoad, host_load_to_wire, parse_host_load
 from omnigent.inner.native_attachments import (
     CAP_FILESYSTEM_ATTACHMENT_DELIVERY,
     CAP_FILESYSTEM_ATTACHMENTS,
@@ -431,6 +432,8 @@ class HostHelloFrame:
     :param build_commit: Full git commit the host's code was built from, e.g.
         ``"06936ea958c2c6460cc7432c5f1cd898370ab7d1"``. ``None`` when the host
         can't tell, or from an older host.
+    :param host_load: The host's load when it connected, for the server's placement
+        of new sessions. ``None`` from an older host, which the server treats as unknown.
     """
 
     version: str
@@ -451,6 +454,7 @@ class HostHelloFrame:
     workspace_file_mentions: dict[str, bool] | None = None
     process_age_ms: int | None = None
     build_commit: str | None = None
+    host_load: HostLoad | None = None
 
 
 @dataclass
@@ -2374,6 +2378,12 @@ def encode_host_frame(frame: HostFrame) -> str:
                     else {}
                 ),
                 **({"build_commit": frame.build_commit} if frame.build_commit is not None else {}),
+                # Omitted when unknown, as an older server would not read it.
+                **(
+                    {"host_load": host_load_to_wire(frame.host_load)}
+                    if frame.host_load is not None
+                    else {}
+                ),
             }
         )
     if isinstance(frame, HostConnectionErrorFrame):
@@ -4038,6 +4048,7 @@ def _decode_host_hello(msg: _JsonObject) -> HostHelloFrame:
         process_age_ms=age if type(age := msg.get("process_age_ms")) is int else None,
         # Informational: an unrecognized value reads as unknown rather than refusing the host.
         build_commit=normalize_build_commit(msg.get("build_commit")),
+        host_load=parse_host_load(msg.get("host_load")),
     )
 
 
