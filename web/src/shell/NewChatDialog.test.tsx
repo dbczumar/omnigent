@@ -5448,7 +5448,8 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("new-chat-landing-agent-effort-value")).toHaveTextContent("High");
     const summary = screen.getByTestId("new-chat-landing-agent-summary-a2");
     expect(summary).toHaveTextContent("High");
-    expect(summary).toHaveClass("shrink-0", "max-w-full", "truncate");
+    expect(summary).toHaveClass("whitespace-normal", "break-words");
+    expect(summary).not.toHaveClass("truncate");
     expect(summary).not.toHaveClass("w-[5.25rem]");
 
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-databricks-gpt-5-6"));
@@ -13347,6 +13348,11 @@ describe("NewChatLandingScreen Smart Routing harness row", () => {
     openPicker();
     const row = screen.getByTestId(SMART_ROUTING_ROW);
     expect(row.textContent).toBe("Smart RoutingHarness + model");
+    // The name keeps its width; only the hover hint can give way.
+    const label = row.querySelector("[data-harness-menu-choice-label]");
+    expect(label).toHaveTextContent("Smart Routing");
+    expect(label).toHaveClass("shrink-0");
+    expect(label).not.toHaveClass("truncate");
     // The row leads the menu, above the "Harnesses" heading and its rows.
     const heading = screen.getByText("Harnesses");
     expect(row.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

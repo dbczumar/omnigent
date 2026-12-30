@@ -7796,7 +7796,7 @@ describe("Composer pending elicitation", () => {
     // The textarea must stay ENABLED: disabling it ejects browser focus
     // mid-word when the prompt lands while the user is typing.
     expect(ta.disabled).toBe(false);
-    expect(ta.placeholder).toBe("Queues until you answer above");
+    expect(ta.placeholder).toBe("Queue a message…");
 
     fireEvent.change(ta, { target: { value: "typed while pending" } });
     expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
@@ -7957,7 +7957,7 @@ describe("Composer pending elicitation", () => {
     const ta = textarea();
 
     expect(ta.disabled).toBe(false);
-    expect(ta.placeholder).not.toBe("Queues until you answer above");
+    expect(ta.placeholder).not.toBe("Queue a message…");
     fireEvent.change(ta, { target: { value: "status update please" } });
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(onSend).toHaveBeenCalledWith("status update please", undefined);

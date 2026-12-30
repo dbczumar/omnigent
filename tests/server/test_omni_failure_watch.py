@@ -4001,6 +4001,8 @@ async def test_a_dead_worker_is_moved_by_the_real_ticket_workers_move(
         HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
         owner=ALICE,
     )
+    # A real connect stores the host's row too; placement reads the owner's hosts from it.
+    app.state.host_store.upsert_on_connect(NEW_HOST, "new", ALICE)
     # The app's own workers object is built at server start; this one shares its stores.
     workers = TicketWorkers(app, factory)
     placed: list[tuple[str, str | None]] = []
@@ -4051,6 +4053,8 @@ async def test_a_refused_move_leaves_the_real_worker_to_the_lead_restart(
         HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
         owner=ALICE,
     )
+    # A real connect stores the host's row too; placement reads the owner's hosts from it.
+    app.state.host_store.upsert_on_connect(NEW_HOST, "new", ALICE)
     # The app's own workers object is built at server start; this one shares its stores.
     workers = TicketWorkers(app, factory)
 
@@ -4101,6 +4105,8 @@ async def test_a_moved_worker_with_its_own_branch_leaves_a_work_lost_notice(
         HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
         owner=ALICE,
     )
+    # A real connect stores the host's row too; placement reads the owner's hosts from it.
+    app.state.host_store.upsert_on_connect(NEW_HOST, "new", ALICE)
     workers = TicketWorkers(app, factory)
 
     async def start(
@@ -4153,6 +4159,8 @@ async def test_a_moved_worker_without_a_branch_of_its_own_leaves_no_work_lost_no
         HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
         owner=ALICE,
     )
+    # A real connect stores the host's row too; placement reads the owner's hosts from it.
+    app.state.host_store.upsert_on_connect(NEW_HOST, "new", ALICE)
     workers = TicketWorkers(app, factory)
 
     async def start(
