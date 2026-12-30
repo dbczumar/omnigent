@@ -122,6 +122,7 @@ class Feature(StrEnum):
     GITHUB_ETAG_READS = "github_etag_reads"
     HOST_SAVED_INPUT_SCAN = "host_saved_input_scan"
     SERVING_CAPACITY = "serving_capacity"
+    AUTOMATION_RESTART_GRACE = "automation_restart_grace"
     SAVED_MESSAGE_DELIVERY = "saved_message_delivery"
     TRANSIENT_ERROR_RETRIES = "transient_error_retries"
     SCHEDULED_RUN_SANDBOX_CLEANUP = "scheduled_run_sandbox_cleanup"
@@ -207,6 +208,17 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         review_by_release="0.32.0",
         frontend_visible=False,
         default_enabled=False,
+    ),
+    FeatureDefinition(
+        feature=Feature.AUTOMATION_RESTART_GRACE,
+        description=(
+            "Let an automation due just after a server start wait for its host "
+            "to reconnect, for what is left of the reconnect grace"
+        ),
+        owner="server",
+        review_by_release="0.32.0",
+        frontend_visible=False,
+        default_enabled=True,
     ),
     FeatureDefinition(
         feature=Feature.SAVED_MESSAGE_DELIVERY,

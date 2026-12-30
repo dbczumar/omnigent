@@ -117,13 +117,20 @@ def _record(
 
 
 def _hand_off(
-    db_uri: str, omni_id: str, builder_id: str, *, fillers: int = 1, twin: bool = False
+    db_uri: str,
+    omni_id: str,
+    builder_id: str,
+    *,
+    fillers: int = 1,
+    twin: bool = False,
+    acknowledged: bool = True,
 ) -> SimpleNamespace:
     """Omni's chat handed a task to Builder, which filed it and acknowledged with its number.
 
     *fillers* files that many other Builder tickets first, so the receiver's number differs
     from the chat's; the acknowledgement pairs the two numbers only when they differ. *twin*
     records the same request a second time before Builder files it, as a re-sent hand-off does.
+    Without *acknowledged*, Builder files its ticket but never replies in the chat.
     """
     conversations = SqlAlchemyConversationStore(db_uri)
     tickets = SqlAlchemyProjectTicketStore(db_uri)
@@ -156,7 +163,8 @@ def _hand_off(
         stage_id=_first_stage(db_uri, builder_id),
         labels=[{"key": ASKED_BY_LABEL, "value": chat.id}],
     )
-    _acknowledge(conversations, chat.id, thread.id, sender.number, receiver.number)
+    if acknowledged:
+        _acknowledge(conversations, chat.id, thread.id, sender.number, receiver.number)
     if again is not None:
         _acknowledge(conversations, chat.id, thread.id, again.number, receiver.number)
     return SimpleNamespace(chat=chat, thread=thread, sender=sender, receiver=receiver, twin=again)
@@ -643,3 +651,62 @@ async def test_a_receiver_cancelled_closes_the_chats_ticket_as_cancelled(
     closed = _stages(db_uri, omni_id).get(stored.stage_id)
     assert closed.is_complete and closed.outcome == CANCELLED
     assert _lines(db_uri, omni_id, hand.sender.id) == ["Builder cancelled it."]
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_that_never_replied_in_chat_links_and_the_hand_off_is_not_flagged(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id, acknowledged=False)
+    late = hand.sender.created_at + HAND_OFF_STALL_SECONDS + 60
+
+    await _watch(factory, db_uri, late).check_once()
+    await _watch(factory, db_uri, late + 60).check_once()
+
+    labels = _labels(db_uri, omni_id, hand.sender.id)
+    assert labels[HAND_OFF_TASK_LABEL] == f"{builder_id}:{hand.receiver.id}"
+    assert STUCK_LABEL not in labels
+    with patch("omnigent.factory.global_tasks.now_epoch", return_value=late):
+        listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+    assert row["hand_off"]["started"] is True
+    assert row["hand_off"]["their_task"] == f"T-{hand.receiver.number}"
+    assert row["stuck"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_question_on_the_receivers_sub_task_is_pointed_at(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    sub_task = tickets.create_ticket(
+        builder_id,
+        title="Install the dependencies",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, builder_id),
+        labels=[{"key": NEEDS_HUMAN_LABEL, "value": "OK to run npm install?"}],
+    )
+    tickets.place_child(
+        TicketRef(builder_id, hand.receiver.id),
+        TicketRef(builder_id, sub_task.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+
+    with patch(
+        "omnigent.factory.global_tasks.now_epoch", return_value=hand.sender.created_at + 60
+    ):
+        listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+    assert row["hand_off"]["asking"] == {"project_id": builder_id, "ticket_id": sub_task.id}

@@ -618,32 +618,42 @@ def test_picker_rows_follow_the_row_grid(
             summaries[1]["x"] + summaries[1]["width"], abs=TOLERANCE
         )
     else:
-        # On the phone the one config row opens a page holding the model and effort
-        # rows, which share one grid across the section break. On desktop the
-        # models sit in the menu itself and each opens its own Effort flyout.
+        # On the phone the models list in the menu itself under one segmented Effort row.
+        # On desktop each model opens its own Effort flyout.
         phone = viewport is PHONE
         page.get_by_test_id("composer-config-gear").click()
-        if phone:
-            page.get_by_test_id("composer-agent-edit").click()
         submenu = page.get_by_test_id("composer-agent-config-menu")
         expect(submenu).to_be_visible()
         _settle_menu(page.locator(".composer-agent-menu").first)
         _settle_menu(submenu)
         model_rows = submenu.get_by_test_id("composer-agent-models").locator("[data-model-id]")
-        if not phone:
+        model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
+        assert len(model_boxes) >= 2
+        assert_row_grid(model_boxes)
+        if phone:
+            segments = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemradio")
+            segment_boxes = [box(segments.nth(index)) for index in range(segments.count())]
+            assert len(segment_boxes) >= 2
+            first = segment_boxes[0]
+            for segment in segment_boxes:
+                assert segment["y"] == pytest.approx(first["y"], abs=TOLERANCE)
+                assert segment["height"] == pytest.approx(first["height"], abs=TOLERANCE)
+            assert first["y"] + first["height"] <= model_boxes[0]["y"]
+        else:
             submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()
             effort_menu = page.get_by_test_id("composer-agent-effort-menu")
             expect(effort_menu).to_be_visible()
             _settle_menu(effort_menu)
-        effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemcheckbox")
-        model_boxes = [box(model_rows.nth(index)) for index in range(model_rows.count())]
-        effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
-        assert len(model_boxes) >= 2 and len(effort_boxes) >= 2
-        assert_row_grid(model_boxes)
-        assert_row_grid(effort_boxes)
-        # Rows in separate desktop menus share only their height.
-        for key in ("x", "width", "height") if phone else ("height",):
-            assert effort_boxes[0][key] == pytest.approx(model_boxes[0][key], abs=TOLERANCE)
+            effort_rows = page.get_by_test_id("composer-agent-efforts").get_by_role(
+                "menuitemcheckbox"
+            )
+            effort_boxes = [box(effort_rows.nth(index)) for index in range(effort_rows.count())]
+            assert len(effort_boxes) >= 2
+            assert_row_grid(effort_boxes)
+            # Rows in separate desktop menus share only their height.
+            assert effort_boxes[0]["height"] == pytest.approx(
+                model_boxes[0]["height"], abs=TOLERANCE
+            )
     if surface == "landing":
         menu = page.locator(".composer-agent-menu").first
         smart_routing = page.get_by_test_id("new-chat-landing-harness-smart-routing")
@@ -694,7 +704,7 @@ def test_picker_rows_follow_the_row_grid(
         assert choice_xs[0] - box(navigation_labels[0])["x"] > TOLERANCE
 
 
-def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
+def test_model_flyout_opens_right_over_the_workspace_in_a_browser(
     page: Page,
     chat_session_contract: ChatSessionContract,
 ) -> None:
@@ -717,16 +727,18 @@ def test_model_flyout_stays_inside_the_chat_beside_the_workspace(
     flyout_menu = page.get_by_test_id("composer-agent-effort-menu")
     expect(flyout_menu).to_be_visible()
     _settle_menu(flyout_menu)
-    chat_pane = box(page.get_by_role("main"))
     picker = box(page.get_by_test_id("composer-agent-menu"))
     flyout = box(flyout_menu)
     rail_left = box(workspace)["x"]
-    # The flyout fits on neither side of the picker inside this pane.
+    viewport = page.viewport_size
+    assert viewport is not None
+    # Only the desktop app's native browser view covers popups, so in a web browser the
+    # flyout keeps to the window, not the chat pane: it opens right, over the rail.
     assert picker["x"] + picker["width"] + flyout["width"] > rail_left
-    assert picker["x"] - flyout["width"] < chat_pane["x"]
-    assert flyout["x"] >= chat_pane["x"] - TOLERANCE
-    pane_right = min(rail_left, chat_pane["x"] + chat_pane["width"])
-    assert flyout["x"] + flyout["width"] <= pane_right + TOLERANCE
+    # Flyouts tuck a few pixels under the row they open from, so compare centers.
+    assert flyout["x"] > picker["x"] + picker["width"] / 2
+    assert flyout["x"] + flyout["width"] > picker["x"] + picker["width"]
+    assert flyout["x"] + flyout["width"] <= viewport["width"] + TOLERANCE
 
 
 @pytest.mark.parametrize("surface", ["landing", "live"])

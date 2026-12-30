@@ -1285,6 +1285,32 @@ class SqlAlchemyProjectTicketStore:
             rows = select_envelope_rows(session, statement, SqlProjectTicket)
             return {ticket.id: ticket for ticket in map(_ticket, rows)}
 
+    def get_tickets_across(
+        self, project_ids: Sequence[str], ticket_ids: Sequence[str]
+    ) -> dict[str, Ticket]:
+        """The tickets among *ticket_ids* on any of *project_ids*, by id, in one primary-key
+        read; unknown ids are left out. At most :data:`TICKET_READ_MAX` ids."""
+        if len(ticket_ids) > TICKET_READ_MAX:
+            raise TicketStoreError(f"read at most {TICKET_READ_MAX} tickets at once")
+        projects = sorted(
+            {parsed for value in project_ids if (parsed := parse_id(value)) is not None}
+        )
+        ids = sorted({parsed for value in ticket_ids if (parsed := parse_id(value)) is not None})
+        if not projects or not ids:
+            return {}
+        statement = _ticket_select(include_number=self._ticket_numbers_ready()).where(
+            SqlProjectTicket.workspace_id == current_workspace_id(),
+            SqlProjectTicket.project_id.in_(projects),
+            SqlProjectTicket.id.in_(ids),
+        )
+        with self._session("select_tickets_across") as session:
+            rows = select_envelope_rows(session, statement, SqlProjectTicket)
+            return {ticket.id: ticket for ticket in map(_ticket, rows)}
+
+    def ticket_numbers_ready(self) -> bool:
+        """Whether tickets have stable numbers yet, so a number names one ticket for good."""
+        return self._ticket_numbers_ready()
+
     def get_ticket_by_number(self, project_id: str, number: int) -> Ticket | None:
         """A project's ticket by its alternate number, or ``None``."""
         project_id = _require_id(project_id, "project")

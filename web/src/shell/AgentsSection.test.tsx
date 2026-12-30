@@ -629,7 +629,11 @@ it("moves an agent from its row menu, showing the new order at once and saving i
   const listed = [omni, agent("deploys"), agent("docs"), agent("triage")];
   api.listOmniAgents.mockResolvedValue(listed);
   let finishSave = () => {};
-  api.saveOmniAgentOrder.mockReturnValue(new Promise<void>((done) => (finishSave = done)));
+  api.saveOmniAgentOrder.mockReturnValue(
+    new Promise<void>((done) => {
+      finishSave = done;
+    }),
+  );
   renderSection();
   const order = () =>
     screen

@@ -26,16 +26,15 @@ import {
 } from "./composerAddActions";
 import { useComposerAddPaletteCommands } from "./useComposerAddPaletteCommands";
 
+const ADD_MENU_MAX_WIDTH = 320;
 const EMPTY_PROJECTS: readonly { name: string }[] = [];
 const EMPTY_WORKFLOWS: readonly SavedWorkflow[] = [];
 
+/** A row's name; its description is a tooltip, so every row reads as one short line. */
 function ActionText({ label, description }: { label: string; description: string }) {
-  // A description that doesn't fit beside the label wraps onto the clipped
-  // second line, so narrow menus hide it instead of cutting it off.
   return (
-    <span className="flex h-lh min-w-0 flex-wrap items-center gap-x-2 overflow-hidden">
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="text-xs leading-4 text-muted-foreground">{description}</span>
+    <span className="min-w-0 truncate" title={description}>
+      {label}
     </span>
   );
 }
@@ -133,7 +132,7 @@ export const ComposerAddMenu = memo(function ComposerAddMenu({
     width?: number;
     alignOffset: number;
     sideOffset: number;
-  }>({ width: 456, alignOffset: 0, sideOffset: 6 });
+  }>({ width: ADD_MENU_MAX_WIDTH, alignOffset: 0, sideOffset: 6 });
   const measure = useCallback(() => {
     const trigger = triggerRef.current;
     const composer = trigger?.closest<HTMLElement>("[data-composer-card]");
@@ -146,7 +145,8 @@ export const ComposerAddMenu = memo(function ComposerAddMenu({
     const triggerRect = trigger.getBoundingClientRect();
     const composerRect = composer.getBoundingClientRect();
     setGeometry({
-      width: composerRect.width,
+      // A short list of actions; a composer-wide menu only spreads the rows apart.
+      width: Math.min(composerRect.width, ADD_MENU_MAX_WIDTH),
       alignOffset: composerRect.left - triggerRect.left,
       sideOffset: triggerRect.top - composerRect.top + 6,
     });

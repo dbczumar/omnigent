@@ -255,14 +255,10 @@ def test_phone_menus_and_header_controls_hide_the_transcript(
     gear.click()
     menu = page.get_by_test_id("composer-agent-menu")
     _assert_phone_surface_is_solid(page, menu, f"{mode}-session-menu")
-    for row, back in (
-        ("composer-agent-edit", "composer-agent-config-back"),
-        ("composer-harness-row", "composer-harness-back"),
-    ):
-        page.get_by_test_id(row).click()
-        expect(page.get_by_test_id(back)).to_be_visible()
-        _assert_phone_surface_is_solid(page, menu, f"{mode}-{row}")
-        page.get_by_test_id(back).click()
+    page.get_by_test_id("composer-harness-row").click()
+    expect(page.get_by_test_id("composer-harness-back")).to_be_visible()
+    _assert_phone_surface_is_solid(page, menu, f"{mode}-composer-harness-row")
+    page.get_by_test_id("composer-harness-back").click()
     page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
 

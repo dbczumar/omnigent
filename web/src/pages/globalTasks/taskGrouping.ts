@@ -235,6 +235,29 @@ function inNeedsYou(task: GlobalTask, recoveries: ReadonlyMap<string, RecoveryAs
   return task.needs_you || recoveries.has(recoveryKey(task));
 }
 
+/**
+ * How many tasks wait on the answers behind a Needs you row: every listed open task a stall's
+ * ask covers, or the task's own question and each sub-task's question waiting on the viewer.
+ */
+export function tasksHeldUp(
+  task: GlobalTask,
+  recoveries: ReadonlyMap<string, RecoveryAsk>,
+  coveredByAsk: ReadonlyMap<RecoveryAsk, number> = tasksPerAsk(recoveries),
+): number {
+  const recovery = recoveries.get(recoveryKey(task));
+  if (recovery) return coveredByAsk.get(recovery) ?? 1;
+  const waitingSubtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
+  const ownQuestion = task.ask_needs_you ?? waitingSubtasks.length === 0;
+  return Math.max((ownQuestion ? 1 : 0) + waitingSubtasks.length, 1);
+}
+
+/** How many listed open tasks each recovery ask covers. */
+function tasksPerAsk(recoveries: ReadonlyMap<string, RecoveryAsk>): Map<RecoveryAsk, number> {
+  const counts = new Map<RecoveryAsk, number>();
+  for (const ask of recoveries.values()) counts.set(ask, (counts.get(ask) ?? 0) + 1);
+  return counts;
+}
+
 /** How many rows the Needs you group lists. */
 export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAsk[] = []): number {
   const recoveries = recoveryAsksByTask(tasks, asks);
@@ -242,7 +265,8 @@ export function needsYouItemCount(tasks: GlobalTask[], asks: readonly RecoveryAs
 }
 
 /**
- * Needs you always comes first, whatever the grouping: what's asked of you, stalls included.
+ * Needs you always comes first, whatever the grouping: what's asked of you, stalls included,
+ * the answers that hold up the most tasks first.
  * Then in-progress tasks grouped by state, project or agent; done tasks fold away at the
  * bottom, most recent first.
  */
@@ -253,7 +277,11 @@ export function groupTasks(
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
-  const needsYou = tasks.filter(waitsOnYou).sort((a, b) => compareTasks(a, b, waitsOnYou));
+  const coveredByAsk = tasksPerAsk(recoveries);
+  const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries, coveredByAsk);
+  const needsYou = tasks
+    .filter(waitsOnYou)
+    .sort((a, b) => holds(b) - holds(a) || compareTasks(a, b, waitsOnYou));
   const rest = tasks.filter((task) => !inNeedsYou(task, recoveries));
   const done = tasks.filter(inDoneSection).sort((a, b) => b.updated_at - a.updated_at);
   const inProgress = rest
