@@ -5,8 +5,8 @@ import { apiErrorFromResponse } from "./apiError";
 export interface BoardTeamMember {
   object: "project.team_member";
   kind: string;
-  /** The agent's id, which is its board's project id. */
-  agent_id: string;
+  /** The agent's id, which is its board's project id; null when the viewer can't see it. */
+  agent_id: string | null;
   name: string | null;
   description: string | null;
   added_at: number | null;

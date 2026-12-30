@@ -3022,6 +3022,47 @@ def ticket_family(
     return {"ticket_id": parse_id(ticket_id), **family_view(factory, caller, family)}
 
 
+def _back_office_placing(
+    factory: FactoryRuntime, caller: FactoryCaller, parent: Ticket, child: TicketRef
+) -> bool:
+    """Whether this placement finishes a back office's hand-off of its task: the parent is
+    the task its worker works on, and the child is a ticket it filed elsewhere for that task.
+
+    :raises OmnigentError: ``FORBIDDEN`` when a back office's worker places anything else
+        from another project.
+    """
+    from omnigent.factory import board_reads
+
+    if caller.source_session_id is None or child.project_id == caller.project.id:
+        return False
+    source = factory.session_conversation(caller.source_session_id)
+    task_id = (
+        board_reads.back_office_task(factory, caller.project, source)
+        if source is not None and source.project_id == caller.project.id
+        else None
+    )
+    if task_id is None:
+        return False
+    if parent.id != task_id or not _filed_for(factory, caller.project.id, task_id, child):
+        raise OmnigentError(
+            "A back office places only the tickets it filed for its task, under that task",
+            code=ErrorCode.FORBIDDEN,
+        )
+    return True
+
+
+def _filed_for(factory: FactoryRuntime, project_id: str, task_id: str, child: TicketRef) -> bool:
+    """Whether *child* was filed from *project_id* for its ticket *task_id*."""
+    first = factory.tickets.list_events(child.project_id, child.ticket_id, limit=1).items
+    source = first[0].payload.get("source") if first else None
+    return (
+        first[0].kind == "created"
+        and isinstance(source, dict)
+        and source.get("project_id") == project_id
+        and source.get("ticket_id") == task_id
+    )
+
+
 def place_child(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -3041,8 +3082,13 @@ def place_child(
     if parent is None:
         raise _ticket_not_found()
     child = _link_target(child_project_id, child_ticket_id, caller.project.id)
-    # Placing what was filed there finishes the hand-off, so whoever may file may place.
-    there = caller_on(factory, caller, child.project_id, writing=True, filing=True)
+    there = caller_on(
+        factory,
+        caller,
+        child.project_id,
+        writing=True,
+        filing=_back_office_placing(factory, caller, parent, child),
+    )
     if there.level < LEVEL_EDIT:
         raise OmnigentError(
             "Adding a child needs Editor access to the child's project",

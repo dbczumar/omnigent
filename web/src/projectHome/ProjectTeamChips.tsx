@@ -54,12 +54,18 @@ export function ProjectTeamChips({
         agentId: agent.project_id,
         kind: teamKindFromName(agent.name),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: boardTeamQueryKey(projectId) }),
+    onSuccess: (member) => {
+      if (member.recorded === false)
+        toast.info(
+          `${member.kind} work already goes to ${member.name ?? "another agent"}, which keeps it.`,
+        );
+      void queryClient.invalidateQueries({ queryKey: boardTeamQueryKey(projectId) });
+    },
     onError: (error) => toast.error(error instanceof Error ? error.message : "Couldn’t add it"),
   });
   const members = (team.data ?? []).filter((member) => member.available);
   const byBoard = new Map((agents.data ?? []).map((agent) => [agent.project_id, agent]));
-  const memberIds = new Set(members.map((member) => member.agent_id));
+  const memberIds = new Set(members.flatMap((member) => member.agent_id ?? []));
   const choices: AutomationAgent[] = (agents.data ?? [])
     .filter((agent) => agent.project_id !== projectId && !memberIds.has(agent.project_id))
     .map((agent) => ({
@@ -70,11 +76,28 @@ export function ProjectTeamChips({
       owner: agent.owner,
       managers: agent.managers,
     }));
+  if (team.isError)
+    return (
+      <span role="alert" className={cn(CHIP_CLASS, "text-muted-foreground")}>
+        <span className="truncate">Couldn’t load the team.</span>
+        <button
+          type="button"
+          className="underline underline-offset-2"
+          onClick={() => void team.refetch()}
+        >
+          Try again
+        </button>
+      </span>
+    );
   if (members.length === 0 && !(canManage && choices.length > 0)) return null;
   return (
     <div className="flex min-w-0 items-center gap-1.5" data-testid="project-team-chips">
       {members.map((member) => (
-        <TeamChip key={member.kind} member={member} agent={byBoard.get(member.agent_id)} />
+        <TeamChip
+          key={member.kind}
+          member={member}
+          agent={member.agent_id ? byBoard.get(member.agent_id) : undefined}
+        />
       ))}
       {canManage && choices.length > 0 && (
         <AutomationAgentPicker

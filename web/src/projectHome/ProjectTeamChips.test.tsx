@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/apiError";
 import type { BoardTeamMember } from "@/lib/boardTeamApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { ProjectTeamChips } from "./ProjectTeamChips";
@@ -17,6 +18,9 @@ vi.mock("@/lib/boardTeamApi", async (importOriginal) => ({
   listBoardTeam: api.listBoardTeam,
   addBoardTeamMember: api.addBoardTeamMember,
 }));
+const toasts = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toasts }));
+
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   listOmniAgents: api.listOmniAgents,
@@ -114,4 +118,29 @@ it("renders nothing when the team is empty and the viewer can't add", async () =
   renderChips(false);
   await waitFor(() => expect(api.listBoardTeam).toHaveBeenCalled());
   expect(screen.queryByTestId("project-team-chips")).toBeNull();
+});
+
+it("says which member keeps a kind when an add finds it already taken", async () => {
+  api.listBoardTeam.mockResolvedValue([]);
+  api.addBoardTeamMember.mockResolvedValue({
+    ...member("reviewer", "Code Reviewer", "docs-writer"),
+    recorded: false,
+  });
+  renderChips(true);
+  fireEvent.pointerDown(await screen.findByTestId("project-team-add"), { button: 0 });
+  fireEvent.click(await screen.findByTestId("task-omni-agent-option-writer"));
+  await waitFor(() =>
+    expect(toasts.info).toHaveBeenCalledWith(
+      "docs-writer work already goes to Code Reviewer, which keeps it.",
+    ),
+  );
+});
+
+it("says so when the team can't load, and tries again", async () => {
+  api.listBoardTeam.mockRejectedValueOnce(new ApiError("Down", 403, null));
+  api.listBoardTeam.mockResolvedValue([member("reviewer", "Code Reviewer", "code-review")]);
+  renderChips(false);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t load the team.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("project-team-member-code-review")).toBeInTheDocument();
 });

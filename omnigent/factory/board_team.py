@@ -103,9 +103,10 @@ def team_member_for(settings: Mapping[str, Any], kind: str) -> dict[str, Any] | 
 
 
 def _member_view(
-    factory: FactoryRuntime, board: Project, entry: Mapping[str, Any]
+    factory: FactoryRuntime, board: Project, entry: Mapping[str, Any], viewer: str | None
 ) -> dict[str, Any]:
-    """*entry* with its agent's current name, and whether this board can hand it work."""
+    """*entry* with whether this board can hand it work, and the agent's name when
+    *viewer* may see that agent; otherwise only the kind of work is shown."""
     from omnigent.factory.project_settings import factory_settings
     from omnigent.server.omni_agents import OmniAgent
 
@@ -114,7 +115,7 @@ def _member_view(
     view: dict[str, Any] = {
         "object": "project.team_member",
         "kind": entry["kind"],
-        "agent_id": entry["agent_id"],
+        "agent_id": None,
         "added_at": entry.get("added_at"),
         "name": None,
         "description": None,
@@ -128,12 +129,9 @@ def _member_view(
         # The board's owner can't see it any more, so neither may the board.
         return view
     readers = factory_settings(agent.project.config).get("board_readers") or []
-    view.update(
-        name=agent.name,
-        description=agent.description,
-        available=True,
-        can_file=board.id in readers and level >= LEVEL_EDIT,
-    )
+    view.update(available=True, can_file=board.id in readers and level >= LEVEL_EDIT)
+    if viewer == board.user_id or factory.project_level(agent.project, viewer):
+        view.update(agent_id=agent.id, name=agent.name, description=agent.description)
     return view
 
 
@@ -148,32 +146,73 @@ def list_team(
     if kind is not None:
         wanted = validate_kind(kind)
         entries = [entry for entry in entries if entry["kind"] == wanted]
-    return {"object": "list", "data": [_member_view(factory, board, e) for e in entries]}
+    return {
+        "object": "list",
+        "data": [_member_view(factory, board, e, caller.user_id) for e in entries],
+    }
 
 
 def _require_team_editor(factory: FactoryRuntime, caller: FactoryCaller, action: str) -> None:
+    """A Manager, or from a session only the board's live Lead or its back office."""
     if caller.level < LEVEL_MANAGE:
         raise OmnigentError(
             f"{action} needs Manager access to the project", code=ErrorCode.FORBIDDEN
         )
     factory.require_coordination(caller.source_session_id, action)
+    if caller.source_session_id is None:
+        return
+    if not _coordinates(factory, caller.project, caller.source_session_id):
+        raise OmnigentError(
+            f"{action} is for the project's Lead or its back office", code=ErrorCode.FORBIDDEN
+        )
+    # It acts for the turn's person, who needs the access the route needs.
+    asker = caller.user_id or caller.project.user_id
+    if (factory.project_level(caller.project, asker) or 0) < LEVEL_MANAGE:
+        raise OmnigentError(
+            f"{action} needs Manager access to the project", code=ErrorCode.FORBIDDEN
+        )
 
 
-def _require_usable_agent(factory: FactoryRuntime, board: Project, agent_id: str) -> None:
-    """Refuse unless *agent_id* is an Omni Agent the board's owner can use, other than itself."""
+def _coordinates(factory: FactoryRuntime, board: Project, session_id: str) -> bool:
+    """Whether *session_id* is *board*'s live Lead, or its back office on one of its tasks."""
+    from omnigent.factory.board_reads import back_office_task
+    from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+
+    source = factory.session_conversation(session_id)
+    if source is None or source.project_id != board.id:
+        return False
+    if back_office_task(factory, board, source) is not None:
+        return True
+    lead = factory.identities.get_identity(board.id, LEAD_IDENTITY_UUID)
+    return (
+        lead is not None
+        and factory.session_identity(source.id, board.id) == LEAD_IDENTITY_UUID
+        and factory.project_session(board, source.id) is not None
+        and factory.live_identity_session(board, lead) is not None
+    )
+
+
+def _usable_agent(factory: FactoryRuntime, board: Project, agent_id: str) -> str:
+    """*agent_id*'s canonical id, when it's an Omni Agent the board's owner can use other
+    than the board's own."""
     from omnigent.server.omni_agents import OmniAgent
+    from omnigent.util.uuid import parse_uuid
 
     missing = OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
-    if agent_id == board.id:
+    canonical = parse_uuid(agent_id)
+    if canonical is None:
+        raise missing
+    if canonical == board.id:
         raise OmnigentError(
             "A board can't list its own agent on its team", code=ErrorCode.INVALID_INPUT
         )
-    project = factory.project(agent_id, refresh_gate=False)
+    project = factory.project(canonical, refresh_gate=False)
     agent = OmniAgent.from_project(project) if project is not None else None
     if agent is None or agent.deleted is not None:
         raise missing
     if not factory.project_level(agent.project, board.user_id):
         raise missing
+    return canonical
 
 
 def add_team_member(
@@ -190,7 +229,7 @@ def add_team_member(
     _require_team_editor(factory, caller, "Adding to the team")
     kind = validate_kind(kind)
     board = caller.project
-    _require_usable_agent(factory, board, agent_id)
+    agent_id = _usable_agent(factory, board, agent_id)
     project, recorded = factory.settings.set_team_member(
         board.id,
         kind,
@@ -206,7 +245,7 @@ def add_team_member(
     add_audit_attrs(
         factory_tool=TEAM_ADD_TOOL_NAME, team_kind=kind, team_agent_id=entry["agent_id"]
     )
-    return {**_member_view(factory, project, entry), "recorded": recorded}
+    return {**_member_view(factory, project, entry, caller.user_id), "recorded": recorded}
 
 
 def remove_team_member(
@@ -230,17 +269,21 @@ def remove_team_member(
     return {"object": "project.team_member", "kind": kind, "removed": removed}
 
 
-def board_team_section(pick: str) -> str:
-    """How a board's coordinator assembles its team and routes work to it; *pick* says
-    where it finds or makes an agent when a kind has no member yet."""
-    return f"""\
-### This board's team
-Work a specialist does (such as code review) goes to an Omni Agent on this board's team,
-one per kind of work, named by a short slug such as `code-review`. Before handing off
-work of a kind, check `omnigent_factory__{TEAM_LIST_TOOL_NAME}` with that kind and give
-it to the member listed.
-When none is, {pick}; then record it with `omnigent_factory__{TEAM_ADD_TOOL_NAME}`, so
-later work of that kind goes to the same agent.
-Hand a member work by filing it on its board with `omnigent_factory__project_ticket_file`,
-then placing that ticket under yours with `omnigent_factory__ticket_child_place`. Roles
-are for coordinating and this board's own process steps."""
+#: The Lead's bullet in its guidance's "The team" section: where a specialist's work goes.
+LEAD_TEAM_BULLET = f"""\
+- Work for a specialist any board might ask for (such as deploys or translation) goes to an Omni
+  Agent on this project's team, one per kind of work, named by a short slug such as
+  `deploys`. Check `omnigent_factory__{TEAM_LIST_TOOL_NAME}` with that kind; when no member is
+  listed, pick an agent with `omnigent_factory__project_agent_list` and record it with
+  `omnigent_factory__{TEAM_ADD_TOOL_NAME}`. Assemble the team this way for the kinds of
+  work the project needs when it starts. File the work on the member's board with
+  `omnigent_factory__project_ticket_file`, then place it under your ticket with
+  `omnigent_factory__ticket_child_place`. Reviewing this project's own changes stays
+  with its Reviewer role and review stage, below.
+"""
+
+#: The same bullet on an agent's own board, where its back office keeps the team.
+AGENT_BOARD_LEAD_TEAM_BULLET = """\
+- Work for a specialist any board might ask for goes to an Omni Agent on this agent's
+  team, which its back office keeps: file that work for the back office.
+"""
