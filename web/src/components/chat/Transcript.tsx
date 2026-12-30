@@ -250,11 +250,22 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   // renders as a message, so it stays.
   if (bubble.kind !== "user" || !bubble.content.every(isTextBlock)) return false;
   if (userMessageOrigin(bubble.content) !== null) return false;
-  const text = extractUserText(bubble.content);
-  if (text === PEER_MESSAGE_WAKE_TEXT) return true;
-  // A finished background task wakes the agent, and its reply reports the result. A failed
-  // or stopped one stays, since the agent may not get to say so.
-  return parseSystemMessage(text)?.label === "Background task completed";
+  return extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+}
+
+// A finished background command or monitor wakes Claude Code, which reports the result in its
+// reply, so its row only repeats that. The wake block still splits the answer it interrupts from
+// the follow-up work (see itemsToBlocks), so only the row is hidden, in every chat. A failed or
+// stopped one stays, since the agent may not get to say so. A message a person sent (`createdBy`,
+// a non-system `origin`) stays visible even if its text reads like the marker.
+function isFinishedBackgroundWakeBubble(bubble: Bubble): boolean {
+  if (bubble.kind !== "user" || bubble.createdBy !== undefined || bubble.origin !== undefined) {
+    return false;
+  }
+  if (!bubble.content.every(isTextBlock) || userMessageOrigin(bubble.content) !== null) {
+    return false;
+  }
+  return parseSystemMessage(extractUserText(bubble.content))?.label === "Background task completed";
 }
 
 /**
@@ -264,7 +275,8 @@ function isAgentChatNoiseBubble(bubble: Bubble): boolean {
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
  * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
- *     returns, in an agent's chat only.
+ *     returns, in an agent's chat only. A finished background task's wake row is dropped in
+ *     every chat.
  */
 export function visibleTranscriptBubbles(
   bubbles: Bubble[],
@@ -278,6 +290,7 @@ export function visibleTranscriptBubbles(
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
       (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      isFinishedBackgroundWakeBubble(bubble) ||
       (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);

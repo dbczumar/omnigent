@@ -1513,9 +1513,7 @@ def test_read_transcript_items_since_strips_inline_image_data(tmp_path: Path) ->
     assert len(output) < 300
 
 
-def test_read_transcript_items_since_hides_background_monitor_notifications(
-    tmp_path: Path,
-) -> None:
+def test_read_transcript_items_since_marks_task_notifications_meta(tmp_path: Path) -> None:
     task_notification = (
         "<task-notification>\n"
         "<task-id>b1mhekpmy</task-id>\n"
@@ -1543,73 +1541,12 @@ def test_read_transcript_items_since_hides_background_monitor_notifications(
     )
 
     assert current_response_id is None
-    assert items == []
-
-
-_BACKGROUND_COMMAND_WAKE = (
-    "<task-notification>\n<task-id>bx9</task-id>\n<status>completed</status>\n"
-    '<summary>Background command "Run triage" completed (exit code 0)</summary>\n'
-    "</task-notification>"
-)
-_SUB_AGENT_RESULT = (
-    "<task-notification>\n<task-id>agent-1</task-id>\n<status>completed</status>\n"
-    '<summary>Agent "reviewer" completed</summary>\n'
-    "<result>Looks good.</result>\n"
-    "</task-notification>"
-)
-
-
-@pytest.mark.parametrize("shape", ["string", "blocks"])
-def test_background_command_wake_is_not_a_chat_row_but_still_splits_the_response(
-    tmp_path: Path, shape: str
-) -> None:
-    content = (
-        [{"type": "text", "text": _BACKGROUND_COMMAND_WAKE}]
-        if shape == "blocks"
-        else _BACKGROUND_COMMAND_WAKE
-    )
-    _, response_id, items = _read_native_user(tmp_path, content, isMeta=True)
-    assert items == []
-    assert response_id is None
-
-
-@pytest.mark.parametrize(
-    "text,kept",
-    [(_BACKGROUND_COMMAND_WAKE, False), (_SUB_AGENT_RESULT, True)],
-)
-def test_queued_background_wake_is_hidden_and_sub_agent_result_is_kept(
-    tmp_path: Path, text: str, kept: bool
-) -> None:
-    _, response_id, items = _read_native_user(tmp_path, text, queued="prompt")
-    assert len(items) == (1 if kept else 0)
-    assert response_id == "active"
-
-
-def test_sub_agent_result_still_becomes_a_meta_item(tmp_path: Path) -> None:
-    _, response_id, items = _read_native_user(tmp_path, _SUB_AGENT_RESULT, isMeta=True)
-    [item] = items
-    assert item.data["is_meta"] is True
-    assert response_id is None
-
-
-def test_background_wake_does_not_hide_human_messages(tmp_path: Path) -> None:
-    transcript = tmp_path / "session.jsonl"
-    transcript.write_text(
-        _transcript_line({"type": "user", "message": {"role": "user", "content": "Build it"}})
-        + _transcript_line(
-            {
-                "type": "user",
-                "isMeta": True,
-                "message": {"role": "user", "content": _BACKGROUND_COMMAND_WAKE},
-            }
-        )
-        + _transcript_line({"type": "user", "message": {"role": "user", "content": "Thanks"}}),
-        encoding="utf-8",
-    )
-    _cursor, _response_id, items = read_transcript_items_since(transcript, 0, agent_name="Claude")
-    texts = [block["text"] for item in items for block in item.data.get("content", [])]
-    assert texts == ["Build it", "Thanks"]
-    assert not any(item.data.get("is_meta") for item in items)
+    assert [item.item_type for item in items] == ["message"]
+    assert items[0].data == {
+        "role": "user",
+        "is_meta": True,
+        "content": [{"type": "input_text", "text": task_notification}],
+    }
 
 
 _TEAMMATE_MESSAGE = '<teammate-message teammate_id="reviewer">Done</teammate-message>'

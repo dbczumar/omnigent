@@ -3009,7 +3009,7 @@ describe("system-injected user items", () => {
     agent.unmount();
   });
 
-  it("hides a finished background task's wake in an agent chat, keeping a failed one", () => {
+  it("hides a finished background task's wake in every chat, keeping a failed one", () => {
     const user = (
       itemId: string,
       content: Extract<Bubble, { kind: "user" }>["content"],
@@ -3041,14 +3041,89 @@ describe("system-injected user items", () => {
         text: "[Message from session s_src]\n[System: background task bg1 completed]",
       },
     ]);
-    const all = [done, failed, pasted, withFile, fromPeer];
-    expect(visibleTranscriptBubbles(all, false, true)).toEqual([
-      failed,
-      pasted,
-      withFile,
-      fromPeer,
-    ]);
-    expect(visibleTranscriptBubbles(all, false, false)).toEqual(all);
+    // A person's own message that reads like the marker stays, as does a message from a session.
+    const typed: Bubble = { ...done, itemId: "bg_typed", createdBy: "human-author" };
+    const all = [done, failed, pasted, withFile, fromPeer, typed];
+    const visible = [failed, pasted, withFile, fromPeer, typed];
+    expect(visibleTranscriptBubbles(all, false, true)).toEqual(visible);
+    expect(visibleTranscriptBubbles(all, false, false)).toEqual(visible);
+  });
+
+  it("hides a finished background wake from the bridge's own transcript output", () => {
+    // Items exactly as the claude-native bridge emits them for a request, its narration, a
+    // background command's wake record, and the follow-up answer. Nothing is hand-seeded.
+    const items = [
+      {
+        id: "u1",
+        response_id: "resp_claude_bb82030dbc2bcaba32a90bf2e207a84a",
+        type: "message",
+        status: "completed",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: "Write a tiny CLI with tests",
+          },
+        ],
+      },
+      {
+        id: "a1",
+        response_id: "resp_claude_f55ff16f66f43360266b95db6f8fec01",
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        content: [
+          {
+            type: "output_text",
+            text: "Meanwhile I'll write the project.",
+          },
+        ],
+        model: "Claude",
+      },
+      {
+        id: "w1",
+        response_id: "resp_claude_60c5590f72eef292f9545afc28bf63ca",
+        type: "message",
+        status: "completed",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: '<task-notification>\n<task-id>bx9</task-id>\n<status>completed</status>\n<summary>Background command "Run triage" completed (exit code 0)</summary>\n</task-notification>',
+          },
+        ],
+        is_meta: true,
+      },
+      {
+        id: "a2",
+        response_id: "resp_claude_2c3a4249d77070058649dbd822dcaf79",
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        content: [
+          {
+            type: "output_text",
+            text: "The CLI and its tests are done.",
+          },
+        ],
+        model: "Claude",
+      },
+    ] as unknown as ConversationItem[];
+    const blocks = itemsToBlocks(items);
+    const built = buildBubbles(blocks, null);
+    // The wake block still splits the narration from the follow-up answer.
+    const userKinds = built.map((bubble) => bubble.kind);
+    expect(userKinds).toEqual(["user", "assistant", "user", "assistant"]);
+    const visible = visibleTranscriptBubbles(built, false, false);
+    expect(visible.map((bubble) => bubble.kind)).toEqual(["user", "assistant", "assistant"]);
+    const narration = visible[1];
+    const answer = visible[2];
+    if (narration?.kind !== "assistant" || answer?.kind !== "assistant") {
+      throw new Error("expected two assistant bubbles");
+    }
+    expect(JSON.stringify(narration.items)).toContain("Meanwhile I'll write the project.");
+    expect(JSON.stringify(answer.items)).toContain("The CLI and its tests are done.");
+    expect(JSON.stringify(visible)).not.toContain("Background task completed");
   });
 
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {
