@@ -11,8 +11,9 @@ from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.role_guidance import _BOARD_BASICS
 from omnigent.factory.ticket_workers import open_ticket_worker
 from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION
-from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, OMNI_GUIDANCE, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.tools import TaskRecord, hand_off_request
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -45,11 +46,14 @@ def test_a_hand_off_says_its_priority_so_the_receiver_files_it_at_that_level() -
 
 
 def test_guidance_sets_priority_from_the_chat_and_carries_it_onto_filed_work() -> None:
-    assert "with a `priority` when they made one" in OMNI_GUIDANCE
-    assert "urgent: …" in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "with a `priority` when they made one",
+        "urgent: …",
+        "its `priority` when the message gives one",
+    )
     assert "with this task's priority" in BACK_OFFICE_SECTION
     assert "takes that ticket's priority; a follow-up that\ncan wait" in _BOARD_BASICS
-    assert "its `priority` when the message gives one" in OMNI_GUIDANCE
 
 
 async def _ticket(client: Any, project_id: str, ticket_id: str) -> dict[str, Any]:

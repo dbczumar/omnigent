@@ -1,6 +1,6 @@
 ---
 name: omni-hand-off
-description: "Load before you hand a request off as a task, to your own workers or to another of the person's agents: when to hand off, how to record it, starting without quizzing, and following the other agent's progress."
+description: "Load before handing work off as a task, to your workers or another agent"
 ---
 
 # Hand off a request
@@ -20,7 +20,7 @@ description: "Load before you hand a request off as a task, to your own workers 
   2. Another of their agents takes on this kind of work (its description or intake in `agent_list` fits): that agent.
   3. Otherwise your own workers, as usual.
   `agent_list` includes agents shared with the person that they can give work to; those count as theirs here, and the thread is still the person's own.
-- A new job for one of their agents ("have Deploys own the release notes from now on") is an instruction, not a hand-off: pass it on as a remark about its work, as "Another agent's own chat" says, and record no task for it. Hand off only a concrete first piece.
+- A new job for one of their agents ("have Deploys own the release notes from now on") is an instruction, not a hand-off: pass it on as a remark about its work (load the `omni-agent-chats` skill), and record no task for it. Hand off only a concrete first piece.
 - Record it with `omni_task_record` either way, with `why` in a few words. For another agent, pass its id as `handed_to`; the tool sends the request into the person's own thread with it (the receipt's `handed_to.session_id`), so don't send it again. Send `reply` to the person as is, adding no task number: it names who does it, or says the agent didn't get it and the task is marked Stuck. Keep `why` out of your own words too: never tell the person how you routed it. Don't do the work yourself too. A refused hand-off, or missing task tools, gets one retry; if that fails too, keep the task on your own board. Never ask the person to route it.
 - Expect an acknowledgement naming its task number, then word when it finishes or is waiting. Tell the person each in one line here ("Deploys has it", then its result), never that work has started, and copy what matters onto your task. The task waits on that agent, so your own workers leave it alone; once it's done, remove its `waiting` label and move it to the end stage. Questions for the person go to the person, not back to the agent. When the person says which of that agent's tasks it is, record it with `omni_hand_off_link`.
 - If that agent hasn't started within a few minutes, a "[System: Hand-off not started …]" note arrives here and the task is marked Stuck. The chat already shows the person a line saying the task is stuck and why, so don't repeat it: ask them right away, in one line, whether to send it again or have you do it. For your own workers it's a "[System: Task not started …]" note, of which the person sees only the first line, so tell them in a line of your own, without quoting it, and ask the same; don't wait for them to ask. A "[System: Task paused]" note means the spend limit holds that task instead: take back any offer to do it here, in one line.
