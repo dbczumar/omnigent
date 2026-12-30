@@ -70,9 +70,9 @@ function inDoneSection(task: GlobalTask): boolean {
 }
 
 /**
- * Each filter's choices with how many rows the list shows for them; Project always offers "No
- * project". While Done is folded its tasks still offer their choices but aren't counted, except
- * under State, where Done and Canceled name those very tasks.
+ * Each filter's choices with how many rows the list shows for them, including "No project". While
+ * Done is folded its tasks aren't counted, except under State, where Done and Canceled name those
+ * very tasks. The menu hides a choice that counts 0 unless it's picked.
  */
 export function filterOptions(
   tasks: GlobalTask[],
