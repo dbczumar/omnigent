@@ -516,7 +516,7 @@ def cited_task_requester(factory: FactoryRuntime, project_id: str, ref: str) -> 
 
     *ref* names the ticket by its id or its number.
     """
-    from omnigent.factory.ticket_store import parse_id
+    from omnigent.util.uuid import parse_uuid as parse_id
 
     ref = ref.strip()
     number = _TICKET_NUMBER_REF.fullmatch(ref)
