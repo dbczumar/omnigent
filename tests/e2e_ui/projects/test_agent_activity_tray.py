@@ -926,7 +926,9 @@ _MARK_SCROLLER_JS = """() => {
 }"""
 
 # The tray row's box, the gap points in it that no chip covers (relative to the row), what the
-# hit test returns at each, and the reply text whose line boxes sit inside the row.
+# hit test returns at each, the reply text whose line boxes sit inside the row, the composer
+# card's top edge and radius, the reply text under the card's corner notches, and the page
+# background.
 _TRAY_GAPS_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
   const row = tray.getBoundingClientRect();
@@ -954,8 +956,8 @@ _TRAY_GAPS_JS = """() => {
       });
     }
   }
-  // The reply text whose line boxes overlap the band from top to bottom, within the row's width.
-  const textBetween = (top, bottom) => {
+  // The reply text whose line boxes overlap the band from top to bottom, within the given spans.
+  const textBetween = (top, bottom, spans = [[row.left, row.right]]) => {
     const found = [];
     for (const bubble of assistantReplies()) {
       const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
@@ -964,7 +966,7 @@ _TRAY_GAPS_JS = """() => {
         range.selectNodeContents(node);
         for (const box of range.getClientRects()) {
           const overlaps = box.bottom > top && box.top < bottom;
-          if (overlaps && box.right > row.left && box.left < row.right) {
+          if (overlaps && spans.some(([left, right]) => box.right > left && box.left < right)) {
             found.push(node.textContent.slice(0, 40));
           }
         }
@@ -981,7 +983,11 @@ _TRAY_GAPS_JS = """() => {
     gaps,
     textUnderRow: textBetween(row.top, row.bottom),
     card: { left: cardBox.left, top: cardBox.top, width: cardBox.width, radius },
-    textUnderBand: textBetween(row.bottom, cardBox.top + radius),
+    // Only the notches count: text under the card's straight middle would make the probe moot.
+    textUnderBand: textBetween(row.bottom, cardBox.top + radius, [
+      [cardBox.left, cardBox.left + radius + 4],
+      [cardBox.right - radius - 4, cardBox.right],
+    ]),
     background: getComputedStyle(tray).backgroundColor,
     pageBackground: getComputedStyle(document.body).backgroundColor,
   };
