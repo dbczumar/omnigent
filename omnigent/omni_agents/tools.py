@@ -197,7 +197,7 @@ class TaskRecord(BaseModel):
         description=(
             "One or two words for the kind of work this is, at most "
             f'{CATEGORY_CHIP_CHARS} characters, such as "Incidents", "Releases" or '
-            "\"Upgrades\". Reuse one of the board's `categories` when it covers the work; "
+            '"Upgrades". Reuse one of the board\'s `categories` when it covers the work; '
             "name a new one only when none does."
         ),
     )
