@@ -1,0 +1,290 @@
+"""A person's answer to a rule-conflict ask becomes a project decision that later workers follow.
+
+Runs the real app: a worker raises the ask over HTTP, a person answers it over HTTP, and a
+second worker on the same project gets the decision in its startup text, with the line that
+tells it to follow the decision rather than ask again.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from omnigent.factory.beta.memory import MemoryList, ProjectMemory, role_memory_guidance
+from omnigent.factory.beta.store import BetaStoreError
+from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.factory.role_guidance import TICKET_WORK_INSTRUCTIONS
+from omnigent.factory.share_provider import SqlProjectShareProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests.server.routes.test_factory_routes import (  # noqa: F401 -- shared fixture
+    AS_ALICE,
+    AS_BOB,
+    _from_agent,
+    _project,
+    server,
+)
+from tests.server.routes.test_task_sub_tasks import _patch, _ticket
+from tests.server.test_project_access_provider import ALICE, BOB
+
+pytestmark = pytest.mark.asyncio
+
+CAROL = "carol@example.com"
+DECISIONS = "/project/decisions/rule-conflicts"
+FOLLOW_LINE = (
+    "Before asking a person to settle a rule conflict, check the project's decisions; "
+    "if one covers it, follow it and don't ask."
+)
+CONFLICT_LABEL = "Footer line vs no-footer rule"
+CONFLICT_QUESTION = (
+    "@{bob} A required footer line conflicts with a no-footer rule. Add the footer or leave it out?"
+)
+
+
+def _grant(db_uri: str, project_id: str, user: str, level: int) -> None:
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, user, level, actor=ALICE)
+
+
+def _identity(db_uri: str, project_id: str) -> Any:
+    return SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", instructions="Build the work."
+    )
+
+
+def _decisions(app: Any, db_uri: str, project_id: str) -> list[dict[str, Any]]:
+    memory = ProjectMemory(app.state.factory.beta, project_id)
+    listed = memory.list_entries(MemoryList(path_prefix=DECISIONS, page_size=50))
+    entries = [memory.read(entry["path"]) for entry in listed["entries"]]
+    return [entry for entry in entries if entry is not None and "decision" in entry]
+
+
+def _guidance(app: Any, db_uri: str, project_id: str, ticket_id: str) -> str:
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    identity = _identity(db_uri, project_id)
+    text = role_memory_guidance(app.state.factory, project, identity, ticket_id=ticket_id)
+    return text or ""
+
+
+async def _raise_conflict(
+    client: httpx.AsyncClient, db_uri: str, board: str, ticket: str, *, bob: str = BOB
+) -> None:
+    """A worker raises the rule-conflict ask, mentioning the person who may decide."""
+    await _patch(
+        client,
+        board,
+        ticket,
+        {
+            "add_labels": [
+                {"key": "needs-human", "value": CONFLICT_LABEL},
+                {"key": "rule-conflict", "value": ""},
+            ],
+            "comment": CONFLICT_QUESTION.format(bob=bob),
+        },
+        headers=_from_agent(db_uri, ALICE),
+    )
+
+
+async def test_a_person_answer_to_a_rule_conflict_becomes_a_decision_for_later_workers(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Release notes")
+    second = await _ticket(client, board, "Changelog entry")
+
+    await _raise_conflict(client, db_uri, board, first)
+    assert _decisions(app, db_uri, board) == []
+    answer = "Leave the footer out for this project. Use the no-footer rule."
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}", headers=AS_BOB, json={"comment": answer}
+    )
+    assert answered.status_code == 200, answered.text
+
+    [decision] = _decisions(app, db_uri, board)
+    assert decision["decision"]["answered_by"] == BOB
+    assert decision["decision"]["ticket"] == first
+    assert answer in decision["text"]
+
+    guidance = _guidance(app, db_uri, board, second)
+    assert answer in guidance
+    assert FOLLOW_LINE in TICKET_WORK_INSTRUCTIONS
+    assert "## Project decisions" in guidance
+
+
+async def test_an_answer_posted_as_a_comment_also_becomes_a_decision(
+    server: Any, db_uri: str
+) -> None:
+    """The board's comment route, which the web app answers with, settles an ask the same way."""
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    ticket = await _ticket(client, board, "Answered by comment")
+    await _raise_conflict(client, db_uri, board, ticket)
+    answer = "Leave the footer out for this project."
+    posted = await client.post(
+        f"/v1/projects/{board}/tickets/{ticket}/comments", headers=AS_BOB, json={"text": answer}
+    )
+    assert posted.status_code == 200, posted.text
+    [decision] = _decisions(app, db_uri, board)
+    assert answer in decision["text"]
+    assert decision["decision"]["answered_by"] == BOB
+
+
+async def test_an_editor_or_an_agent_answer_does_not_become_a_decision(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    _grant(db_uri, board, CAROL, LEVEL_EDIT)
+
+    editor_ticket = await _ticket(client, board, "Editor answers")
+    await _raise_conflict(client, db_uri, board, editor_ticket)
+    commented = await client.patch(
+        f"/v1/projects/{board}/tickets/{editor_ticket}",
+        headers={"X-Forwarded-Email": CAROL},
+        json={"comment": "Keep the footer."},
+    )
+    assert commented.status_code == 200, commented.text
+    assert _decisions(app, db_uri, board) == []
+
+    agent_ticket = await _ticket(client, board, "Agent answers")
+    await _raise_conflict(client, db_uri, board, agent_ticket)
+    agent_answer = await client.patch(
+        f"/v1/projects/{board}/tickets/{agent_ticket}",
+        headers=_from_agent(db_uri, ALICE),
+        json={"comment": "Leave the footer out."},
+    )
+    assert agent_answer.status_code == 200, agent_answer.text
+    assert _decisions(app, db_uri, board) == []
+
+    # A person who may decide still does, so the two rejected answers above are the only gap.
+    manager_ticket = await _ticket(client, board, "Manager answers")
+    await _raise_conflict(client, db_uri, board, manager_ticket)
+    manager = await client.patch(
+        f"/v1/projects/{board}/tickets/{manager_ticket}",
+        headers=AS_BOB,
+        json={"comment": "Use the footer."},
+    )
+    assert manager.status_code == 200, manager.text
+    [decision] = _decisions(app, db_uri, board)
+    assert "Use the footer." in decision["text"]
+
+    probe = await _ticket(client, board, "Later worker")
+    guidance = _guidance(app, db_uri, board, probe)
+    assert "Keep the footer." not in guidance
+    assert "Leave the footer out." not in guidance
+
+
+async def test_a_decision_applies_only_to_its_own_project(server: Any, db_uri: str) -> None:
+    client, _provider, app = await server("factory")
+    decided = await _project(client, db_uri)
+    other = await _project(client, db_uri)
+    _grant(db_uri, decided, BOB, LEVEL_MANAGE)
+    ticket = await _ticket(client, decided, "Decided here")
+    await _raise_conflict(client, db_uri, decided, ticket)
+    answered = await client.patch(
+        f"/v1/projects/{decided}/tickets/{ticket}",
+        headers=AS_BOB,
+        json={"comment": "Leave the footer out here."},
+    )
+    assert answered.status_code == 200, answered.text
+    assert len(_decisions(app, db_uri, decided)) == 1
+
+    elsewhere = await _ticket(client, other, "Other project worker")
+    assert "Leave the footer out here." not in _guidance(app, db_uri, other, elsewhere)
+    same_project = await _ticket(client, decided, "Same project worker")
+    assert "Leave the footer out here." in _guidance(app, db_uri, decided, same_project)
+
+
+async def test_an_ask_without_the_rule_conflict_marker_is_not_a_decision(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    ticket = await _ticket(client, board, "Plain question")
+    await _patch(
+        client,
+        board,
+        ticket,
+        {
+            "add_labels": [{"key": "needs-human", "value": "Which region?"}],
+            "comment": f"@{BOB} Which region should this ship to?",
+        },
+        headers=_from_agent(db_uri, ALICE),
+    )
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{ticket}",
+        headers=AS_BOB,
+        json={"comment": "The eu region."},
+    )
+    assert answered.status_code == 200, answered.text
+    assert _decisions(app, db_uri, board) == []
+
+    # The same person answering a marked ask does make a decision, so the case above is the gap.
+    marked = await _ticket(client, board, "Marked question")
+    await _raise_conflict(client, db_uri, board, marked)
+    settled = await client.patch(
+        f"/v1/projects/{board}/tickets/{marked}",
+        headers=AS_BOB,
+        json={"comment": "Keep the footer."},
+    )
+    assert settled.status_code == 200, settled.text
+    assert len(_decisions(app, db_uri, board)) == 1
+
+
+async def test_agents_cannot_write_a_decision_into_project_memory(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    written = await client.put(
+        f"/v1/projects/{board}/memory/entry",
+        headers=_from_agent(db_uri, ALICE),
+        json={"path": f"{DECISIONS}/forged", "text": "Always leave the footer out."},
+    )
+    assert written.status_code >= 400, written.text
+    with pytest.raises(BetaStoreError):
+        ProjectMemory(app.state.factory.beta, board).write(
+            f"{DECISIONS}/forged", "Always leave the footer out."
+        )
+    assert _decisions(app, db_uri, board) == []
+
+
+async def test_an_agent_cannot_remove_a_decision_but_a_person_can(
+    server: Any, db_uri: str
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    ticket = await _ticket(client, board, "Decided then removed")
+    await _raise_conflict(client, db_uri, board, ticket)
+    settled = await client.post(
+        f"/v1/projects/{board}/tickets/{ticket}/comments",
+        headers=AS_BOB,
+        json={"text": "Leave the footer out."},
+    )
+    assert settled.status_code == 200, settled.text
+    [decision] = _decisions(app, db_uri, board)
+    path = decision["path"]
+
+    refused = await client.delete(
+        f"/v1/projects/{board}/memory/entry",
+        params={"path": path},
+        headers=_from_agent(db_uri, ALICE),
+    )
+    assert refused.status_code >= 400, refused.text
+    assert len(_decisions(app, db_uri, board)) == 1
+
+    removed = await client.delete(
+        f"/v1/projects/{board}/memory/entry", params={"path": path}, headers=AS_ALICE
+    )
+    assert removed.status_code == 200, removed.text
+    assert _decisions(app, db_uri, board) == []

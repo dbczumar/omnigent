@@ -144,6 +144,7 @@ isn't an ask and shows no card or highlight. For example, call
 `comment: "@<person> <the exact question> Waiting: <what's blocked>. Meanwhile: <what goes on>."`
 and `audience: "human"`. A ticket comment never answers a
 permission prompt or an approval request in a session's own chat.
+Before asking a person to settle a rule conflict, check the project's decisions; if one covers it, follow it and don't ask.
 
 ### Messaging a person on Slack
 When the person asking says "ping me on Slack" or the like, send them a direct message
