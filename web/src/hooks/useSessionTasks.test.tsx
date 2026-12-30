@@ -96,3 +96,44 @@ describe("useSessionTasks finishedEarlier", () => {
     expect(finishedEarlier(open, [marker, said])).toBe(false);
   });
 });
+
+describe("useSessionTasks paused label", () => {
+  const plan = journalPlan(0, ["a"], ["b"]);
+  const entries = [plan, status(1, "a", "done"), status(2, "b", "started")];
+  const turnStopped = { type: "response_end", ctx, status: "cancelled" } as unknown as AnyBlock;
+  const question = {
+    type: "elicitation",
+    ctx,
+    elicitationId: "question-1",
+    status: "pending",
+    message: "Which one?",
+    phase: "workflow_request_input",
+    journalStep: "b",
+    targetSessionId: null,
+  } as unknown as AnyBlock;
+
+  function pausedWith(blocks: AnyBlock[]) {
+    vi.mocked(useSessionJournal).mockReturnValue({
+      entries,
+      isLoading: false,
+      error: null,
+      hasOlder: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      retry: vi.fn(),
+    });
+    conversationRegistry
+      .acquire("conv")
+      .setState({ sessionStatus: "idle", backgroundTaskCount: 0, todos: [], blocks });
+    return renderHook(() => useSessionTasks("conv", true)).result.current.paused;
+  }
+
+  it("keeps a turn that really stopped mid-plan at Stopped", () => {
+    expect(pausedWith([marker, turnStopped])).toBe("Stopped");
+  });
+
+  it("says Waiting on you, not Stopped, when a question is pending before the journal records it", () => {
+    // The question's journal status lands after the turn has already ended idle.
+    expect(pausedWith([marker, turnStopped, question])).toBe("Waiting on you");
+  });
+});
