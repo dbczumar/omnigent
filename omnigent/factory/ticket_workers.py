@@ -338,7 +338,6 @@ STRANDED_AFTER_SECONDS = 120
 _PENDING_PLACEMENT_S = 60.0
 
 
-# TODO(T-635): choose by load with omnigent.server.host_placement.pick_placement_host.
 def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
     """The native harness a role's worker starts on, or ``None`` when it isn't known up front.
 
@@ -399,57 +398,68 @@ def _task_placement(
     if not project.user_id:
         return None
     from omnigent.omni_agents.folders import chat_folder
-    from omnigent.server.host_placement import host_runs_harness
-    from omnigent.stores.host_store import host_is_live
 
-    # Most recently active first; a server-managed sandbox isn't the owner's machine.
-    owned = [
-        host
-        for host in hosts.list_hosts(project.user_id)
-        if host.sandbox_provider is None
-        and host_is_live(host)
-        and host_runs_harness(host.configured_harnesses, harness, unattended=True)
-    ]
+    owned = _owner_placement_hosts(app, project.user_id, harness)
     if not owned:
         return None
-    target = _least_busy_owned_host(
-        app, factory, project, {host.host_id for host in owned}, harness
-    )
+    target = _least_busy_owned_host(app, factory, owned, harness)
     # The host makes the agent's own folder at launch, as it does for its chats.
     return (target or owned[0].host_id), chat_folder(project)
 
 
-def _least_busy_owned_host(
-    app: Any, factory: FactoryRuntime, project: Project, owned: set[str], harness: str | None
-) -> str | None:
-    """The least busy of *owned* connected to this replica, or ``None`` when none is.
+def _owner_placement_hosts(app: Any, owner: str, harness: str | None) -> list[Any]:
+    """The owner's live hosts that can run *harness* unattended, most recently active first.
 
-    The registry only holds this replica's connections, so ``None`` leaves the caller its
-    most-recently-active pick, which also covers a host another replica holds. A pick is only
-    a lookup: :meth:`TicketWorkers._start` records it once a worker really starts there.
+    A server-managed sandbox isn't the owner's machine, so it's left out. The store is the
+    source for every replica, so a host whose tunnel lives on another replica is included.
     """
-    from omnigent.server.host_placement import pick_placement_host
+    from omnigent.server.host_placement import host_runs_harness
+    from omnigent.stores.host_store import host_is_live
 
-    registry = getattr(app.state, "host_registry", None)
-    if registry is None:
-        return None
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None:
+        return []
+    return [
+        host
+        for host in hosts.list_hosts(owner)
+        if host.sandbox_provider is None
+        and host_is_live(host)
+        and host_runs_harness(host.configured_harnesses, harness, unattended=True)
+    ]
+
+
+def _least_busy_owned_host(
+    app: Any,
+    factory: FactoryRuntime,
+    owned: list[Any],
+    harness: str | None,
+    *,
+    exclude: Collection[str] = (),
+) -> str | None:
+    """The least busy of *owned*, load from any replica, or ``None`` when none can be ranked.
+
+    Ranking uses this replica's live sample for a host it holds and the sample each host
+    stored on its heartbeat for the rest, so the choice doesn't depend on which replica
+    answers. A pick is only a lookup: :meth:`TicketWorkers._start` records it once a worker
+    really starts there.
+    """
+    from omnigent.server.host_placement import rank_owned_hosts
+
     workers = getattr(app.state, "ticket_workers", None)
     try:
-        online = set(registry.online_host_ids())
-        target = pick_placement_host(
-            registry=registry,
+        ranked = rank_owned_hosts(
+            owned,
+            registry=getattr(app.state, "host_registry", None),
             conversations=factory._sessions,
-            owner=project.user_id,
             harness=harness,
-            # Sandbox and offline hosts stay out even when this replica still holds them.
-            exclude=online - owned,
+            exclude=exclude,
             pending=workers.pending_placements() if workers is not None else None,
             unattended=True,
         )
     except Exception:
         _logger.warning("Could not rank the owner's hosts; using the most recent", exc_info=True)
         return None
-    return target
+    return ranked[0] if ranked else None
 
 
 def _stranded_placement(
@@ -1046,7 +1056,6 @@ class TicketWorkers:
     ) -> tuple[str, str | None, str] | None:
         from omnigent.factory.session_overlay import uses_sandbox_placement
         from omnigent.omni_agents.folders import chat_folder
-        from omnigent.server.host_placement import pick_placement_host
         from omnigent.server.performance_metrics import (
             record_replacement_without_host,
             record_worker_replacement,
@@ -1063,17 +1072,18 @@ class TicketWorkers:
             or uses_sandbox_placement(identity.session_overrides, project.config)
         ):
             return None
+        # A worker with no harness override runs the agent's own harness, which
+        # any host can take here; the launch refuses a host that can't run it.
+        owned = await asyncio.to_thread(
+            _owner_placement_hosts, self._app, project.user_id, worker.harness_override
+        )
         target = await asyncio.to_thread(
-            pick_placement_host,
-            registry=self._app.state.host_registry,
-            conversations=self._factory._sessions,
-            owner=project.user_id,
-            # A worker with no harness override runs the agent's own harness, which
-            # any host can take here; the launch refuses a host that can't run it.
-            harness=worker.harness_override,
+            _least_busy_owned_host,
+            self._app,
+            self._factory,
+            owned,
+            worker.harness_override,
             exclude={old_host, *moved_from},
-            pending=self.pending_placements(),
-            unattended=True,
         )
         if target is None:
             record_replacement_without_host()

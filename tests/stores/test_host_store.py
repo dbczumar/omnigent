@@ -26,6 +26,7 @@ from omnigent.db.db_models import (
 from omnigent.db.enum_codecs import encode_host_status
 from omnigent.db.utils import get_or_create_engine, now_epoch, run_write_transaction
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.host.host_load import HostLoad
 from omnigent.server.feature_flags import Feature
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.host_store import (
@@ -653,6 +654,50 @@ def test_upsert_reconnect_overwrites_and_nulls_configured_harnesses(
     fetched = host_store.get_host("54e092213a38acc19cfd13ffb160a2b7")
     assert fetched is not None
     assert fetched.configured_harnesses is None
+
+
+def test_heartbeat_persists_the_load_sample_for_any_replica_to_read(host_store: HostStore) -> None:
+    """A heartbeat stores the sample on the host row, so placement needn't hold the tunnel."""
+    host_id = "3f1c0b7e2a9d4c58b6e1f0a2d7c9e4b1"
+    host_store.upsert_on_connect(host_id=host_id, name="loaded", user_id="alice@example.com")
+
+    host_store.heartbeat(
+        host_id, load=HostLoad(load1=0.42, cpu_count=8, runner_count=2), load_at=1_700_000_000.9
+    )
+
+    fetched = host_store.get_host(host_id)
+    assert fetched is not None
+    assert fetched.load_sample == HostLoad(load1=0.42, cpu_count=8, runner_count=2)
+    assert fetched.load_sample_at == 1_700_000_000
+    listed = {host.host_id: host for host in host_store.list_hosts("alice@example.com")}
+    assert listed[host_id].load_sample == fetched.load_sample
+
+
+def test_heartbeat_without_a_sample_keeps_the_stored_one(host_store: HostStore) -> None:
+    host_id = "a9d2e6f1b4c8405e93d7a1f5c2b8e0d4"
+    host_store.upsert_on_connect(host_id=host_id, name="quiet", user_id="alice@example.com")
+    host_store.heartbeat(host_id, load=HostLoad(load1=1.5, cpu_count=4), load_at=1_700_000_000.0)
+
+    host_store.heartbeat(host_id)
+
+    fetched = host_store.get_host(host_id)
+    assert fetched is not None
+    assert fetched.load_sample == HostLoad(load1=1.5, cpu_count=4)
+    assert fetched.load_sample_at == 1_700_000_000
+
+
+def test_a_corrupt_load_sample_reads_as_unknown(host_store: HostStore, db_uri: str) -> None:
+    host_id = "7b3e9c0a1d5f4e27a8c6b2d9f0e4a1c3"
+    host_store.upsert_on_connect(host_id=host_id, name="corrupt", user_id="alice@example.com")
+    engine = get_or_create_engine(db_uri)
+    with engine.begin() as connection:
+        connection.execute(
+            update(SqlHost).where(SqlHost.host_id == host_id).values(load_sample="{not json")
+        )
+
+    fetched = host_store.get_host(host_id)
+    assert fetched is not None
+    assert fetched.load_sample is None
 
 
 def test_update_harness_readiness_replaces_live_map(host_store: HostStore) -> None:
