@@ -241,22 +241,8 @@ def test_s8_turn_stopped_before_host_restart_stays_stopped(
 @pytest.mark.timeout(900)
 @pytest.mark.parametrize(
     ("whole_service", "with_server"),
-    [
-        pytest.param(False, False, id="daemon"),
-        pytest.param(True, False, id="service"),
-        pytest.param(
-            True,
-            True,
-            id="service-and-server",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "The old server dies before its deferred card clear runs, so the stored "
-                    "pending question count outlives the runner and recovery skips the session."
-                ),
-            ),
-        ),
-    ],
+    [(False, False), (True, False), (True, True)],
+    ids=["daemon", "service", "service-and-server"],
 )
 def test_s8_question_pending_across_host_restart_is_still_asked(
     lab_factory: Callable[..., Lab], whole_service: bool, with_server: bool
