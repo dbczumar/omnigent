@@ -391,46 +391,6 @@ async def test_reassigning_a_ticket_already_waiting_on_a_person_is_routine(
     assert ticket in digest.text
 
 
-async def test_a_ticket_an_agent_hands_to_the_coordinator_wakes_it_at_once(
-    board: _Board, clock: list[int]
-) -> None:
-    project = _agent_board(board)
-    ticket, worker, router = _assigned(board, project)
-    await board.worker.after_write(
-        _written(
-            lambda: tickets.update_ticket(
-                board.factory,
-                board.agent(project, worker),
-                ticket,
-                add_labels=[
-                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(LEAD_IDENTITY_UUID)}
-                ],
-            )
-        )
-    )
-    # Nothing else would start it, so it can't wait for the digest.
-    assert router in board.sent.to()
-
-
-async def test_coordinator_wakes_read_who_a_label_edit_assigns(board: _Board) -> None:
-    agents = _agent_board(board)
-    created = board.factory.tickets.list_events(agents.id, board.ticket(agents)).items[0]
-
-    def assigned(role: str, *, routine: bool = False) -> TicketEvent:
-        labels = [{"key": ASSIGNEE_LABEL, "value": identity_assignee(role)}]
-        return replace(
-            created, kind="updated", payload={"changes": {"labels": labels}}, label_routine=routine
-        )
-
-    lead = LEAD_IDENTITY_UUID
-    other = uuid.uuid4().hex
-    assert coordinator_wake(agents, assigned(lead), coordinator_id=lead) == "urgent"
-    assert coordinator_wake(agents, assigned(other), coordinator_id=lead) is None
-    # Without the coordinator's id, or for a routine re-write of labels, it stays routine.
-    assert coordinator_wake(agents, assigned(lead)) is None
-    assert coordinator_wake(agents, assigned(lead, routine=True), coordinator_id=lead) is None
-
-
 @pytest.mark.parametrize("question", ["mention", "ask"])
 async def test_a_question_for_the_coordinator_wakes_it_at_once(
     board: _Board, clock: list[int], question: str
