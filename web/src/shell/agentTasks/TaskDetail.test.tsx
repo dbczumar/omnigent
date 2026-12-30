@@ -38,7 +38,14 @@ const shortDay = (date: Date) =>
 const PROJECT_ID = "proj1";
 const TICKET_ID = "tick1";
 const PROJECT = `/v1/projects/${PROJECT_ID}`;
+/** The project a task was realized through, which its `project` label names by id. */
 const TICKET = `${PROJECT}/tickets/${TICKET_ID}`;
+let taskProjectReads = 0;
+const TASK_PROJECT = {
+  id: "c6641b79ce434a56934e449c6b7d788a",
+  name: "New build",
+  config: { omni_task: { board: "proj1", ticket_id: "tick1" } } as Record<string, unknown>,
+};
 const BUILDER_ID = "role_builder";
 const PULL_REQUESTS = [
   "https://github.com/example/repo/pull/41",
@@ -186,6 +193,10 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === `/v1/projects/${TASK_PROJECT.id}`) {
+      taskProjectReads += 1;
+      return json(TASK_PROJECT);
+    }
     if (path === "/v1/factory/tasks" && server.boardListHangs && url.searchParams.has("project"))
       return new Promise<Response>(() => {});
     if (path === "/v1/factory/tasks" && server.boardListOmits && url.searchParams.has("project"))
@@ -651,6 +662,41 @@ it("hides the board's routing labels in the agent's chat and keeps the person's"
   expect(labels).toHaveTextContent("category: Reviews");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const key of ROUTING_LABEL_KEYS) expect(panel).not.toHaveTextContent(key);
+});
+
+it("shows the project a task was realized through by name, linked, without its id chip", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [...server.ticket.labels, { key: "project", value: TASK_PROJECT.id }],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const link = await screen.findByTestId("factory-ticket-task-project");
+  expect(link).toHaveTextContent("New build");
+  expect(link.getAttribute("href")).toContain(TASK_PROJECT.id);
+  const panel = screen.getByTestId("factory-ticket-panel");
+  expect(panel).not.toHaveTextContent(TASK_PROJECT.id);
+  expect(panel).not.toHaveTextContent("project:");
+});
+
+it("names no project whose config doesn't name the task back", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [...server.ticket.labels, { key: "project", value: TASK_PROJECT.id }],
+  };
+  const elsewhere = { omni_task: { board: PROJECT_ID, ticket_id: "other" } };
+  const saved = TASK_PROJECT.config;
+  TASK_PROJECT.config = elsewhere;
+  taskProjectReads = 0;
+  try {
+    mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+    expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+    await waitFor(() => expect(taskProjectReads).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByTestId("factory-ticket-task-project")).toBeNull();
+    expect(screen.getByTestId("factory-ticket-panel")).not.toHaveTextContent(TASK_PROJECT.id);
+  } finally {
+    TASK_PROJECT.config = saved;
+  }
 });
 
 it.each(["Updated the ticket", "Moved to Some Old Stage"])(
