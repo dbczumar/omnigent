@@ -349,6 +349,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 # Lower-layer helpers (SSE builders, publishers, persistence, runner-forward
 # primitives) live in _sessions.helpers.
 from omnigent.server.routes._sessions.helpers import (
+    _MCP_RUNNER_REATTACH_GRACE_S,
     _PER_PROMPT_ELICITATION_ID_RE,
     MCP_RUNNER_UNREACHABLE_MESSAGE,
     USER_DECLINED_TOOL_CALL_MESSAGE,
@@ -19364,10 +19365,23 @@ async def _handle_mcp_tools_call(
         # and env). We call its /mcp/execute endpoint through the same WS
         # tunnel the runner already opened to the Omnigent server at startup.
         lookup_started = time.monotonic()
-        runner_client = await _runner_client_for_mcp(
-            session_id, runner_router, conversation_store=conversation_store, request=request
+        lookup = await _runner_client_for_mcp(
+            session_id,
+            runner_router,
+            conversation_store=conversation_store,
+            request=request,
+            grace_s=_MCP_RUNNER_REATTACH_GRACE_S if operation_id is not None else None,
         )
+        runner_client = lookup.client
         if runner_client is None:
+            if operation_id is not None and lookup.reconnectable:
+                # Nothing ran. The runner holding the operation waits for its tunnel
+                # to return (dropping a half-open one) and resends the same call.
+                return _mcp_error_response(
+                    rpc_id,
+                    RUNNER_MCP_EXECUTION_DETACHED_CODE,
+                    RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+                )
             return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
         # Keep the runner's own call timeout ahead of this forward after a reconnect wait.
         forward_timeout_s = max(

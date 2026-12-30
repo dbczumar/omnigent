@@ -191,6 +191,29 @@ _GRACEFUL_SHUTDOWN_DRAIN_TIMEOUT_S = 5.0
 _DEFAULT_TUNNEL_RENEWAL_S = 23 * 3600.0 + 50 * 60.0
 _TUNNEL_RENEWAL_RETRY_S = 60.0
 _TUNNEL_RENEWAL_REASON = "scheduled tunnel renewal"
+# A healthy tunnel answers a ping in milliseconds; one that can't in this long
+# is half-open, which silence detection would only notice after up to 120 s.
+_STALE_TUNNEL_PROBE_TIMEOUT_S = 5.0
+# One probe per live tunnel connection in this process.
+_live_tunnel_probes: set[Callable[[], Awaitable[bool]]] = set()
+
+
+async def recover_stale_runner_tunnel() -> bool:
+    """Drop this runner's tunnel if it no longer answers pings, so it reconnects now.
+
+    Call when the server reports it has no tunnel for this runner while the
+    runner still sees one open: the server restarted behind a socket that
+    stayed half-open.
+
+    :returns: Whether a tunnel is reconnecting: one was dropped, or none is open.
+    """
+    probes = tuple(_live_tunnel_probes)
+    if not probes:
+        return True
+    results = await asyncio.gather(*(probe() for probe in probes))
+    return not all(results)
+
+
 RUNNER_TUNNEL_REJECTION_PREFIX = "runner tunnel rejected by server "
 # Cap on the rejected-upgrade body quoted in logs: an edge or proxy
 # can answer with a multi-KB HTML page. Matches the host tunnel's cap.
@@ -1667,6 +1690,30 @@ async def _serve_tunnel_once(
             name=f"runner-suspend-watch:{runner_id}",
         )
 
+        async def _probe_tunnel() -> bool:
+            try:
+                pong = await ws.ping()
+                await asyncio.wait_for(pong, timeout=_STALE_TUNNEL_PROBE_TIMEOUT_S)
+                return True
+            except (TimeoutError, WebSocketException, OSError):
+                _logger.info(
+                    "runner %s tunnel did not answer a ping; dropping it to reconnect",
+                    runner_id,
+                    extra=debug_event(
+                        "runner_stale_tunnel_dropped",
+                        session_id=runner_primary_session_id(),
+                        runner_id=runner_id,
+                        connection_id=connection_id,
+                    ),
+                )
+                transport = getattr(ws, "transport", None)
+                if transport is not None:
+                    with contextlib.suppress(Exception):
+                        transport.abort()
+                return False
+
+        _live_tunnel_probes.add(_probe_tunnel)
+
         renewal_requested = False
 
         async def _renew_connection() -> None:
@@ -1803,6 +1850,7 @@ async def _serve_tunnel_once(
                 reconnect_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reconnect_task
+            _live_tunnel_probes.discard(_probe_tunnel)
             suspend_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await suspend_task

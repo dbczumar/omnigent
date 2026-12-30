@@ -62,6 +62,10 @@ _logger = logging.getLogger(__name__)
 
 _EventPublisher = Callable[[str, _JsonObject], None]
 _SERVER_RECONNECT_WAIT_S = 120.0
+# Covers a just-reconnected tunnel whose catch-up hasn't announced the new server yet.
+_LIVE_TUNNEL_REATTACH_WAIT_S = 10.0
+# Agents repeat tool errors in their replies, so this only asks for a retry.
+MCP_CALL_NOT_FINISHED_MESSAGE = "The tool didn't finish. Call it again."
 
 
 def _json_object(value: object) -> _JsonObject | None:
@@ -595,6 +599,7 @@ class ProxyMcpManager:
             cause: BaseException | None = None,
             *,
             response: httpx.Response | None = None,
+            timeout_seconds: float = _SERVER_RECONNECT_WAIT_S,
         ) -> None:
             nonlocal reattaching
             started = monotonic()
@@ -617,7 +622,7 @@ class ProxyMcpManager:
             try:
                 await pending_approvals.wait_for_server_reconnect(
                     request_generation,
-                    timeout_seconds=_SERVER_RECONNECT_WAIT_S,
+                    timeout_seconds=timeout_seconds,
                 )
             except TimeoutError as reconnect_exc:
                 _record_failure(
@@ -631,7 +636,7 @@ class ProxyMcpManager:
                 raise RuntimeError(
                     f"MCP proxy call for tool {tool_name!r} in session "
                     f"{self._session_id!r} lost its server and no replacement "
-                    f"connected within {_SERVER_RECONNECT_WAIT_S:.0f}s"
+                    f"connected within {timeout_seconds:.0f}s"
                 ) from reconnect_exc
 
             reattaching = True
@@ -688,6 +693,12 @@ class ProxyMcpManager:
                         "MCP gateway transport failed; completion is unknown. "
                         "Call was not retried."
                     ) from exc
+                from omnigent.runner.transports.ws_tunnel.serve import (
+                    recover_stale_runner_tunnel,
+                )
+
+                # A server lost mid-call can leave the tunnel half-open too.
+                await recover_stale_runner_tunnel()
                 await _wait_to_reattach(request_generation, exc)
                 # Reattach the new server generation to the same runner-owned
                 # operation. A fresh JSON-RPC id distinguishes this transport
@@ -734,7 +745,25 @@ class ProxyMcpManager:
                 code = err.get("code")
                 msg = err.get("message", "")
                 if code == RUNNER_MCP_EXECUTION_DETACHED_CODE:
-                    await _wait_to_reattach(request_generation, response=resp)
+                    from omnigent.runner.transports.ws_tunnel.serve import (
+                        recover_stale_runner_tunnel,
+                    )
+
+                    # The server can't reach this runner's tunnel. If it stayed
+                    # half-open, drop it now rather than after the silence timeout.
+                    if await recover_stale_runner_tunnel():
+                        await _wait_to_reattach(request_generation, response=resp)
+                    else:
+                        # The tunnel answers, so only a reconnect already under way
+                        # can help; don't hold the call for the full wait.
+                        try:
+                            await _wait_to_reattach(
+                                request_generation,
+                                response=resp,
+                                timeout_seconds=_LIVE_TUNNEL_REATTACH_WAIT_S,
+                            )
+                        except RuntimeError:
+                            return json.dumps({"error": MCP_CALL_NOT_FINISHED_MESSAGE})
                     request_id += 1
                     payload = cast("_JsonObject", {**payload, "id": request_id})
                     continue
