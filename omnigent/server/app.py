@@ -737,7 +737,7 @@ def _match_run_requester(
 
 
 # Clients compare a stalled turn's last work against this to tell a restart cut it off.
-_SERVER_STARTED_AT = time.time()
+_SERVER_STARTED_AT = shutdown_state.SERVER_STARTED_AT
 
 
 def _server_version() -> str:
@@ -7534,6 +7534,7 @@ def create_app(
             _host_recovery_owns_turn,
             _publish_turn_lost_with_runner,
             _record_turn_lost_with_runner,
+            turn_started_at_or_none,
         )
         from omnigent.server.routes.sessions import (
             _ensure_runner_relay,
@@ -7838,15 +7839,24 @@ def create_app(
                                 owner = await asyncio.to_thread(
                                     conversation_store.get_conversation, conv.id
                                 )
-                        # No await from here to the publish.
-                        failure = (
-                            _publish_turn_lost_with_runner(conv.id, status_intake=connect_intake)
-                            if owner is not None
+                        failure = None
+                        if (
+                            owner is not None
                             and owner.runner_id == runner_id
                             and owner.host_id == conv.host_id
                             and _session_status_cache.get(conv.id, conv.live_status) == "running"
-                            else None
-                        )
+                        ):
+                            # The publish is checked against connect_intake, so an edge that
+                            # lands during this read still supersedes the failure.
+                            async with store_slots:
+                                turn_started_at = await asyncio.to_thread(
+                                    turn_started_at_or_none, conversation_store, conv.id
+                                )
+                            failure = _publish_turn_lost_with_runner(
+                                conv.id,
+                                status_intake=connect_intake,
+                                turn_started_at=turn_started_at,
+                            )
                         if failure is not None:
                             async with store_slots:
                                 await _record_turn_lost_with_runner(
