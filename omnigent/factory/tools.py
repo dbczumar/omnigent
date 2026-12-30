@@ -39,6 +39,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import file_comments, file_folders, files, identities, tickets
 from omnigent.factory.access import FactoryCaller, agent_caller, not_found
 from omnigent.factory.board_reads import BoardRead, read_board
+from omnigent.factory.deploy_hold import hold_for_deploy
 from omnigent.factory.file_routes import LinkCreate, LinkEdit
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_SETTING, max_concurrent_helpers
 from omnigent.factory.home_space import link_home_space, suggest_home_space
@@ -459,6 +460,17 @@ def _receipted(
     run = _in_thread(action, *names)
 
     async def receipt(call: _Call, arguments: BaseModel) -> Any:
+        held = None
+        if request_model is TicketUpdateRequest:
+            values, held = await hold_for_deploy(
+                call.factory,
+                call.caller.project,
+                arguments.model_dump(exclude_unset=True),
+                app_state=call.request.app.state if call.request is not None else None,
+            )
+            if held is not None or values != arguments.model_dump(exclude_unset=True):
+                arguments = type(arguments).model_validate(values)
+
         async def prepare() -> TicketCreateRequest | TicketUpdateRequest | TicketCommentRequest:
             return request_model(
                 workspace_id=current_workspace_id(),
@@ -471,11 +483,15 @@ def _receipted(
         remote = await dispatch_ticket_write(call.factory, prepare)
         if remote is not None:
             # A remote receipt has no project_id; the write went to the caller's own board.
+            if held is not None and isinstance(remote, dict):
+                remote = {**remote, "held": held}
             return await _asking_for_a_category(call, remote, remote)
         local = await run(call, arguments)
         written = _write_receipt(local)
         if include_ask:
             written["ask"] = _ask_receipt(local)
+        if held is not None:
+            written["held"] = held
         return await _asking_for_a_category(call, written, local)
 
     return receipt
