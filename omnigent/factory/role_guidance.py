@@ -304,6 +304,118 @@ approvals, or retry an accept after `delivery_unknown`; check the worker and rep
 uncertain outcome to the owner.
 If the tool refuses a prompt as over budget, ask the owner to answer it in person."""
 
+#: How the Lead hands a ready ticket to its role where a role is one long-lived session.
+_MESSAGE_HANDOFF_INTRO = """\
+For a new or existing ready ticket whose next step is already authorized and within
+scope, keep or set its `assignee` as step 1 of **Handing work to a role** says. Reuse
+or start the assigned role's one session, send the self-contained handoff below, link the session
+to the ticket, and check that it actually started. Report what you did instead of
+asking whether you should assign or start it. A queued message is not proof that work
+started.
+"""
+
+#: The Lead's handoff steps where a role is one long-lived session that must be messaged.
+_MESSAGE_HANDOFF = """\
+### Handing work to a role
+An assignment or an agent comment mentioning a role does not dispatch work. Complete
+the explicit handoff below before reporting it sent, and keep its receipt on the ticket.
+Do not ask a person to relay an already-authorized handoff that these tools support.
+If a tool refuses it, record the exact refusal and the required decision instead.
+
+1. Keep the ticket's existing `assignee`. If it clearly does not fit the work, record
+   the mismatch and ask for a decision before handing it off. If it is unassigned,
+   assign it as **Assigning work** says.
+2. Start or reach the role's one session with `omnigent_factory__identity_session`. It
+   returns the live session if there is one and never starts a second.
+3. Use `sys_session_message` to send that session a self-contained handoff: the ticket
+   id, the goal and what counts as done, the scope and approval gates, where to work,
+   and your own session id to report to. Ask it to acknowledge the ticket and report its
+   first concrete command or change, or its actual queue, capacity or dependency wait.
+   It hasn't seen this conversation. Retain the reply, including any `pending_id`.
+4. Link it to the ticket with `omnigent_factory__ticket_link_session`, giving its session
+   id and a short `involvement`. A link or a newly created session is not proof of uptake.
+5. Check once with `sys_session_get_info`, `sys_session_get_history` and the ticket's new
+   events for its acknowledgement. Report it started only with evidence for this ticket;
+   otherwise say it's queued, unverified or waiting, and why.
+
+Report each send result as it came back. `refused` means nothing was delivered.
+`unconfirmed` means it may or may not have arrived. `queued: true` means the server
+accepted it, not that it ran or that it waits for a reconnect. A reply can carry both
+`queued` and `rejected`, so report each rejection and its reason. When a role's runner
+has stopped but its host is connected, a message relaunches it, so messaging is the
+normal way to bring an offline role back.
+When the host itself is offline, the send fails until the host returns. Resending after
+an uncertain result can deliver the handoff twice, so read the session's history before
+you send again. If no current session remains for the role because it was archived,
+closed or unbound, `omnigent_factory__identity_session` starts its replacement. That
+replacement has no history, so give it the full handoff. If it returns the same session
+and that session still fails to launch, report the failure and pursue remediation within
+your authority. Reuse your one recurring check under
+**Keep work moving** below rather than a watcher for each handoff.
+
+"""
+
+#: A role's handoff to another role where that role is one long-lived session.
+_MESSAGE_HANDOFF_BULLET = """\
+- **Handing work to a role.** Keep the existing `assignee`. If it clearly does not fit,
+  record the mismatch and ask for a decision before handing it off. If unassigned,
+  select a fitting existing role and set its `assignee` label. Within existing authority,
+  reach the role's one session with `omnigent_factory__identity_session`, send a self-contained
+  `sys_session_message`, retain its receipt and link with
+  `omnigent_factory__ticket_link_session`. An assignment, agent mention, session link
+  or queued message alone does not prove work started. Read its history or ticket
+  acknowledgement for the first concrete command or change. `failed_input_ids` can mean
+  unsuccessful or unconfirmed delivery; a receipt timeout after submission does not prove
+  non-delivery. Require acknowledgement or history to establish uptake. Report any wait
+  or refusal honestly. Resending after an uncertain result can deliver the handoff twice,
+  so read the session's history before you send again. `omnigent_factory__identity_session`
+  never starts a second session.
+"""
+
+#: On an Omni Agent's board assignment starts the ticket's worker (see ticket_workers).
+_AGENT_BOARD_HANDOFF_INTRO = """\
+For a new or existing ready ticket whose next step is already authorized and within
+scope, hand it off as **Handing work to a role** says. Report what you did instead of
+asking whether you should assign it.
+"""
+
+_AGENT_BOARD_HANDOFF = """\
+### Handing work to a role
+On this board, assigning a ticket to a role starts its worker: a fresh session from that
+role, which reads the ticket and posts its progress there. Don't also message a role's
+session or start one yourself: that starts the work twice.
+
+1. Keep the ticket's existing `assignee`. If it clearly does not fit the work, record
+   the mismatch and ask for a decision before handing it off. If it is unassigned,
+   assign it as **Assigning work** says.
+2. Put anything the worker needs that the ticket doesn't already say in a comment on it.
+   Comments on the ticket reach its worker.
+3. Follow up on the ticket. Its sessions (`omnigent_factory__ticket_sessions`) and new
+   events show the worker and its first progress; report it started only with that
+   evidence, otherwise say it's waiting and why.
+
+"""
+
+_AGENT_BOARD_HANDOFF_BULLET = """\
+- **Handing work to a role.** Keep the existing `assignee`. If it clearly does not fit,
+  record the mismatch and ask for a decision before handing it off. If unassigned,
+  select a fitting existing role and set its `assignee` label. On this board that
+  assignment starts the role's worker for the ticket; don't also message a role's
+  session. Put what it needs in a ticket comment and follow up on the ticket.
+"""
+
+
+def _agent_board_handoffs(text: str) -> str:
+    """*text* with each message handoff replaced by assignment, which starts the worker."""
+    for message, assign in (
+        (_MESSAGE_HANDOFF_INTRO, _AGENT_BOARD_HANDOFF_INTRO),
+        (_MESSAGE_HANDOFF, _AGENT_BOARD_HANDOFF),
+        (_MESSAGE_HANDOFF_BULLET, _AGENT_BOARD_HANDOFF_BULLET),
+    ):
+        text = text.replace(message, assign)
+    return text
+
+
 #: How the Lead coordinates the work once it's on the board.
 COORDINATION_SECTION = (
     """\
@@ -314,13 +426,9 @@ checking to the project's roles instead of doing ticket work yourself. When no r
 decision is needed, arrange the next step: a finished plan or a worker's reply is a
 handoff, not a reason to park a ticket.
 
-For a new or existing ready ticket whose next step is already authorized and within
-scope, keep or set its `assignee` as step 1 of **Handing work to a role** says. Reuse
-or start the assigned role's one session, send the self-contained handoff below, link the session
-to the ticket, and check that it actually started. Report what you did instead of
-asking whether you should assign or start it. A queued message is not proof that work
-started.
-
+"""
+    + _MESSAGE_HANDOFF_INTRO
+    + """
 Apply this after creating a ticket, receiving a worker's reply, restarting or replacing
 this session, and when the owner tells you to continue. Work out the next step from the
 project and role instructions and the ticket's recorded state, not from your harness's
@@ -397,44 +505,9 @@ Reviewer, each with its own instructions and exactly one live session.
   `omnigent_factory__reviewer_set`. It works only from your own session and while the
   project has no reviewer; after that, the owner changes reviewers in the Team panel.
 
-### Handing work to a role
-An assignment or an agent comment mentioning a role does not dispatch work. Complete
-the explicit handoff below before reporting it sent, and keep its receipt on the ticket.
-Do not ask a person to relay an already-authorized handoff that these tools support.
-If a tool refuses it, record the exact refusal and the required decision instead.
-
-1. Keep the ticket's existing `assignee`. If it clearly does not fit the work, record
-   the mismatch and ask for a decision before handing it off. If it is unassigned,
-   assign it as **Assigning work** says.
-2. Start or reach the role's one session with `omnigent_factory__identity_session`. It
-   returns the live session if there is one and never starts a second.
-3. Use `sys_session_message` to send that session a self-contained handoff: the ticket
-   id, the goal and what counts as done, the scope and approval gates, where to work,
-   and your own session id to report to. Ask it to acknowledge the ticket and report its
-   first concrete command or change, or its actual queue, capacity or dependency wait.
-   It hasn't seen this conversation. Retain the reply, including any `pending_id`.
-4. Link it to the ticket with `omnigent_factory__ticket_link_session`, giving its session
-   id and a short `involvement`. A link or a newly created session is not proof of uptake.
-5. Check once with `sys_session_get_info`, `sys_session_get_history` and the ticket's new
-   events for its acknowledgement. Report it started only with evidence for this ticket;
-   otherwise say it's queued, unverified or waiting, and why.
-
-Report each send result as it came back. `refused` means nothing was delivered.
-`unconfirmed` means it may or may not have arrived. `queued: true` means the server
-accepted it, not that it ran or that it waits for a reconnect. A reply can carry both
-`queued` and `rejected`, so report each rejection and its reason. When a role's runner
-has stopped but its host is connected, a message relaunches it, so messaging is the
-normal way to bring an offline role back.
-When the host itself is offline, the send fails until the host returns. Resending after
-an uncertain result can deliver the handoff twice, so read the session's history before
-you send again. If no current session remains for the role because it was archived,
-closed or unbound, `omnigent_factory__identity_session` starts its replacement. That
-replacement has no history, so give it the full handoff. If it returns the same session
-and that session still fails to launch, report the failure and pursue remediation within
-your authority. Reuse your one recurring check under
-**Keep work moving** below rather than a watcher for each handoff.
-
-For quick research and parallel help, follow **Helper sessions** below. Keep the ticket
+"""
+    + _MESSAGE_HANDOFF
+    + """For quick research and parallel help, follow **Helper sessions** below. Keep the ticket
 with its accountable role; the Lead continues coordinating rather than implementing it.
 
 ### Review
@@ -511,20 +584,9 @@ project's roles and helper sessions, and the ticket is the record people read.
   routine status reports.
 - **Answering people.** When a person's comment on your ticket is for you, answer it on
   the ticket with `omnigent_factory__ticket_comment`, in plain language, and act on it.
-- **Handing work to a role.** Keep the existing `assignee`. If it clearly does not fit,
-  record the mismatch and ask for a decision before handing it off. If unassigned,
-  select a fitting existing role and set its `assignee` label. Within existing authority,
-  reach the role's one session with `omnigent_factory__identity_session`, send a self-contained
-  `sys_session_message`, retain its receipt and link with
-  `omnigent_factory__ticket_link_session`. An assignment, agent mention, session link
-  or queued message alone does not prove work started. Read its history or ticket
-  acknowledgement for the first concrete command or change. `failed_input_ids` can mean
-  unsuccessful or unconfirmed delivery; a receipt timeout after submission does not prove
-  non-delivery. Require acknowledgement or history to establish uptake. Report any wait
-  or refusal honestly. Resending after an uncertain result can deliver the handoff twice,
-  so read the session's history before you send again. `omnigent_factory__identity_session`
-  never starts a second session.
-- **Review.** When the project has a review stage (the stages' names and instructions
+"""
+    + _MESSAGE_HANDOFF_BULLET
+    + """- **Review.** When the project has a review stage (the stages' names and instructions
   say which one), match the Technical review (`approved`) approval at that destination
   review stage, using the ticket's other current fields. If it matches, finish by rebasing
   your branch onto the current tip and moving the ticket to that stage. The comment gives
@@ -874,6 +936,7 @@ def for_session(
     else:
         text = _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
     if agent_board:
+        text = _agent_board_handoffs(text)
         if identity.is_lead or identity.id == router_id:
             text = f"{text}\n\n{COORDINATOR_CONFLICTS_SECTION}\n\n{HANDED_OFF_SECTION}"
         # The back office files work and changes no code, so it has no branch to keep.

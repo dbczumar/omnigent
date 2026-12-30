@@ -576,6 +576,24 @@ def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> N
     assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
 
 
+@pytest.mark.parametrize("role", ["lead", "router", "worker"])
+def test_on_an_agent_board_a_handoff_is_the_assignment_not_a_message(role: str) -> None:
+    """Assigning starts the worker there, so messaging the role's session too starts it twice."""
+    identity = SimpleNamespace(id=role, is_lead=role == "lead")
+    board = _flat(for_session(identity, router_id="router", agent_board=True))
+    elsewhere = _flat(for_session(identity, router_id="router"))
+    assert "sys_session_message" not in board
+    assert "omnigent_factory__identity_session" not in board
+    assert "Handing work to a role" in board
+    assert "don't also message a role's session" in board.lower()
+    if role == "lead":
+        assert "assigning a ticket to a role starts its worker" in board
+        assert "omnigent_factory__ticket_sessions" in board
+    # Where a role is one long-lived session, the handoff is still a message.
+    assert "sys_session_message" in elsewhere
+    assert "don't also message a role's session" not in elsewhere.lower()
+
+
 def test_lead_reuses_roles_for_parallel_tickets() -> None:
     assert (
         "Don't duplicate a role for parallelism; let its main session start workers "
