@@ -3892,6 +3892,15 @@ def create_scheduled_tasks_router(
         )
         task = await asyncio.to_thread(_require_owned, scheduled_task_id, owner_id, loaded=loaded)
         _refuse_timer(task)
+        # A person paused the automation on purpose, so an agent may not restart it.
+        if (
+            task.state == "paused"
+            and (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip()
+        ):
+            raise OmnigentError(
+                "The automation is paused, so it wasn't run. The person can resume it to run it.",
+                code=ErrorCode.CONFLICT,
+            )
         await _require_agent_task_manager(request, task, _project_owner(_owner(request)), "run")
         automation_project = await asyncio.to_thread(
             request.app.state.agent_session_scope.automation_project, request

@@ -1190,6 +1190,25 @@ async def test_run_refusal_starts_nothing() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_passes_the_server_refusal_message_through() -> None:
+    """A paused automation's refusal reaches the agent as the server's own message."""
+    message = "The automation is paused, so it wasn't run. The person can resume it to run it."
+    client = _RecordingClient(
+        _Resp(status_code=409, body={"error": {"code": "conflict", "message": message}})
+    )
+    out = json.loads(
+        await _execute_scheduled_task_tool(
+            "sys_scheduled_task_run",
+            json.dumps({"scheduled_task_id": _TASK_ID}),
+            server_client=client,
+            conversation_id="chat_1",
+        )
+    )
+    assert out == {"error": message}
+    assert [call[:2] for call in client.calls] == [("POST", f"/v1/scheduled-tasks/{_TASK_ID}/run")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arguments", ["{}", json.dumps({"scheduled_task_id": "../x"})])
 async def test_run_without_a_valid_id_makes_no_call(arguments: str) -> None:
     client = _RecordingClient()

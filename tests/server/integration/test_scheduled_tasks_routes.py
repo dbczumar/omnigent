@@ -1609,6 +1609,55 @@ async def test_agent_run_validates_origin_before_starting_anything(
 
 
 @pytest.mark.parametrize(
+    ("caller", "expected_status"),
+    [("agent", 409), ("person", 202)],
+)
+async def test_run_on_paused_automation_is_refused_only_for_agents(
+    auth_app: FastAPI,
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    caller: str,
+    expected_status: int,
+) -> None:
+    """A person paused the automation: an agent's Run now starts nothing, a person's still runs."""
+    token = "scheduled-run-token"
+    conversations = SqlAlchemyConversationStore(db_uri)
+    source = conversations.create_conversation()
+    SqlAlchemyPermissionStore(db_uri).grant("alice@example.com", source.id, 4)
+    conversations.set_runner_id(source.id, token_bound_runner_id(token))
+    created = await auth_client.post(
+        "/v1/scheduled-tasks", json=_create_body(), headers=_headers()
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    paused = await auth_client.patch(
+        f"/v1/scheduled-tasks/{task_id}", json={"state": "paused"}, headers=_headers()
+    )
+    assert paused.status_code == 200, paused.text
+    headers = _headers()
+    if caller == "agent":
+        headers = {
+            **headers,
+            ORCHESTRATION_SOURCE_HEADER: source.id,
+            RUNNER_TUNNEL_TOKEN_HEADER: token,
+        }
+    started: list[str] = []
+
+    async def _fake_run_now(workspace_id: int, scheduled_task_id: str) -> bool:
+        started.append(scheduled_task_id)
+        return True
+
+    auth_app.state.scheduled_task_run_now = _fake_run_now
+    transport = httpx.ASGITransport(app=auth_app, client=("192.0.2.10", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post(f"/v1/scheduled-tasks/{task_id}/run", headers=headers)
+    assert resp.status_code == expected_status, resp.text
+    assert started == ([task_id] if expected_status == 202 else [])
+    if caller == "agent":
+        assert "paused" in resp.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
     ("operation", "factory_on", "expected_status"),
     [
         ("create", True, 400),
