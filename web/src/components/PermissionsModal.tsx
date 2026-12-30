@@ -1232,6 +1232,7 @@ export function UserSuggestionCombobox({
   isSearchSettled = true,
   requireSuggestionSelection = false,
   searchError,
+  inputClassName,
 }: AddUserFieldProps & {
   suggestions: UserSuggestion[];
   isLoading?: boolean;
@@ -1241,6 +1242,7 @@ export function UserSuggestionCombobox({
   requireSuggestionSelection?: boolean;
   /** Optional lookup recovery, supplied by Factory sharing only. */
   searchError?: { retry: () => void };
+  inputClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -1358,7 +1360,7 @@ export function UserSuggestionCombobox({
         }}
         onKeyDown={handleKeyDown}
         placeholder="alice@example.com"
-        className="mt-1 h-8"
+        className={cn("mt-1 h-8", inputClassName)}
         autoComplete="off"
         disabled={disabled}
       />

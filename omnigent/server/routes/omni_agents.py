@@ -15,21 +15,27 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import datetime
 import json
 import logging
 import time
 from dataclasses import replace
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
-from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
+from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.mandate_write import replace_mandate
+from omnigent.factory.priority import PriorityName
+from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
+from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
@@ -37,10 +43,11 @@ from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
+from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
-from omnigent.omni_agents.scope import PersonScope, ticket_in_scope
+from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import factory_enabled, validate_mandate
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
@@ -132,6 +139,34 @@ class SlackTagRequest(BaseModel):
         if not value.strip():
             raise ValueError("A tag needs words after the mention")
         return value
+
+
+class NewTaskRequest(BaseModel):
+    """A task the person files from the Tasks page onto one of their agents' boards."""
+
+    title: str = Field(min_length=1, max_length=TITLE_MAX_CHARS)
+    description: str = Field(default="", max_length=DESCRIPTION_MAX_CHARS)
+    #: The task's target date, as an ISO day.
+    target_date: str | None = Field(default=None, max_length=LABEL_VALUE_MAX_CHARS)
+    priority: PriorityName | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _has_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A task needs a title")
+        return value
+
+    @field_validator("target_date")
+    @classmethod
+    def _is_day(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        try:
+            datetime.date.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise ValueError("target_date must be a day like 2027-01-31") from exc
+        return value.strip()
 
 
 class AnswerTaskPromptRequest(BaseModel):
@@ -877,6 +912,60 @@ def create_omni_agents_router(
             }
 
         return await asyncio.to_thread(claim)
+
+    @router.post("/omni-agents/{agent_id}/tasks")
+    async def file_task(
+        request: Request, background: BackgroundTasks, agent_id: str, body: NewTaskRequest
+    ) -> dict[str, Any]:
+        """File a task the caller names on the agent's board, as the agent files its own.
+
+        It carries the bookkeeping labels a task recorded from the agent's chat carries,
+        and is assigned to the agent's back office, which starts a session on it. So the
+        task opens in the agent's chat about it and gets worked. Returns the ticket, as
+        the board's ticket create does.
+        """
+        from omnigent.factory.ticket_routes import run_write
+        from omnigent.factory.tickets import comment_on_ticket, create_ticket
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def prepare() -> tuple[FactoryCaller, list[dict[str, str]], bool]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            activate(request, user_id, agent)
+            labels = [{"key": TASK_LABEL_KEY, "value": ""}]
+            if body.target_date:
+                labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
+            assigned = ensure_back_office(factory, agent.project)
+            if assigned:
+                labels.append(
+                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
+                )
+            level = agent_level(factory, agent.project, user_id) or 0
+            return FactoryCaller(user_id, agent.project, level), labels, assigned
+
+        caller, labels, assigned = await asyncio.to_thread(prepare)
+        ticket = await run_write(
+            background,
+            request,
+            caller,
+            create_ticket,
+            title=body.title.strip(),
+            description=body.description.strip(),
+            labels=labels,
+            priority=body.priority,
+        )
+        if not assigned and isinstance(ticket.get("id"), str):
+            # Without a back office nobody is assigned, so say why, as the agent's own filing does.
+            await run_write(
+                background,
+                request,
+                caller,
+                comment_on_ticket,
+                ticket["id"],
+                text=BACK_OFFICE_SETUP_FAILED,
+            )
+        return ticket
 
     def require_factory(request: Request) -> Any:
         factory = getattr(request.app.state, "factory", None)

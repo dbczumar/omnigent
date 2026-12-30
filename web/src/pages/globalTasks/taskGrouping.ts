@@ -35,8 +35,6 @@ const NO_AGENT = "__no_agent__";
 /** The State filter's value for an open task nobody has picked up. */
 const NOT_STARTED = "not_started";
 const CANCELED = "canceled";
-/** The key of the Tasks page's group of open tasks nobody has picked up. */
-export const NOT_STARTED_GROUP = "not-started";
 
 export interface FilterOption {
   value: string;
@@ -288,17 +286,13 @@ export function groupTasks(
     .filter((task) => task.state !== "done")
     .sort((a, b) => compareTasks(a, b));
   if (groupBy === "state") {
-    const started = inProgress.filter((task) => task.started !== false);
-    const notStarted = inProgress.filter((task) => task.started === false);
+    // Queued work is open work too: one In progress group, ordered as the rest.
     return {
       recoveries,
       needsYou,
-      active: [
-        ...(started.length ? [{ key: "in-progress", title: "In progress", tasks: started }] : []),
-        ...(notStarted.length
-          ? [{ key: NOT_STARTED_GROUP, title: "Not started", tasks: notStarted }]
-          : []),
-      ],
+      active: inProgress.length
+        ? [{ key: "in-progress", title: "In progress", tasks: inProgress }]
+        : [],
       done,
     };
   }

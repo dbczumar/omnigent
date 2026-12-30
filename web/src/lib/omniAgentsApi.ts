@@ -4,6 +4,7 @@
 // in the agent's project labeled with the agent id.
 
 import { authenticatedFetch } from "./identity";
+import type { Ticket } from "./factoryApi";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
@@ -108,6 +109,38 @@ export async function getOmniAgentTaskChat(
     await authenticatedFetch(
       `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
     ),
+  );
+}
+
+/** A task the person files from Tasks › New task onto one of their agents' boards. */
+export interface NewOmniAgentTask {
+  title: string;
+  description: string;
+  /** An ISO day, or null for none. */
+  targetDate: string | null;
+  /** Left out, or "none", for no priority. */
+  priority?: string;
+}
+
+/**
+ * File *task* on the agent's board as the agent files its own tasks: the server labels it
+ * as a task and assigns it to the agent's back office, which starts working it. Returns the
+ * new ticket.
+ */
+export async function fileOmniAgentTask(agentId: string, task: NewOmniAgentTask): Promise<Ticket> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: task.title,
+        description: task.description,
+        target_date: task.targetDate,
+        ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+      }),
+      // A new task only adds, so one the rate limiter refused waits out the limit and is sent again.
+      retryRateLimited: true,
+    }),
   );
 }
 

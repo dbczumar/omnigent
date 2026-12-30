@@ -704,6 +704,36 @@ def test_picker_rows_follow_the_row_grid(
         assert choice_xs[0] - box(navigation_labels[0])["x"] > TOLERANCE
 
 
+def test_phone_model_menu_shows_the_whole_model_list(
+    page: Page,
+    chat_session_contract: ChatSessionContract,
+) -> None:
+    chat = chat_session_contract
+    chat.set_catalog(
+        harness="claude-native",
+        models=[
+            model_option(f"model-{index}", display_name=f"Model {index}", is_default=index == 0)
+            for index in range(6)
+        ],
+        selected_model="model-0",
+    )
+    chat.update_session(
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+    )
+    open_live(page, chat, PHONE)
+    page.get_by_test_id("composer-config-gear").click()
+    menu = page.get_by_test_id("composer-agent-menu")
+    expect(menu).to_be_visible()
+    _settle_menu(menu)
+    models = page.get_by_test_id("composer-agent-config-menu")
+    # Effort, six models and the Harness row fit a phone screen, so none hides in a scroller.
+    assert models.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+    expect(models.locator("[data-model-id]")).to_have_count(6)
+    menu_box = box(menu)
+    assert_within_viewport(menu_box, PHONE["width"])
+    assert menu_box["y"] + menu_box["height"] <= PHONE["height"] + TOLERANCE
+
+
 def test_model_flyout_opens_right_over_the_workspace_in_a_browser(
     page: Page,
     chat_session_contract: ChatSessionContract,

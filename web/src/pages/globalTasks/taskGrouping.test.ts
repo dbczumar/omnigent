@@ -109,8 +109,7 @@ describe("taskGrouping", () => {
       "state",
     );
     expect(groups.active.map((group) => [group.title, group.tasks.map((t) => t.id)])).toEqual([
-      ["In progress", ["working", "stalled"]],
-      ["Not started", ["waiting"]],
+      ["In progress", ["working", "stalled", "waiting"]],
     ]);
     const options = filterOptions([task("stalled", { stuck: true })], { doneOpen: false });
     expect(options.state.map((option) => option.label)).toEqual(["In progress"]);
@@ -194,7 +193,7 @@ describe("taskGrouping", () => {
     expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
   });
 
-  it("sets tasks nobody has picked up apart from those in progress", () => {
+  it("lists tasks nobody has picked up under In progress, and filters them apart", () => {
     const tasks = [
       task("working"),
       task("waiting", { started: false }),
@@ -204,8 +203,7 @@ describe("taskGrouping", () => {
     ];
     const groups = groupTasks(tasks, "state");
     expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
-      ["In progress", ["working", "older-server"]],
-      ["Not started", ["waiting"]],
+      ["In progress", ["working", "waiting", "older-server"]],
     ]);
     const options = filterOptions(tasks, { doneOpen: false }).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
