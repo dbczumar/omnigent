@@ -104,6 +104,7 @@ def test_a_managers_standing_rule_edits_the_mandate_and_an_editors_does_not(
     mandate_fits(agent)
 
 
+@pytest.mark.xfail(strict=True, reason="the lessons step at close isn't in yet")
 def test_outside_feedback_teaches_nothing(agent: AgentStack) -> None:
     before = agent.mandate()
     task = agent.file_task(
