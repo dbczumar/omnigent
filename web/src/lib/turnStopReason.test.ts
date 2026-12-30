@@ -106,17 +106,24 @@ describe("turnEndedWithReply", () => {
   });
 
   it("says a live, uninterrupted reply is still settling, and a stop is not", () => {
-    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } })])).toBe(true);
-    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } }), end("completed")])).toBe(
-      true,
-    );
+    const run = {
+      sessionStatus: "idle",
+      activeResponse: { state: "streaming" },
+      interruptedResponseIds: [],
+    };
+    const live = { ctx: { itemId: "live:m1", responseId: "turn" } };
+    expect(turnReplyStillSettling([reply(live)], run)).toBe(true);
+    expect(turnReplyStillSettling([reply(live), end("completed")], run)).toBe(true);
+    expect(turnReplyStillSettling([reply({ ...live, previewInterrupted: true })], run)).toBe(false);
+    expect(turnReplyStillSettling([reply(live), end("cancelled")], run)).toBe(false);
+    expect(turnReplyStillSettling([reply()], run)).toBe(false);
+    expect(turnReplyStillSettling([reply(live)], { ...run, sessionStatus: "failed" })).toBe(false);
     expect(
-      turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" }, previewInterrupted: true })]),
+      turnReplyStillSettling([reply(live)], { ...run, activeResponse: { state: "cancelled" } }),
     ).toBe(false);
-    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } }), end("cancelled")])).toBe(
-      false,
-    );
-    expect(turnReplyStillSettling([reply()])).toBe(false);
+    expect(
+      turnReplyStillSettling([reply(live)], { ...run, interruptedResponseIds: ["turn"] }),
+    ).toBe(false);
   });
 
   it("is false while a native harness's reply is still a live preview", () => {

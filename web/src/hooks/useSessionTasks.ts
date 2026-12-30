@@ -88,17 +88,12 @@ export function useSessionTasks(
   // question whose journal status arrives after the turn ends. Until then the turn
   // reads as stopped, so the question must count as the reason it's waiting.
   const questionPending = useConversationEntryValue(conversationId ?? null, (state) =>
-    state.blocks.some(
-      (block) =>
-        block.type === "elicitation" &&
-        block.status === "pending" &&
-        (block.targetSessionId == null || block.targetSessionId === conversationId),
-    ),
+    hasPendingOwnElicitation(state.blocks, conversationId ?? null),
   );
   // A reply still streaming as a live preview at the idle edge: the persisted text
   // replaces it, so the turn isn't stopped yet.
   const replySettling = useConversationEntryValue(conversationId ?? null, (state) =>
-    turnReplyStillSettling(state.blocks),
+    turnReplyStillSettling(state.blocks, state),
   );
   const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
     messagedSinceLastTaskMarker(state.blocks),
