@@ -610,7 +610,8 @@ def hand_off_ask(number: int | str) -> str:
         "File it on your board as one task and reply to this session with your task number "
         "only, not whether work has started. If it's an ongoing job rather than a piece of "
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
-        "its first concrete piece; what later passes find are tasks of their own. If it has "
+        "its first concrete piece; later passes watch and report, and file or change "
+        "nothing without the person's OK. If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         "no task\". Reply again when it's done or waiting."
     )

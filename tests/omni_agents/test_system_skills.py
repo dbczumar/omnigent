@@ -166,6 +166,30 @@ def test_a_broken_shipped_folder_leaves_the_other_skills_offered(
         system_skills.cache_clear()
 
 
+#: Job words a quick answer's listing must not carry: a job is handed off, never answered here.
+QUICK_ANSWER_JOB_WORDS = ("draft", "write", "doc")
+
+
+def test_the_quick_answer_description_names_no_job_words() -> None:
+    description = load_system_skill(SYSTEM_SKILLS_DIR / "omni-quick-answers").description.lower()
+
+    for word in QUICK_ANSWER_JOB_WORDS:
+        assert not re.search(rf"\b{word}", description), word
+
+
+def test_the_hand_off_description_names_the_job_trigger_words() -> None:
+    description = load_system_skill(SYSTEM_SKILLS_DIR / HAND_OFF).description
+
+    assert "hand this off" in description and "have someone write" in description
+
+
+def test_the_memory_description_leads_with_the_remember_trigger_words() -> None:
+    description = load_system_skill(SYSTEM_SKILLS_DIR / "omni-feedback-and-memory").description
+
+    assert description.startswith("Load for 'remember this'")
+    assert "from now on" in description and "forget that" in description
+
+
 def test_the_memory_skill_names_the_paths_memory_really_uses() -> None:
     text = flat(load_system_skill(SYSTEM_SKILLS_DIR / "omni-feedback-and-memory").instructions)
 

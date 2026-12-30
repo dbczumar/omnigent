@@ -22,6 +22,7 @@ When to use each implementation:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -272,8 +273,12 @@ class ProxyMcpManager:
         # The whole pass waits out a rate limit for one budget, so a sustained limit can't
         # hold up turn start once per service. Past it, a refused list fails open at once.
         deadline = monotonic() + _PROXY_RATE_LIMIT_BUDGET_S
-        for service in routes:
-            result = await self._schemas_at(service, budget_s=deadline - monotonic())
+        # Routes are listed at once: one slow service would otherwise hold back every
+        # later one, including the runner's own tools a new agent needs on its first turn.
+        results = await asyncio.gather(
+            *(self._schemas_at(service, budget_s=deadline - monotonic()) for service in routes)
+        )
+        for service, result in zip(routes, results, strict=True):
             for schema in result.schemas:
                 name = schema.get("name")
                 if not isinstance(name, str):
