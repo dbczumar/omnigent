@@ -15,6 +15,10 @@ import {
 } from "@/test/paletteCommands";
 import type * as SectionSettingsModule from "./composerSectionSettings";
 import { SessionHarnessPicker } from "./SessionHarnessPicker";
+import {
+  MobileHeaderControlsProvider,
+  useHeaderHarnessEntry,
+} from "@/shell/MobileHeaderControlsSlot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
@@ -526,7 +530,100 @@ it("in a shared agent's thread, a Manager still switches the harness", async () 
   expect(screen.queryByTestId("composer-harness-locked-reason")).toBeNull();
 });
 
-it("on a phone, a Harness row under the session row opens the host's harnesses", async () => {
+it("on a phone, effort segments sit on top and a model is one tap from the open menu", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+
+  const segments = within(menu).getByRole("group", { name: "Effort" });
+  expect(
+    within(segments)
+      .getAllByRole("menuitemradio")
+      .map((radio) => [radio.textContent, radio.getAttribute("aria-checked")]),
+  ).toEqual([
+    ["Low", "false"],
+    ["Medium", "false"],
+    ["High", "true"],
+    ["xHigh", "false"],
+    ["Max", "false"],
+  ]);
+  const models = screen.getByTestId("composer-agent-config-menu");
+  expect(segments.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("aria-checked", "true");
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(
+    screen.getByTestId("composer-harness-row"),
+  );
+
+  fireEvent.click(screen.getByTestId("composer-agent-model-sonnet"));
+  await waitFor(() =>
+    expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
+  );
+  fireEvent.click(within(segments).getByRole("menuitemradio", { name: "Max" }));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
+});
+
+it("on a phone, arrow keys reach the effort segments like any other menu row", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const setEffort = vi.spyOn(useChatStore.getState(), "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+  expect(within(menu).getByRole("group", { name: "Effort" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-low")).toHaveFocus());
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-low"), { key: "ArrowDown" });
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-medium")).toHaveFocus());
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-medium"), { key: "Enter" });
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  // Choosing a level keeps the menu open, so a model can be picked next.
+  expect(screen.getByTestId("composer-agent-menu")).toBeInTheDocument();
+});
+
+it("with no saved effort, the chip and Effort list show the model's default", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: "gpt-5",
+    sessionReasoningEffort: null,
+  });
+  renderDesktopPicker({
+    harnessLabel: "Codex",
+    modelPickerKind: "codex",
+    options: [
+      {
+        id: "gpt-5",
+        displayName: "GPT-5",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+      },
+    ],
+  });
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Medium");
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  fireEvent.keyDown(await screen.findByTestId("composer-agent-model-gpt-5"), { key: "ArrowRight" });
+  expect(await screen.findByTestId("composer-agent-effort-medium")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+});
+
+it("on a phone, a Harness row below the models opens the host's harnesses", async () => {
   viewport.mobile = true;
   vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
   vi.mocked(switchSessionHarness).mockResolvedValue({
@@ -546,9 +643,9 @@ it("on a phone, a Harness row under the session row opens the host's harnesses",
   renderDesktopPicker();
   fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
   const menu = await screen.findByTestId("composer-agent-menu");
-  const sessionRow = screen.getByTestId("composer-agent-edit");
   const harnessRow = screen.getByTestId("composer-harness-row");
-  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]'))).toEqual([sessionRow, harnessRow]);
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(harnessRow);
+  expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
   expect(harnessRow).toHaveClass("mobile-touch-target");
   expect(harnessRow).toHaveTextContent("Claude Code");
 
@@ -1111,4 +1208,51 @@ it.each([
   } finally {
     labelHook.mockImplementation(actual);
   }
+});
+
+function HeaderEntryLabel() {
+  return <output data-testid="header-entry-label">{useHeaderHarnessEntry("active")?.label}</output>;
+}
+
+it.each([
+  { model: "Claude Opus 5.5", entry: "Claude Code · Claude Opus 5.5" },
+  // With no model resolved, the label falls back to the harness, which isn't repeated.
+  { model: "Claude Code", entry: "Claude Code" },
+])("names the harness and model $model once in the header's ⋯ entry", async ({ model, entry }) => {
+  vi.mocked(useSessionModelLabel).mockReturnValue({
+    label: model,
+    loading: false,
+    unavailable: false,
+  });
+  useChatStore.setState({ conversationId: "active" });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <MobileHeaderControlsProvider>
+          <SessionHarnessPicker
+            busy={false}
+            busyRef={{ current: false }}
+            setBusy={() => {}}
+            agentName={null}
+            harnessLabel="Claude Code"
+            showModels
+            showEffort
+            effortLevels={["low", "high"]}
+            modelPickerKind="claude"
+            supportsModelReset={false}
+            codexModelOptions={OPTIONS}
+            modelLabelOptions={OPTIONS}
+            modelLabelHostId={null}
+            costRoutingEligible={false}
+            modelPickWakesSession={false}
+            disabled={false}
+            offerHeaderEntry
+          />
+          <HeaderEntryLabel />
+        </MobileHeaderControlsProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("header-entry-label")).toHaveTextContent(entry));
+  expect(screen.getByTestId("header-entry-label").textContent).toBe(entry);
 });

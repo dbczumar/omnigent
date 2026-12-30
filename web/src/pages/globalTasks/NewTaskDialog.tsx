@@ -121,6 +121,7 @@ export function NewTaskDialog({
       if (chosen.enableFactory) await setFactoryEnabled(chosen.id, true);
       const ticket = await createGlobalTask({
         projectId: chosen.id,
+        ...(chosen.kind === "agent" ? { agentId: chosen.agent?.id ?? chosen.id } : {}),
         title: title.trim(),
         description: description.trim(),
         targetDate: targetDate || null,

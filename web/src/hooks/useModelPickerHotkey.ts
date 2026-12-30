@@ -8,7 +8,7 @@
 // so one binding works everywhere. Like its sibling hotkeys it bails when focus
 // sits in a surface that owns its own keys (xterm terminals, the Monaco editor).
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { matchesShortcut, shortcutKeys } from "@/lib/shortcuts/registry";
 
@@ -59,4 +59,59 @@ export function useModelPickerHotkey(onOpen: () => void, enabled = true): void {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [enabled]);
+}
+
+// Sessions whose composer can open its model picker now, so a card shows the
+// action only where a click opens the right picker.
+const pickerOpeners = new Map<string, () => void>();
+const pickerSubscribers = new Set<() => void>();
+
+function notifyPickerSubscribers(): void {
+  for (const notify of pickerSubscribers) notify();
+}
+
+function subscribePickers(notify: () => void): () => void {
+  pickerSubscribers.add(notify);
+  return () => pickerSubscribers.delete(notify);
+}
+
+/** Open a session's model picker; `false` when its composer can't open one now. */
+export function requestModelPicker(sessionId: string | null): boolean {
+  const open = sessionId ? pickerOpeners.get(sessionId) : undefined;
+  open?.();
+  return open !== undefined;
+}
+
+/** True while `sessionId`'s composer can open its model picker. */
+export function useModelPickerAvailable(sessionId: string | null): boolean {
+  return useSyncExternalStore(subscribePickers, () =>
+    sessionId ? pickerOpeners.has(sessionId) : false,
+  );
+}
+
+/**
+ * Let cards in a session's chat open its composer's model picker.
+ *
+ * @param sessionId The composer's session, or `null` before it has one.
+ * @param onOpen    Open the picker (the same nonce bump the hotkey uses).
+ * @param enabled   Gated like the hotkey; `false` withdraws the offer.
+ */
+export function useModelPickerRequests(
+  sessionId: string | null,
+  onOpen: () => void,
+  enabled = true,
+): void {
+  const latest = useRef(onOpen);
+  latest.current = onOpen;
+
+  useEffect(() => {
+    if (!enabled || !sessionId) return;
+    const open = (): void => latest.current();
+    pickerOpeners.set(sessionId, open);
+    notifyPickerSubscribers();
+    return () => {
+      if (pickerOpeners.get(sessionId) === open) pickerOpeners.delete(sessionId);
+      notifyPickerSubscribers();
+    };
+  }, [enabled, sessionId]);
 }

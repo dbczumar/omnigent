@@ -1,5 +1,6 @@
 """Personal agent ordering in the sidebar, saved on the server like the project order."""
 
+import re
 import uuid
 
 import httpx
@@ -56,10 +57,14 @@ def test_drag_agent_order_persists_across_reloads_and_browsers(
         page.mouse.move(start["x"] + start["width"] / 2, start["y"] - 8, steps=3)
         page.mouse.move(end["x"] + end["width"] / 2, end["y"] + end["height"] / 2, steps=10)
         expect(page.get_by_test_id("agent-order-insertion")).to_be_visible()
+        # The source row fades in place while its card is lifted, as projects and sessions do.
+        source_item = section.locator(f'[data-agent-order-id="{before[2]}"]')
+        expect(source_item).to_have_class(re.compile(r"\bopacity-40\b"))
         with page.expect_response(
             lambda r: r.url.endswith("/v1/omni-agents/order") and r.request.method == "PUT"
         ) as saved:
             page.mouse.up()
+        expect(source_item).not_to_have_class(re.compile(r"\bopacity-40\b"))
         assert saved.value.ok
         dragged = [before[2], before[0], before[1]]
         _expect_order(page, ids, dragged)

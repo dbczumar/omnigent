@@ -2642,7 +2642,11 @@ def related_tickets(
     after: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """One ID-ordered page of related tickets, skipping missing rows."""
+    """One ID-ordered page of related tickets, skipping missing rows.
+
+    A related ticket on another board the caller can read is listed too, as a link to
+    that board (an agent sees only its state); one the caller can't read is left out.
+    """
     require_level(caller, LEVEL_READ)
     ticket = _found(factory, caller, ticket_id)
     if after is not None:
@@ -2652,18 +2656,46 @@ def related_tickets(
     limit = _page(limit)
     candidates = sorted(value for value in ticket.related_ids if after is None or value > after)
     page_ids = candidates[:limit]
-    related = [
-        found
-        for related_id in page_ids
-        if (found := factory.tickets.get_ticket(caller.project.id, related_id)) is not None
-    ]
-    roles = _roles_for(factory, caller.project, [item.labels for item in related])
+    with _store_errors():
+        here = factory.tickets.get_tickets(caller.project.id, page_ids)
+    roles = _roles_for(factory, caller.project, [item.labels for item in here.values()])
+    views = dict(
+        zip(
+            here,
+            _escalated(
+                factory, caller.project, [ticket_view(item, roles) for item in here.values()]
+            ),
+            strict=True,
+        )
+    )
+    views.update(
+        _related_elsewhere(factory, caller, [value for value in page_ids if value not in here])
+    )
     return {
-        "data": _escalated(
-            factory, caller.project, [ticket_view(item, roles) for item in related]
-        ),
+        "data": [views[value] for value in page_ids if value in views],
         "next_cursor": page_ids[-1] if len(candidates) > limit else None,
     }
+
+
+def _related_elsewhere(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_ids: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The related tickets among *ticket_ids* on the caller's other boards, by id.
+
+    A related id names no board, so the caller's own and shared boards are searched,
+    each found ticket checked against the caller's access there.
+    """
+    if not ticket_ids:
+        return {}
+    boards = [
+        project.id
+        for project, _level in factory.task_projects(caller.user_id)
+        if project.id != caller.project.id
+    ]
+    with _store_errors():
+        found = factory.tickets.get_tickets_across(boards, ticket_ids)
+    refs = [TicketRef(item.project_id, item.id) for item in found.values()]
+    return {ref.ticket_id: view for ref, view in _resolve_links(factory, caller, refs).items()}
 
 
 # ── Parent and child tickets ────────────────────────────────────────────────

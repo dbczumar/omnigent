@@ -634,6 +634,12 @@ describe("SettingsPage", () => {
     }
   });
 
+  it("makes every General control a phone tap target", () => {
+    renderPage("/settings/general");
+
+    expect(screen.getByTestId("settings-group-composer").closest(".settings-touch")).not.toBeNull();
+  });
+
   it("offers the desktop shortcut only when the shell has both of its calls", async () => {
     const getGlobalShortcut = vi
       .fn()

@@ -64,6 +64,22 @@
   }
 }
 
+/* The same 44px touch floor as a hit area only, for controls drawn smaller than it, such
+   as a task row's Reply and answer chips. Needs a positioned host, as Button is. */
+@utility mobile-hit-area {
+  @variant max-md {
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   /* Native system UI font stack — defers to whatever the OS ships
@@ -454,10 +470,10 @@
 }
 
 .composer-add-menu [role="menuitem"] {
-  min-height: 24px;
+  min-height: 32px;
   gap: 8px;
   border-radius: 8px;
-  padding: 2px 6px;
+  padding: 6px 8px;
   font-size: var(--text-ui);
   line-height: 20px;
 }
@@ -577,6 +593,51 @@
     [data-streamdown]
   ) {
   @apply mobile-touch-target;
+}
+
+/* Settings pages: every control is a tap target on a phone, including a Retry inside an alert.
+   Switches and checkboxes keep their size and get the same 44px as an invisible hit area, or,
+   for a native checkbox, from its label. */
+.settings-touch
+  :is(
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea,
+    [role="button"],
+    [role="combobox"]
+  ):not(
+    [role="switch"],
+    [role="checkbox"],
+    [type="checkbox"],
+    [type="radio"],
+    [data-streamdown],
+    [data-streamdown] *
+  ) {
+  @apply mobile-touch-target;
+}
+
+.settings-touch label:has(> input:is([type="checkbox"], [type="radio"])) {
+  @variant max-md {
+    min-height: 44px;
+  }
+}
+
+.settings-touch :is([role="switch"], [role="checkbox"]) {
+  @variant max-md {
+    position: relative;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: auto;
+      top: 50%;
+      left: 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+    }
+  }
 }
 
 .composer-add-menu [role="menuitem"].mobile-touch-target {
