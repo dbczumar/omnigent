@@ -547,6 +547,7 @@ function TranscriptImpl({
     if (
       id === null ||
       readOnly ||
+      sandboxFailed ||
       sessionStatus !== "idle" ||
       showWorkingIndicator ||
       hasPendingInput ||
@@ -563,6 +564,7 @@ function TranscriptImpl({
     hasPendingInput,
     lastStreamBubble,
     readOnly,
+    sandboxFailed,
     sessionStatus,
     showWorkingIndicator,
   ]);

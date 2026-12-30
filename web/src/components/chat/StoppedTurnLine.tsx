@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { Loader2Icon } from "lucide-react";
 
 /**
@@ -20,6 +20,12 @@ export function StoppedTurnLine({ itemId }: { itemId: string }) {
   const [continuing, setContinuing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const onContinue = resume?.itemId === itemId ? resume.onContinue : null;
+  const offered = onContinue !== null;
+
+  // The offer lapses once the turn resumes or the send is queued, so a later offer starts fresh.
+  useEffect(() => {
+    if (!offered) setContinuing(false);
+  }, [offered]);
 
   const handleContinue = async () => {
     if (!onContinue || continuing) return;
@@ -35,7 +41,6 @@ export function StoppedTurnLine({ itemId }: { itemId: string }) {
 
   return (
     <div
-      role="status"
       data-testid="turn-stopped-by-you"
       className="my-1 flex flex-wrap items-center gap-x-1.5 text-muted-foreground text-sm"
     >
