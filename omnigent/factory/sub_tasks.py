@@ -303,29 +303,43 @@ def legacy_done_briefs(done: int, total: int) -> frozenset[str]:
     )
 
 
+def _title(sub_task: SubTask) -> str:
+    assert sub_task.ticket is not None
+    # Everyone reading the task reads its brief; another agent's ticket isn't theirs
+    # to name.
+    if not sub_task.editable:
+        return "a sub-task on another board"
+    return f"“{sub_task.ticket.title}”"
+
+
+def result_brief(progress: TaskProgress, result: str) -> str:
+    """The brief once a sub-task finished: what it delivered, *result*, then what's next.
+
+    It stands in for the count, which tells the person nothing they can act on. A task
+    still waiting or stuck says so after it; a done task gets its close instead.
+    """
+    result = result.rstrip(" .")
+    if progress.state in ("waiting", "stuck"):
+        return f"{result}. {brief(progress)}"
+    if progress.next_up is not None:
+        return f"{result}. Next: {_title(progress.next_up)}."
+    return f"{result}."
+
+
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
-
-    def title(sub_task: SubTask) -> str:
-        assert sub_task.ticket is not None
-        # Everyone reading the task reads its brief; another agent's ticket isn't theirs
-        # to name.
-        if not sub_task.editable:
-            return "a sub-task on another board"
-        return f"“{sub_task.ticket.title}”"
-
     count = f"{progress.done} of {_sub_tasks(progress.total)} done"
     if progress.state == "done":
         return done_brief(progress.done, progress.total)
     if progress.state == "waiting" and progress.question is not None:
         # Everyone reading the task sees its brief, so it names the question, not who.
-        where = f"Question on {title(progress.waiting_on)}" if progress.waiting_on else "Question"
+        where = f"Question on {_title(progress.waiting_on)}" if progress.waiting_on else "Question"
         question = (progress.question.question or "waiting for an answer").strip()
         return f"{where}: {question}"[:500]
     if progress.state == "stuck" and progress.stuck_on is not None:
-        return f"Stuck on {title(progress.stuck_on)}. {count}."
+        return f"Stuck on {_title(progress.stuck_on)}. {count}."
     if progress.next_up is not None:
-        return f"{count}. Next: {title(progress.next_up)}."
+        return f"{count}. Next: {_title(progress.next_up)}."
     return f"{count}."
 
 
