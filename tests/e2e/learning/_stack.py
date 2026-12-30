@@ -191,7 +191,8 @@ class AgentStack:
                 "data": {"role": "user", "content": [{"type": "input_text", "text": text}]},
             },
         )
-        assert response.status_code == 200, response.text
+        # 202 while the session's runner is still starting: the message waits for it.
+        assert response.status_code in (200, 202), response.text
         return self.wait_turn(who, session_id, after=before)
 
     def wait_turn(self, who: str, session_id: str, *, after: int = 0) -> Turn:
