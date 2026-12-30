@@ -821,6 +821,63 @@ describe("itemsToBlocks — permission cards nobody answered", () => {
     expect(card(blocks)).toBeUndefined();
   });
 
+  const CLAUDE_REJECTED =
+    "The user doesn't want to proceed with this tool use. The tool use was rejected " +
+    "(eg. if it was a file edit, the new_string was NOT written to the file). " +
+    "STOP what you are doing and wait for the user to tell you how to proceed.";
+  const PLAN_ARGS = { plan: "1. Read the code\n2. Fix it" };
+  const INTERRUPT_RECORD = "[Request interrupted by user for tool use]";
+
+  it("rebuilds a Bash card a Stop ended as cancelled", () => {
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "Bash", { command: "ls" }, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", CLAUDE_REJECTED),
+        userMessage("resp_1", INTERRUPT_RECORD, "msg_interrupt"),
+      ]),
+    );
+    expect(rebuilt?.response).toEqual({ action: "cancel" });
+    expect(rebuilt?.gatedToolInput).toEqual({ command: "ls" });
+  });
+
+  it("rebuilds a plan card a Stop ended as cancelled, not rejected", () => {
+    const rebuilt = card(
+      itemsToBlocks([
+        functionCall("resp_1", "c1", "ExitPlanMode", PLAN_ARGS, "fc_c1", "claude-native-ui"),
+        functionCallOutput("resp_1", "c1", `<tool_use_error>${CLAUDE_REJECTED}</tool_use_error>`),
+        userMessage("resp_1", INTERRUPT_RECORD, "msg_interrupt"),
+      ]),
+    );
+    expect(rebuilt?.response).toEqual({ action: "cancel" });
+  });
+
+  it("does not read Claude's rejection as a stop when the turn went on", () => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Bash", { command: "ls" }, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", CLAUDE_REJECTED),
+      userMessage("resp_2", "try something else", "msg_next"),
+    ]);
+    expect(card(blocks)).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "the person's feedback",
+      `${CLAUDE_REJECTED.split(" STOP")[0]} To tell you how to proceed, the user said:\nuse rg`,
+    ],
+    [
+      "a call stopped while running",
+      `${CLAUDE_REJECTED} Correction to the text above: this call was stopped while running, not refused before it ran.`,
+    ],
+  ])("does not read Claude's rejection with %s as a dismissed prompt", (_label, output) => {
+    const blocks = itemsToBlocks([
+      functionCall("resp_1", "c1", "Bash", { command: "ls" }, "fc_c1", "claude-native-ui"),
+      functionCallOutput("resp_1", "c1", output),
+      userMessage("resp_1", INTERRUPT_RECORD, "msg_interrupt"),
+    ]);
+    expect(card(blocks)).toBeUndefined();
+  });
+
   it("does not rebuild a card for an ordinary tool result", () => {
     const blocks = itemsToBlocks([
       functionCall("resp_1", "c1", "Write", WRITE_ARGS, "fc_c1", "claude-native-ui"),

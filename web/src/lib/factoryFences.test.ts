@@ -253,3 +253,23 @@ describe("an omni-memory-save block", () => {
     expect(save("not json")).toBeNull();
   });
 });
+
+describe("an omni-skill-save block", () => {
+  const hex = (digit: string) => digit.repeat(32);
+  const save = (body: string) => parseFactoryFence("omni-skill-save", body);
+
+  it("names the agent and the pending save, as the server writes it", () => {
+    // `save_block` in omnigent/omni_agents/skills.py writes exactly this body.
+    expect(save(`{"agent": "${hex("a")}", "save": "${hex("b")}"}`)).toEqual({
+      kind: "skill-save",
+      agentId: hex("a"),
+      saveId: hex("b"),
+    });
+  });
+
+  it("stays code unless both ids are 32 lowercase hex digits", () => {
+    expect(save(JSON.stringify({ save: hex("b") }))).toBeNull();
+    expect(save(JSON.stringify({ agent: hex("a"), save: "../x" }))).toBeNull();
+    expect(save("not json")).toBeNull();
+  });
+});

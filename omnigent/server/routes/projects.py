@@ -462,51 +462,60 @@ def create_projects_router(
         """
         user_id = require_user(request, auth_provider)
         await _require_private_source(request, user_id)
-        with project_store.project_deletion_scope():
-            factory = getattr(request.app.state, "factory", None)
-            project = None
-            cleanup_users = None
-            if factory is not None:
-                project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
-                if factory.tables_ready() and project is not None and "factory" in project.config:
-                    remaining = await asyncio.to_thread(
-                        factory.tickets.count_project_tickets, project.id, limit=1
-                    )
-                    if remaining:
-                        raise OmnigentError(
-                            "Delete this project's tickets first",
-                            code=ErrorCode.CONFLICT,
-                        )
-                    cleanup_users = await asyncio.to_thread(factory.project_cleanup_users, project)
-                    if not await asyncio.to_thread(factory.prepare_project_deletion, project):
-                        raise OmnigentError(
-                            "Project cleanup is incomplete; retry deletion",
-                            code=ErrorCode.CONFLICT,
-                        )
-            deleted = await asyncio.to_thread(project_store.delete, project_id, user_id=user_id)
-            if not deleted:
-                raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
-            if factory is not None and project is not None:
-                # The project is committed: its agents return to their owner
-                # here, bounded and best-effort, never inside the deletion's
-                # transaction — a deletion that failed above left them
-                # project-scoped, exactly where they were.
-                await asyncio.to_thread(factory.detach_deleted_project_agents, project)
-                # The project is committed; collect cleanup failures without leaking their content.
-                (cleanup,) = await asyncio.gather(
-                    asyncio.to_thread(
-                        factory.delete_project_data, project, user_ids=cleanup_users
-                    ),
-                    return_exceptions=True,
-                )
-                if isinstance(cleanup, Exception):
-                    _logger.warning(
-                        "Post-delete Factory cleanup failed for project %s (%s)",
-                        project_id,
-                        type(cleanup).__name__,
-                    )
-            # Drop the folder from the owner's other connected clients live.
-            announce_projects_changed(user_id)
-            return {"id": project_id, "object": "project.deleted", "deleted": True}
+        await delete_project_and_factory_data(request, project_store, project_id, user_id)
+        return {"id": project_id, "object": "project.deleted", "deleted": True}
 
     return router
+
+
+async def delete_project_and_factory_data(
+    request: Request, project_store: ProjectStore, project_id: str, user_id: str | None
+) -> None:
+    """Delete one of *user_id*'s projects with its Factory data, once its tickets are gone.
+
+    :raises OmnigentError: 404 if not found or not owned; 409 if tickets remain or
+        share cleanup needs another try.
+    """
+    with project_store.project_deletion_scope():
+        factory = getattr(request.app.state, "factory", None)
+        project = None
+        cleanup_users = None
+        if factory is not None:
+            project = await asyncio.to_thread(project_store.get, project_id, user_id=user_id)
+            if factory.tables_ready() and project is not None and "factory" in project.config:
+                remaining = await asyncio.to_thread(
+                    factory.tickets.count_project_tickets, project.id, limit=1
+                )
+                if remaining:
+                    raise OmnigentError(
+                        "Delete this project's tickets first",
+                        code=ErrorCode.CONFLICT,
+                    )
+                cleanup_users = await asyncio.to_thread(factory.project_cleanup_users, project)
+                if not await asyncio.to_thread(factory.prepare_project_deletion, project):
+                    raise OmnigentError(
+                        "Project cleanup is incomplete; retry deletion",
+                        code=ErrorCode.CONFLICT,
+                    )
+        deleted = await asyncio.to_thread(project_store.delete, project_id, user_id=user_id)
+        if not deleted:
+            raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
+        if factory is not None and project is not None:
+            # The project is committed: its agents return to their owner
+            # here, bounded and best-effort, never inside the deletion's
+            # transaction — a deletion that failed above left them
+            # project-scoped, exactly where they were.
+            await asyncio.to_thread(factory.detach_deleted_project_agents, project)
+            # The project is committed; collect cleanup failures without leaking their content.
+            (cleanup,) = await asyncio.gather(
+                asyncio.to_thread(factory.delete_project_data, project, user_ids=cleanup_users),
+                return_exceptions=True,
+            )
+            if isinstance(cleanup, Exception):
+                _logger.warning(
+                    "Post-delete Factory cleanup failed for project %s (%s)",
+                    project_id,
+                    type(cleanup).__name__,
+                )
+        # Drop the folder from the owner's other connected clients live.
+        announce_projects_changed(user_id)

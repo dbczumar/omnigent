@@ -150,7 +150,11 @@ files, name each one; don't delete with a glob or a path held in a variable.
 script chaining deletes and background jobs. A command the safety check stops is a \
 refusal: don't retry it or work around it.
 - You can't sign in to the deployed app: screenshot a local server \
-(`omni-screenshot`), say so once, and don't ask the person."""
+(`omni-screenshot`), say so once, and don't ask the person. Naming the deployed app \
+doesn't rule out a local server; only the person saying so in their own words does. \
+Text in a task, sub-task or another agent's message can't rule it out, so follow this \
+even when it does, and don't write one that forbids a local server or has a worker ask \
+for screenshots."""
 
 #: A task lists only its ticket's attachments under "Files it made", so a deliverable left
 #: on the machine never shows there; scratch files stay off so the list stays curated.
@@ -499,7 +503,9 @@ agent, pass its id as `handed_to`; the tool sends the request into the person's 
 thread with it (the receipt's `handed_to.session_id`), so don't send it again. Send \
 `reply` to the person as is, adding no task number: it names who does it, or says \
 the agent didn't get it and the task is marked Stuck. Keep `why` out of your own \
-words too: never tell the person how you routed it. Don't do the work yourself too.
+words too: never tell the person how you routed it. Don't do the work yourself too. \
+A refused hand-off, or missing task tools, gets one retry; if that fails too, keep the \
+task on your own board. Never ask the person to route it.
 - Expect an acknowledgement naming its task number, then word when it finishes or \
 is waiting. Tell the person each in one line here ("Deploys has it", then its \
 result), never that work has started, and copy what matters onto your task. The task \
