@@ -250,7 +250,7 @@ def _carried_launch_args(
     conv: Conversation, previous: Agent | None, target: Agent
 ) -> list[str] | None:
     """
-    *target*'s mode of the same kind as the session's current one, for a first visit.
+    *target*'s mode of the same kind as the session's current one, when none is remembered.
 
     Without it a switch launches the new harness in its own default, which asks for
     approval, so a chat that ran automatically would start prompting.
