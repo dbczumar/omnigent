@@ -11,6 +11,7 @@ import pytest
 from omnigent.factory.stages import CANCELLED
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from omnigent.factory.tickets import names_a_session
 from omnigent.omni_agents import task_outcomes
 from omnigent.omni_agents.hand_offs import ASKED_BY_LABEL, HAND_OFF_CHAT_LABEL
 from omnigent.omni_agents.task_outcomes import (
@@ -621,6 +622,23 @@ _RELAY_FAILURE = (
     "The send-back to session 2eb6e86c4f0a failed ('Conversation not found'). That session "
     "isn't one of mine, so I can't relay it either."
 )
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("The send-back to session 2eb6e86c4f0a failed.", True),
+        ("Session ID: 2eb6e86c4f0a didn't answer.", True),
+        ("session: `3f9a2c1b` is gone", True),
+        ("Reported to chat 123456789012 instead.", True),
+        ("Processed sessions 100000 times over.", False),
+        ("The conversation 500000 tokens long was trimmed.", False),
+        ("Thread 2 now answers first, see commit 42fed44b5.", False),
+        ("Sessions decided to keep the cafe menu.", False),
+    ],
+)
+def test_a_session_is_named_only_by_an_id_shaped_reference(text: str, named: bool) -> None:
+    assert names_a_session(text) is named
 
 
 def test_a_task_whose_report_back_failed_still_leads_with_its_outcome(db_uri: str) -> None:

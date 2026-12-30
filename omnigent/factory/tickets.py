@@ -200,10 +200,11 @@ _Hit = TypeVar("_Hit")
 _CODE_OR_LINK = re.compile(r"`[^`]*`|https?://\S+|\S*/\S+")
 _IDENTIFIER = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b", re.IGNORECASE)
 _PROSE_WORD = re.compile(r"[A-Za-z][A-Za-z'’-]+")
-#: A session named by its id, which a person can neither open nor act on.
+#: A session named by its id, which a person can neither open nor act on. Hex ids hold a
+#: letter and numeric ones are long, so a count in prose isn't taken for one.
 _SESSION_ID_REFERENCE = re.compile(
-    r"\b(?:session|chat|conversation|thread)s?\s+(?:id\s+)?[`'\"(]?"
-    r"(?=[0-9a-f]*\d)[0-9a-f]{6,}",
+    r"\b(?:session|chat|conversation|thread)s?(?:\s+id)?\s*[:=#]?\s*[`'\"(]?"
+    r"(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,}|\d{10,})\b",
     re.IGNORECASE,
 )
 _MENTION_AT = re.compile(r"(?<![\w@])@(?=[^\s@])")
