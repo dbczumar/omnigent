@@ -289,7 +289,7 @@ CLOSING = (
 async def test_a_held_or_refused_done_keeps_the_summary_and_names_the_stage(
     scan_board, github, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    board, clock = scan_board
+    board, _clock = scan_board
     project = board.project()
     role = board.role(project, "Engineer")
     ticket = _ticket(board, project, role)
