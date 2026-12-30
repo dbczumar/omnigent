@@ -39,6 +39,8 @@ STUCK_VIA_LABEL = "stuck-via"
 URGENT_ASK_LABEL = "stuck-urgent"
 #: On a task one agent's thread recorded for another agent's chat: that asking chat.
 ASKED_BY_LABEL = "omni-asked-by"
+#: On that task: the asking chat's ticket the hand-off request named, as ``project:ticket``.
+HAND_OFF_REF_LABEL = "omni-hand-off-ref"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets

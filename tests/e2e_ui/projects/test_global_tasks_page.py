@@ -164,7 +164,8 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     # the task with its detail, and the message carries the task.
     row.tap()
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
-    page.get_by_placeholder(re.compile(rf"Ask Helper {suffix} anything")).fill("Start on this.")
+    # A phone's composer drops the agent's name from its hint; the header names the agent.
+    page.get_by_placeholder("Ask anything…").fill("Start on this.")
     page.get_by_role("button", name="Send", exact=True).click()
     expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
     expect(page.get_by_test_id("composer-task-tray")).to_have_text(
