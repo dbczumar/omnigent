@@ -46,7 +46,8 @@ FOLLOW_LINE = (
 )
 CONFLICT_LABEL = "Footer line vs no-footer rule"
 CONFLICT_QUESTION = (
-    "@{bob} A required footer line conflicts with a no-footer rule. Add the footer or leave it out?"
+    "@{bob} A required footer line conflicts with a no-footer rule. "
+    "Add the footer or leave it out?"
 )
 
 
@@ -97,7 +98,8 @@ async def _raise_conflict(
 
 
 async def test_a_person_answer_to_a_rule_conflict_becomes_a_decision_for_later_workers(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -125,7 +127,8 @@ async def test_a_person_answer_to_a_rule_conflict_becomes_a_decision_for_later_w
 
 
 async def test_an_answer_posted_as_a_comment_also_becomes_a_decision(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     """The board's comment route, which the web app answers with, settles an ask the same way."""
     client, _provider, app = await server("factory")
@@ -144,7 +147,8 @@ async def test_an_answer_posted_as_a_comment_also_becomes_a_decision(
 
 
 async def test_an_editor_or_an_agent_answer_does_not_become_a_decision(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -189,7 +193,10 @@ async def test_an_editor_or_an_agent_answer_does_not_become_a_decision(
     assert "Leave the footer out." not in guidance
 
 
-async def test_a_decision_applies_only_to_its_own_project(server: Any, db_uri: str) -> None:
+async def test_a_decision_applies_only_to_its_own_project(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
     client, _provider, app = await server("factory")
     decided = await _project(client, db_uri)
     other = await _project(client, db_uri)
@@ -211,7 +218,8 @@ async def test_a_decision_applies_only_to_its_own_project(server: Any, db_uri: s
 
 
 async def test_an_ask_without_the_rule_conflict_marker_is_not_a_decision(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -248,7 +256,8 @@ async def test_an_ask_without_the_rule_conflict_marker_is_not_a_decision(
 
 
 async def test_agents_cannot_write_a_decision_into_project_memory(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -266,7 +275,8 @@ async def test_agents_cannot_write_a_decision_into_project_memory(
 
 
 async def test_an_agent_cannot_remove_a_decision_but_a_person_can(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     client, _provider, app = await server("factory")
     board = await _project(client, db_uri)
@@ -298,7 +308,8 @@ async def test_an_agent_cannot_remove_a_decision_but_a_person_can(
 
 
 async def test_every_session_in_a_pass_gets_the_decisions_even_past_one_memory_page(
-    server: Any, db_uri: str
+    server: Any,  # noqa: F811
+    db_uri: str,
 ) -> None:
     """Guards that decisions read once per refresh pass still reach each session, and that a
     project whose memory outgrows the index page still finds them."""

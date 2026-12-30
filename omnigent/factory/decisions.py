@@ -106,7 +106,6 @@ def decisions_guidance(entries: list[dict[str, Any]]) -> str | None:
         size += len(block.encode())
     if not chosen:
         return None
-    return (
-        f"{DECISIONS_HEADING}\n{DECISIONS_INTRO}\n\n"
-        + fenced_data(_DECISIONS_LABEL, "Saved project memory", "\n\n".join(chosen))
+    return f"{DECISIONS_HEADING}\n{DECISIONS_INTRO}\n\n" + fenced_data(
+        _DECISIONS_LABEL, "Saved project memory", "\n\n".join(chosen)
     )

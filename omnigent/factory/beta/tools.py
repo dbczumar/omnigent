@@ -63,8 +63,8 @@ from omnigent.factory.beta.work_rules_tools import set_tool as set_work_rules_to
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, WRAPPER_TAGS, defuse_tags
 from omnigent.factory.memory_layout import (
-    PROJECT_MEMORY_ENTRY_CONVENTIONS,
     PROJECT_DECISIONS_PREFIX,
+    PROJECT_MEMORY_ENTRY_CONVENTIONS,
     PROJECT_MEMORY_FOLDERS,
     PROJECT_MEMORY_LAYOUT_HELP,
 )
