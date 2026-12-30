@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useQueries, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
 import {
   listScheduledTaskRuns,
@@ -103,6 +103,8 @@ export function useAgentFiledTasks(
           (after) => listScheduledTaskRunsPage(watch.id, { after, limit: FILED_RUN_PAGE_SIZE }),
           sinceS,
         ),
+      // Loading older history or a new watch check changes the key; keep the lines meanwhile.
+      placeholderData: keepPreviousData,
     })),
     combine: runsOf,
   });

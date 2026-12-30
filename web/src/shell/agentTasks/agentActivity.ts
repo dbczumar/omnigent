@@ -377,9 +377,16 @@ export function withFiledTaskBubbles(
   hasMoreHistory = false,
 ): Bubble[] {
   if (tasks.length === 0) return bubbles as Bubble[];
-  const oldestLoadedS = hasMoreHistory
-    ? bubbles.map(bubbleTimeS).find((time): time is number => time !== null)
-    : undefined;
+  let oldestLoadedS: number | undefined;
+  if (hasMoreHistory) {
+    for (const bubble of bubbles) {
+      const time = bubbleTimeS(bubble);
+      if (time !== null) {
+        oldestLoadedS = time;
+        break;
+      }
+    }
+  }
   const out = bubbles.slice();
   let added = false;
   for (const task of tasks) {
