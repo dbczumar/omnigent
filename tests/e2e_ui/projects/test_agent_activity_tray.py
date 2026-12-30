@@ -19,6 +19,7 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.automations import (
     OUTCOME_LABEL_PREFIX,
@@ -29,7 +30,12 @@ from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemySche
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
 from tests._helpers.live_server import isolated_local_server
 from tests._helpers.session import post_session_bundle
-from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+from tests.e2e_ui.conftest import (
+    _BUILD_OUTPUT,
+    _REPO_ROOT,
+    _build_hello_world_bundle,
+    seed_committed_items,
+)
 
 _DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1440, "height": 900})
 _PHONE = pytest.mark.browser_context_args(
@@ -885,6 +891,88 @@ def test_phone_many_chips_are_just_n_running_and_watching_n(
     sources = page.get_by_test_id("agent-activity-watching-menu")
     expect(sources.get_by_test_id("agent-activity-menu-source")).to_have_count(4)
     _shoot(page, "tray-phone-watching.png")
+
+
+# A reply several screens tall, so the transcript scrolls under the composer.
+_LONG_REPLY = "\n\n".join(
+    f"Paragraph {number}: the agent keeps going through the work step by step, so this reply "
+    "runs well past the bottom of a phone screen and ends on a line of its own."
+    for number in range(1, 13)
+)
+
+# The tray row's own box, its computed background, and the box of the last message bubble.
+_TRAY_SURFACE_JS = """() => {
+  const tray = document.querySelector('[data-testid="agent-activity-tray"]');
+  const bubbles = document.querySelectorAll('[data-testid="message-bubble"]');
+  const t = tray.getBoundingClientRect();
+  const b = bubbles[bubbles.length - 1].getBoundingClientRect();
+  return {
+    background: getComputedStyle(tray).backgroundColor,
+    trayTop: t.top,
+    trayBottom: t.bottom,
+    bubbleTop: b.top,
+    bubbleBottom: b.bottom,
+  };
+}"""
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_tray_row_is_opaque_over_a_scrolled_long_reply(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+    seed_committed_items(
+        session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="resp_tray_surface",
+                data=MessageData(
+                    role="user",
+                    content=[{"type": "input_text", "text": "Write it all up."}],
+                ),
+            ),
+            NewConversationItem(
+                type="message",
+                response_id="resp_tray_surface",
+                data=MessageData(
+                    role="assistant",
+                    content=[{"type": "output_text", "text": _LONG_REPLY}],
+                    agent="hello_world",
+                ),
+            ),
+        ],
+        database_uri=db_uri,
+    )
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_have_text(
+        f"{len(_MANY_TASK_TITLES)} running", timeout=60_000
+    )
+    # Scroll up from the end, so the reply's lines pass under the tray row.
+    page.wait_for_timeout(1000)
+    page.evaluate(
+        """() => {
+          const last = [...document.querySelectorAll('[data-testid="message-bubble"]')].pop();
+          for (let n = last?.parentElement; n; n = n.parentElement) {
+            if (['auto', 'scroll'].includes(getComputedStyle(n).overflowY)) {
+              n.scrollTop = n.scrollHeight - n.clientHeight - 300;
+            }
+          }
+        }"""
+    )
+    page.wait_for_timeout(500)
+    geometry = page.evaluate(_TRAY_SURFACE_JS)
+    print(f"tray_surface={geometry}")
+    # The reply's last bubble is behind the tray row, so the row must paint over it.
+    assert geometry["bubbleBottom"] > geometry["trayTop"] + 8, geometry
+    channels = re.findall(r"[\d.]+", geometry["background"])
+    assert geometry["background"] != "rgba(0, 0, 0, 0)" and (
+        len(channels) < 4 or float(channels[3]) == 1.0
+    ), geometry
 
 
 @pytest.mark.browser_context_args(
