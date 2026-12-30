@@ -352,6 +352,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_external_session_usage,
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
+    _persist_side_chat_info,
     _recover_side_chat_runner_via_source,
     _release_approval_hold,
     _resolve_elicitation,
@@ -5783,6 +5784,18 @@ def register_events_routes(
                 pending_background_title.schedule(expected_seed_title=conv.title)
             activity.attributes["outcome"] = "accepted"
             return {"queued": True, "item_id": item_id}
+        if (
+            peer_source is not None
+            and _side_chat_source_id(peer_source) == session_id
+            # A Codex side chat's message is relayed on its parent's thread, not stored here.
+            and _codex_side_chat_thread_id(peer_source) is None
+        ):
+            # A side chat's summary to its main chat is information only: store it, don't wake.
+            item_id = await _persist_side_chat_info(
+                session_id, body, conversation_store, created_by=created_by
+            )
+            activity.attributes["outcome"] = "accepted"
+            return {"queued": False, "item_id": item_id}
         if forwarding_cap is not None:
             if startup is None:
                 raise OmnigentError(

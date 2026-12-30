@@ -1495,6 +1495,41 @@ async def test_codex_side_chat_messages_its_main_chat_as_itself(auth_client, pee
     assert f"[Message from session {side_chat['id']}]\\nSide chat summary" in json.dumps(captured)
 
 
+async def test_side_chat_summary_reaches_its_main_chat_without_a_turn(auth_client, peers, db_uri):
+    source, _target, captured = peers
+    response = await auth_client.post(
+        f"/v1/sessions/{source['id']}/fork", json={"side_chat": True}
+    )
+    assert response.status_code == 201, response.text
+    side = response.json()
+    _bind_runner(db_uri, side["id"])
+
+    delivered = await _send(auth_client, side, source, "Side chat summary")
+    assert delivered.get("queued") is False, delivered
+    assert delivered.get("item_id"), delivered
+    # Nothing is forwarded to the main session's runner, so no turn starts there.
+    assert "Side chat summary" not in json.dumps(captured)
+    # The summary is stored in the main chat's history, where its row comes from.
+    items = await auth_client.get(f"/v1/sessions/{source['id']}/items")
+    assert f"[Message from session {side['id']}]\\nSide chat summary" in items.text
+
+
+async def test_side_chat_message_to_another_session_still_starts_a_turn(
+    auth_client, peers, db_uri
+):
+    source, target, captured = peers
+    response = await auth_client.post(
+        f"/v1/sessions/{source['id']}/fork", json={"side_chat": True}
+    )
+    assert response.status_code == 201, response.text
+    side = response.json()
+    _bind_runner(db_uri, side["id"])
+
+    delivered = await _send(auth_client, side, target, "Please check the PR")
+    assert delivered.get("queued") is True, delivered
+    assert f"[Message from session {side['id']}]\\nPlease check the PR" in json.dumps(captured)
+
+
 @pytest.mark.parametrize("descendant", ["side_chat", "nested_side_chat", "child"])
 @pytest.mark.parametrize("share", ["source", "side_chat"])
 async def test_side_chat_is_not_blocked_by_sharing(
