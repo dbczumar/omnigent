@@ -14467,6 +14467,37 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
     await abortLoop(sinks, controller, loop);
   });
 
+  it("shows an answered card once when the reconnect history carries its saved verdict", async () => {
+    seedSession("conv_saved_verdict", []);
+    const { sinks, loop } = await openLoop("conv_saved_verdict");
+    sinks[0]!.push(elicitationReqFrame("elic_saved", "Claude wants to call **Bash**"));
+    await drainAsync();
+    await useChatStore.getState().submitApproval("elic_saved", "accept");
+
+    // The server saved the verdict as a chat item; the reconnect reads it back.
+    seedSession("conv_saved_verdict", [
+      {
+        id: "item_saved_verdict",
+        type: "approval_verdict",
+        response_id: "elicit_elic_saved",
+        status: "completed",
+        elicitation_id: "elic_saved",
+        action: "accept",
+        request: pendingElicitationRaw("elic_saved", "Claude wants to call **Bash**"),
+      },
+    ] as unknown as ConversationItem[]);
+    sinks[0]!.error();
+    await drainAsync();
+    expect(sinks).toHaveLength(2);
+
+    const cards = elicitationCards();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.status).toBe("responded");
+    expect(cards[0]!.response?.action).toBe("accept");
+
+    await closeLoop(sinks, loop);
+  });
+
   it("keeps an answered card closed when reconnect could join an older snapshot request", async () => {
     seedSession("conv_old_snapshot", []);
     seedPendingElicitations("conv_old_snapshot", [

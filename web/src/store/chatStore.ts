@@ -8235,9 +8235,9 @@ function reconcileElicitationBlocks(
  * An answered card stays in the block list, and history hydration
  * reconstructs the same card from the persisted tool call once its
  * result lands — so a merge that pulls fresh items in alongside the
- * live tail would show the exchange twice. The two copies carry
- * different elicitation ids (the live one is minted per prompt and
- * never persisted), so they pair on what was asked instead. Only
+ * live tail would show the exchange twice. A card rebuilt from its saved
+ * verdict keeps the live card's id; the others carry a different one (the
+ * live one is minted per prompt), so they pair on what was asked instead. Only
  * answered cards are dropped: a still-parked prompt is the one the
  * user can act on, and no persisted item can rebuild it.
  *
@@ -8250,16 +8250,20 @@ function withoutRebuiltUserInputCards(
   historyBlocks: AnyBlock[],
 ): AnyBlock[] {
   const rebuilt = new Set<string>();
+  // A card rebuilt from its saved verdict keeps the live card's own id.
+  const rebuiltIds = new Set<string>();
   const cardKey = (b: ElicitationBlock): string | null =>
     userInputElicitationKey(b) ?? unansweredPermissionCardKey(b);
   for (const b of historyBlocks) {
     if (b.type !== "elicitation") continue;
+    rebuiltIds.add(b.elicitationId);
     const key = cardKey(b);
     if (key !== null) rebuilt.add(key);
   }
-  if (rebuilt.size === 0) return liveBlocks;
+  if (rebuiltIds.size === 0) return liveBlocks;
   return liveBlocks.filter((b) => {
     if (b.type !== "elicitation" || b.status !== "responded") return true;
+    if (rebuiltIds.has(b.elicitationId)) return false;
     const key = cardKey(b);
     return key === null || !rebuilt.has(key);
   });

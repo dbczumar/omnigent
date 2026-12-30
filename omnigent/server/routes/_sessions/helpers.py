@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -54,6 +55,7 @@ from omnigent.debug_logging import debug_event, runner_log_scope
 from omnigent.entities import (
     USER_SESSION_TITLE_MAX_CHARS,
     Agent,
+    ApprovalVerdictData,
     Conversation,
     ConversationItem,
     ErrorData,
@@ -308,6 +310,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
+    SERVER_WRITTEN_ITEM_TYPES,
     SUBAGENT_ROUTING_OVERRIDE_VALUES,
     _catalog_prefetch_tasks,
     _ErrorLabelWriteLock,
@@ -4053,6 +4056,53 @@ async def _save_card_standing_approval(
         )
 
 
+async def _save_card_verdict(
+    session_id: str,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+    conversation_store: ConversationStore,
+) -> None:
+    """Keep an approved or declined card in the chat, so a reload still shows it.
+
+    The card rode an elicitation, which is never persisted. Answering the same
+    card twice writes one item: its id is derived from the session and card.
+
+    :param session_id: The answered session.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept"}``.
+    :param user_id: The authenticated person who answered.
+    :param conversation_store: Store the verdict item is appended to.
+    """
+    action = data.get("action")
+    if action not in ("accept", "decline") or not pending_event:
+        return
+    elicitation_id = pending_event.get("elicitation_id")
+    if pending_event.get("type") != "response.elicitation_request" or not isinstance(
+        elicitation_id, str
+    ):
+        return
+    content = data.get("content")
+    item = NewConversationItem(
+        type="approval_verdict",
+        response_id=f"elicit_{elicitation_id}",
+        data=ApprovalVerdictData(
+            elicitation_id=elicitation_id,
+            action=action,
+            request=dict(pending_event),
+            content=dict(content) if isinstance(content, Mapping) else None,
+        ),
+        created_by=user_id,
+        stable_id=hashlib.sha256(f"{session_id}:{elicitation_id}".encode()).hexdigest()[:32],
+    )
+    try:
+        await asyncio.to_thread(conversation_store.append, session_id, [item])
+    except Exception:  # noqa: BLE001
+        # The answer is delivered; only the reloaded chat loses the card.
+        _logger.warning("Could not save the card verdict for %s", session_id, exc_info=True)
+
+
 async def _store_owner_card_permission_mode(
     session_id: str,
     mode: str,
@@ -4868,7 +4918,11 @@ def _parse_external_conversation_item(
         malformed.
     """
     item_type = body.data.get("item_type")
-    if not isinstance(item_type, str) or item_type not in ITEM_TYPE_TO_DATA_CLS:
+    if (
+        not isinstance(item_type, str)
+        or item_type not in ITEM_TYPE_TO_DATA_CLS
+        or item_type in SERVER_WRITTEN_ITEM_TYPES
+    ):
         raise OmnigentError(
             "external_conversation_item requires known data.item_type",
             code=ErrorCode.INVALID_INPUT,
@@ -16157,6 +16211,7 @@ __all__ = [
     "_same_provider_family",
     "_same_provider_family_impl",
     "_save_card_standing_approval",
+    "_save_card_verdict",
     "_scope_muted_label_seed",
     "_seed_missing_title",
     "_seed_missing_title_from_user_message",
