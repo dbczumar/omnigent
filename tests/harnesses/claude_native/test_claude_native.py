@@ -11111,6 +11111,12 @@ def test_provider_config_for_native_claude_keeps_tool_search_on_a_databricks_gat
     if gateway_mode:
         args = claude_native._merge_default_model_arg((), model=cfg.model, required=True)
         assert args == ("--model", "databricks-claude-opus-4-7")
+        # The person's own opt-out wins.
+        monkeypatch.setenv("CLAUDE_CODE_USE_GATEWAY", "0")
+        opted_out = claude_native._provider_config_for_native_claude(entry)
+        assert opted_out is not None
+        assert "CLAUDE_CODE_USE_GATEWAY" not in opted_out.env
+        assert opted_out.env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] == "1"
 
 
 @pytest.mark.parametrize(

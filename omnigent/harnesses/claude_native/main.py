@@ -4110,11 +4110,12 @@ def _provider_config_for_native_claude(entry: ProviderEntry) -> ClaudeNativeUcod
             CLAUDE_CODE_AGENT,
             via_ug=is_ug_route(family.base_url),
         )
-        if family.default_model:
+        if family.default_model and os.environ.get(_CLAUDE_CODE_USE_GATEWAY_ENV) != "0":
             # Gateway mode, as on the workspace-profile path: Claude Code negotiates its betas
             # with the gateway, so they stay on. Disabling them also turns off MCP
             # tool search, which loads every MCP tool schema into the first call.
-            # Gateway mode needs a launch model, so only a route that names one.
+            # Gateway mode needs a launch model, so only a route that names one, and
+            # never over the person's own opt-out.
             gateway_env[_CLAUDE_CODE_USE_GATEWAY_ENV] = "1"
     gateway_mode = (
         gateway_env.get(_CLAUDE_CODE_USE_GATEWAY_ENV) == "1"
