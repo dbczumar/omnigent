@@ -798,7 +798,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           {/* A phone sets effort in one tap from the top; the model list below it scrolls. */}
           {isMobile && effortSection && <EffortSegments section={effortSection} />}
           {/* Only the models scroll; the Harness row stays pinned below them. */}
-          <div className="min-h-0 shrink overflow-y-auto" data-testid="composer-agent-config-menu">
+          <div
+            className="flex min-h-0 shrink flex-col overflow-y-auto"
+            data-testid="composer-agent-config-menu"
+          >
             {renderConfigContent(!isMobile)}
           </div>
           <DropdownMenuSeparator className="shrink-0" />
