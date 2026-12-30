@@ -47,6 +47,7 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
+from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
@@ -773,12 +774,14 @@ def kickoff_text(
     priority: int = PRIORITY_NONE,
     shared_folder: bool = False,
     categories: list[str] | None = None,
+    ships_prs: bool = False,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
     own *branch* when it has one, or, in a *shared_folder*, that it has none.
 
     *categories*, the board's, is given only for a ticket with no category of its own: the
-    worker names one, since whoever filed the ticket may not have.
+    worker names one, since whoever filed the ticket may not have. *ships_prs*: its
+    project's owner pre-authorized pushing and merging its own PR.
     """
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
@@ -793,6 +796,10 @@ def kickoff_text(
             f"\nYou're in your own git worktree on branch `{branch}`, made for T-{number}. "
             "Commit and push only there."
         )
+        if ships_prs:
+            from omnigent.factory.worker_shipping import kickoff_note
+
+            text += f"\n{kickoff_note(branch)}"
     elif shared_folder:
         text += f"\n{NO_WORKTREE_KICKOFF}"
     if categories is not None:
@@ -1485,6 +1492,7 @@ class TicketWorkers:
                 branch,
                 priority=ticket.priority,
                 shared_folder=shared_folder,
+                ships_prs=project_ships_prs(factory_settings(project.config)),
                 categories=(
                     await asyncio.to_thread(self._board_categories, project)
                     if is_task(ticket) and ticket_category(ticket.labels) is None
