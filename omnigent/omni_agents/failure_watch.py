@@ -75,6 +75,7 @@ from omnigent.factory.stall import (
     wait_deploy,
     wait_ticket_number,
 )
+from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
@@ -115,7 +116,7 @@ from omnigent.omni_agents.hand_offs import (
     worker_last_active,
     worker_started,
 )
-from omnigent.omni_agents.launch_defaults import refused_budget
+from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fallback
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused
 from omnigent.omni_agents.wakes import is_urgent_ticket
@@ -187,7 +188,6 @@ _PAUSED_TOLD_MAX = 10_000
 #: How far back a task's activity is read for its latest delivery line.
 _DELIVERY_LINE_LOOKBACK = 20
 _TAKEN_SUFFIX = " took the request."
-FAILURE_WATCH_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:failure-watch").hex
 #: The payload key whose value marks an event as this watcher's.
 MARKER_KEY = "failure_watch"
 _LAST_TASK_ERROR_CODE_LABEL_KEY = "omnigent.last_task_error_code"
@@ -423,6 +423,17 @@ def budget_used_up(message: str) -> str | None:
 
 #: What a person does about a board role stopped by a used-up budget.
 _BUDGET_STEP = "Raise that budget or pick another model for it, then remove the stuck label."
+
+#: A person's reply that has stopped work tried again, e.g. "retry" or "the budget is back".
+_RETRY_REPLY = re.compile(
+    r"\b(?:re-?try|try (?:it )?again|re-?start|start (?:it )?again|"
+    r"(?:budget|limit)(?:'s| is| has come) back)\b",
+    re.IGNORECASE,
+)
+#: Words that make such a reply something other than a go-ahead, e.g. "don't retry yet".
+_NOT_A_RETRY = re.compile(r"\b(?:don'?t|do not|not yet|cancel)\b", re.IGNORECASE)
+#: How the watch's Stuck reason starts for a failure a restart wouldn't fix.
+_STOPPED_REASON = "Work on it stopped: "
 
 
 #: The start of the error a runner fails to start with when no host of the person's can run
@@ -844,6 +855,12 @@ class FailureWatch:
                     # A wait that has ended is cleared here, so its worker is checked as usual.
                     if has_label(ticket, WAITING_LABEL):
                         ticket = await self._end_wait(project, stages, ticket)
+                    if _may_retry_on_reply(ticket):
+                        try:
+                            await self._retry_on_reply(project, roles, ticket)
+                        except Exception:
+                            _logger.warning("Failure watch couldn't read a reply", exc_info=True)
+                        continue
                     role = assignee_role(ticket.labels)
                     if (
                         not role
@@ -878,6 +895,82 @@ class FailureWatch:
                 if after is None:
                     break
             await self._tell_still_down(workspace, project)
+
+    async def _retry_on_reply(self, project: Project, roles: Roles, ticket: Ticket) -> None:
+        """Try stopped work again once a person replies to its flag with a go-ahead."""
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events,
+            project.id,
+            ticket.id,
+            newest_first=True,
+            limit=_EVENTS_READ,
+        )
+        flag = _retryable_flag(events.items)
+        if flag is not None and _retry_replied(events.items, flag):
+            await self.retry_stopped_work(project, ticket, roles=roles)
+
+    async def retry_stopped_work(
+        self, project: Project, ticket: Ticket, *, roles: Roles | None = None
+    ) -> bool:
+        """Lift the flag on a task whose worker a lasting failure stopped, such as a used-up
+        model budget, so the next pass starts it again with one restart.
+
+        After a budget stop, a worker the budget fallback moved goes back on the model it
+        moved off, whose budget the person says is back; a refusal there may fall back again.
+        A person's Retry, or a reply saying so, lands here.
+
+        :returns: Whether a flag was lifted.
+        """
+        if not _may_retry_on_reply(ticket):
+            return False
+        events = await asyncio.to_thread(
+            self._factory.tickets.list_events,
+            project.id,
+            ticket.id,
+            newest_first=True,
+            limit=_EVENTS_READ,
+        )
+        flag = _retryable_flag(events.items)
+        if flag is None:
+            return False
+        expected = label_value(ticket, STUCK_LABEL)
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            # Under the lock: a flag changed since it was read is someone else's to settle.
+            if expected is None or label_value(locked, STUCK_LABEL) != expected:
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    label
+                    for label in locked.labels
+                    if label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL)
+                ],
+                payload={
+                    "text": "Trying it again, as asked.",
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": "retry", "flag": flag.position},
+                },
+            )
+
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is None or not written[1]:
+            return False
+        self._factory.ticket_events_written(written[0], written[1])
+        if flag.payload[MARKER_KEY].get("cause") != _LASTING_FAILURES["budget_exhausted"]:
+            return True
+        if roles is None:
+            roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
+        role = assignee_role(ticket.labels)
+        worker = await self._worker(project, ticket, role, roles) if role else None
+        if worker is not None:
+            try:
+                await asyncio.to_thread(undo_budget_fallback, self._conversations, worker.id)
+            except Exception:
+                _logger.warning("Couldn't move a retried worker back", exc_info=True)
+        return True
 
     async def _end_wait(self, project: Project, stages: Stages, ticket: Ticket) -> Ticket:
         """*ticket* with its wait cleared when the wait is over, else as it was.
@@ -1851,10 +1944,10 @@ class FailureWatch:
                 project,
                 ticket,
                 actor,
-                reason=f"Work on it stopped: {cause}",
+                reason=f"{_STOPPED_REASON}{cause}",
                 question=(
-                    f"Work on {reference} stopped: {cause}. Retry once that's fixed: remove "
-                    "the stuck label and it starts again."
+                    f'Work on {reference} stopped: {cause}. Once that\'s fixed, reply "retry" '
+                    "here and it starts again."
                 ),
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
@@ -2468,8 +2561,15 @@ class FailureWatch:
         if cut_at is not None:
             marker.update(counted=False, cut_at=cut_at)
             text = f"The {label}'s runner stopped after a long run, so its session was resumed."
+        # A restart that worked changes nothing for the person; failures and give-ups still flag.
         await self._record(
-            ticket, Cycle("board"), f"revive:{started}:{attempt}", text, actor, marker=marker
+            ticket,
+            Cycle("board"),
+            f"revive:{started}:{attempt}",
+            text,
+            actor,
+            marker=marker,
+            agents_only=True,
         )
         return started
 
@@ -2922,10 +3022,12 @@ class FailureWatch:
         *,
         session_id: str | None = None,
         marker: dict[str, Any] | None = None,
+        agents_only: bool = False,
     ) -> bool:
         """Append one activity line; ``False`` when another pass already wrote it.
 
         *marker* replaces the line's marker, which otherwise names its kind, cycle and session.
+        An *agents_only* line is bookkeeping a person's view of the task leaves out.
         """
         kind = what.split(":", 1)[0]
         if marker is None:
@@ -2937,7 +3039,12 @@ class FailureWatch:
             ticket.project_id,
             ticket.id,
             kind="execution",
-            payload={"text": text, "system_actor": SYSTEM_ACTOR_NAME, MARKER_KEY: marker},
+            payload={
+                "text": text,
+                "system_actor": SYSTEM_ACTOR_NAME,
+                MARKER_KEY: marker,
+                **({"audience": "agents"} if agents_only else {}),
+            },
             actor=actor,
             event_id=_event_id(ticket, cycle, what),
         )
@@ -2948,6 +3055,44 @@ class FailureWatch:
 
 def _tries(count: int) -> str:
     return f"{count} restart{'s' if count != 1 else ''}"
+
+
+def _may_retry_on_reply(ticket: Ticket) -> bool:
+    """Whether *ticket* carries a flag of the watch's that a person's reply can retry."""
+    stuck = label_value(ticket, STUCK_LABEL)
+    return stuck is not None and stuck.startswith(_STOPPED_REASON)
+
+
+def _retryable_flag(events: Sequence[TicketEvent]) -> TicketEvent | None:
+    """The newest Stuck flag, when it's the watch's flag for a lasting failure a retry may
+    lift; ``None`` once the work recovered or was retried since."""
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if not isinstance(marker, dict):
+            continue
+        kind = marker.get("kind")
+        if kind in ("retry", "recovered"):
+            return None
+        if kind == "stuck":
+            return event if marker.get("cause") else None
+    return None
+
+
+def _retry_replied(events: Sequence[TicketEvent], flag: TicketEvent) -> bool:
+    """Whether a person replied after *flag* asking for the work to be tried again."""
+    for event in events:
+        if (
+            event.position <= flag.position
+            or event.kind != "comment"
+            or event.actor.user_id is None
+            or event.actor.agent_id is not None
+            or event.actor.session_id is not None
+        ):
+            continue
+        text = str(event.payload.get("text") or "")
+        if _RETRY_REPLY.search(text) and not _NOT_A_RETRY.search(text):
+            return True
+    return False
 
 
 def _waits_on_someone(ticket: Ticket) -> bool:

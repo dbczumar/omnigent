@@ -1408,6 +1408,9 @@ class TestBudgetFallback:
         assert await _fall_back(store) == STANDARD_FALLBACK
         assert store.conv.model_override == STANDARD_FALLBACK
         assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_LABEL_KEY] == DEFAULT_OPUS
+        assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_TARGET_LABEL_KEY] == (
+            STANDARD_FALLBACK
+        )
         assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
         assert not launch_defaults.is_budget_exhausted("host", "codex-native", DEFAULT_OPUS)
         # The pane still runs the old model until the next message hands it the new one.

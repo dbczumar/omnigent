@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +27,7 @@ from omnigent.factory.stall import (
     wait_deploy,
     wait_ticket_number,
 )
+from omnigent.factory.system_actors import WAIT_ACTOR_ID
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
 from omnigent.server.github_pr_status import BRANCH_DELETED, COMPARE_UNKNOWN, BranchHead
 
@@ -38,7 +38,6 @@ if TYPE_CHECKING:
 #: The payload key whose value is why the wait ended; a worker is woken on it.
 WAIT_CLEARED_KEY = "wait_cleared"
 _logger = logging.getLogger(__name__)
-WAIT_ACTOR_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:factory-waits").hex
 _SYSTEM_ACTOR_NAME = "factory-waits"
 #: Pages of a project's open tickets read for waits that a finished ticket may end.
 _PAGES_PER_RELEASE = 20

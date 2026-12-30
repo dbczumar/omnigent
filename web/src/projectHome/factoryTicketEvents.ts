@@ -17,7 +17,8 @@ import {
  */
 export function isAgentNote(event: TicketEvent): boolean {
   return (
-    (event.kind === "comment" || (event.kind === "execution" && event.session_id !== null)) &&
+    (event.kind === "comment" ||
+      (event.kind === "execution" && (event.session_id !== null || isWatchBookkeeping(event)))) &&
     event.payload.audience === "agents" &&
     event.payload.ask !== true &&
     event.payload.cleared_needs_human !== true
@@ -183,7 +184,17 @@ export function eventBody(event: TicketEvent): string | null {
     return payload.text;
   }
   if (event.kind === "ask" && typeof payload.question === "string") return payload.question;
-  return null;
+  return endedWait(event);
+}
+
+/** The board's own line for a wait it ended, such as "No longer waiting: …"; else null. */
+function endedWait(event: TicketEvent): string | null {
+  const { payload } = event;
+  return event.kind === "updated" &&
+    typeof payload.wait_cleared === "string" &&
+    typeof payload.text === "string"
+    ? payload.text
+    : null;
 }
 
 /**
@@ -426,11 +437,29 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
           fields.parent ? "made it a child of another ticket" : "removed it from its parent",
         );
       }
+      if (endedWait(event) !== null) {
+        // The board ended the wait itself; its reason shows as the entry's text.
+        const at = phrases.indexOf(`removed ${WAITING_LABEL}`);
+        if (at >= 0) phrases[at] = "stopped waiting";
+      }
       return phrases.length > 0 ? joined(phrases) : "updated the ticket";
     }
     default:
       return `added ${event.kind}`;
   }
+}
+
+/**
+ * A line the failure watch wrote for agents only, such as a role it restarted that is
+ * running again. A person's view of a task leaves it out.
+ */
+export function isWatchBookkeeping(event: TicketEvent): boolean {
+  return (
+    event.kind === "execution" &&
+    event.session_id === null &&
+    event.payload.audience === "agents" &&
+    event.payload.system_actor === "failure-watch"
+  );
 }
 
 /** The progress line the server posts on a task when its sub-tasks change. */
