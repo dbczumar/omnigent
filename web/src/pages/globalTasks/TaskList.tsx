@@ -31,6 +31,7 @@ import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
+import { taskSource } from "@/pages/globalTasks/taskSource";
 import {
   type GroupBy,
   hasProject,
@@ -638,6 +639,7 @@ export function TaskRow({
   const agent = currentAgentOf(task);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
+  const source = taskSource(task);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     // A click anywhere on the row opens the task; for the keyboard and screen readers the title
@@ -816,6 +818,31 @@ export function TaskRow({
           >
             Reply
           </Button>
+        </div>
+      )}
+      {source != null && (
+        <div
+          className="ml-[25px] flex min-w-0 items-baseline gap-2 text-sm text-muted-foreground"
+          data-testid={`task-row-source-${task.id}`}
+        >
+          {source.trigger && (
+            <span className="min-w-0 truncate" data-testid={`task-row-trigger-${task.id}`}>
+              {source.trigger}
+            </span>
+          )}
+          {source.url && (
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={stop}
+              onKeyDown={stop}
+              className="shrink-0 text-link underline-offset-2 hover:underline"
+              data-testid={`task-row-source-link-${task.id}`}
+            >
+              Source
+            </a>
+          )}
         </div>
       )}
       {replyOpen && (
