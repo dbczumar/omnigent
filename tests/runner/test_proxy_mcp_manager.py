@@ -259,8 +259,16 @@ async def test_schemas_for_waits_out_a_sustained_limit_once_per_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under a sustained limit, discovery waits one budget in total, then fails open."""
-    clock, _ = _virtual_clock(monkeypatch)
+    _virtual_clock(monkeypatch)
     sends: list[str] = []
+    budgets: list[float] = []
+    wait_out = proxy_mcp_manager.wait_out_rate_limits
+
+    async def recording_wait_out(send: Any, *, budget_s: float) -> httpx.Response:
+        budgets.append(budget_s)
+        return await wait_out(send, budget_s=budget_s)
+
+    monkeypatch.setattr(proxy_mcp_manager, "wait_out_rate_limits", recording_wait_out)
 
     class _AlwaysLimited(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -284,10 +292,53 @@ async def test_schemas_for_waits_out_a_sustained_limit_once_per_pass(
     # The session route and both registry services each fail open with their 429.
     assert set(result.failures) == {"proxy", "jira", "tracker"}
     assert result.tool_names == set()
-    # One 60 s budget for the pass, not one per service.
-    assert clock["now"] <= 60
-    # Once it's spent, each remaining service is sent once.
-    assert sends[-2:] == ["/v1/mcp/jira", "/v1/mcp/tracker"]
+    # The routes wait at once, each within the pass's one 60 s budget.
+    assert len(budgets) == 3
+    assert all(budget <= 60 for budget in budgets)
+    # Every route was tried, so each failure is the route's own 429.
+    assert {"/v1/mcp/jira", "/v1/mcp/tracker"} <= set(sends)
+
+
+@pytest.mark.asyncio
+async def test_schemas_for_lists_routes_at_once() -> None:
+    """A service still answering doesn't hold back the routes after it."""
+    fast_seen = asyncio.Event()
+
+    def listed(name: str) -> httpx.Response:
+        tool = {"name": name, "inputSchema": {"type": "object"}}
+        return _json_resp({"jsonrpc": "2.0", "id": 1, "result": {"tools": [tool]}})
+
+    class _SlowFirst(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/mcp/aaa_slow":
+                # Answers only once the later route has been asked.
+                await fast_seen.wait()
+                return listed("search")
+            if request.url.path == "/v1/mcp/zzz_fast":
+                fast_seen.set()
+                return listed("search")
+            return listed("sys_timer_cancel")
+
+    spec = AgentSpec(
+        spec_version=1,
+        name="test-agent",
+        mcp_servers=[
+            MCPServerConfig(name="github", transport="http", url="http://mcp/github"),
+            MCPServerConfig(name="aaa_slow", transport="registry"),
+            MCPServerConfig(name="zzz_fast", transport="registry"),
+        ],
+    )
+    async with httpx.AsyncClient(transport=_SlowFirst(), base_url="http://ap-server") as client:
+        manager = ProxyMcpManager(session_id="conv_test", ap_client=client)
+        result = await asyncio.wait_for(manager.schemas_for(spec), timeout=5)
+
+    assert result.failures == {}
+    # Order stays the route order: session tools, then registry services by name.
+    assert [s["name"] for s in result.schemas] == [
+        "sys_timer_cancel",
+        "aaa_slow__search",
+        "zzz_fast__search",
+    ]
 
 
 # ── schemas_for ────────────────────────────────────────────────────────────
