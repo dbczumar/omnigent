@@ -7,7 +7,8 @@ this server hasn't flushed yet:
 - **Near the limit (80%)**, the agent's board gets one "waiting on you" task for its
   owner and Managers: raise the limit, or let new work wait until next month. There is
   one per month and limit, and it closes once it's answered or the limit changes. It's
-  a system item: nothing on the board starts a turn over it.
+  a system item: no session is woken by it, and a person's answer to it doesn't wake the
+  coordinator either; the budget watch closes it.
 - **At the limit**, the agent's own team (its role sessions and the helpers they start)
   stops taking work:
 
@@ -23,8 +24,9 @@ this server hasn't flushed yet:
 - **When budget frees up** (a raised or removed limit, or a new month), paused work
   resumes in :func:`resume_order`: by priority, then earliest target date, then oldest,
   taking turns between requesters at each priority. Each ticket's worker is brought
-  back and told to carry on. The coordinator isn't woken for it. Resuming is
-  idempotent: every message has a stable id for the month and limit.
+  back and told to carry on. Only tickets with no worker to bring back are put to the
+  coordinator, in one short turn to triage them. Resuming is idempotent: every message
+  has a stable id for the month and limit.
 
 Nothing new is stored: whether an agent is paused is read from its spend and limit.
 Spend is approximate, as Factory's is, so an agent can go a little past its limit
@@ -43,7 +45,7 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -530,6 +532,27 @@ def resume_text(ticket: Ticket) -> str:
     )
 
 
+def triage_text(held: Sequence[Ticket]) -> str:
+    listed = ", ".join(_reference(ticket) for ticket in held[:50])
+    return (
+        "The agent's monthly budget has room again. These paused tickets have no worker "
+        f"yet, so please triage them: {listed}."
+    )
+
+
+def _coordinator_session(factory: FactoryRuntime, project: Project) -> str | None:
+    from omnigent.factory.identities import router_identity
+
+    router_id = router_identity(factory, project)
+    identity = (
+        factory.identities.get_identity(project.id, router_id) if router_id is not None else None
+    )
+    if identity is None:
+        return None
+    live = factory.live_identity_session(project, identity, read_only=True)
+    return live.id if live is not None else None
+
+
 class BudgetGatedDelivery:
     """Holds Factory turns for an agent's team while the agent is at its limit.
 
@@ -761,16 +784,29 @@ class BudgetWatch:
         ]
         order = resume_order(tickets)
         workers = getattr(self._app.state, "ticket_workers", None)
+        held: list[Ticket] = []
         for ticket in order:
-            if workers is None:
-                break
-            session_id = await workers.reconcile(project.id, ticket.id)
-            if session_id is not None:
+            session_id = (
+                None if workers is None else await workers.reconcile(project.id, ticket.id)
+            )
+            if session_id is None:
+                held.append(ticket)
+                continue
+            await self._deliver(
+                project,
+                session_id,
+                resume_text(ticket),
+                _stable_id(session_id, f"resume:{ticket.id}", budget.key),
+            )
+        # A ticket with no worker gets no other message, so the coordinator triages it.
+        if held:
+            coordinator = await asyncio.to_thread(_coordinator_session, factory, project)
+            if coordinator is not None:
                 await self._deliver(
                     project,
-                    session_id,
-                    resume_text(ticket),
-                    _stable_id(session_id, f"resume:{ticket.id}", budget.key),
+                    coordinator,
+                    triage_text(held),
+                    _stable_id(coordinator, "triage", budget.key),
                 )
         _logger.info("Resumed %d tickets for agent %s (%s)", len(order), project.id, reason)
         return [ticket.id for ticket in order]
