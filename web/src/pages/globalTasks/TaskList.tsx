@@ -365,7 +365,7 @@ function askQuestion(asked: GlobalTask, viewerId: string | null): string {
 }
 
 /** Whether *value* has changed since *open* turned on. */
-function useChangedWhileOpen<T>(value: T, open: boolean): boolean {
+function useChangedWhileOpen(value: string | null, open: boolean): boolean {
   const [opened, setOpened] = useState(value);
   if (!open && opened !== value) setOpened(value);
   return open && opened !== value;

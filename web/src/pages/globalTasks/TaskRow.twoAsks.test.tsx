@@ -96,7 +96,7 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
 });
 
-it("sends a reply to the question it was opened on, as the other comes and goes", async () => {
+it("sends a reply to its own question, live, as the other comes and goes", async () => {
   const sent: { url: string; body: string }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     sent.push({ url: String(input), body: String(init?.body ?? "") });
