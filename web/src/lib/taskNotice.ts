@@ -22,6 +22,8 @@ export interface TaskNoticeFields {
   text: string;
   outcome?: string;
   ticketId?: string;
+  /** The task's full result, in markdown, when the line shows only its first part. */
+  detail?: string;
 }
 
 /** The notice's fields from a persisted or live notice item, or null for any other item. */
@@ -31,7 +33,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
   }
   const resource = item.resource;
   if (!resource || typeof resource !== "object") return null;
-  const { text, outcome } = resource as Record<string, unknown>;
+  const { text, outcome, detail } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
   // Only an outcome line names a task whose later line can settle it.
@@ -40,6 +42,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
     if (item.resource_type === "ticket" && typeof item.resource_id === "string") {
       notice.ticketId = item.resource_id;
     }
+    if (typeof detail === "string" && detail.trim()) notice.detail = detail;
   }
   return notice;
 }
