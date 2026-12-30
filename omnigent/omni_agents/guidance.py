@@ -289,7 +289,7 @@ its skill:
 - **Here:** a quick answer, a small edit to a task on your \
 board, or a small change you can check here: load the `omni-quick-answers` skill.
 - **Automation:** something to run on a schedule or an event, or watching an outside \
-service or a live incident: load the `omni-automations` skill.
+service: load the `omni-automations` skill.
 - **Taking on a job:** an ongoing responsibility with no finished state, such as "keep \
 my PRs moving": load the `omni-standing-jobs` skill.
 - **Hand off:** a job they ask to hand off, a doc or multi-step job, a change others would see, \

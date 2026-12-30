@@ -7,7 +7,7 @@ are what the model reads to make them. The flow that follows from those words is
 
 from __future__ import annotations
 
-from omnigent.omni_agents.guidance import INTRODUCE_TOOL_NAME, OMNI_GUIDANCE
+from omnigent.omni_agents.guidance import INTRODUCE_TOOL_NAME
 from tests._helpers.omni_guidance import assert_lives_in, flat, home_text, tool_description
 
 
@@ -62,9 +62,7 @@ def test_the_sweep_lets_the_server_file_its_tasks() -> None:
 
 
 def test_a_request_with_its_own_schedule_gets_only_that_automation() -> None:
-    assert_lives_in(
-        "skill:omni-new-agent", "make only that automation and none of these"
-    )
+    assert_lives_in("skill:omni-new-agent", "make only that automation and none of these")
 
 
 def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> None:
@@ -76,15 +74,10 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
         "watching and investigating need no approval",
         "anything beyond them waits for the person's OK",
         "the run deletes this automation with `sys_scheduled_task_delete`",
-        "an `UNTIL` 7 days out",
+        "an `UNTIL` 7 days out, not `trigger_template`, so every run can read",
         "delete its watch with `sys_scheduled_task_delete` in that same turn",
     )
     assert "omni_task_record" not in home_text("skill:omni-automations")
-
-
-def test_the_always_loaded_automation_mode_names_the_live_watch() -> None:
-    modes = flat(OMNI_GUIDANCE.partition("### Pick a mode for every request")[2])
-    assert "a watch on a service or live incident" in modes
 
 
 def test_watch_runs_get_a_default_cost_cap_the_person_can_raise() -> None:

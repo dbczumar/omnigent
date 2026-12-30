@@ -7,6 +7,7 @@ the sweep is made beside them, and a live incident's watch is deleted when it's 
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -148,12 +149,15 @@ async def test_a_live_incident_gets_its_own_watch_and_the_watch_ends_on_resoluti
         # The agent's own chat, where its live-incident watch is made.
         own_chat = _session(db_uri, agent_id, ALICE)
 
+        # Left without project_id, as the skill says: the server aims it at the agent.
+        until = (datetime.now(UTC) + timedelta(days=7)).strftime("%Y%m%dT%H%M%SZ")
         watch = await _make(
             client,
             own_chat,
             SITUATION,
-            project_id=agent_id,
-            trigger_template=_pagerduty_template(),
+            prompt="Check the checkout latency incident.",
+            rrule=f"FREQ=MINUTELY;INTERVAL=15;UNTIL={until}",
+            max_cost_usd=1,
         )
         assert watch["omni_agent_id"] == agent_id, watch
         assert SITUATION in [t["name"] for t in await _aimed_at(client, agent_id)]
