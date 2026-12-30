@@ -583,7 +583,12 @@ def decide_save(
         SAVE_KIND,
         save_id,
         lambda _payload: answered,
-        matches=lambda payload: payload.get("answered") is None,
+        # A save applied the change, so it wins over a discard that raced it.
+        matches=lambda payload: (
+            payload.get("answered") in ((None, "discarded") if choice == "everyone" else (None,))
+        ),
+        # Answering never fails for a busy agent; a delete never spent a write either.
+        take_quota=False,
     )
     if not marked and choice == "discard":
         # Answered meanwhile; a second "everyone" re-applies the same change harmlessly.
