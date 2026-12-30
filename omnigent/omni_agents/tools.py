@@ -73,6 +73,7 @@ from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
+    GENERIC_AGENT_NAMES,
     HAND_OFF_LINK_TOOL_NAME,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
@@ -359,23 +360,29 @@ _SHARE_REVIEW_SCHEMA = {
 class AgentIntroduce(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # The server's name limit: a name a person chose or the first message named can be longer.
     name: str = Field(
         min_length=1,
-        max_length=40,
-        description="A short name for your job, two or three words, such as Alert Triage.",
+        max_length=120,
+        description=(
+            "Your job in two or three words, in title case, such as Alert Triage. "
+            'Never "Agent", "Assistant" or "New agent".'
+        ),
     )
-    icon: str = Field(description="The pixel avatar that suits your job, from the list.")
+    icon: str = Field(description="The pixel avatar from the list that suits your job.")
     description: str = Field(
-        min_length=1, max_length=200, description="One line on what you're for."
+        min_length=1,
+        max_length=200,
+        description="One line on what you're for, in the person's terms.",
     )
     instructions: str = Field(
         default="",
         max_length=4000,
         description=(
-            "Your starting instructions, only on your first naming: what you do, how, and "
-            "what you never do, from what the person asked, one rule per line. They're "
-            "saved as bullets under a heading, unless you give headings of your own. Later "
-            f"changes go through {MANDATE_TOOL_NAME}."
+            "Your starting standing rules, drawn only from what the person asked or clearly "
+            "implied: what you do, how, and what you never do, one rule per line. Only on "
+            "your first naming. They're saved as bullets under a heading, unless you give "
+            f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
     )
 
@@ -388,10 +395,10 @@ def _introduce_schema() -> dict[str, Any]:
     return {
         "name": INTRODUCE_TOOL_NAME,
         "description": (
-            "Set your own name, pixel-avatar icon and one-line description, which the "
-            "person's header and Agents list show at once; on your first naming, also seed "
-            "your instructions. Only in a person's chat with you, for its owner or a "
-            "Manager. Returns your new name and icon. Only works in an Omni Agent's sessions."
+            "Set your own name, icon, one-line description and starting instructions. The "
+            "person's header and Agents list show the name and icon at once. Only in a "
+            "person's chat with you, for its owner or a Manager. Returns your new name and "
+            "icon. Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }
@@ -1924,7 +1931,8 @@ class OmniTaskTools:
         except OmnigentError as exc:
             return _error(exc.message)
         project = caller.project
-        if agent_block(project.config) is None:
+        block = agent_block(project.config)
+        if block is None:
             return _error(f"{INTRODUCE_TOOL_NAME} only works in an Omni Agent's sessions")
         # Its name and look are its Managers' to set, as on its Settings page; the team's
         # sessions run as the owner, so only a person's chat with it renames it.
@@ -1938,6 +1946,13 @@ class OmniTaskTools:
             return _error("This agent wasn't found")
         if agent.builtin is not None:
             return _error("Omni keeps its own name")
+        from omnigent.server.omni_agents import NAME_CHOSEN_KEY
+
+        # A name the first message gave, or the person chose, stays: the name passed here
+        # is ignored, so only a name this call sets must name the job.
+        keeps_name = agent.named_at_send or (agent.unnamed and block.get(NAME_CHOSEN_KEY) is True)
+        if not keeps_name and spec.name.strip().lower() in GENERIC_AGENT_NAMES:
+            return _error('name must name the job, not "Agent", "Assistant" or "New Agent"')
         instructions = seeded_mandate(spec.instructions)
         if instructions and not agent.awaiting_introduction:
             return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")

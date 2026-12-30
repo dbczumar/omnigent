@@ -400,7 +400,7 @@ async def test_a_name_and_icon_picked_before_the_first_message_survive_its_intro
         # It still writes its description and rules, told to keep what the person picked.
         launch = _launch(db_uri, thread)
         assert launch.startswith(NEW_AGENT_GUIDANCE)
-        assert 'already named you "Pager Pal"' in launch
+        assert 'already named "Pager Pal"' in launch
         assert "pass `ducky` as `icon`" in launch
 
         failed, receipt = await _call(
@@ -528,3 +528,77 @@ def test_naming_itself_never_stops_the_chat_on_a_permission_prompt() -> None:
     assert any(
         name.endswith(f"__{INTRODUCE_TOOL_NAME}") for name in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
     )
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_person_chose_is_kept_whatever_its_length_or_word(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    # The tool's limit matches the server's, and a chosen name is kept whatever it says.
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        for chosen in ("Assistant", "Release Notes Writer for the Platform Team Across Regions"):
+            created = await client.post(
+                "/v1/omni-agents", headers=HEADERS, json={"chosen_name": chosen}
+            )
+            assert created.status_code == 200, created.text
+            agent_id = created.json()["id"]
+            activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+            assert activated.status_code == 200, activated.text
+            failed, receipt = await _call(
+                client,
+                _agent_in(db_uri, agent_id),
+                INTRODUCE_TOOL_NAME,
+                name="Alert Triage",
+                icon="rivet",
+                description="Watches PagerDuty alerts.",
+                instructions=SEED,
+            )
+            assert not failed, receipt
+            assert receipt["name"] == chosen
+    finally:
+        for stop in unregister:
+            stop()
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_model_picks_must_name_the_job(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+        assert created.status_code == 200, created.text
+        agent_id = created.json()["id"]
+        activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        thread = _agent_in(db_uri, agent_id)
+        for generic in ("Assistant", "New Agent", "agent"):
+            failed, text = await _call(
+                client,
+                thread,
+                INTRODUCE_TOOL_NAME,
+                name=generic,
+                icon="rivet",
+                description="Watches PagerDuty alerts.",
+            )
+            assert failed and 'not "Agent", "Assistant" or "New Agent"' in text, text
+        # Still unnamed after refusals, so a name for the job is accepted.
+        failed, receipt = await _call(
+            client,
+            thread,
+            INTRODUCE_TOOL_NAME,
+            name="Alert Triage",
+            icon="rivet",
+            description="Watches PagerDuty alerts.",
+            instructions=SEED,
+        )
+        assert not failed, receipt
+        assert receipt["name"] == "Alert Triage"
+    finally:
+        for stop in unregister:
+            stop()
