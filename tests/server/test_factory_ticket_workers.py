@@ -33,6 +33,7 @@ from omnigent.factory.ticket_workers import (
     open_ticket_worker,
     review_kickoff_text,
 )
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
@@ -107,25 +108,32 @@ async def test_a_worker_names_the_category_its_ticket_was_filed_without(
     workers.start()
     try:
         assigned = [{"key": "assignee", "value": role_id}]
+        task = [*assigned, {"key": TASK_LABEL_KEY, "value": ""}]
         filed = tickets.create_ticket(
             factory,
             _caller(app, project_id),
             title="Renew the cert",
-            labels=[*assigned, {"key": "category", "value": "Certificates"}],
+            labels=[*task, {"key": "category", "value": "Certificates"}],
         )
         bare = tickets.create_ticket(
-            factory, _caller(app, project_id), title="Book the room", labels=assigned
+            factory, _caller(app, project_id), title="Book the room", labels=task
+        )
+        # A worker's own sub-ticket isn't a task: it's never shown with a category.
+        step = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Check the room's size", labels=assigned
         )
         await _settled(workers)
 
         project = factory.project(project_id)
         kickoffs = dict(turns.sent)
-        for ticket in (filed, bare):
+        for ticket in (filed, bare, step):
             worker = open_ticket_worker(factory, project, ticket["id"], role_id)
             assert worker is not None, ticket
             ticket["kickoff"] = kickoffs[worker.id]
         assert "category" not in filed["kickoff"]
+        assert "category" not in step["kickoff"]
         assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
+        assert "at most 40 characters" in bare["kickoff"]
         assert "`add_labels` with key `category`" in bare["kickoff"]
         assert bare["kickoff"].endswith("reusing one this board uses when it fits: Certificates.")
     finally:
