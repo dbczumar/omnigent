@@ -268,14 +268,13 @@ async def test_a_finished_ticket_wakes_the_coordinator_at_once_with_its_final_up
     assert board.sent.to() == [router]
     [turn] = board.sent.turns
     assert "Shipped the retry" in turn.text
-    # The stage move itself is routine news: it waits for the digest.
-    assert "→ Done" not in turn.text
+    # The move written with it joins the same turn rather than waiting for the digest.
+    assert "→ Done" in turn.text
     board.sent.turns.clear()
     clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
     await board.worker.run_pass()
     await board.worker.run_pass()
-    [digest] = [turn for turn in board.sent.turns if turn.session_id == router]
-    assert ticket in digest.text and "→ Done" in digest.text
+    assert [turn for turn in board.sent.turns if turn.session_id == router] == []
 
 
 async def test_a_finish_the_outbox_pass_picks_up_wakes_the_coordinator_in_that_pass(
@@ -540,6 +539,20 @@ async def test_coordinator_wakes_say_how_urgent_they_are(board: _Board) -> None:
     assert coordinator_wake(agents, move(active), ticket_labels=bare) == "urgent"
     not_urgent = [{"key": "urgent", "value": "no"}, {"key": "priority", "value": "Medium"}]
     assert coordinator_wake(agents, move(active), ticket_labels=not_urgent) is None
+
+    def labeled(raised: bool | None) -> TicketEvent:
+        labels = [{"key": "needs-human", "value": ""}]
+        return replace(
+            created,
+            kind="updated",
+            payload={"changes": {"labels": labels}},
+            needs_human_raised=raised,
+        )
+
+    assert coordinator_wake(agents, labeled(True)) == "urgent"
+    assert coordinator_wake(agents, labeled(False)) is None
+    # An event from a writer that didn't record raises: the label being there counts.
+    assert coordinator_wake(agents, labeled(None)) == "urgent"
 
     def comment(**payload: object) -> TicketEvent:
         return replace(created, kind="comment", payload={"text": "x", **payload})

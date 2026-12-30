@@ -434,8 +434,9 @@ class TicketEvent:
     #: Whether the write recorded this label edit as routine
     #: (see :data:`LABEL_ROUTINE_PAYLOAD_KEY`).
     label_routine: bool = False
-    #: Whether the write raised needs-human (see :data:`NEEDS_HUMAN_RAISED_PAYLOAD_KEY`).
-    needs_human_raised: bool = False
+    #: Whether the write raised needs-human (see :data:`NEEDS_HUMAN_RAISED_PAYLOAD_KEY`), or
+    #: ``None`` for an event written before the store recorded it.
+    needs_human_raised: bool | None = None
 
 
 def public_event_payload(event: TicketEvent) -> dict[str, Any]:
@@ -1043,7 +1044,8 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
     payload = dict(row.payload)
     written_cap = payload.pop(ACTOR_LEVEL_CAP_PAYLOAD_KEY, None)
     label_routine = payload.pop(LABEL_ROUTINE_PAYLOAD_KEY, None) is True
-    needs_human_raised = payload.pop(NEEDS_HUMAN_RAISED_PAYLOAD_KEY, None) is True
+    raised = payload.pop(NEEDS_HUMAN_RAISED_PAYLOAD_KEY, None)
+    needs_human_raised = raised if isinstance(raised, bool) else None
     return TicketEvent(
         workspace_id=row.workspace_id,
         project_id=row.project_id,
@@ -4898,8 +4900,9 @@ def _event_row(
         stored_payload[ACTOR_LEVEL_CAP_PAYLOAD_KEY] = actor.level_cap
     if label_routine:
         stored_payload[LABEL_ROUTINE_PAYLOAD_KEY] = True
-    if needs_human_raised:
-        stored_payload[NEEDS_HUMAN_RAISED_PAYLOAD_KEY] = True
+    if kind == "updated" and "labels" in (payload.get("changes") or {}):
+        # Written either way, so an event without it reads as one from an older writer.
+        stored_payload[NEEDS_HUMAN_RAISED_PAYLOAD_KEY] = needs_human_raised
     return SqlProjectTicketEvent(
         project_id=ticket.project_id,
         ticket_id=ticket.id,

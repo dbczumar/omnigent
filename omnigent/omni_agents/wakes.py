@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
+from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.omni_agents import agent_block
 
 if TYPE_CHECKING:
@@ -90,9 +91,16 @@ def coordinator_wake(
         return None
     # Only the raise itself is urgent: a label edit on a ticket already waiting on a person,
     # such as a reassignment, leaves the question as it was.
-    if getattr(event, "needs_human_raised", False):
-        return "urgent"
-    return None
+    raised = getattr(event, "needs_human_raised", None)
+    if raised is None:
+        # Written before raises were recorded: any edit that leaves the label counts.
+        labels = changes.get("labels")
+        raised = (
+            isinstance(labels, list)
+            and not getattr(event, "label_routine", False)
+            and NEEDS_HUMAN_LABEL in label_values(labels)
+        )
+    return "urgent" if raised else None
 
 
 def wakes_now(urgency: WakeUrgency | None) -> bool:
