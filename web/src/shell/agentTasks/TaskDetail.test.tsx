@@ -49,6 +49,8 @@ interface FakeServer {
   ticket: Ticket;
   /** The board's own task list never answers, as a big board's can take seconds. */
   boardListHangs?: boolean;
+  /** The board's own task list answers without this task. */
+  boardListOmits?: boolean;
   events: TicketEvent[];
   permissionLevel: number;
   comments: string[];
@@ -177,6 +179,8 @@ beforeEach(() => {
     if (path === "/v1/me") return json({ user_id: VIEWER });
     if (path === "/v1/factory/tasks" && server.boardListHangs && url.searchParams.has("project"))
       return new Promise<Response>(() => {});
+    if (path === "/v1/factory/tasks" && server.boardListOmits && url.searchParams.has("project"))
+      return json({ truncated: false, projects: [], agents: [], data: [] });
     if (path === "/v1/factory/tasks")
       return json({
         truncated: false,
@@ -1084,34 +1088,49 @@ it("says To do when the Tasks list says nobody has picked the task up", async ()
   );
 });
 
+const seedTasksPageRow = (client: QueryClient) =>
+  client.setQueryData(globalTaskKeys.list("mine", 7), {
+    truncated: false,
+    projects: [],
+    agents: [],
+    data: [
+      {
+        id: TICKET_ID,
+        project_id: PROJECT_ID,
+        stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+        needs_you: false,
+        started: false,
+        stuck: false,
+        hand_off: { agent: "Builder", session_id: "conv_thread", started: false, since: 0 },
+      },
+    ],
+  });
+
 it("says To do from the Tasks page's row while the board's own list is still loading", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.onAgentBoard = true;
   server.boardListHangs = true;
-  const handOff = { agent: "Builder", session_id: "conv_thread", started: false, since: 0 };
   mount(
     <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
     undefined,
-    (client) =>
-      client.setQueryData(globalTaskKeys.list("mine", 7), {
-        truncated: false,
-        projects: [],
-        agents: [],
-        data: [
-          {
-            id: TICKET_ID,
-            project_id: PROJECT_ID,
-            stage: { id: "in_progress", name: "Build", is_complete: false, outcome: null },
-            needs_you: false,
-            started: false,
-            stuck: false,
-            hand_off: handOff,
-          },
-        ],
-      }),
+    seedTasksPageRow,
   );
   await waitFor(() =>
     expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do"),
+  );
+});
+
+it("trusts the ticket over a cached Tasks page row once the board's own list answers", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  server.onAgentBoard = true;
+  server.boardListOmits = true;
+  mount(
+    <TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />,
+    undefined,
+    seedTasksPageRow,
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("In progress"),
   );
 });
 
