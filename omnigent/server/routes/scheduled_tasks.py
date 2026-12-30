@@ -2775,8 +2775,9 @@ def create_scheduled_tasks_router(
         An agent asked in chat for an automation means one that runs as itself. A run
         that continues a session runs as that session's agent. From a person's chat
         with an Omni Agent, the task targets that Omni Agent, in place of the default
-        project a runner adds, but not of a project the call names, and runs on the
-        chat's host unless it names one. A create naming another agent is left as is.
+        project a runner adds, but not of another project the call names, and runs on
+        the chat's host unless it names one. Continuing that chat, or naming the
+        agent's own project, targets it too. A create naming another agent is left as is.
 
         :raises OmnigentError: 400 when no verified source session names an agent.
         """
@@ -2785,15 +2786,15 @@ def create_scheduled_tasks_router(
             # Without auth the runner's source header is the only record of the caller.
             source_id = (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip() or None
         source = conversation_store.get_conversation(source_id) if source_id else None
+        # Continuing the asking chat is still a create from that agent's chat.
+        continues_source = source is not None and body.session_id == source.id
         if body.agent_id is not None and (
-            body.session_id is not None
+            (body.session_id is not None and not continues_source)
             or source is None
             or source.agent_id != body.agent_id
-            or (body.project_id is not None and body.project_id == source.project_id)
         ):
-            # Only the default project a runner adds needs swapping for the agent's own.
             return body
-        if body.session_id is not None:
+        if body.session_id is not None and not continues_source:
             # Scope and ownership checks on the continued session follow in the create.
             continued = conversation_store.get_conversation(body.session_id)
             if continued is not None and continued.agent_id:
@@ -2804,23 +2805,58 @@ def create_scheduled_tasks_router(
                 code=ErrorCode.INVALID_INPUT,
             )
         update: dict[str, Any] = {"agent_id": source.agent_id}
-        if (
-            body.omni_agent_id is None
-            and body.session_id is None
-            and source.project_id is not None
-            and (body.project_id is None or _is_default_automation_project(body.project_id, owner))
-        ):
-            agent_project = omni_agent_automations.read_agent_project(
-                getattr(request.app.state, "factory", None),
-                source.project_id,
-                owner=_project_owner(owner),
+        # A Factory role names its own project and continues its own session already;
+        # neither needs an agent lookup.
+        is_role = bool((source.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY))
+        names_own_project = (
+            body.project_id is not None and body.project_id == source.project_id and not is_role
+        )
+        aims = (
+            source.project_id is not None
+            and body.omni_agent_id in (None, source.project_id)
+            and not (continues_source and is_role)
+            and (
+                body.project_id is None
+                or names_own_project
+                or (
+                    body.project_id != source.project_id
+                    and _is_default_automation_project(body.project_id, owner)
+                )
             )
-            if agent_project is not None:
-                # model_copy skips the validator that mirrors omni_agent_id into project_id.
-                update["omni_agent_id"] = update["project_id"] = agent_project.id
-                if body.host_id is None and body.execution_target == "connected_host":
-                    # Its runs need what the chat's host has, such as its MCP servers.
-                    update["host_id"] = _chat_host(request, source.host_id)
+        )
+        factory = getattr(request.app.state, "factory", None)
+        agent_project = None
+        if aims:
+            try:
+                agent_project = omni_agent_automations.read_agent_project(
+                    factory, source.project_id, owner=_project_owner(owner)
+                )
+            except Exception:
+                if not (continues_source or names_own_project):
+                    raise
+                # These creates went through without the lookup before; keep them working.
+                _logger.exception("scheduled task create: agent project read failed")
+        if (
+            agent_project is not None
+            and continues_source
+            and not omni_agent_automations.can_manage_agent(
+                factory, agent_project, _project_owner(owner)
+            )
+        ):
+            # Someone chatting with an agent shared with them may still set a reminder in
+            # that chat; only the agent's Managers aim automations at it.
+            agent_project = None
+        if agent_project is not None:
+            # model_copy skips the validator that mirrors omni_agent_id into project_id.
+            update["omni_agent_id"] = update["project_id"] = agent_project.id
+            if (
+                body.host_id is None
+                and body.session_id is None
+                and body.execution_target == "connected_host"
+            ):
+                # Its runs need what the chat's host has, such as its MCP servers.
+                # A continued chat already runs on its own host.
+                update["host_id"] = _chat_host(request, source.host_id)
         return body.model_copy(update=update)
 
     async def _create_task(

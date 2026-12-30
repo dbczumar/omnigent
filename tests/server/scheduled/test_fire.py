@@ -2831,6 +2831,76 @@ async def test_resolve_default_workspace_returns_canonical_path(
     assert captured["path"] == "~"
 
 
+class _Projects:
+    """Hands back one project by id, as the fire's project store does."""
+
+    def __init__(self, project: Any) -> None:
+        self.project = project
+
+    def get(self, project_id: str, *, user_id: str | None = None) -> Any:
+        return self.project if project_id == self.project.id else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_agent", [True, False])
+async def test_an_agents_run_starts_in_its_folder_not_the_hosts_home(
+    monkeypatch: pytest.MonkeyPatch, is_agent: bool
+) -> None:
+    """Its chats run in that folder, so its runs read the same files there."""
+    import omnigent.omni_agents.folders as folders
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    made: list[str] = []
+
+    async def _make(*, host_registry: Any, host_conn: Any, folder: str) -> str:
+        made.append(folder)
+        return "/home/alice/" + folder.removeprefix("~/")
+
+    async def _home(deps: Any, host_id: str) -> str:
+        return "/home/alice"
+
+    monkeypatch.setattr(folders, "materialize_agent_folder", _make)
+
+    async def _owned(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(fire_mod, "_resolve_default_workspace", _home)
+    # Host ownership has its own tests; this one is about the folder.
+    monkeypatch.setattr(fire_mod, "_authorize_pinned_host", _owned)
+    config = {OMNI_AGENT_CONFIG_KEY: {}} if is_agent else {}
+    project = SimpleNamespace(id="5ca1ab1e9f", name="Counter", config=config)
+    deps = _deps(
+        FakeScheduledTaskStore(),
+        host_registry=FakeHostRegistry(online={"host_1"}),
+        project_store=_Projects(project),
+    )
+    task = _task(workspace=None, project_id=project.id)
+    effective = await fire_mod._resolve_effective_task(deps, task)
+    if is_agent:
+        assert made == ["~/omni-agents/counter-5ca1ab1e"]
+        assert effective.workspace == "/home/alice/omni-agents/counter-5ca1ab1e"
+    else:
+        assert (made, effective.workspace) == ([], "/home/alice")
+
+
+@pytest.mark.asyncio
+async def test_a_shared_agent_the_owner_cant_manage_runs_in_the_hosts_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.omni_agents import automations
+    from omnigent.server.omni_agents import OMNI_AGENT_CONFIG_KEY
+
+    project = SimpleNamespace(id="5ca1ab1e9f", name="Counter", config={OMNI_AGENT_CONFIG_KEY: {}})
+    # The owner's own store doesn't have someone else's agent; the shared read does.
+    monkeypatch.setattr(automations, "read_agent_project", lambda *_a, **_k: project)
+    monkeypatch.setattr(automations, "can_manage_agent", lambda *_a: False)
+    deps = _deps(FakeScheduledTaskStore(), project_store=_Projects(SimpleNamespace(id="other")))
+    assert await fire_mod._agent_folder(deps, _task(workspace=None, project_id=project.id)) is None
+    monkeypatch.setattr(automations, "can_manage_agent", lambda *_a: True)
+    folder = await fire_mod._agent_folder(deps, _task(workspace=None, project_id=project.id))
+    assert folder == "~/omni-agents/counter-5ca1ab1e"
+
+
 @pytest.mark.asyncio
 async def test_resolve_default_workspace_raises_when_home_missing(
     monkeypatch: pytest.MonkeyPatch,
