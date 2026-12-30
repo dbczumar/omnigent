@@ -96,6 +96,7 @@ import {
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
 import { UnansweredTurnNotice } from "@/components/chat/UnansweredTurnNotice";
 import {
+  StoppedResponsesProvider,
   StoppedTurnContinueProvider,
   type StoppedTurnContinue,
 } from "@/components/chat/StoppedTurnLine";
@@ -542,6 +543,20 @@ function TranscriptImpl({
 
   const showWorkingIndicator =
     !sandboxFailed && shouldShowWorkingIndicator(display.showsWorking, display.bubbles);
+  const stoppedResponses = useMemo(() => {
+    const ids = new Set<string>();
+    display.streamBubbles.forEach((bubble, index) => {
+      const before = display.streamBubbles[index - 1];
+      if (
+        before?.kind === "assistant" &&
+        bubble.kind === "user" &&
+        isInterruptMarkerContent(bubble.content)
+      ) {
+        ids.add(before.responseId);
+      }
+    });
+    return ids;
+  }, [display.streamBubbles]);
   const stoppedTurnContinue = useMemo<StoppedTurnContinue | null>(() => {
     const id = display.conversationId;
     if (
@@ -650,20 +665,22 @@ function TranscriptImpl({
                 <FactoryTicketLinksProvider sessionId={display.conversationId}>
                   <FactoryCardPinsProvider pins={factoryPins}>
                     <StoppedTurnContinueProvider value={stoppedTurnContinue}>
-                      <VirtualBubbleList
-                        bubbles={display.streamBubbles}
-                        scrollEl={scroller?.el ?? null}
-                        lastAssistantIndex={lastAssistantIndex}
-                        showsWorking={display.showsWorking}
-                        sessionIdle={sessionStatus === "idle"}
-                        conversationId={display.conversationId}
-                        hasTasks={display.hasTasks}
-                        loadingMoreHistory={display.loadingMoreHistory}
-                        disableVirtualization={disableVirtualization}
-                        recoveryDisabled={readOnly}
-                        messageId={messageId}
-                        onGeometryChange={onGeometryChange}
-                      />
+                      <StoppedResponsesProvider value={stoppedResponses}>
+                        <VirtualBubbleList
+                          bubbles={display.streamBubbles}
+                          scrollEl={scroller?.el ?? null}
+                          lastAssistantIndex={lastAssistantIndex}
+                          showsWorking={display.showsWorking}
+                          sessionIdle={sessionStatus === "idle"}
+                          conversationId={display.conversationId}
+                          hasTasks={display.hasTasks}
+                          loadingMoreHistory={display.loadingMoreHistory}
+                          disableVirtualization={disableVirtualization}
+                          recoveryDisabled={readOnly}
+                          messageId={messageId}
+                          onGeometryChange={onGeometryChange}
+                        />
+                      </StoppedResponsesProvider>
                     </StoppedTurnContinueProvider>
                     {/* The newest reply's waiting mandate proposal and team, pinned at its end. */}
                     <PinnedFactoryCards pins={factoryPins} />
