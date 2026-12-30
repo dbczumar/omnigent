@@ -105,6 +105,7 @@ def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
         page = factory.tickets.list_events_of_kind(
             child.project_id, child.id, ASK_EVENT, after=cursor, limit=_BRIEF_LOOKBACK
         )
+        # Newest first (list_events_of_kind's order), so this is the latest ask by *when*.
         asked = next((event for event in page.items if event.created_at <= when), None)
         cursor = page.next_cursor
         if asked is not None or cursor is None:
