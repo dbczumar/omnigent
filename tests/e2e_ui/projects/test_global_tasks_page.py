@@ -149,7 +149,7 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(row).to_be_visible(timeout=60_000)
     row.tap()
 
-    # The first open starts the viewer's chat with the agent about the task.
+    # Before the agent has a thread, the new-chat page carries the task in its tray.
     tray = page.get_by_test_id("composer-task-tray")
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
@@ -159,6 +159,18 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     page.go_back()
     expect(page).to_have_url(re.compile(r"/inbox$"), timeout=30_000)
     expect(row).to_be_visible(timeout=30_000)
+
+    # Opening it again and sending a first message creates the thread, which opens focused on
+    # the task with its detail, and the message carries the task.
+    row.tap()
+    expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
+    page.get_by_placeholder(re.compile(rf"Ask Helper {suffix} anything")).fill("Start on this.")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
+    expect(page.get_by_test_id("composer-task-tray")).to_have_text(
+        re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
+    )
+    expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
 
 
 @_DESKTOP

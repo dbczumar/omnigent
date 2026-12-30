@@ -20,7 +20,7 @@ import { useSession } from "@/hooks/useSession";
 import { useProjects } from "@/hooks/useConversations";
 import { useViewerId } from "@/hooks/useViewerId";
 import { factoryKeys, type FactorySettings } from "@/lib/factoryApi";
-import { agentOfChat } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import { Link, useNavigate } from "@/lib/routing";
 import { ApiError, fetchSessionItemsPage } from "@/lib/sessionsApi";
@@ -40,7 +40,7 @@ import { factoryTicketQuery } from "@/projectHome/factoryTicketQuery";
 import { sharedProjectName } from "@/components/blocks/useFenceCardProject";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail } from "@/store/taskFocus";
-import { openAgentTaskChat } from "@/pages/globalTasks/openGlobalTask";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 
 // A missing timestamp is preferable to scanning an entire conversation for an old card.
 const MAX_RECEIPT_PAGES = 5;
@@ -88,7 +88,7 @@ function useTicketUpdateProject(sessionId: string | null) {
   const projectName = ownName ?? (!shared.isError ? shared.data : null);
   return {
     // An agent's thread has no Factory project of its own; its tasks are on the agent's board.
-    agentBoardId: (featureOn && agentOfChat(session?.labels, session?.projectId)) || null,
+    agentBoardId: (featureOn && session?.labels?.[OMNI_AGENT_THREAD_LABEL]) || null,
     loading:
       featureOn &&
       (sessionLoading ||
@@ -205,7 +205,7 @@ function AgentTaskCommentLine({
         className="font-medium text-foreground hover:underline"
         onClick={() => {
           const task = { projectId: boardId, ticketId, number, title };
-          openAgentTaskChat({ id: boardId }, task, navigate, conversationId).catch(() => {
+          openAgentTask({ id: boardId }, task, navigate, conversationId).catch(() => {
             openTask(conversationId, task);
             showTaskDetail(conversationId);
             openTasksTab(conversationId);

@@ -133,9 +133,13 @@ async def test_a_worker_names_the_category_its_ticket_was_filed_without(
         assert "category" not in filed["kickoff"]
         assert "category" not in step["kickoff"]
         assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
-        assert "at most 40 characters" in bare["kickoff"]
+        assert "one or two words" in bare["kickoff"]
+        assert "at most 14 characters" in bare["kickoff"]
         assert "`add_labels` with key `category`" in bare["kickoff"]
-        assert bare["kickoff"].endswith("reusing one this board uses when it fits: Certificates.")
+        assert bare["kickoff"].endswith(
+            "Reuse one of the board's when it covers the work: Certificates; never add one "
+            "that overlaps them."
+        )
     finally:
         await workers.stop()
 

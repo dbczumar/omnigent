@@ -133,13 +133,19 @@ def _task_row(
 ) -> dict[str, Any]:
     stage = _stage_view(stages, ticket.stage_id)
     done = bool(stage["is_complete"])
-    ask = open_ask(
-        ticket.labels,
-        ask_event,
-        requested_by=ticket.requested_by,
-        owner=project.user_id,
-        stage_id=ticket.stage_id,
-        settings=settings,
+    # A finished task asks nothing: a flag raised before it finished, such as a role that
+    # was down, can outlive the work it was about.
+    ask = (
+        None
+        if done
+        else open_ask(
+            ticket.labels,
+            ask_event,
+            requested_by=ticket.requested_by,
+            owner=project.user_id,
+            stage_id=ticket.stage_id,
+            settings=settings,
+        )
     )
     caller = FactoryCaller(user_id, project, level)
     needs_you = ask is not None and answers(caller, ask)
@@ -182,7 +188,7 @@ def _task_row(
         # Whether the viewer answers the task's own ask or prompt. A waiting sub-task also
         # makes the row need them (``needs_you``), but its question isn't this one.
         "ask_needs_you": needs_you,
-        "needs_human": needs_human(ticket.labels),
+        "needs_human": None if done else needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
         "stuck": not done
@@ -352,7 +358,7 @@ def _sub_task_rows(
             roles.get(project.id),
             False,
         )
-        ask = sub_task.ask
+        ask = sub_task.ask if row["state"] != "done" else None
         row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
         # The same test as a listed row's: the ask is one the viewer answers.
         row["needs_you"] = ask is not None and answers(
@@ -670,7 +676,11 @@ def list_tasks(
             levels,
         )
         # An ask on the ticket is what the row asks first; the prompt shows once it's answered.
-        approval = approvals.get((ticket.project_id, ticket.id)) if row["ask"] is None else None
+        approval = (
+            approvals.get((ticket.project_id, ticket.id))
+            if row["ask"] is None and row["state"] != "done"
+            else None
+        )
         row["approval"] = approval
         if approval is not None:
             row["needs_you"] = True

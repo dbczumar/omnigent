@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from omnigent.omni_agents.categories import (
+    CATEGORY_CHIP_CHARS,
     CATEGORY_MAX_CHARS,
     categories_in_use,
     settled_category,
@@ -58,7 +59,8 @@ def test_guidance_has_the_agent_name_and_merge_categories_without_asking() -> No
         "skill:omni-hand-off",
         "give each task you record a `category`",
         "never ask the person to pick one",
-        "name a new one only when a new kind of work shows up",
+        "name a new one only when none does",
+        f"at most {CATEGORY_CHIP_CHARS} characters",
         "`add_labels` with key `category`",
     )
 
