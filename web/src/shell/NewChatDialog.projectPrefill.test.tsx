@@ -1004,6 +1004,50 @@ describe("NewChatLandingScreen project prefill", () => {
     expect(body.model_override).toBe("sonnet");
   });
 
+  it("checks only the model an agent's first chat launches, over the CLI's own default", async () => {
+    // A gateway catalog: aliases pinned to the gateway's ids, the CLI's default
+    // marked, and the server's launch default naming a different row.
+    setClaudeAgentAndModels();
+    vi.mocked(useHostModelOptions).mockReturnValue({
+      data: [
+        { id: "opus", model: "gw-claude-opus-5", displayName: "Opus 5", isDefault: true },
+        { id: "sonnet", model: "gw-claude-sonnet-5", displayName: "Sonnet 5" },
+      ],
+    } as ReturnType<typeof useHostModelOptions>);
+    setProjects([
+      { id: "proj_alpha", name: "Alpha", omni_agent_id: "agent_alpha" } as {
+        id: string;
+        name: string;
+      },
+    ]);
+    setProjectConfig({ host_id: "host_1", agent_id: CLAUDE_AGENT_ID });
+    vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+      String(url).includes("/agent-defaults?project_id=proj_alpha")
+        ? ({ ok: true, json: async () => ({ model: "sonnet", effort: "medium" }) } as Response)
+        : ({ ok: true, json: async () => ({}) } as Response),
+    );
+    renderLanding();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-agent-select")).toHaveAccessibleName(
+        /Sonnet 5.*Medium/,
+      ),
+    );
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
+    const models = await screen.findByTestId("new-chat-landing-agent-models");
+    const checked = Array.from(
+      models.ownerDocument.querySelectorAll(
+        '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
+      ),
+    ).map((row) => row.getAttribute("data-testid"));
+    expect(checked).toEqual(["new-chat-landing-agent-model-sonnet"]);
+    expect(screen.getByTestId("new-chat-landing-agent-effort-medium")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
   it("does not clobber a user's committed model pick when the project config arrives late", async () => {
     // The config's model can resolve (or refresh) after the composer is
     // interactive; a pick the user already committed via the config modal
