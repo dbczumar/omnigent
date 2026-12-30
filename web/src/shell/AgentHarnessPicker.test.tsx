@@ -442,6 +442,17 @@ describe("a curated New Chat picker", () => {
     expect(prefetched.at(-1)).toEqual([pi.id, codex.id]);
   });
 
+  it("keeps the create row below the scrolling list, so a long roster can't hide it", async () => {
+    renderPicker({ harnessEntries: [claude, codex], agentEntries: [polly] });
+    await openPicker();
+
+    const create = screen.getByTestId("new-chat-landing-create-agent");
+    const list = row(claude.id)?.closest(".overflow-y-auto");
+    expect(list).not.toBeNull();
+    expect(list).not.toContainElement(create);
+    expect(list?.closest('[role="menu"]')).toContainElement(create);
+  });
+
   describe("with entries the user hid", () => {
     it("drops a hidden entry from the curated list, keeping the order", async () => {
       writeHiddenPickerAgents(new Set([codex.name]));
