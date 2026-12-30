@@ -698,6 +698,8 @@ async def move_sessions_off_budget_exhausted_models(
     conversation_store: ConversationStore,
     harness_of: Callable[[Conversation], str | None],
     model_options: Callable[[str], Any],
+    *,
+    host_id: str | None = None,
 ) -> tuple[int, bool]:
     """Move every session pinned to an out-of-budget model onto its harness's default.
 
@@ -711,6 +713,7 @@ async def move_sessions_off_budget_exhausted_models(
     :param exhausted: Model ids whose budget is used up, in any case.
     :param harness_of: Blocking lookup of a session's harness.
     :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param host_id: The host the sessions run on, so its out-of-budget picks are skipped.
     :returns: How many sessions moved, and whether every harness's default was read.
     """
     import asyncio
@@ -728,7 +731,7 @@ async def move_sessions_off_budget_exhausted_models(
             if harness is None:
                 continue
             if harness not in targets:
-                targets[harness] = await default_model(harness, model_options)
+                targets[harness] = await default_model(harness, model_options, host_id=host_id)
             target = targets[harness]
             if target is None or target.lower() in spent:
                 read_every_default = read_every_default and target is not None

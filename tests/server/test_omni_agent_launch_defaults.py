@@ -1085,6 +1085,44 @@ async def test_every_session_on_a_model_out_of_budget_moves_when_its_host_connec
         assert budget_moved_model(conv) is None
 
 
+async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out_of_budget(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    """A restart forgets the in-process record; the persisted failure still steers picks."""
+    from omnigent.server.routes._sessions.helpers import (
+        move_host_sessions_off_budget_exhausted_models,
+    )
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+
+    async def model_options(harness: str) -> list[dict[str, str]]:
+        return MANAGED_ROWS
+
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Run",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        # The host's default model ran out of budget in a run before the restart.
+        store.update_conversation_with_changes(
+            conv.id, model_override=DEFAULT_OPUS, label_updates=_BUDGET_ERROR
+        )
+        launch_defaults._budget_exhausted.clear()
+        sweep = (host_id, ALICE, store, HostStore(db_uri), app.state.host_registry)
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 1
+
+        assert await default_model("claude-native", model_options, host_id=host_id) == NEWER_OPUS
+
+
 async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
     client_for: Any,  # noqa: F811
     db_uri: str,

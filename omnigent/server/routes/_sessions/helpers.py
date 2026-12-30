@@ -8496,13 +8496,13 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
         after = ids[-1]
 
 
-def _budget_exhausted_models_and_host_sessions(
+def _budget_failed_sessions_and_host_sessions(
     conversation_store: ConversationStore,
     host_store: HostStore | None,
     host_id: str,
     owner: str | None,
-) -> tuple[set[str], list[Conversation]]:
-    """Models whose budget a session's last turn found used up, and *host_id*'s sessions.
+) -> tuple[list[Conversation], list[Conversation]]:
+    """Sessions whose last turn found a model's budget used up, and *host_id*'s sessions.
 
     The owner's other hosts count too: a session that failed there marks the
     model for this host's sessions, whichever host connects first.
@@ -8510,7 +8510,7 @@ def _budget_exhausted_models_and_host_sessions(
     host_ids = [host_id]
     if owner is not None and host_store is not None:
         host_ids += [h.host_id for h in host_store.list_hosts(owner) if h.host_id != host_id]
-    exhausted: set[str] = set()
+    failed: list[Conversation] = []
     own: list[Conversation] = []
     for hid in host_ids:
         for conv in _sessions_on_host(conversation_store, hid):
@@ -8518,8 +8518,23 @@ def _budget_exhausted_models_and_host_sessions(
                 own.append(conv)
             error = _last_task_error_from_labels(conv.labels)
             if error is not None and error["code"] == "budget_exhausted":
-                exhausted.add(_budget_failed_model(conv).lower())
-    return exhausted, own
+                failed.append(conv)
+    return failed, own
+
+
+def _note_persisted_budget_exhaustion(
+    conversation_store: ConversationStore, host_id: str, failed: list[Conversation]
+) -> None:
+    """Record each failed session's out-of-budget model on *host_id*'s launch picks.
+
+    The process-local record is empty after a restart, so without this a new run
+    could still pick a model the sessions already found out of budget.
+    """
+    from omnigent.omni_agents.launch_defaults import note_budget_exhausted
+
+    for conv in failed:
+        harness = _resolve_harness(conversation_store.get_conversation(conv.id) or conv)
+        note_budget_exhausted(host_id, harness, _budget_failed_model(conv))
 
 
 async def move_host_sessions_off_budget_exhausted_models(
@@ -8542,13 +8557,17 @@ async def move_host_sessions_off_budget_exhausted_models(
         return 0
     _BUDGET_SWEPT_HOSTS.add(host_id)
     try:
-        exhausted, sessions = await asyncio.to_thread(
-            _budget_exhausted_models_and_host_sessions,
+        failed, sessions = await asyncio.to_thread(
+            _budget_failed_sessions_and_host_sessions,
             conversation_store,
             host_store,
             host_id,
             owner,
         )
+        await asyncio.to_thread(
+            _note_persisted_budget_exhaustion, conversation_store, host_id, failed
+        )
+        exhausted = {_budget_failed_model(conv).lower() for conv in failed}
         host_conn = host_registry.get(host_id)
         if host_conn is None:
             _BUDGET_SWEPT_HOSTS.discard(host_id)
@@ -8566,6 +8585,7 @@ async def move_host_sessions_off_budget_exhausted_models(
             conversation_store,
             harness_of,
             _agent_model_options(host_registry, host_conn),
+            host_id=host_id,
         )
         if not every_default_read:
             # A host slow to list its models at connect is swept again next time.
