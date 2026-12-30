@@ -618,22 +618,19 @@ def _summary(comment: dict[str, Any] | None, original: str | None) -> str | None
 
 #: The lines :func:`update_ticket` writes for an edit with no comment and no move.
 _GENERIC_EDIT_SUMMARY = re.compile(
-    r"^(Updated the ticket|Priority: .+|Linked (a pull request|pull requests))$"
+    r"^(Updated the ticket|Priority: \S+|Linked (a pull request|pull requests))$"
 )
 
 
-def _buries_real_update(current: str, summary: str) -> bool:
-    """Whether *summary* is a generic edit line that would replace a real latest update.
+def _is_real_update(latest_update: str) -> bool:
+    """Whether *latest_update* says something about the work, so a generic edit keeps it.
 
     A label or field edit says nothing about the work, so the update people read stays the
     newest meaningful one, such as a task's sub-task progress.
     """
-    current = current.strip()
+    text = latest_update.strip()
     return (
-        bool(_GENERIC_EDIT_SUMMARY.match(summary))
-        and bool(current)
-        and not _GENERIC_EDIT_SUMMARY.match(current)
-        and not current.startswith("Moved to ")
+        bool(text) and not _GENERIC_EDIT_SUMMARY.match(text) and not text.startswith("Moved to ")
     )
 
 
@@ -1568,17 +1565,18 @@ def update_ticket(
             if previous is not None:
                 payload["previous_stage"] = previous.snapshot()
         summary = _summary(comment_payload, comment)
+        generic: str | None = None
         if summary is None and changes:
             if moved_to is not None:
                 summary = f"Moved to {moved_to.name}"
             elif set(changes) == {"priority"}:
-                summary = f"Priority: {priority_title(new_priority or 0) or 'none'}"
+                generic = f"Priority: {priority_title(new_priority or 0) or 'none'}"
             else:
-                summary = "Updated the ticket"
-        if summary is None and linked:
-            summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
-        if summary is not None and _buries_real_update(ticket.latest_update, summary):
-            summary = None
+                generic = "Updated the ticket"
+        if summary is None and generic is None and linked:
+            generic = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
+        if generic is not None and not _is_real_update(ticket.latest_update):
+            summary = generic
         return TicketChange(
             title=new_title,
             description=new_description,
