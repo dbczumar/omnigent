@@ -1,10 +1,15 @@
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTicket, getTicketByNumber } from "@/lib/factoryApi";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
-import { useTaskLinkFocus } from "./useTaskLinkFocus";
+import { ApiError } from "@/lib/apiError";
+import {
+  resetMissingTaskLinksForTesting,
+  useMissingTaskLink,
+  useTaskLinkFocus,
+} from "./useTaskLinkFocus";
 
 vi.mock("@/lib/factoryApi", () => ({
   getTicketByNumber: vi.fn(),
@@ -12,9 +17,11 @@ vi.mock("@/lib/factoryApi", () => ({
 }));
 
 let search = "";
+let missing: string | null = null;
 
 function Thread({ boardId }: { boardId: string | null }) {
   useTaskLinkFocus("conv_1", boardId);
+  missing = useMissingTaskLink("conv_1");
   search = useLocation().search;
   return null;
 }
@@ -30,6 +37,8 @@ function open(url: string, boardId: string | null = "board_1") {
 describe("useTaskLinkFocus", () => {
   beforeEach(() => {
     resetTaskFocusForTesting();
+    resetMissingTaskLinksForTesting();
+    missing = null;
     useSessionTasksActions.setState({ tasksTabToOpen: null });
     vi.mocked(getTicketByNumber).mockResolvedValue({
       id: "tick_4",
@@ -58,6 +67,36 @@ describe("useTaskLinkFocus", () => {
     open("/c/conv_1?task=T-9");
     await waitFor(() => expect(search).toBe(""));
     expect(getFocusedTask("conv_1")).toBeNull();
+  });
+
+  it("reports a task the board doesn't have, keeping the link, instead of opening the chat", async () => {
+    vi.mocked(getTicketByNumber).mockRejectedValue(new ApiError("Not found", 404, "not_found"));
+    open("/c/conv_1?task=T-99999");
+    await waitFor(() => expect(missing).toBe("T-99999"));
+    expect(search).toBe("?task=T-99999");
+    expect(getFocusedTask("conv_1")).toBeNull();
+    expect(getTicketByNumber).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets a missing task once a later link to it opens", async () => {
+    vi.mocked(getTicketByNumber).mockRejectedValueOnce(new ApiError("Not found", 404, "not_found"));
+    const first = open("/c/conv_1?task=T-4");
+    await waitFor(() => expect(missing).toBe("T-4"));
+    first.unmount();
+
+    open("/c/conv_1?task=T-4");
+    await waitFor(() => expect(search).toBe(""));
+    expect(getFocusedTask("conv_1")?.ticketId).toBe("tick_4");
+    open("/c/conv_1?task=T-4", null);
+    expect(missing).toBeNull();
+  });
+
+  it("opens the chat unfocused when the task can't be read right now", async () => {
+    vi.mocked(getTicketByNumber).mockRejectedValue(new ApiError("restarting", 503, null));
+    open("/c/conv_1?task=T-4");
+    await waitFor(() => expect(search).toBe(""));
+    await act(async () => {});
+    expect(missing).toBeNull();
   });
 
   it("ignores a malformed task and waits for a chat that is an agent's thread", async () => {

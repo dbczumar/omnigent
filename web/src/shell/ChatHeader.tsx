@@ -291,6 +291,8 @@ interface ChatHeaderProps {
   onOpenAgentTasks?: () => void;
   /** Show dependency-free disabled chrome while the server session is pending. */
   pending?: boolean;
+  /** The routed chat doesn't exist, so there's no session to act on. */
+  sessionMissing?: boolean;
   /** Gating + handlers for the mobile session-menu FAB. */
   mobileMenu: MobileSessionMenuProps;
 }
@@ -449,6 +451,7 @@ export function ChatHeader({
   onToggleRightPanel,
   onOpenAgentTasks,
   pending = false,
+  sessionMissing = false,
   viewToggleHidden = false,
   mobileMenu,
 }: ChatHeaderProps) {
@@ -649,7 +652,7 @@ export function ChatHeader({
   // breadcrumb entirely (their own chrome names the session), so a
   // title-adjacent trigger would be unreachable there.
   const conversationMenu =
-    !pending && actionConversation ? (
+    !pending && !sessionMissing && actionConversation ? (
       <HeaderConversationMenu
         conversation={actionConversation}
         workingDirectory={workingDirectory}
@@ -945,7 +948,7 @@ export function ChatHeader({
           ) : (
             <ViewModeToggle />
           ))}
-        {!pending && !actionConversation && canFork && (
+        {!pending && !sessionMissing && !actionConversation && canFork && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -975,6 +978,7 @@ export function ChatHeader({
             It carries Fork, Share, Agent info, and the workspace-rail entries
             so a phone still needs only one trigger. */}
         {!pending &&
+          !sessionMissing &&
           (hasHeaderMenu || workspaceItems || canFork || (isMobile && mobileMenu.terminalFirst)) &&
           (!actionConversation || !isMobile) && (
             // Non-modal on mobile: modal mode's body-wide pointer-events:none
