@@ -1293,3 +1293,50 @@ async def test_a_pi_ask_relay_call_runs_only_where_the_server_asks(
         assert transport.calls[1].body["params"]["inputResponses"] == {
             elicitation_id: {"action": "accept"}
         }
+
+
+@pytest.mark.asyncio
+async def test_schemas_for_carries_a_tools_meta_into_its_relay_schema() -> None:
+    """A tool's ``_meta`` flag reaches the relay schema, so the bridge can mark it loaded up front.
+
+    Failure means a naming tool marked for preloading is listed as a plain deferred tool.
+    """
+    rpc_resp = _json_resp(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [
+                    {
+                        "name": "omni_agent_introduce",
+                        "description": "Name yourself",
+                        "inputSchema": {"type": "object", "properties": {}},
+                        "_meta": {"anthropic/alwaysLoad": True},
+                    },
+                    {
+                        "name": "github__search",
+                        "description": "Search GitHub",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    },
+                ]
+            },
+        }
+    )
+    result = await _make_manager(_StubTransport([rpc_resp])).schemas_for(_make_spec("github"))
+
+    by_name = {s["name"]: s for s in result.schemas}
+    assert by_name["omni_agent_introduce"]["_meta"] == {"anthropic/alwaysLoad": True}
+    assert "_meta" not in by_name["github__search"]
+
+
+def test_without_tool_meta_drops_meta_from_per_turn_schemas() -> None:
+    """Per-turn tool lists leave ``_meta`` out, since model providers may reject unknown fields.
+
+    Failure means a non-Claude harness sends ``_meta`` to its provider and the turn can fail.
+    """
+    from omnigent.runner.proxy_mcp_manager import without_tool_meta
+
+    marked = {"name": "omni_agent_introduce", "_meta": {"anthropic/alwaysLoad": True}}
+    plain = {"name": "github__search"}
+    assert without_tool_meta([marked, plain]) == [{"name": "omni_agent_introduce"}, plain]
+    assert marked["_meta"] == {"anthropic/alwaysLoad": True}

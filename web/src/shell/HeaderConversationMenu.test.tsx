@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -275,6 +276,25 @@ describe("HeaderConversationMenu", () => {
       expect(screen.queryByTestId("header-move-to-project")).not.toBeInTheDocument();
     },
   );
+
+  it("leads with the offered harness menu and opens it once the menu has closed", async () => {
+    const open = vi.fn();
+    renderMenu({
+      agentChat: true,
+      harnessEntry: {
+        sessionId: CONVERSATION.id,
+        label: "Claude Code · Opus 5.5",
+        icon: null,
+        open,
+      },
+    });
+    openMenu();
+    const items = screen.getAllByRole("menuitem");
+    expect(items[0]).toHaveTextContent("Claude Code · Opus 5.5");
+    fireEvent.click(items[0]);
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
 
   it("keeps an unsupported Fork visible without opening its dialog", () => {
     renderMenu({ forkDisabledReason: "Forking this sandbox session is not supported yet." });
@@ -1068,6 +1088,37 @@ describe("HeaderConversationMenu in an agent chat", () => {
       "Archive",
       "Delete",
     ]);
+  });
+});
+
+describe("HeaderConversationMenu Rename in an agent chat", () => {
+  const agent = {
+    id: "a1",
+    name: "Trip agent",
+    description: "",
+    access: "owner",
+    owner: "me@example.com",
+    icon: null,
+  } as unknown as OmniAgent;
+
+  it.each([false, true])("renames the agent the chat is with (mobile=%s)", (mobile) => {
+    mocks.isMobile = mobile;
+    renderMenu({ agentChat: true, agentName: agent.name, canShare: false, renameAgent: agent });
+    openMenu();
+    fireEvent.click(screen.getByTestId("header-rename-conversation"));
+
+    const dialog = screen.getByRole("dialog", { name: "Rename agent" });
+    expect(screen.getByTestId("header-rename-conversation-input")).toHaveValue("Trip agent");
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it("names the agent in the command palette's Rename", () => {
+    renderMenu({ agentChat: true, agentName: agent.name, canShare: false, renameAgent: agent });
+    const labels = Object.values(usePaletteCommandsStore.getState().groups)
+      .filter((group) => group.heading === "Session")
+      .flatMap((group) => group.commands.map((command) => command.label));
+    expect(labels).toContain("Rename agent");
+    expect(labels).not.toContain("Rename session");
   });
 });
 

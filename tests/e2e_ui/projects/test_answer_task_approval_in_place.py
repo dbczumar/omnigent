@@ -93,13 +93,15 @@ def _answer_from_the_row(page: Page, base_url: str, button: str, shot: str) -> s
     assert wait.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(badge).to_have_text("1", timeout=30_000)
+    row.get_by_role("button", name="Reply", exact=True).click()
     answer = row.get_by_role("button", name=button, exact=True)
     expect(answer).to_be_visible(timeout=30_000)
     expect(row.get_by_role("button", name="Review", exact=True)).to_be_visible()
     if page.viewport_size and page.viewport_size["width"] < 768:
         for name in ("Approve", "Deny"):
+            # A full 44px tap height on a phone.
             box = row.get_by_role("button", name=name, exact=True).bounding_box()
-            assert box and box["height"] >= 44, f"{name} is {box} on a phone"
+            assert box and box["height"] >= 44, f"{name} is too short on a phone: {box}"
     if shots := os.environ.get(_SCREENSHOT_DIR_ENV):
         page.screenshot(path=str(Path(shots) / shot))
 

@@ -26,6 +26,7 @@ import { MODEL_PICKER_KEYS } from "@/hooks/useModelPickerHotkey";
 import { codexEffortLevelsForModel, findNativeModelOption } from "@/lib/codexNativeModels";
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useChatStore } from "@/store/chatStore";
+import { useOfferHeaderHarnessEntry } from "@/shell/MobileHeaderControlsSlot";
 import {
   NATIVE_CODING_AGENTS,
   nativeCodingAgentForHarness,
@@ -112,6 +113,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   modelPickerShortcutEnabled = false,
   renderIcon,
   paletteSettingsSource,
+  offerHeaderEntry = false,
 }: {
   appearance?: "composer" | "header";
   busy: boolean;
@@ -139,6 +141,8 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   modelPickerShortcutEnabled?: boolean;
   /** Read and change this session instead of the active conversation. */
   sessionId?: string;
+  /** Also offer this menu as one item of the header's ⋯ menu, as a phone's agent chat shows it. */
+  offerHeaderEntry?: boolean;
   /** Renders the session's harness glyph a second time, e.g. on another surface. */
   renderIcon?: (icon: ReactNode) => ReactNode;
   /** Offer Model and Reasoning Effort in ⌘K under this; unset while quick_pick_palette is off. */
@@ -146,6 +150,13 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
 }) {
   const isMobile = useIsMobileViewport();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Opened from the header's ⋯ menu: its own trigger is hidden there, so focus goes back to ⋯.
+  const harnessReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (menuOpen || !harnessReturnFocus.current) return;
+    harnessReturnFocus.current.focus();
+    harnessReturnFocus.current = null;
+  }, [menuOpen]);
   // On a phone, the Harness row opens its page in the same menu.
   const [harnessOpen, setHarnessOpen] = useState(false);
   // A switch closes the menu itself, which Radix doesn't report through onOpenChange.
@@ -646,6 +657,23 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     </>
   );
   const harnessRowLabel = nativeAgent?.displayName ?? harnessLabel ?? "Session";
+  useOfferHeaderHarnessEntry(
+    offerHeaderEntry && conversationId && !disabled && configurable
+      ? {
+          sessionId: conversationId,
+          // With no model resolved, the label falls back to the harness name: say it once.
+          label:
+            label && label !== harnessRowLabel ? `${harnessRowLabel} · ${label}` : harnessRowLabel,
+          icon: <ComposerAgentIcon agent={iconAgent} />,
+          open: (returnFocusTo) => {
+            harnessReturnFocus.current = returnFocusTo ?? null;
+            cancelCycle();
+            setHarnessOpen(false);
+            setMenuOpen(true);
+          },
+        }
+      : null,
+  );
   const picker = (
     <HarnessPicker
       contentSide={appearance === "header" ? "bottom" : "top"}
@@ -700,7 +728,12 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       }
       tooltipTestId="composer-config-gear-tooltip"
       testId="composer-agent-menu"
-      contentClassName="flex flex-col overflow-y-hidden"
+      contentClassName={cn(
+        "flex flex-col overflow-y-hidden",
+        // A phone's menu holds effort, models and harness on one page, so it takes the
+        // room it has rather than 40% of a short screen.
+        isMobile && "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
+      )}
     >
       {isMobile && harnessOpen && harnessLockedReason === null ? (
         <HarnessPickerConfigPage
@@ -1144,7 +1177,15 @@ function useResolvedComposerModel(
   const harness = useSessionField(targetSessionId, (s) => s.sessionHarness);
   const sessionModelOverride = useSessionField(targetSessionId, (s) => s.sessionModelOverride);
   const sessionModelSeeded = useSessionField(targetSessionId, (s) => s.sessionModelSeeded);
-  const llmModel = useSessionField(targetSessionId, (s) => s.llmModel);
+  const reportedModel = useSessionField(targetSessionId, (s) => s.llmModel);
+  const budgetMovedModel = useSessionField(targetSessionId, (s) => s.budgetMovedModel);
+  // A budget fallback the pane hasn't taken yet is the one request shown as the
+  // model: the server hands it to the pane with the next message, so it's what
+  // the next turn runs.
+  const llmModel =
+    budgetMovedModel !== null && budgetMovedModel === sessionModelOverride
+      ? budgetMovedModel
+      : reportedModel;
   const nativeVendorOwnsModel = useSessionField(targetSessionId, (s) => s.nativeVendorOwnsModel);
 
   // Native model pickers populate from the snapshot's runner-backed

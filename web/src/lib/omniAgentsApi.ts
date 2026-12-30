@@ -4,6 +4,7 @@
 // in the agent's project labeled with the agent id.
 
 import { authenticatedFetch } from "./identity";
+import type { Ticket } from "./factoryApi";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
@@ -30,6 +31,14 @@ export interface OmniAgent {
   icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
+  /** The model new chats and workers start on, or null for the harness's own pick. */
+  model?: string | null;
+  /** The effort new chats and workers start on, or null for the harness's own. */
+  effort?: string | null;
+  /** The host the agent's board runs on, when one is set. */
+  host_id?: string | null;
+  /** `"managed"` when the agent runs on sandboxes rather than a host. */
+  host_type?: string | null;
   /** The agent that made this one, when an agent did. */
   created_by?: string | null;
   promoted?: boolean;
@@ -108,6 +117,38 @@ export async function getOmniAgentTaskChat(
     await authenticatedFetch(
       `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
     ),
+  );
+}
+
+/** A task the person files from Tasks › New task onto one of their agents' boards. */
+export interface NewOmniAgentTask {
+  title: string;
+  description: string;
+  /** An ISO day, or null for none. */
+  targetDate: string | null;
+  /** Left out, or "none", for no priority. */
+  priority?: string;
+}
+
+/**
+ * File *task* on the agent's board as the agent files its own tasks: the server labels it
+ * as a task and assigns it to the agent's back office, which starts working it. Returns the
+ * new ticket.
+ */
+export async function fileOmniAgentTask(agentId: string, task: NewOmniAgentTask): Promise<Ticket> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: task.title,
+        description: task.description,
+        target_date: task.targetDate,
+        ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+      }),
+      // A new task only adds, so one the rate limiter refused waits out the limit and is sent again.
+      retryRateLimited: true,
+    }),
   );
 }
 
@@ -260,6 +301,10 @@ export async function updateOmniAgent(
     icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
+    /** The model new chats and workers start on; null returns to the harness's pick. */
+    model?: string | null;
+    /** The effort new chats and workers start on; null clears it. */
+    effort?: string | null;
   },
 ): Promise<OmniAgent> {
   return json(
@@ -388,6 +433,8 @@ export interface OmniSkillSave {
   instructions: string | null;
   files: string[];
   removed_files: string[];
+  /** How the person answered it; absent while it waits. */
+  status?: "saved" | "deleted" | "discarded";
 }
 
 export type OmniSkillSaveChoice = "everyone" | "discard";
@@ -396,7 +443,7 @@ function skillSaveUrl(agentId: string, saveId: string): string {
   return `${BASE}/${encodeURIComponent(agentId)}/skill-saves/${encodeURIComponent(saveId)}`;
 }
 
-/** The pending skill save, for the person it waits on; anyone else, or once answered, gets a 404. */
+/** The skill save and any answer, for the person it waits on; anyone else gets a 404. */
 export async function getOmniSkillSave(agentId: string, saveId: string): Promise<OmniSkillSave> {
   return json(await authenticatedFetch(skillSaveUrl(agentId, saveId)));
 }
