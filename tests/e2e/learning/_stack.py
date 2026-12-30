@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import yaml
@@ -40,9 +40,9 @@ import yaml
 from omnigent.cli_auth import DATABRICKS_EXTRA_HEADERS_ENV_VAR
 from omnigent.databricks_ai_gateway import ci_gateway_base_url, ci_request_tags
 from omnigent.host.identity_env import HOST_ID_ENV_VAR, HOST_NAME_ENV_VAR
-from omnigent.server.auth import LEVEL_EDIT
 from tests._helpers.native_session import create_native_session
 from tests._helpers.server_runner import ServerRunner, server_runner
+from tests._helpers.system_config import system_config_module_bootstrap
 from tests.e2e._native_tool_prompts import process_env
 from tests.e2e.helpers import model_base_url
 
@@ -113,7 +113,7 @@ class AgentStack:
     def client(self, who: str) -> httpx.Client:
         return self.people[who].client
 
-    def share(self, who: str, level: int = LEVEL_EDIT) -> None:
+    def share(self, who: str, level: Literal["viewer", "editor", "manager"] = "editor") -> None:
         """Share the agent with *who* at *level*, as its owner does from Sharing."""
         response = self.client(self.owner).put(
             f"/v1/projects/{self.project_id}/factory/shares/{who}", json={"level": level}
@@ -142,9 +142,15 @@ class AgentStack:
             HOST_ID_ENV_VAR: host_id,
             HOST_NAME_ENV_VAR: f"learning-{name}",
         }
+        # The machine's own /etc/claude-code would route Claude Code off the gateway.
+        bootstrap = self._resources.enter_context(
+            system_config_module_bootstrap(
+                {}, "omnigent.host._daemon_entry", ("--server", self.stack.base_url)
+            )
+        )
         self.stack._spawn(
             f"host-{name}",
-            ["-m", "omnigent.host._daemon_entry", "--server", self.stack.base_url],
+            ["-c", bootstrap],
             home,
             env,
             cwd=workspace,
@@ -286,19 +292,25 @@ class AgentStack:
         return dict(response.json())
 
     def shared_entries(self, who: str, prefix: str) -> list[dict[str, Any]]:
-        """Every agent-wide entry under *prefix* that *who* can read, with its content."""
-        response = self.client(who).get(
-            f"/v1/projects/{self.project_id}/memory/entries", params={"prefix": prefix}
-        )
-        assert response.status_code == 200, response.text
-        entries = []
-        for listed in response.json().get("entries", []):
-            if not str(listed["path"]).startswith(prefix):
-                continue
-            entry = self.shared_entry(who, str(listed["path"]))
-            if entry is not None:
-                entries.append(entry)
-        return entries
+        """Every agent-wide entry under *prefix* that *who* can read, with its text."""
+        entries: list[dict[str, Any]] = []
+        token: str | None = None
+        while True:
+            params = {"path_prefix": prefix.rstrip("/") or "/"}
+            if token:
+                params["page_token"] = token
+            response = self.client(who).get(
+                f"/v1/projects/{self.project_id}/memory/entries", params=params
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            for listed in body.get("entries", []):
+                entry = self.shared_entry(who, str(listed["path"]))
+                if entry is not None:
+                    entries.append(entry)
+            token = body.get("next_page_token")
+            if not token:
+                return entries
 
     def own_entry(self, who: str, path: str) -> dict[str, Any] | None:
         """An entry in *who*'s own memory, read as them, or ``None``."""
@@ -309,19 +321,24 @@ class AgentStack:
         return dict(response.json())
 
     def own_entries(self, who: str, prefix: str) -> list[dict[str, Any]]:
-        response = self.client(who).get("/v1/memory/entries")
+        prefix = prefix.rstrip("/")
+        response = self.client(who).get("/v1/memory/entries", params={"prefix": prefix})
         assert response.status_code == 200, response.text
         paths = [str(e["path"]) for e in response.json()["entries"]]
-        found = (self.own_entry(who, path) for path in paths if path.startswith(prefix))
+        found = (
+            self.own_entry(who, path)
+            for path in paths
+            if path == prefix or path.startswith(prefix + "/")
+        )
         return [entry for entry in found if entry is not None]
 
     def own_agent_prefix(self) -> str:
         """Where a person's memory about this agent lives in their own memory."""
-        return f"/agents/{self.project_id}/"
+        return f"/agents/{self.project_id}"
 
     def preferences(self, who: str) -> str:
         entry = self.own_entry(who, f"/agents/{self.project_id}/preferences")
-        return str(entry["content"]) if entry else ""
+        return entry_text(entry)
 
     def mandate(self) -> str:
         response = self.client(self.owner).get(f"/v1/omni-agents/{self.agent_id}")
@@ -333,6 +350,13 @@ class AgentStack:
         assert response.status_code == 200, response.text
         body = response.json()
         return list(body.get("data", body.get("skills", [])))
+
+
+def entry_text(entry: dict[str, Any] | None) -> str:
+    """An entry's text: shared entries carry ``text`` and personal ones ``content``."""
+    if not entry:
+        return ""
+    return str(entry.get("text", entry.get("content", "")))
 
 
 def assistant_text(items: list[dict[str, Any]]) -> str:
