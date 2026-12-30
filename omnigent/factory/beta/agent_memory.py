@@ -106,6 +106,10 @@ def save_personal(factory: FactoryRuntime, person: str, path: str, text: str) ->
     _personal_store(factory, person).write(MemoryActor(ACTOR_TYPE_USER, person), path, text)
 
 
+def _manages(level: int | None) -> bool:
+    return (level or 0) >= LEVEL_MANAGE
+
+
 def _deleted(deleted: bool) -> str:
     return "Memory deleted." if deleted else "Memory entry not found."
 
@@ -212,6 +216,14 @@ def agent_memory_change(
         return (
             f"No source cited, so this was saved only for {requester}, in their own "
             f"memory at {personal}."
+        )
+    if options.source.kind == "ticket" and requester is not None and not _manages(requester_level):
+        # Only the requester and Managers see a task, so citing it shares nothing.
+        personal = personal_path(project.id, path)
+        save_personal(factory, requester, personal, options.text)
+        return (
+            f"A ticket isn't a source everyone can see, so this was saved only for "
+            f"{requester}, in their own memory at {personal}."
         )
     source = {
         "kind": options.source.kind,

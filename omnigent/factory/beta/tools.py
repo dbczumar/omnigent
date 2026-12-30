@@ -490,8 +490,13 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         return _memory_output(memory.search(options, reachable))
     writing = operation in {"write", "delete"}
     role = _memory_role(call, writing=writing)
-    # A ticket's worker writes only its own ticket, so the board's shared rules don't apply.
-    if writing and ticket_id is None and agent_block(call.project.config) is not None:
+    # A ticket's worker otherwise writes only its own ticket: shared memory on an agent's
+    # board follows the audience rules, so what it learns reaches later tasks.
+    if (
+        writing
+        and agent_block(call.project.config) is not None
+        and (ticket_id is None or in_prefix("/" + options.path.lstrip("/"), "/project"))
+    ):
         # An agent's board keeps each fact with its audience (see beta.agent_memory).
         assert isinstance(options, (MemoryWrite, MemoryRead))
         changed = agent_memory_change(call, options, role)

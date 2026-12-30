@@ -16,6 +16,7 @@ import pytest
 from omnigent.factory.beta.agent_memory import NO_SOURCE
 from omnigent.factory.beta.memory import MemoryList, ProjectMemory
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.memory import MEMORY_SAVE_FENCE, preferences_path
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -51,14 +52,26 @@ def _shared(client: Any, project_id: str) -> ProjectMemory:
 
 
 def _worker(
-    client: Any, db_uri: str, project_id: str, task_id: str | None, name: str = "Builder"
+    client: Any,
+    db_uri: str,
+    project_id: str,
+    task_id: str | None,
+    name: str = "Builder",
+    *,
+    ticket_worker: bool = False,
 ) -> dict[str, str]:
-    """A current role session on the agent's board, linked to *task_id* when given."""
+    """A current role session on the agent's board, linked to *task_id* when given.
+
+    *ticket_worker* makes it that task's own worker, as the per-task start labels it."""
     factory = client._transport.app.state.factory
     headers = _session(db_uri, project_id, ALICE)
     session_id = headers[ORCHESTRATION_SOURCE_HEADER]
     role = factory.identities.create_identity(project_id, actor_user_id=ALICE, name=name)
-    factory.conversation_store.set_labels(session_id, {PROJECT_IDENTITY_LABEL_KEY: role.id})
+    labels = {PROJECT_IDENTITY_LABEL_KEY: role.id}
+    if ticket_worker:
+        assert task_id is not None
+        labels[TICKET_WORKER_LABEL_KEY] = task_id
+    factory.conversation_store.set_labels(session_id, labels)
     assert factory.identities.set_active_session(project_id, role.id, session_id, expected=None)
     if task_id is not None:
         SqlAlchemyProjectTicketStore(db_uri).link_session(project_id, task_id, session_id)
@@ -235,6 +248,88 @@ async def test_a_workers_cited_write_is_shared_and_an_uncited_one_is_the_request
         )
         assert failed and text == f"Refused: {NO_SOURCE}", text
         assert memory.read("/project/gotchas/other") is None
+    finally:
+        for undo in unregister:
+            undo()
+
+
+async def test_a_task_worker_saves_what_it_learns_for_later_tasks_by_audience(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        store = _personal(client, db_uri)
+        memory = _shared(client, project_id)
+        alice_task = await _task(client, _session(db_uri, project_id, ALICE), "Pull GTM usage")
+        alice_worker = _worker(client, db_uri, project_id, alice_task, ticket_worker=True)
+
+        # The owner answered on their task: a fact every later task can use is shared.
+        failed, text = await _call(
+            client,
+            alice_worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/resources/gtm",
+            text="GTM is the gtm-ai-agent workspace; use profile gtm.",
+            source={"kind": "ticket", "ref": alice_task},
+        )
+        assert not failed and text.startswith("Memory saved for everyone"), text
+        entry = memory.read("/project/resources/gtm")
+        assert entry is not None and entry["text"].startswith("GTM is the gtm-ai-agent")
+        assert entry["source"]["kind"] == "ticket" and entry["source"]["ref"] == alice_task
+        assert entry["source"]["from"] == ALICE
+
+        # An uncited answer, such as one from a private source, stays the requester's.
+        failed, text = await _call(
+            client,
+            alice_worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/resources/dm",
+            text="From a DM: the launch slipped a week.",
+        )
+        assert not failed, text
+        assert memory.read("/project/resources/dm") is None
+        assert (
+            _mine(store, ALICE, f"/agents/{project_id}/resources/dm")
+            == "From a DM: the launch slipped a week."
+        )
+
+        # Outside /project the worker still writes only its own task.
+        failed, text = await _call(
+            client,
+            alice_worker,
+            "memory_write",
+            parse_json=False,
+            path="/elsewhere/note",
+            text="Not this task's.",
+        )
+        assert failed, text
+
+        # An Editor's task isn't visible to everyone, so citing it keeps the fact theirs.
+        bob = _session(db_uri, project_id, BOB)
+        bob_task = await _task(client, bob, "Pull pipeline numbers")
+        bob_worker = _worker(
+            client, db_uri, project_id, bob_task, name="Analyst", ticket_worker=True
+        )
+        failed, text = await _call(
+            client,
+            bob_worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/resources/pipeline",
+            text="Pipeline numbers come from the sales mart.",
+            source={"kind": "ticket", "ref": bob_task},
+        )
+        assert not failed and "saved only for" in text, text
+        assert memory.read("/project/resources/pipeline") is None
+        assert (
+            _mine(store, BOB, f"/agents/{project_id}/resources/pipeline")
+            == "Pipeline numbers come from the sales mart."
+        )
     finally:
         for undo in unregister:
             undo()
