@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 import click
 import httpx
@@ -115,6 +115,7 @@ from omnigent.runner.identity import (
     token_bound_runner_id,
 )
 from omnigent.runner.launch_failure import classify_native_turn_error, diagnose_model_unavailable
+from omnigent.runner.mcp_execution_registry import MCP_CALL_NOT_RUN_MESSAGE
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RoutedRunner, RunnerRouter
 from omnigent.runner.session_init_protocol import build_runner_session_init_payload
 from omnigent.runner.subagent_routing import ROUTING_DECISION_LABEL_KEY
@@ -14911,6 +14912,8 @@ def _mcp_error_response(
     rpc_id: int | str | None,
     code: int,
     message: str,
+    *,
+    data: dict[str, Any] | None = None,
 ) -> Response:
     """
     Wrap an error in a JSON-RPC 2.0 error response.
@@ -14921,16 +14924,14 @@ def _mcp_error_response(
         or ``-32000`` (application error).
     :param message: Human-readable error description,
         e.g. ``"Method not found: 'unsupported/method'"``.
+    :param data: Optional JSON-RPC error ``data`` object.
     :returns: A :class:`Response` with ``Content-Type: application/json``
         carrying the JSON-RPC 2.0 error envelope.
     """
-    body = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "error": {"code": code, "message": message},
-        }
-    )
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    body = json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": error})
     return Response(content=body, media_type="application/json")
 
 
@@ -15003,12 +15004,25 @@ def _mcp_input_required_response(
 
 # Covers the runner tunnel's longest reconnect backoff after a server restart.
 _MCP_RUNNER_RECONNECT_GRACE_S = 30.0
+# A caller holding a runner operation id is told to reattach after this instead:
+# it covers a routine recycle reconnect, and a longer miss means the runner must
+# drop a half-open tunnel, which it does only once told (see ProxyMcpManager).
+_MCP_RUNNER_REATTACH_GRACE_S = 5.0
 
-# Agents repeat tool errors in their replies, so this stays in plain words.
-MCP_RUNNER_UNREACHABLE_MESSAGE = (
-    "This session's computer isn't connected to the app right now, so the tool "
-    "didn't run. Try again in a moment."
-)
+# Sent only when the call never reached the runner.
+MCP_RUNNER_UNREACHABLE_MESSAGE = MCP_CALL_NOT_RUN_MESSAGE
+
+
+class McpRunnerLookup(NamedTuple):
+    """The runner client for an MCP proxy call, and whether a miss may recover.
+
+    :param client: The runner client, or ``None`` when none connected in time.
+    :param reconnectable: Whether the bound runner could still reconnect here;
+        ``False`` when there is no binding or its tunnel is on another replica.
+    """
+
+    client: httpx.AsyncClient | None
+    reconnectable: bool
 
 
 async def _runner_client_for_mcp(
@@ -15017,7 +15031,8 @@ async def _runner_client_for_mcp(
     *,
     conversation_store: ConversationStore | None,
     request: Request | None,
-) -> httpx.AsyncClient | None:
+    grace_s: float | None = None,
+) -> McpRunnerLookup:
     """
     Resolve the runner for an MCP proxy call, waiting out a tunnel reconnect.
 
@@ -15031,7 +15046,9 @@ async def _runner_client_for_mcp(
     :param runner_router: Router for the session's bound runner, or ``None``.
     :param conversation_store: Store to read the session's current runner binding.
     :param request: The proxy request, for the app's tunnel registry.
-    :returns: A runner client, or ``None`` if none connected in time.
+    :param grace_s: How long to wait for the tunnel; ``None`` for
+        ``_MCP_RUNNER_RECONNECT_GRACE_S``.
+    :returns: The runner client, or ``None`` with whether a later retry may find it.
     """
     from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
@@ -15041,16 +15058,16 @@ async def _runner_client_for_mcp(
         # The in-process runner client (local single-user mode).
         client = cast("httpx.AsyncClient | None", get_runner_client())
     if client is not None or conversation_store is None or request is None:
-        return client
+        return McpRunnerLookup(client, reconnectable=False)
     state = request.app.state
     tunnel_registry = getattr(state, "tunnel_registry", None)
     if tunnel_registry is None:
-        return None
+        return McpRunnerLookup(None, reconnectable=False)
     # Read the row now: a runner that re-registered may have rebound it.
     conversation = await asyncio.to_thread(conversation_store.get_conversation, session_id)
     runner_id = conversation.runner_id if conversation is not None else None
     if conversation is None or runner_id is None:
-        return None
+        return McpRunnerLookup(None, reconnectable=False)
     host_id = await asyncio.to_thread(routing_host_id, conversation, conversation_store)
     if (
         host_id is not None
@@ -15058,15 +15075,16 @@ async def _runner_client_for_mcp(
         and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
     ):
         # The tunnel is live on another replica, so waiting here can't find it.
-        return None
-    return await _wait_for_runner_client(
+        return McpRunnerLookup(None, reconnectable=False)
+    client = await _wait_for_runner_client(
         session_id,
         runner_router,
         tunnel_registry,
         runner_id=runner_id,
-        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S,
+        timeout_s=_MCP_RUNNER_RECONNECT_GRACE_S if grace_s is None else grace_s,
         runner_exit_reports=getattr(state, "runner_exit_reports", None),
     )
+    return McpRunnerLookup(client, reconnectable=True)
 
 
 async def _handle_mcp_tools_list(
@@ -15097,9 +15115,11 @@ async def _handle_mcp_tools_list(
     :returns: A JSON-RPC 2.0 ``tools/list`` result response, or an
         error response when the runner is unavailable.
     """
-    runner_client = await _runner_client_for_mcp(
-        session_id, runner_router, conversation_store=conversation_store, request=request
-    )
+    runner_client = (
+        await _runner_client_for_mcp(
+            session_id, runner_router, conversation_store=conversation_store, request=request
+        )
+    ).client
     if runner_client is None:
         return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
     _logger.debug(

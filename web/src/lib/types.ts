@@ -364,6 +364,11 @@ export interface Session {
    * {@link status} is ``"waiting"``. Absent otherwise.
    */
   backgroundAgents?: BackgroundTaskInfo[];
+  /**
+   * Whether background work, such as a shell, outlives the session's turn on a live runner.
+   * {@link status} reads ``"idle"`` then. Absent on older servers.
+   */
+  backgroundWorkRunning?: boolean;
   createdAt: number;
   /** Unix seconds of the last persisted change (the sidebar's sort key); absent on older servers. */
   updatedAt?: number | null;

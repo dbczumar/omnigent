@@ -172,6 +172,11 @@ interface SessionResponseWire {
    */
   background_agents?: BackgroundTaskInfo[] | null;
   /**
+   * Whether background work outlives the session's turn on a live runner, while `status`
+   * reads ``"idle"``. Absent on older servers.
+   */
+  background_work_running?: boolean;
+  /**
    * The turn has ended while the session waits on background work, such as
    * sub-agents or workers it started; `status` still reads ``"running"``.
    * Absent on older servers.
@@ -406,6 +411,7 @@ function sessionFromWire(wire: SessionResponseWire): Session {
     backgroundTaskCount: wire.background_task_count ?? undefined,
     backgroundTasks: parseBackgroundTasks(wire.background_tasks),
     backgroundAgents: parseBackgroundTasks(wire.background_agents),
+    backgroundWorkRunning: wire.background_work_running,
     createdAt: wire.created_at,
     updatedAt: wire.updated_at ?? null,
     title: wire.title ?? null,

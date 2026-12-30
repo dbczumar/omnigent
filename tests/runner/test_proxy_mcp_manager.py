@@ -25,12 +25,16 @@ import httpx
 import pytest
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+from omnigent.omni_agents.guidance import KEEP_GOING_GUIDANCE
 from omnigent.policies.builtins.safety import PI_NATIVE_ASK_ONLY_PATH_TOOLS
 from omnigent.runner import mcp_execution_registry as mcp_execution_registry_mod
 from omnigent.runner import pending_approvals, proxy_mcp_manager
 from omnigent.runner.mcp_execution_registry import (
+    MCP_CALL_NOT_RUN_MESSAGE,
+    MCP_CALL_OUTCOME_UNKNOWN_MESSAGE,
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
     McpExecutionRegistry,
     McpExecutionResult,
 )
@@ -998,7 +1002,7 @@ async def test_call_tool_server_reattach_failure_keeps_operation_evidence(
 ) -> None:
     from omnigent.runner import proxy_mcp_manager
 
-    monkeypatch.setattr(proxy_mcp_manager, "_SERVER_RECONNECT_WAIT_S", 0.0)
+    monkeypatch.setattr(proxy_mcp_manager, "_DETACHED_REATTACH_BUDGET_S", 0.05)
     request_id = "00000000-0000-4000-8000-000000000001"
     response = _json_resp({"error": {"code": RUNNER_MCP_EXECUTION_DETACHED_CODE}})
     response.headers["x-request-id"] = request_id
@@ -1010,12 +1014,15 @@ async def test_call_tool_server_reattach_failure_keeps_operation_evidence(
             manager = ProxyMcpManager(
                 session_id="conv_test", ap_client=client, execution_registry=registry
             )
-            expected = "no replacement" if retained else "without a reserved"
-            with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match=expected):
-                await manager.call_tool(None, "sys_os_write", {"content": "private-file-content"})
+            with caplog.at_level(logging.WARNING):
+                result = await manager.call_tool(
+                    None, "sys_os_write", {"content": "private-file-content"}
+                )
     finally:
         pending_approvals.reset_for_tests()
 
+    # A forward the server lost may have run, and the agent never sees the session id.
+    assert json.loads(result) == {"error": MCP_CALL_OUTCOME_UNKNOWN_MESSAGE}
     assert len(transport.calls) == 1
     [record] = [
         r for r in caplog.records if getattr(r, "event_name", None) == "mcp_proxy_call_failed"
@@ -1033,6 +1040,86 @@ async def test_call_tool_server_reattach_failure_keeps_operation_evidence(
     assert "private-" not in record.getMessage() + json.dumps(attrs)
     if registry is not None:
         assert not registry.has_operation("conv_test", attrs["operation_id"])
+
+
+def _detached(rpc_id: object, *, not_started: bool) -> httpx.Response:
+    error: dict[str, Any] = {"code": RUNNER_MCP_EXECUTION_DETACHED_CODE, "message": "detached"}
+    if not_started:
+        error["data"] = dict(RUNNER_MCP_EXECUTION_NOT_STARTED_DATA)
+    return _json_resp({"jsonrpc": "2.0", "id": rpc_id, "error": error})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("not_started", [True, False])
+async def test_call_tool_detached_resends_the_same_operation_after_reattach(
+    not_started: bool,
+) -> None:
+    """Both detached kinds resend under the same operation id once a server reattaches."""
+
+    class _DetachThenAnswer(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.bodies: list[dict[str, Any]] = []
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            self.bodies.append(body)
+            if len(self.bodies) == 1:
+                pending_approvals.notify_server_reconnect()
+                return _detached(body["id"], not_started=not_started)
+            return _json_resp({"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}})
+
+    transport = _DetachThenAnswer()
+    pending_approvals.reset_for_tests()
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://ap-server") as client:
+            manager = ProxyMcpManager(
+                session_id="conv_test", ap_client=client, execution_registry=McpExecutionRegistry()
+            )
+            result = await manager.call_tool(None, "sys_os_write", {"content": "x"})
+    finally:
+        pending_approvals.reset_for_tests()
+
+    assert "error" not in json.loads(result)
+    first, resent = transport.bodies
+    assert resent["params"][MCP_OPERATION_ID_PARAM] == first["params"][MCP_OPERATION_ID_PARAM]
+    assert resent["id"] != first["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("not_started", "expected"),
+    [(True, MCP_CALL_NOT_RUN_MESSAGE), (False, MCP_CALL_OUTCOME_UNKNOWN_MESSAGE)],
+)
+async def test_call_tool_detached_without_reattach_says_only_what_the_server_vouches_for(
+    monkeypatch: pytest.MonkeyPatch, not_started: bool, expected: str
+) -> None:
+    """Only a call the server never forwarded is reported as not run, within a capped wait."""
+    monkeypatch.setattr(proxy_mcp_manager, "_DETACHED_REATTACH_BUDGET_S", 0.05)
+    response = _detached(1, not_started=not_started)
+    transport = _StubTransport([response])
+    pending_approvals.reset_for_tests()
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://ap-server") as client:
+            manager = ProxyMcpManager(
+                session_id="conv_secret",
+                ap_client=client,
+                execution_registry=McpExecutionRegistry(),
+            )
+            result = await manager.call_tool(None, "sys_os_write", {"content": "x"})
+    finally:
+        pending_approvals.reset_for_tests()
+
+    assert json.loads(result) == {"error": expected}
+    assert "conv_secret" not in result
+    assert len(transport.calls) == 1
+
+
+def test_not_run_error_pairs_with_the_quiet_retry_guidance() -> None:
+    """The not-run wording is what the guidance retries; the unknown one never asks for it."""
+    assert "nothing ran" in MCP_CALL_NOT_RUN_MESSAGE
+    assert "Call it again." in MCP_CALL_NOT_RUN_MESSAGE
+    assert "didn't run and to call it again" in KEEP_GOING_GUIDANCE
+    assert "call it again" not in MCP_CALL_OUTCOME_UNKNOWN_MESSAGE.lower()
 
 
 # ── dispatch timeout nesting ────────────────────────────────────────────────
