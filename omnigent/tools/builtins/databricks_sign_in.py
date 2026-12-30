@@ -20,9 +20,8 @@ class SysDatabricksSignInTool(Tool):
         """Return the LLM-facing description."""
         return (
             "Call when your work needs a Databricks workspace you aren't signed in to, "
-            "before you ask anyone about it. It returns the one question to ask the person; "
-            "ask it as written, then carry on with what you can reach. Never ask the person "
-            "to run a command or sign in for you some other way."
+            "before you ask anyone about it. Returns `ask`, the one question for the person, "
+            "and `outcome`: refused, allowed or unavailable."
         )
 
     def get_schema(self) -> dict[str, Any]:
@@ -37,9 +36,7 @@ class SysDatabricksSignInTool(Tool):
                     "properties": {
                         "host": {
                             "type": "string",
-                            "description": (
-                                "The workspace, such as 'https://workspace.example.com'."
-                            ),
+                            "description": "The workspace's address or host name.",
                             "minLength": 1,
                             "maxLength": 255,
                         }

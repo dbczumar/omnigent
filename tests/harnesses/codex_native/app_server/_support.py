@@ -71,7 +71,6 @@ _PLAIN_TOOL_APPROVALS = {
         "sys_user_inbox_post",
         "update_comment",
         "ui_open_file",
-        "sys_databricks_sign_in",
     )
 }
 

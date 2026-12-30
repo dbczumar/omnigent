@@ -65,8 +65,6 @@ UNPROMPTED_OMNIGENT_TOOLS: tuple[str, ...] = (
     "sys_user_inbox_post",
     "update_comment",
     "ui_open_file",
-    # Only checks whether a workspace allows signing in here, from a throwaway home.
-    "sys_databricks_sign_in",
 )
 """The Omnigent tools native sessions run without a default prompt."""
 

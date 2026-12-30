@@ -820,7 +820,6 @@ def build_native_relay_tool_schemas(spec: AgentSpec | None) -> list[_JsonObject]
             SysSessionUpdateTool,
             SysProjectUpdateTool,
             UiOpenFileTool,
-            SysDatabricksSignInTool,
             SysAgentGetTool,
             SysAgentListTool,
             SysAgentDownloadTool,
