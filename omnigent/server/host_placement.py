@@ -32,7 +32,8 @@ HOST_LOAD_STALE_S = 120.0
 MEMORY_PRESSURE_FRACTION = 0.10
 #: Added to a host's load per CPU when it is short of memory.
 MEMORY_PRESSURE_PENALTY = 1.0
-#: A load score at or above this marks a host overloaded: its run queue is twice its CPUs.
+#: A load score at or above this marks a host overloaded: load alone reaches it at twice
+#: its CPUs, and short memory adds MEMORY_PRESSURE_PENALTY on top.
 OVERLOADED_LOAD_SCORE = 2.0
 
 

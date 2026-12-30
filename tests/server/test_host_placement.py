@@ -134,7 +134,7 @@ def test_overloaded_hosts_still_rank_among_themselves_and_stay_eligible() -> Non
     assert ranked == ["bad", "worse"]
 
 
-def test_short_memory_alone_can_mark_a_host_overloaded() -> None:
+def test_short_memory_pushes_a_busy_host_over_the_overload_line() -> None:
     # Load 1.2 per CPU plus the memory penalty crosses the overload line.
     ranked = rank_placement_hosts(
         [
