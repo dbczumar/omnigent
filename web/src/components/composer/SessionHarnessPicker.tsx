@@ -4,6 +4,7 @@ import {
   HarnessPickerConfigPage,
   HarnessPickerSubContent,
 } from "@/components/composer/HarnessPicker";
+import * as DropdownMenuPrimitive from "radix-ui/dropdown-menu";
 import { PickerSectionHeader } from "@/components/composer/HarnessMenuRow";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -215,14 +216,24 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     name: nativeAgent?.agentName ?? agentName ?? subAgentName ?? "",
     harness: nativeAgent?.harness ?? sessionHarness,
   };
+  const availableEfforts =
+    modelPickerKind === "codex"
+      ? codexEffortLevelsForModel(codexModelOptions, pickerSelectedModel)
+      : effortLevels;
   // With no effort saved, the model runs at its catalog default; until the harness
-  // reports, that's the default model's.
-  const harnessDefaultEffort = showModels
+  // reports, that's the default model's. A default outside the levels the model lists is
+  // never shown; a model that lists none is taken at its word.
+  const catalogDefaultEffort = showModels
     ? ((
         findNativeModelOption(codexModelOptions, pickerSelectedModel) ??
         (runsHarnessDefaultModel ? codexModelOptions.find((option) => option.isDefault) : null)
       )?.defaultReasoningEffort ?? null)
     : null;
+  const harnessDefaultEffort =
+    catalogDefaultEffort !== null &&
+    (availableEfforts.length === 0 || availableEfforts.includes(catalogDefaultEffort))
+      ? catalogDefaultEffort
+      : null;
   const shownEffort = selectedEffort ?? harnessDefaultEffort;
   const summary = useSessionConfigSummary({
     sessionId,
@@ -262,10 +273,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const lastLabel = lastLabelRef.current;
   const label =
     resolvedLabel ?? (lastLabel !== null && lastLabel.scope === labelScope ? lastLabel.label : "");
-  const availableEfforts =
-    modelPickerKind === "codex"
-      ? codexEffortLevelsForModel(codexModelOptions, pickerSelectedModel)
-      : effortLevels;
   useEffect(() => {
     if (!openNonce || openNonce === appliedOpenNonce.current) return;
     appliedOpenNonce.current = openNonce;
@@ -553,7 +560,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           cycleEffortLevels.length > 0
         ? buildEffortSection(
             cycleEffortLevels,
-            staged?.effort ?? selectedEffort,
+            staged?.effort ?? shownEffort,
             cycleRoutingOn,
             stageEffort,
           )
@@ -782,37 +789,42 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   );
 });
 
-/** The effort levels as one segmented row, so a phone changes effort in a single tap. */
+/**
+ * The effort levels as one segmented row, so a phone changes effort in a single tap. Each
+ * segment is a menu radio item, so arrow keys reach it like any other row in the menu.
+ */
 function EffortSegments({ section }: { section: ComposerConfigSection }) {
+  const label = typeof section.header === "string" ? section.header : "Effort";
   return (
     <div className="shrink-0 pb-1" data-testid={section.testId}>
       <PickerSectionHeader>{section.header}</PickerSectionHeader>
-      <div
-        role="radiogroup"
-        aria-label={typeof section.header === "string" ? section.header : "Effort"}
+      <DropdownMenuPrimitive.RadioGroup
+        aria-label={label}
+        value={section.choices.find((choice) => choice.checked)?.key ?? ""}
         className="mx-1 flex flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
       >
         {section.choices.map((choice) => (
-          <button
+          <DropdownMenuPrimitive.RadioItem
             key={choice.key}
-            type="button"
-            role="radio"
-            aria-checked={choice.checked}
+            value={choice.key}
             disabled={choice.disabled}
             data-testid={choice.testId}
             {...choice.data}
-            onClick={() => {
-              if (!choice.checked) choice.onSelect?.();
+            // Keep the menu open, and save even a level that is only checked as the model's
+            // default, as the desktop Effort list does.
+            onSelect={(event) => {
+              event.preventDefault();
+              choice.onSelect?.();
             }}
             className={cn(
-              "mobile-touch-target min-h-8 min-w-fit flex-1 cursor-pointer rounded-md px-1.5 text-xs text-muted-foreground transition-colors disabled:cursor-default disabled:opacity-50",
+              "mobile-touch-target flex min-h-8 min-w-fit flex-1 cursor-pointer items-center justify-center rounded-md px-1.5 text-xs text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:text-foreground",
               choice.checked && "bg-background text-foreground shadow-sm ring-1 ring-border",
             )}
           >
             {choice.label}
-          </button>
+          </DropdownMenuPrimitive.RadioItem>
         ))}
-      </div>
+      </DropdownMenuPrimitive.RadioGroup>
     </div>
   );
 }

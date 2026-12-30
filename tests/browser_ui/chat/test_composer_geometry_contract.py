@@ -631,7 +631,7 @@ def test_picker_rows_follow_the_row_grid(
         assert len(model_boxes) >= 2
         assert_row_grid(model_boxes)
         if phone:
-            segments = page.get_by_test_id("composer-agent-efforts").get_by_role("radio")
+            segments = page.get_by_test_id("composer-agent-efforts").get_by_role("menuitemradio")
             segment_boxes = [box(segments.nth(index)) for index in range(segments.count())]
             assert len(segment_boxes) >= 2
             first = segment_boxes[0]

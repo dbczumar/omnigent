@@ -541,10 +541,10 @@ it("on a phone, effort segments sit on top and a model is one tap from the open 
   fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
   const menu = await screen.findByTestId("composer-agent-menu");
 
-  const segments = within(menu).getByRole("radiogroup");
+  const segments = within(menu).getByRole("group", { name: "Effort" });
   expect(
     within(segments)
-      .getAllByRole("radio")
+      .getAllByRole("menuitemradio")
       .map((radio) => [radio.textContent, radio.getAttribute("aria-checked")]),
   ).toEqual([
     ["Low", "false"],
@@ -564,8 +564,31 @@ it("on a phone, effort segments sit on top and a model is one tap from the open 
   await waitFor(() =>
     expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
   );
-  fireEvent.click(within(segments).getByRole("radio", { name: "Max" }));
+  fireEvent.click(within(segments).getByRole("menuitemradio", { name: "Max" }));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
+});
+
+it("on a phone, arrow keys reach the effort segments like any other menu row", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const setEffort = vi.spyOn(useChatStore.getState(), "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+  expect(within(menu).getByRole("group", { name: "Effort" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-low")).toHaveFocus());
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-low"), { key: "ArrowDown" });
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-medium")).toHaveFocus());
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-medium"), { key: "Enter" });
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  // Choosing a level keeps the menu open, so a model can be picked next.
+  expect(screen.getByTestId("composer-agent-menu")).toBeInTheDocument();
 });
 
 it("with no saved effort, the chip and Effort list show the model's default", async () => {
