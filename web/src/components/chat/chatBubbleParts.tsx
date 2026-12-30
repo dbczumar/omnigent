@@ -368,6 +368,8 @@ export function buildPendingBubbles(
       // which show no timestamp rather than a re-stamped render time.
       ...(p.createdAtS !== undefined ? { createdAtS: p.createdAtS } : {}),
       ...(p.uploadFailure !== undefined ? { uploadFailure: p.uploadFailure } : {}),
+      // A saved app note stays the app's note while it waits, as it does once delivered.
+      ...(p.origin !== undefined ? { origin: p.origin } : {}),
     };
   });
 }
@@ -802,12 +804,9 @@ function joinTurnBubbles(first: AssistantTurnBubble, next: AssistantTurnBubble):
   };
 }
 
-/**
- * Join the bubbles an answered approval card split one turn into, so the turn
- * folds its work once. A card with no named turn to anchor to gets a bubble of
- * its own, which leaves the work before and after it in two more. Returns the
- * input array when nothing joins.
- */
+/** Join the work and reply that answered approval cards split a turn into, so the
+ * turn folds once; a request-phase card starts its own bubble. Returns the input
+ * array when nothing joins. */
 export function joinTurnsSplitByApprovals(bubbles: Bubble[]): Bubble[] {
   let result: Bubble[] | null = null;
   let endsWithCard = false;

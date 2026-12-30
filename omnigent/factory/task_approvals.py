@@ -220,6 +220,13 @@ def _waiting_prompts(
     return found
 
 
+def _bare_mcp_tool(params: Any, action: str) -> str | None:
+    tool = params.get("tool_name") if isinstance(params, dict) else None
+    if not isinstance(tool, str) or "__" not in (tool := tool.strip()):
+        return None
+    return tool if action == _shortened(f"approve {tool}") else None
+
+
 def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) -> dict[str, Any]:
     params = event.get("params")
     delivery = params.get("native_delivery") if isinstance(params, dict) else None
@@ -230,9 +237,12 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         if isinstance(delivery, dict) and delivery.get("state") == "unconfirmed"
         else None
     )
+    action = _named(event)
     return {
         "session_id": session_id,
-        "action": _named(event),
+        "action": action,
+        # Set when the action is only an MCP tool's id, so the list can word it as the chat does.
+        "tool_name": _bare_mcp_tool(params, action),
         # The prompt this names, so an answer on the row can't reach a newer one.
         "elicitation_id": str(event.get("elicitation_id") or ""),
         # Answered through the agent's API, as the person can't open the worker's session.
@@ -240,7 +250,29 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         "yes_no": plain_yes_no(event),
         "native_delivery_attempt": attempt if isinstance(attempt, str) else None,
         "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
+        # What "Don't ask again" would keep allowing, when the prompt offers it.
+        "remember": _remember_label(params),
+        # Sent back with "Don't ask again", so the rule saved is the one shown.
+        "remember_fingerprint": _remember_fingerprint(params),
     }
+
+
+def _remember_fingerprint(params: Any) -> str | None:
+    fingerprint = params.get("approval_request_fingerprint") if isinstance(params, dict) else None
+    return fingerprint if isinstance(fingerprint, str) and fingerprint else None
+
+
+def _remember_label(params: Any) -> str | None:
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.standing_approvals import normalized_rule, offered_rule, rule_label
+
+    offered = offered_rule(params)
+    if offered is None:
+        return None
+    try:
+        return rule_label(normalized_rule(*offered))
+    except OmnigentError:
+        return None
 
 
 def _agent_workers(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
@@ -291,9 +323,9 @@ def pending_approvals(
     :returns: For each such ticket, keyed ``(project_id, ticket_id)``, the session
         waiting, what it asks and the prompt's id, e.g. ``{"project_id": "p1",
         "ticket_id": "t1", "session_id": "conv_1",
-        "action": "approve git checkout", "elicitation_id": "elicit_1",
+        "action": "approve git checkout", "tool_name": None, "elicitation_id": "elicit_1",
         "through_agent": False, "yes_no": True, "native_delivery_attempt": None,
-        "native_delivery_action": None}``.
+        "native_delivery_action": None, "remember": None}``.
     """
     tickets = list(tickets)
     try:
@@ -326,7 +358,7 @@ def pending_approvals(
             events = pending_elicitations.snapshot_for(asking)
             if events:
                 found[key] = {
-                    # The ticket the prompt is on, as a milestone's shows on its task's row.
+                    # The ticket the prompt is on, as a sub-task's shows on its task's row.
                     "project_id": key[0],
                     "ticket_id": key[1],
                     **_approval(working, events[0], through_agent=through_agent),

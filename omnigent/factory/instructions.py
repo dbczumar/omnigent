@@ -48,6 +48,7 @@ from omnigent.omni_agents import is_agent_config
 from omnigent.runner.session_init_protocol import LaunchWindowState
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    PROJECT_IDENTITY_HEADING,
     PROJECT_MANDATE_HEADING,
 )
 from omnigent.server.session_instructions import session_init_launch
@@ -241,7 +242,7 @@ def identity_block(name: str, instructions: str) -> str:
     """The project-specific instructions of the identity this session works as."""
     name = _inert(name)
     block = (
-        f"## Project identity: {name}\n"
+        f"{PROJECT_IDENTITY_HEADING}{name}\n"
         f"You are this project's {name}, a persistent role the project owner defined; other "
         "sessions have held it and later ones will. These are its instructions for this "
         "project only: your agent's own instructions still describe how you work. They "
@@ -483,7 +484,7 @@ class FactoryInstructionsProvider:
                 launch.permission_error = exc
                 raise
         from omnigent.factory.identities import router_identity
-        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+        from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, worker_ticket_id
         from omnigent.omni_agents.wakes import is_agent_board
 
         # An agent board's coordinator is long-lived but light: it compacts sooner and its
@@ -503,7 +504,9 @@ class FactoryInstructionsProvider:
         )
         if identity is not None:
             blocks.append(identity_block(identity.name, identity.instructions))
-            if state := self._runtime.working_state_guidance(project, identity):
+            if state := self._runtime.working_state_guidance(
+                project, identity, worker_ticket_id(conversation.labels)
+            ):
                 blocks.append(state)
         if WORK_RULES_SETTING in settings:
             rules = project_work_rules(settings)

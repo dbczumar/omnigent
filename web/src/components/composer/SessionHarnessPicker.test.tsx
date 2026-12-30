@@ -20,6 +20,8 @@ import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
 import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
+import type * as SessionModelLabelModule from "@/hooks/useSessionModelLabel";
+import { useSessionModelLabel } from "@/hooks/useSessionModelLabel";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
 import type { NativeModelOption } from "@/lib/types";
@@ -40,6 +42,12 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof OmniAgentsApiModule>()),
   listOmniAgents: vi.fn(),
 }));
+
+// The label hook stays real unless a test drives a reload through it.
+vi.mock("@/hooks/useSessionModelLabel", async (importOriginal) => {
+  const actual = await importOriginal<typeof SessionModelLabelModule>();
+  return { ...actual, useSessionModelLabel: vi.fn(actual.useSessionModelLabel) };
+});
 
 // A phone's menu opens pages in place of flyouts; the viewport is the browser's to report.
 const viewport = vi.hoisted(() => ({ mobile: false }));
@@ -853,6 +861,46 @@ it("leaves out Other… when the server serves no other built-in harness", async
   expect(screen.queryByTestId("composer-harness-other")).toBeNull();
 });
 
+it("holds Other… back until the host reports its harnesses", async () => {
+  // The host list is still loading, so every served built-in would count as set up.
+  let reportHosts: (hosts: Host[]) => void = () => {};
+  const hostsReport = new Promise<Host[]>((resolve) => {
+    reportHosts = resolve;
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
+    String(input instanceof Request ? input.url : input).includes("/v1/hosts")
+      ? hostsReport.then((hosts) => Response.json({ hosts }))
+      : Promise.reject(new TypeError("Failed to fetch")),
+  );
+  vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+  });
+  renderDesktopPicker({ hostId: "host_1" });
+  const harnesses = await openHarnessMenu();
+  await waitFor(() => expect(fetchAgentCatalog).toHaveBeenCalled());
+  // Let the catalog land, so only the pending host report holds Other… back.
+  await act(async () => {
+    await vi.mocked(fetchAgentCatalog).mock.results[0]?.value;
+  });
+  expect(screen.queryByTestId("composer-harness-other")).toBeNull();
+
+  // Goose is set up on this host, so Other… appears once the report lands, and opens.
+  await act(async () => reportHosts([HOST]));
+  await waitFor(() =>
+    expect(
+      Array.from(harnesses.querySelectorAll('[role^="menuitem"]')).map((row) => row.textContent),
+    ).toEqual(["Claude Code", "Other…"]),
+  );
+  fireEvent.keyDown(screen.getByTestId("composer-harness-other"), { key: "ArrowRight" });
+  const other = await screen.findByTestId("composer-harness-other-menu");
+  expect(
+    Array.from(other.querySelectorAll('[role="menuitemcheckbox"]')).map((row) => row.textContent),
+  ).toEqual(["Goose"]);
+});
+
 it("does not gate harnesses whose readiness the host never reported", async () => {
   vi.mocked(fetchAgentCatalog).mockResolvedValue({
     ...BUILTIN_CATALOG,
@@ -1014,4 +1062,53 @@ it("truncates a long current harness label instead of running under the check", 
     "title",
     "A very long custom agent name (Claude SDK)",
   );
+});
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("keeps naming the model while its label reloads on %s", async (_, mobile) => {
+  viewport.mobile = mobile;
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    useChatStore.setState({ conversationId: "active", sessionReasoningEffort: "medium" });
+    renderDesktopPicker();
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent("Opus 5.5");
+    // A send refetches the label; the chip must not drop to a spinner and the effort.
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState({ sessionReasoningEffort: "high" }));
+    expect(screen.getByTestId("composer-model-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+    expect(screen.queryByTestId("composer-model-placeholder")).toBeNull();
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
+});
+
+it.each([
+  ["another chat", { conversationId: "other" }],
+  ["another model", { llmModel: "claude-sonnet-5-6" }],
+])("does not name the old model after switching to %s", async (_, change) => {
+  viewport.mobile = false;
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    useChatStore.setState({ conversationId: "active", sessionReasoningEffort: "medium" });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+    expect(screen.getByTestId("composer-model-placeholder")).toBeInTheDocument();
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
 });

@@ -6520,11 +6520,15 @@ def register_core_routes(
             # an omitted field leaves it unchanged; True/False set or clear it.
             share_workspace_files=(body.share_workspace_files if set_share_workspace else None),
             terminal_launch_args=terminal_launch_args,
-            label_updates=(
-                {EFFORT_RESET_LABEL: "true" if clear_effort else "false"}
-                if defer_side_settings and (clear_effort or effort is not None)
-                else None
-            ),
+            label_updates={
+                **(
+                    {EFFORT_RESET_LABEL: "true" if clear_effort else "false"}
+                    if defer_side_settings and (clear_effort or effort is not None)
+                    else {}
+                ),
+                **_agent_default_pick_label(pre_write_conv, clear_model, silent=body.silent),
+            }
+            or None,
         )
         if update_result is None:
             raise _session_not_found()
@@ -7466,9 +7470,14 @@ def register_core_routes(
         )
 
         if not continue_source:
+            from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
             dropped_label_keys_set |= (
                 BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS & source.labels.keys()
             )
+            # A fork is a new chat, never the task's own; a clear continues it.
+            if TASK_CHAT_LABEL_KEY in source.labels:
+                dropped_label_keys_set.add(TASK_CHAT_LABEL_KEY)
         dropped_label_keys: frozenset[str] = frozenset(dropped_label_keys_set)
 
         # DANGEROUS codex full-bypass. The source's bypass label is always
@@ -9199,3 +9208,22 @@ def register_core_routes(
         return attachments
 
     return clear_session_into_fresh_session
+
+
+def _agent_default_pick_label(
+    conv: Conversation | None, clear_model: bool, *, silent: bool
+) -> dict[str, str]:
+    """Record a person's "Default" pick on an agent session, so its launch keeps it.
+
+    Silent startup writes aren't a person's pick, so they record nothing.
+    """
+    from omnigent.omni_agents.launch_defaults import (
+        DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
+    )
+
+    if not clear_model or silent or conv is None:
+        return {}
+    if DEFAULTS_APPLIED_LABEL_KEY not in conv.labels:
+        return {}
+    return {DEFAULTS_APPLIED_LABEL_KEY: DEFAULTS_DEFAULT_PICKED}

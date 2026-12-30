@@ -5,11 +5,17 @@ import { ListTodoIcon, XIcon } from "lucide-react";
 import { ComposerTray } from "@/components/composer/ComposerTray";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { isDesktopLayout } from "@/hooks/useIsMobileViewport";
-import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
+import { useIsOmniAgentThread, useTaskChatTask } from "@/hooks/useIsOmniAgentThread";
 import { getTicket } from "@/lib/factoryApi";
 import { useSearchParams } from "@/lib/routing";
 import { openTasksTab } from "@/store/sessionTasksActions";
-import { clearTaskFocus, openTask, showTaskDetail, useFocusedTask } from "@/store/taskFocus";
+import {
+  clearTaskFocus,
+  getFocusedTask,
+  openTask,
+  showTaskDetail,
+  useFocusedTask,
+} from "@/store/taskFocus";
 import { useTabsSidebar } from "../useTabsSidebar";
 import { TaskDetail } from "./TaskDetail";
 
@@ -21,6 +27,30 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
   const agentThread = useIsOmniAgentThread(conversationId);
   const tabsSidebar = useTabsSidebar();
   const [detailOpen, setDetailOpen] = useState(false);
+  const taskChat = useTaskChatTask(conversationId);
+  // A chat about one task is focused on it wherever it opens, such as on another device.
+  useEffect(() => {
+    if (!conversationId || !taskChat) return;
+    if (getFocusedTask(conversationId)?.ticketId === taskChat.ticketId) return;
+    let cancelled = false;
+    getTicket(taskChat.projectId, taskChat.ticketId).then(
+      (ticket) => {
+        if (cancelled || getFocusedTask(conversationId)) return;
+        openTask(conversationId, {
+          projectId: taskChat.projectId,
+          ticketId: ticket.id,
+          number: ticket.number ?? null,
+          title: ticket.title,
+        });
+      },
+      () => {
+        // Unreadable now: the chat goes on without the tray.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, taskChat]);
   if (!conversationId || !task) return null;
   const openDetail = () => {
     // Only the desktop rail's agent Tasks tab hosts the detail; the phone drawer and the
@@ -38,14 +68,17 @@ export function TaskComposerTray({ conversationId }: { conversationId: string | 
         data-testid="composer-task-tray"
         icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
         action={
-          <button
-            type="button"
-            aria-label="Stop chatting about this task"
-            className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
-            onClick={() => clearTaskFocus(conversationId)}
-          >
-            <XIcon className="size-3.5" aria-hidden="true" />
-          </button>
+          // A chat about one task stays about it.
+          taskChat?.ticketId === task.ticketId ? undefined : (
+            <button
+              type="button"
+              aria-label="Stop chatting about this task"
+              className="-mr-1 shrink-0 rounded p-0.5 hover:bg-brand-accent/15"
+              onClick={() => clearTaskFocus(conversationId)}
+            >
+              <XIcon className="size-3.5" aria-hidden="true" />
+            </button>
+          )
         }
       >
         {/* The number stays whole; only the title gives way to the tray's width. */}

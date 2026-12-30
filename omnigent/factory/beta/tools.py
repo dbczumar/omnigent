@@ -42,6 +42,7 @@ from omnigent.factory.beta.memory import (
     ProjectMemory,
     in_prefix,
     validate_path,
+    working_state_path,
 )
 from omnigent.factory.beta.pr_metrics import RecordLineStats, record_tool
 from omnigent.factory.beta.slack_threads import (
@@ -67,6 +68,7 @@ from omnigent.factory.memory_layout import (
     PROJECT_MEMORY_LAYOUT_HELP,
 )
 from omnigent.factory.notifications import tool_turn
+from omnigent.factory.ticket_workers import worker_ticket_id
 from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
@@ -207,17 +209,15 @@ TOOLS: dict[str, BetaTool] = {
     ),
     "mandate_propose": BetaTool(
         "Propose a replacement project mandate for a person to review and accept. "
-        "It replaces this session's earlier proposals that still wait. In an Omni Agent's "
-        "own project, it instead writes the agent's mandate at once, kept in a history "
-        "Managers can undo. Needs Editor access.",
+        "It replaces this session's earlier proposals that still wait. Needs Editor access.",
         {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "expected_mandate": {
                     "type": "string",
-                    "description": "The mandate the text was written from. In an Omni "
-                    "Agent's project, nothing is written if the mandate changed since.",
+                    "description": "The mandate the text was written from. An Omni Agent's "
+                    "board saves nothing if the mandate changed since; other projects ignore it.",
                 },
             },
             "required": ["text"],
@@ -357,10 +357,13 @@ def _memory_role(call: BetaToolCall, *, writing: bool) -> str | None:
 
     :param writing: Require the session to be the one the role works through now. A
         session that the role has moved on from can still read the role's memory,
-        but it can no longer change it.
+        but it can no longer change it. A ticket's open worker isn't its role's active
+        session, so it writes as its role on its own ticket instead.
     """
     if writing:
         identity_id = call.runtime.session_identity(call.conversation.id, call.project.id)
+        if identity_id is None:
+            identity_id = _open_ticket_worker_role(call)
     else:
         label = (call.conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
         identity = call.runtime.identities.get_identity(call.project.id, label) if label else None
@@ -368,6 +371,85 @@ def _memory_role(call: BetaToolCall, *, writing: bool) -> str | None:
     if identity_id is None:
         return None
     return "orchestrator" if identity_id == LEAD_IDENTITY_UUID else identity_id
+
+
+def _open_ticket_worker_role(call: BetaToolCall) -> str | None:
+    """The role of *call*'s session when it's the open worker of its ticket, else ``None``."""
+    from omnigent.factory.ticket_workers import open_ticket_worker
+
+    labels = call.conversation.labels or {}
+    ticket_id = worker_ticket_id(labels)
+    role = labels.get(PROJECT_IDENTITY_LABEL_KEY)
+    if ticket_id is None or not role:
+        return None
+    worker = open_ticket_worker(call.runtime, call.project, ticket_id, role)
+    return role if worker is not None and worker.id == call.conversation.id else None
+
+
+def _worker_ticket(call: BetaToolCall) -> str | None:
+    """The ticket *call*'s session works: its own label or, for a helper, its root's.
+
+    A helper (a sub-agent) doesn't carry its ticket's label, so it takes its root's.
+    """
+    conversation = call.conversation
+    ticket_id = worker_ticket_id(conversation.labels)
+    if (
+        ticket_id is None
+        and conversation.kind == "sub_agent"
+        and conversation.root_conversation_id
+    ):
+        root = call.runtime.session_conversation(conversation.root_conversation_id)
+        if root is not None:
+            ticket_id = worker_ticket_id(root.labels)
+    return ticket_id
+
+
+def _own_ticket(path: str, role: str | None, ticket_id: str) -> bool:
+    """Whether *path* is in *ticket_id*'s memory under *role*, matched exactly."""
+    return role is not None and in_prefix(path, f"/identities/{role}/tickets/{ticket_id}")
+
+
+def _ticket_reachable(path: str, role: str | None, ticket_id: str) -> bool:
+    """Whether a ticket's worker may read, list, search or change *path*.
+
+    That is /project, which only its reads reach, and its own ticket's memory. Every other
+    /identities path is hidden, so a spelling that isn't an exact match is refused too.
+    """
+    return in_prefix(path, "/project") or _own_ticket(path, role, ticket_id)
+
+
+def _ticket_folder(path: str) -> bool:
+    """Whether *path* is in some role's tickets folder, whatever the case of its names."""
+    parts = path.split("/")
+    return (
+        len(parts) > 3 and parts[1].casefold() == "identities" and parts[3].casefold() == "tickets"
+    )
+
+
+def _reachable(
+    call: BetaToolCall, ticket_id: str | None, role: str | None
+) -> Callable[[str], bool] | None:
+    """Which memory paths *call*'s session may see and use, or ``None`` for all of them.
+
+    A helper whose ticket can't be resolved is denied every role's ticket folder, so
+    it can't read another ticket's memory by its path.
+    """
+    if ticket_id is not None:
+        return lambda path: _ticket_reachable(path, role, ticket_id)
+    if call.conversation.kind == "sub_agent":
+        return lambda path: not _ticket_folder(path)
+    return None
+
+
+def _ticket_memory_path(path: str, role: str | None, ticket_id: str) -> str:
+    """The path a ticket's worker means by *path*, as given.
+
+    The bare ``working-state`` shortcut is the worker's checkpoint, kept for its ticket.
+    The role-wide path spelled out in full is not, so it stays where it is and is refused.
+    """
+    if role is not None and path.lstrip("/") == "working-state":
+        return working_state_path(role, ticket_id)
+    return _memory_path(path, role)
 
 
 def _memory_path(path: str, role: str | None) -> str:
@@ -398,13 +480,17 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         options = model.model_validate(call.arguments)
     except ValidationError as exc:
         raise BetaStoreError("Invalid memory tool arguments") from exc
-    if isinstance(options, MemoryList):
-        return _memory_output(memory.list_entries(options))
-    if isinstance(options, MemorySearch):
-        return _memory_output(memory.search(options))
+    ticket_id = _worker_ticket(call)
+    if isinstance(options, (MemoryList, MemorySearch)):
+        role = _memory_role(call, writing=False) if ticket_id is not None else None
+        reachable = _reachable(call, ticket_id, role)
+        if isinstance(options, MemoryList):
+            return _memory_output(memory.list_entries(options, reachable))
+        return _memory_output(memory.search(options, reachable))
     writing = operation in {"write", "delete"}
     role = _memory_role(call, writing=writing)
-    if writing and agent_block(call.project.config) is not None:
+    # A ticket's worker writes only its own ticket, so the board's shared rules don't apply.
+    if writing and ticket_id is None and agent_block(call.project.config) is not None:
         # An agent's board keeps each fact with its audience (see beta.agent_memory).
         assert isinstance(options, (MemoryWrite, MemoryRead))
         changed = agent_memory_change(call, options, role)
@@ -412,10 +498,20 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
             return changed
     if writing and role is None:
         raise BetaStoreError("Only the current session of a project role can change memory.")
-    path = _memory_path(options.path, role)
+    if ticket_id is not None:
+        path = _ticket_memory_path(options.path, role, ticket_id)
+    else:
+        path = _memory_path(options.path, role)
+    reachable = _reachable(call, ticket_id, role)
+    if reachable is not None and not reachable(path):
+        raise BetaStoreError(
+            "Only /project and this session's own ticket's memory are available here"
+        )
     if writing:
         if in_prefix(path, "/project") and role != "orchestrator":
             raise BetaStoreError("Only the Lead writes shared memory; send it a suggestion.")
+        if ticket_id is not None and not _own_ticket(path, role, ticket_id):
+            raise BetaStoreError("A ticket's worker can only change its own ticket's memory")
         if not any(in_prefix(path, area) for area in ("/project", f"/identities/{role}")):
             raise BetaStoreError("A role cannot change another role's memory")
         if isinstance(options, MemoryWrite):
@@ -440,7 +536,7 @@ _PATH_HELP = (
     "can see; uncited, it is saved only for the person the task is for. "
     "Each role's notes are under /identities/<role>/. "
     "A path under neither is taken to be in your role's own area."
-    " Save a checkpoint at working-state to restore it in your role's next session."
+    " Save a checkpoint at working-state; a ticket worker's checkpoint is kept for its ticket."
     f" {PROJECT_MEMORY_LAYOUT_HELP} {PROJECT_MEMORY_ENTRY_CONVENTIONS}"
 )
 _PAGING_HELP = (

@@ -16761,7 +16761,7 @@ describe("NewChatLandingScreen agent landing", () => {
       // The greeting area grows and scrolls on its own, so the composer sits at the bottom.
       expect(screen.getByTestId("agent-landing-area")).toHaveClass(
         "max-md:flex-1",
-        "max-md:overflow-y-auto",
+        "overflow-y-auto",
       );
       expect(screen.getByTestId("new-chat-landing-input")).toHaveAttribute(
         "placeholder",
@@ -16863,5 +16863,186 @@ describe("NewChatLandingScreen agent landing", () => {
           url === "/v1/projects" && (init as RequestInit | undefined)?.method === "POST",
       ),
     ).toBe(false);
+  });
+});
+
+describe("NewChatLandingScreen new agent", () => {
+  const NEW_AGENT = {
+    object: "omni_agent",
+    id: "omni_new",
+    project_id: "omni_new",
+    name: "New agent",
+    description: "",
+    instructions: "",
+    builtin: null,
+    owner: "me",
+    icon: "",
+    created_at: 0,
+    updated_at: 0,
+  };
+  const NO_PROJECTS = { ...SUCCESS_QUERY_STATE, data: [] };
+  const WITH_AGENT_PROJECT = {
+    ...SUCCESS_QUERY_STATE,
+    data: [{ id: "omni_new", name: "New agent", omni_agent_id: "omni_new" }],
+  };
+  // Set once the server has created the agent, so later reads see it.
+  let agentCreated = false;
+
+  function agentCreateCalls(): unknown[][] {
+    return authenticatedFetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === "/v1/omni-agents" && (init as RequestInit | undefined)?.method === "POST",
+    );
+  }
+
+  beforeEach(() => {
+    setupLandingMocks();
+    setPendingInitialPromptMock.mockReset();
+    agentCreated = false;
+    useProjectsMock.mockImplementation(() => (agentCreated ? WITH_AGENT_PROJECT : NO_PROJECTS));
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/v1/omni-agents") {
+        if (init?.method === "POST") {
+          agentCreated = true;
+          return Promise.resolve({ ok: true, json: async () => NEW_AGENT } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ data: agentCreated ? [NEW_AGENT] : [] }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ id: "conv_new" }) } as Response);
+    }) as typeof authenticatedFetch);
+  });
+
+  it("opens an empty chat with the agent placeholder and a focused composer", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const input = await screen.findByTestId("new-chat-landing-input");
+    expect(input).toHaveAttribute("placeholder", "What should this agent do?");
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(agentCreateCalls()).toEqual([]);
+    expect(authenticatedFetchMock.mock.calls.some(([url]) => url === "/v1/sessions")).toBe(false);
+  });
+
+  it("creates nothing when the empty chat is left without a send", async () => {
+    const { unmount } = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "Watch Omnigent PagerDuty alerts and investigate each one" },
+    });
+    unmount();
+    await act(async () => {});
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
+  it("keeps an unsent request with the new-agent chat, out of the plain composer", async () => {
+    const request = "Watch Omnigent PagerDuty alerts and investigate each one";
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: request },
+    });
+    first.unmount();
+
+    const home = renderLanding({}, "/");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
+    home.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue(request);
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
+  it("creates the agent once on the first send, then sends the message into its chat", async () => {
+    renderLanding({}, "/?new-agent=1");
+    const message = "Watch Omnigent PagerDuty alerts and investigate each one";
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: message },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    const { body } = await readCreateBody();
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: "{}" });
+    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
+  });
+
+  it("creates the agent with the name and icon picked before the first send", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const nameInput = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(nameInput, { target: { value: "  Pager Pal " } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("Pager Pal");
+
+    fireEvent.click(screen.getByTestId("new-agent-icon"));
+    const palette = await screen.findByTestId("new-agent-icon-palette");
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+    await waitFor(() => expect(screen.queryByTestId("new-agent-icon-palette")).toBeNull());
+    expect(screen.getByTestId("new-agent-icon")).toHaveAccessibleName(
+      "Agent icon: ducky. Change it",
+    );
+    // Picking alone saves nothing.
+    expect(agentCreateCalls()).toEqual([]);
+
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "Watch the alerts" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(agentCreateCalls()).toHaveLength(1));
+    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toEqual({
+      chosen_name: "Pager Pal",
+      icon: "ducky",
+    });
+  });
+
+  it("keeps the placeholder when a rename is cancelled or left blank", async () => {
+    renderLanding({}, "/?new-agent=1");
+    fireEvent.click(await screen.findByTestId("new-agent-name"));
+    const typed = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(typed, { target: { value: "Pager Pal" } });
+    fireEvent.keyDown(typed, { key: "Escape" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+
+    fireEvent.click(screen.getByTestId("new-agent-name"));
+    const blank = await screen.findByTestId("new-agent-name-input");
+    fireEvent.change(blank, { target: { value: "   " } });
+    fireEvent.keyDown(blank, { key: "Enter" });
+    expect(await screen.findByTestId("new-agent-name")).toHaveTextContent("New agent");
+    expect(agentCreateCalls()).toEqual([]);
+  });
+
+  it("opens the next new-agent chat empty once the first one's request was sent", async () => {
+    const first = renderLanding({}, "/?new-agent=1");
+    fireEvent.change(await screen.findByTestId("new-chat-landing-input"), {
+      target: { value: "Watch Omnigent PagerDuty alerts and investigate each one" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    first.unmount();
+
+    renderLanding({}, "/?new-agent=1");
+    expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue("");
+  });
+
+  it("keeps the draft and shows the error when the agent cannot be created", async () => {
+    authenticatedFetchMock.mockImplementation(((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === "/v1/omni-agents" && init?.method === "POST"
+        ? Promise.reject(new Error("Too many agents"))
+        : Promise.resolve({
+            ok: true,
+            json: async () => ({ data: [] }),
+          } as Response)) as typeof authenticatedFetch);
+    renderLanding({}, "/?new-agent=1");
+    const input = await screen.findByTestId("new-chat-landing-input");
+    fireEvent.change(input, { target: { value: "Watch the alerts" } });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+
+    expect(await screen.findByTestId("new-chat-landing-error")).toHaveTextContent(
+      "Too many agents",
+    );
+    expect(input).toHaveValue("Watch the alerts");
+    expect(authenticatedFetchMock.mock.calls.some(([url]) => url === "/v1/sessions")).toBe(false);
   });
 });

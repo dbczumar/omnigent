@@ -163,13 +163,16 @@ def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
         "if the ask holds anything else, leave needs-human for the person",
         "Ask right away whenever you can't go on without a person acting",
         "a write a permission check refused",
-        "a sign-off or label only a person can set",
+        "a sign-off only a person can give",
         "a permission prompt nobody has answered",
         "a product, flag or schema decision",
-        'Name the exact action you need, such as "set `gate-ok` = <sha> on this ticket"',
+        'such as "review the pull request and sign it off", never a label to set or a commit SHA',
         "add the `needs-human` label with `omnigent_factory__ticket_update`",
     ):
         assert required in flat
+    # The app's sign-off buttons record the approval; a person never types a label or SHA.
+    assert "= <sha>" not in flat
+    assert "Never ask a person to set a label or give a commit SHA" in flat
 
 
 def test_lead_messages_a_person_on_slack_directly_by_default() -> None:
@@ -429,6 +432,13 @@ def test_on_an_agent_board_workers_resolve_conflicts_and_coordinators_dont_plan_
         assert "you're in a shared folder: don't commit" in flat
         assert "rebase onto the current base branch" in flat
         assert "re-run your tests" in flat
+        # A broken base tip in untouched files never stops a reviewed, tested merge.
+        assert "doesn't hold up your merge, and isn't a reason to ask the person" in flat
+        assert "every approval the ticket needs is in place" in flat
+        assert "merge it as pushed if you may merge" in flat
+        assert "Name the tip break in your ticket comment" in flat
+        assert "Never skip a hook or bypass a required check" in flat
+        assert "as a blocker, not a `needs-human` ask" in flat
         flat = _flat(lead)
         assert "Don't plan around which tickets touch which files" in flat
         assert 'don\'t add "waiting on" links' in flat

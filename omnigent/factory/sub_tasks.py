@@ -1,29 +1,30 @@
-"""A task's milestones: its ordered child tickets, with its progress and state derived.
+"""A task's sub-tasks: its ordered child tickets, with its progress and state derived.
 
-A task is a ticket, and its child tickets (see :meth:`place_child`) are its milestones,
+A task is a ticket, and its child tickets (see :meth:`place_child`) are its sub-tasks,
 in the parent's order. Nothing about a task is stored apart from the tickets:
 
-- **Progress** is the milestones done out of the total. A dropped milestone (labeled
+- **Progress** is the sub-tasks done out of the total. A dropped sub-task (labeled
   ``dropped-by``, and in a cancelled end stage when its board has one) or one whose
   ticket is gone doesn't count.
-- **State** is read from the milestones' stages and asks, never written: ``done`` once
-  the task is in an end stage or its last milestone is done; ``waiting`` while a
-  question is open on the task or an unfinished milestone; ``stuck`` while an
-  unfinished milestone is flagged stuck; otherwise ``in_progress``.
-- The last milestone, "outcome confirmed", reaching Done closes the task
+- **State** is read from the sub-tasks' stages and asks, never written: ``done`` once
+  the task is in an end stage or its last sub-task is done; ``waiting`` while a
+  question is open on the task or an unfinished sub-task; ``stuck`` while an
+  unfinished sub-task is flagged stuck; otherwise ``in_progress``.
+- The last sub-task, "outcome confirmed", reaching Done closes the task
   (:func:`closes`); :mod:`omnigent.omni_agents.task_briefs` makes that move.
 
-People edit milestones from the task, through these functions rather than the board:
+People edit sub-tasks from the task, through these functions rather than the board:
 add, rename or date, drop (moved to the board's cancelled stage with a reason, never
 deleted) and reorder. They need Editor on the task's project only. A write to a
-milestone on another project acts with the agent's authority, so it's limited to the
-agent's own boards: the task's project and the agents it created. A milestone on any
+sub-task on another project acts with the agent's authority, so it's limited to the
+agent's own boards: the task's project and the agents it created. A sub-task on any
 other board is changed by asking the agent.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -53,18 +54,22 @@ from omnigent.util.uuid import parse_uuid as parse_id
 
 #: The label a ticket's optional target date (``YYYY-MM-DD``) is kept in.
 TARGET_DATE_LABEL = "target-date"
-#: The label a milestone a person dropped carries, naming them, so the agent never adds
+#: The label a sub-task a person dropped carries, naming them, so the agent never adds
 #: it back without asking.
 DROPPED_BY_LABEL = "dropped-by"
+#: On a sub-task cancelled because its task was, naming that task. Its chat line is the task's.
+CANCELLED_WITH_LABEL = "cancelled-with"
 STUCK_LABEL = "stuck"
 DROP_REASON_MAX = 500
 
+_logger = logging.getLogger(__name__)
+
 TaskState = Literal["in_progress", "waiting", "stuck", "done"]
-MilestoneStatus = Literal["not_started", "in_progress", "waiting", "stuck", "done", "dropped"]
+SubTaskStatus = Literal["not_started", "in_progress", "waiting", "stuck", "done", "dropped"]
 
 
 @dataclass(frozen=True)
-class Milestone:
+class SubTask:
     """One child ticket of a task, as the task reads it.
 
     :param ticket: The child, or ``None`` when its ticket or project is gone.
@@ -84,7 +89,7 @@ class Milestone:
     hidden: bool = False
 
     @property
-    def status(self) -> MilestoneStatus | None:
+    def status(self) -> SubTaskStatus | None:
         if self.ticket is None:
             return None
         if self.stage is not None and self.stage.is_complete:
@@ -104,12 +109,12 @@ class Milestone:
 
 @dataclass(frozen=True)
 class TaskProgress:
-    """What a task's milestones say about it.
+    """What a task's sub-tasks say about it.
 
-    :param done: Milestones done.
-    :param total: Milestones that count: not dropped, and still there.
-    :param closes: Whether every milestone is done while the task is still open.
-    :param waiting_on: The milestone (or the task itself, as ``None``) whose question is
+    :param done: Sub-tasks done.
+    :param total: Sub-tasks that count: not dropped, and still there.
+    :param closes: Whether every sub-task is done while the task is still open.
+    :param waiting_on: The sub-task (or the task itself, as ``None``) whose question is
         open, first in order.
     """
 
@@ -118,9 +123,9 @@ class TaskProgress:
     state: TaskState
     closes: bool
     question: Ask | None
-    waiting_on: Milestone | None
-    stuck_on: Milestone | None
-    next_up: Milestone | None
+    waiting_on: SubTask | None
+    stuck_on: SubTask | None
+    next_up: SubTask | None
 
     def marker(self) -> dict[str, Any]:
         """What the brief is written from; a new brief is due only when this changes."""
@@ -161,16 +166,16 @@ def _internal(task_project: Project, project: Project) -> bool:
     )
 
 
-def read_milestones(
+def read_sub_tasks(
     factory: FactoryRuntime,
     task_project: Project,
     families: Mapping[str, TicketFamily],
     readable: Callable[[str], bool] | None = None,
-) -> dict[str, list[Milestone]]:
-    """Each task's milestones, by task id, reading each project's children at once.
+) -> dict[str, list[SubTask]]:
+    """Each task's sub-tasks, by task id, reading each project's children at once.
 
     The task's link authorizes reading its agent's own boards: whoever can read the task
-    sees those milestones. A milestone on another agent's board is ``hidden`` unless
+    sees those sub-tasks. A sub-task on another agent's board is ``hidden`` unless
     *readable* says the reader can read that board; without *readable* (the server's
     own reads) nothing is hidden.
     """
@@ -211,18 +216,18 @@ def read_milestones(
                 settings=settings,
             )
             found[TicketRef(project.id, ticket.id)] = (ticket, stages, project, ask)
-    milestones: dict[str, list[Milestone]] = {}
+    sub_tasks: dict[str, list[SubTask]] = {}
     for task_id, family in families.items():
         rows = []
         for ref in family.children:
             entry = found.get(ref)
             if entry is None:
-                rows.append(Milestone(ref, None, None, False, None, False))
+                rows.append(SubTask(ref, None, None, False, None, False))
                 continue
             ticket, stages, project, ask = entry
             internal = _internal(task_project, project)
             rows.append(
-                Milestone(
+                SubTask(
                     ref,
                     ticket,
                     stages.get(ticket.stage_id),
@@ -233,23 +238,23 @@ def read_milestones(
                     hidden=not internal and readable is not None and not readable(project.id),
                 )
             )
-        milestones[task_id] = rows
-    return milestones
+        sub_tasks[task_id] = rows
+    return sub_tasks
 
 
 def progress(
-    task_stage: Stage | None, task_ask: Ask | None, milestones: Sequence[Milestone]
+    task_stage: Stage | None, task_ask: Ask | None, sub_tasks: Sequence[SubTask]
 ) -> TaskProgress | None:
-    """The task's progress and state, or ``None`` for a ticket without milestones."""
-    counted = [milestone for milestone in milestones if milestone.counted]
+    """The task's progress and state, or ``None`` for a ticket without sub-tasks."""
+    counted = [sub_task for sub_task in sub_tasks if sub_task.counted]
     if not counted:
         return None
-    done = sum(milestone.status == "done" for milestone in counted)
+    done = sum(sub_task.status == "done" for sub_task in counted)
     task_complete = task_stage is not None and task_stage.is_complete
-    # The last milestone, "outcome confirmed", is the one that finishes; one moved or
+    # The last sub-task, "outcome confirmed", is the one that finishes; one moved or
     # dropped into last place while others are open doesn't finish the task.
     all_done = done == len(counted)
-    open_ones = [milestone for milestone in counted if milestone.status != "done"]
+    open_ones = [sub_task for sub_task in counted if sub_task.status != "done"]
     waiting_on = next((m for m in open_ones if m.status == "waiting"), None)
     stuck_on = next((m for m in open_ones if m.status == "stuck"), None)
     question = task_ask if task_ask is not None else (waiting_on.ask if waiting_on else None)
@@ -273,14 +278,14 @@ def progress(
     )
 
 
-def _milestones(count: int) -> str:
+def _sub_tasks(count: int) -> str:
     return f"{count} sub-task" if count == 1 else f"{count} sub-tasks"
 
 
 def done_brief(done: int, total: int) -> str:
-    """A done task's brief; a task closed with milestones open says how many finished."""
+    """A done task's brief; a task closed with sub-tasks open says how many finished."""
     if done < total:
-        return f"Done with {done} of {_milestones(total)} finished."
+        return f"Done with {done} of {_sub_tasks(total)} finished."
     return "Done: 1 sub-task finished." if total == 1 else f"Done: all {total} sub-tasks finished."
 
 
@@ -301,15 +306,15 @@ def legacy_done_briefs(done: int, total: int) -> frozenset[str]:
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
 
-    def title(milestone: Milestone) -> str:
-        assert milestone.ticket is not None
+    def title(sub_task: SubTask) -> str:
+        assert sub_task.ticket is not None
         # Everyone reading the task reads its brief; another agent's ticket isn't theirs
         # to name.
-        if not milestone.editable:
+        if not sub_task.editable:
             return "a sub-task on another board"
-        return f"“{milestone.ticket.title}”"
+        return f"“{sub_task.ticket.title}”"
 
-    count = f"{progress.done} of {_milestones(progress.total)} done"
+    count = f"{progress.done} of {_sub_tasks(progress.total)} done"
     if progress.state == "done":
         return done_brief(progress.done, progress.total)
     if progress.state == "waiting" and progress.question is not None:
@@ -355,31 +360,31 @@ def _task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask 
     )
 
 
-def milestone_needs(milestone: Milestone, user_id: str | None, levels: Mapping[str, int]) -> bool:
-    """Whether the milestone's open question is the viewer's to answer, by *levels*: the
+def sub_task_needs(sub_task: SubTask, user_id: str | None, levels: Mapping[str, int]) -> bool:
+    """Whether the sub-task's open question is the viewer's to answer, by *levels*: the
     viewer's own level on each project they can read. Answering writes to the
-    milestone's board, so a board they can't reach routes nothing to them."""
-    if milestone.ask is None or milestone.project is None or milestone.status != "waiting":
+    sub-task's board, so a board they can't reach routes nothing to them."""
+    if sub_task.ask is None or sub_task.project is None or sub_task.status != "waiting":
         return False
-    level = levels.get(milestone.project.id)
+    level = levels.get(sub_task.project.id)
     if level is None:
         return False
-    return answers(FactoryCaller(user_id, milestone.project, level), milestone.ask)
+    return answers(FactoryCaller(user_id, sub_task.project, level), sub_task.ask)
 
 
-def _milestone_view(
-    milestone: Milestone, user_id: str | None, levels: Mapping[str, int]
+def _sub_task_view(
+    sub_task: SubTask, user_id: str | None, levels: Mapping[str, int]
 ) -> dict[str, Any]:
-    ticket = milestone.ticket if not milestone.hidden else None
-    ask = milestone.ask if not milestone.hidden else None
+    ticket = sub_task.ticket if not sub_task.hidden else None
+    ask = sub_task.ask if not sub_task.hidden else None
     return {
-        **milestone.ref.view(),
+        **sub_task.ref.view(),
         "number": ticket.number if ticket else None,
         "title": ticket.title if ticket else None,
-        "status": milestone.status,
+        "status": sub_task.status,
         "target_date": target_date(ticket) if ticket else None,
         "question": ask.question if ask is not None else None,
-        "needs_you": milestone_needs(milestone, user_id, levels),
+        "needs_you": sub_task_needs(sub_task, user_id, levels),
         "dropped_by": next(
             (
                 label.get("value") or None
@@ -388,8 +393,8 @@ def _milestone_view(
             ),
             None,
         ),
-        "editable": milestone.editable,
-        "hidden": milestone.hidden,
+        "editable": sub_task.editable,
+        "hidden": sub_task.hidden,
         "updated_at": ticket.updated_at if ticket else None,
     }
 
@@ -405,26 +410,22 @@ def task_progress(
     project: Project,
     ticket: Ticket,
     readable: Callable[[str], bool] | None = None,
-) -> tuple[TaskProgress | None, list[Milestone]]:
-    """One task's progress and milestones, read now."""
+) -> tuple[TaskProgress | None, list[SubTask]]:
+    """One task's progress and sub-tasks, read now."""
     family = factory.tickets.get_family(project.id, ticket.id)
     children = family.children if family is not None else []
     if not children:
         return None, []
-    milestones = read_milestones(
+    sub_tasks = read_sub_tasks(
         factory, project, {ticket.id: TicketFamily(None, children)}, readable
     )[ticket.id]
     stages = project_stages(factory_settings(project.config))
-    derived = progress(
-        stages.get(ticket.stage_id), _task_ask(factory, project, ticket), milestones
-    )
-    return derived, milestones
+    derived = progress(stages.get(ticket.stage_id), _task_ask(factory, project, ticket), sub_tasks)
+    return derived, sub_tasks
 
 
-def task_milestones(
-    factory: FactoryRuntime, caller: FactoryCaller, task_id: str
-) -> dict[str, Any]:
-    """A task's milestones in order, with its progress and derived state."""
+def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> dict[str, Any]:
+    """A task's sub-tasks in order, with its progress and derived state."""
     require_level(caller, LEVEL_READ)
     ticket = _task(factory, caller, task_id)
     levels: dict[str, int | None] = {caller.project.id: caller.level}
@@ -439,22 +440,22 @@ def task_milestones(
                 levels[project_id] = None
         return levels[project_id]
 
-    derived, milestones = task_progress(
+    derived, sub_tasks = task_progress(
         factory, caller.project, ticket, lambda project_id: level_on(project_id) is not None
     )
-    for milestone in milestones:
-        if milestone.project is not None:
-            level_on(milestone.project.id)
+    for sub_task in sub_tasks:
+        if sub_task.project is not None:
+            level_on(sub_task.project.id)
     readable = {key: value for key, value in levels.items() if value is not None}
     return {
-        "object": "task.milestones",
+        "object": "task.sub_tasks",
         "task_id": ticket.id,
         "progress": progress_view(derived),
-        "data": [_milestone_view(milestone, caller.user_id, readable) for milestone in milestones],
+        "data": [_sub_task_view(sub_task, caller.user_id, readable) for sub_task in sub_tasks],
     }
 
 
-# ── Editing milestones ───────────────────────────────────────────────────────
+# ── Editing sub-tasks ───────────────────────────────────────────────────────
 
 
 def _person(caller: FactoryCaller) -> None:
@@ -489,22 +490,22 @@ def _who(caller: FactoryCaller) -> str:
     return caller.user_id or "someone"
 
 
-def _milestone(
+def _sub_task(
     factory: FactoryRuntime, caller: FactoryCaller, task: Ticket, child: TicketRef
-) -> tuple[Milestone, Project, FactoryCaller]:
-    """*child* as one of *task*'s milestones the caller may change, with a caller acting
+) -> tuple[SubTask, Project, FactoryCaller]:
+    """*child* as one of *task*'s sub-tasks the caller may change, with a caller acting
     with the agent's authority on its project."""
     family = factory.tickets.get_family(caller.project.id, task.id)
     if family is None or child not in family.children:
         raise OmnigentError(
             "That ticket isn't one of this task's sub-tasks", code=ErrorCode.INVALID_INPUT
         )
-    milestone = read_milestones(factory, caller.project, {task.id: TicketFamily(None, [child])})[
+    sub_task = read_sub_tasks(factory, caller.project, {task.id: TicketFamily(None, [child])})[
         task.id
     ][0]
-    if milestone.ticket is None:
+    if sub_task.ticket is None:
         raise OmnigentError("That sub-task's ticket is gone", code=ErrorCode.NOT_FOUND)
-    if not milestone.editable:
+    if not sub_task.editable:
         raise OmnigentError(
             "That sub-task is on another agent's board; ask this agent to change it",
             code=ErrorCode.FORBIDDEN,
@@ -519,7 +520,7 @@ def _milestone(
     # The task's link and the person's Editor access on the task authorize this write on
     # the agent's own board, which the person may have no access to.
     acting = replace(caller, project=project, level=LEVEL_EDIT)
-    return milestone, project, acting
+    return sub_task, project, acting
 
 
 def _ref(project_id: str | None, ticket_id: str, home: str) -> TicketRef:
@@ -533,19 +534,19 @@ def _ref(project_id: str | None, ticket_id: str, home: str) -> TicketRef:
 def _note(
     factory: FactoryRuntime, caller: FactoryCaller, task: Ticket, change: dict[str, Any]
 ) -> None:
-    """One timeline line on the task for a milestone change made on its child."""
+    """One timeline line on the task for a sub-task change made on its child."""
     event = factory.tickets.append_event(
         caller.project.id,
         task.id,
         kind="updated",
-        payload={"changes": {"milestone": change}},
+        payload={"changes": {"sub_task": change}},
         actor=caller.actor,
     )
     if event is not None:
         factory.ticket_events_written(event, [event])
 
 
-def add_milestone(
+def add_sub_task(
     factory: FactoryRuntime,
     caller: FactoryCaller,
     task_id: str,
@@ -554,7 +555,7 @@ def add_milestone(
     position: int | None = None,
     target_date: str | None = None,
 ) -> dict[str, Any]:
-    """File a milestone on the task's project and place it among the task's milestones.
+    """File a sub-task on the task's project and place it among the task's sub-tasks.
 
     It's related to the task too, so a person's chat with the agent reads it as theirs;
     the agent's team decides who does it.
@@ -578,10 +579,10 @@ def add_milestone(
         related_ids=[task.id],
     )
     tickets.place_child(factory, caller, task.id, created["id"], position=position)
-    return task_milestones(factory, caller, task.id)
+    return task_sub_tasks(factory, caller, task.id)
 
 
-def edit_milestone(
+def edit_sub_task(
     factory: FactoryRuntime,
     caller: FactoryCaller,
     task_id: str,
@@ -591,30 +592,30 @@ def edit_milestone(
     title: str | None = None,
     target_date: str | None = None,
 ) -> dict[str, Any]:
-    """Rename a milestone or set or clear (``""``) its target date.
+    """Rename a sub-task or set or clear (``""``) its target date.
 
-    A milestone already being worked on, without an open question, also gets a comment
+    A sub-task already being worked on, without an open question, also gets a comment
     saying what changed, which reaches its assignee.
     """
     _person(caller)
     task = _task(factory, caller, task_id)
     child = _ref(child_project_id, child_ticket_id, caller.project.id)
-    milestone, _project, acting = _milestone(factory, caller, task, child)
-    assert milestone.ticket is not None
+    sub_task, _project, acting = _sub_task(factory, caller, task, child)
+    assert sub_task.ticket is not None
     date = _valid_date(target_date)
     title = title.strip() if title is not None else None
-    renamed = title if title and title != milestone.ticket.title else None
-    dated = date if date is not None and date != (target_date_of(milestone) or "") else None
+    renamed = title if title and title != sub_task.ticket.title else None
+    dated = date if date is not None and date != (target_date_of(sub_task) or "") else None
     if renamed is None and dated is None:
-        return task_milestones(factory, caller, task.id)
+        return task_sub_tasks(factory, caller, task.id)
     said = []
     if renamed is not None:
         said.append(f"renamed this sub-task to “{renamed}”")
     if dated is not None:
         said.append(f"set its target date to {dated}" if dated else "cleared its target date")
-    # A person's comment on a milestone with an open question would count as their
+    # A person's comment on a sub-task with an open question would count as their
     # answer, so a waiting one hears of the change from the task's timeline instead.
-    working = milestone.status in ("in_progress", "stuck")
+    working = sub_task.status in ("in_progress", "stuck")
     tickets.update_ticket(
         factory,
         acting,
@@ -630,14 +631,14 @@ def edit_milestone(
     if dated is not None:
         change["target_date"] = dated or None
     _note(factory, caller, task, change)
-    return task_milestones(factory, caller, task.id)
+    return task_sub_tasks(factory, caller, task.id)
 
 
-def target_date_of(milestone: Milestone) -> str | None:
-    return target_date(milestone.ticket) if milestone.ticket is not None else None
+def target_date_of(sub_task: SubTask) -> str | None:
+    return target_date(sub_task.ticket) if sub_task.ticket is not None else None
 
 
-def drop_milestone(
+def drop_sub_task(
     factory: FactoryRuntime,
     caller: FactoryCaller,
     task_id: str,
@@ -646,7 +647,7 @@ def drop_milestone(
     child_project_id: str | None = None,
     reason: str,
 ) -> dict[str, Any]:
-    """Drop a milestone with *reason*, never deleting it: move it to its board's cancelled
+    """Drop a sub-task with *reason*, never deleting it: move it to its board's cancelled
     stage, and mark who dropped it so the agent doesn't add it back unasked."""
     _person(caller)
     reason = reason.strip()
@@ -654,8 +655,8 @@ def drop_milestone(
         raise OmnigentError("Say why the sub-task is dropped", code=ErrorCode.INVALID_INPUT)
     task = _task(factory, caller, task_id)
     child = _ref(child_project_id, child_ticket_id, caller.project.id)
-    milestone, project, acting = _milestone(factory, caller, task, child)
-    if milestone.status in ("done", "dropped"):
+    sub_task, project, acting = _sub_task(factory, caller, task, child)
+    if sub_task.status in ("done", "dropped"):
         raise OmnigentError("That sub-task is already finished", code=ErrorCode.INVALID_INPUT)
     dropped = dropped_stage(project_stages(factory_settings(project.config)))
     # A board without a cancelled stage keeps the ticket where it is; its label is what
@@ -672,10 +673,116 @@ def drop_milestone(
         comment=f"{_who(caller)} dropped this sub-task from the task: {reason}",
     )
     _note(factory, caller, task, {"action": "dropped", **child.view(), "reason": reason})
-    return task_milestones(factory, caller, task.id)
+    return task_sub_tasks(factory, caller, task.id)
 
 
-def move_milestone(
+def cancel_open_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task: Ticket) -> None:
+    """Cancel the unfinished sub-tasks of *task*, just cancelled by *caller*, with it.
+
+    Done sub-tasks stay done. Each cancelled one ends its worker as any end stage does,
+    and is labeled with the task so its chat hears of it only through the task's line
+    and reopening the task brings it back. One timeline line on the task names them.
+    Only the agent's own boards are written; a failure on one sub-task is logged and
+    leaves the rest to go on.
+    """
+    from omnigent.factory.tickets import LABELS_MAX
+
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or not family.children:
+        return
+    cancelled: list[str] = []
+    for sub_task in read_sub_tasks(factory, caller.project, {task.id: family})[task.id]:
+        child = sub_task.ticket
+        if (
+            child is None
+            or sub_task.project is None
+            or not sub_task.editable
+            or sub_task.status in ("done", "dropped")
+        ):
+            continue
+        stages = project_stages(factory_settings(sub_task.project.config))
+        stage = dropped_stage(stages)
+        # Read again: a worker may have finished it since the sub-tasks were read.
+        current = factory.tickets.get_ticket(sub_task.project.id, child.id)
+        if stage is None or current is None or _is_complete(stages, current):
+            continue
+        # A sub-task with no room for the label is still cancelled, and keeps its own line.
+        room = sum(1 for label in current.labels if label.get("key") != CANCELLED_WITH_LABEL)
+        labels = [{"key": CANCELLED_WITH_LABEL, "value": task.id}] if room < LABELS_MAX else []
+        acting = _cascade_caller(factory, caller, sub_task.project)
+        if acting is None:
+            continue
+        try:
+            tickets.update_ticket(factory, acting, child.id, stage_id=stage.id, add_labels=labels)
+        except Exception:
+            _logger.warning("Couldn't cancel sub-task %s with its task", child.id, exc_info=True)
+            continue
+        if child.number is not None:
+            cancelled.append(f"T-{child.number}")
+    if cancelled:
+        _note(factory, caller, task, {"action": "cancelled", "references": cancelled})
+
+
+def restore_cancelled_sub_tasks(
+    factory: FactoryRuntime, caller: FactoryCaller, task: Ticket
+) -> None:
+    """Bring back the sub-tasks cancelled with *task*, which *caller* just reopened.
+
+    Each goes back to its board's first stage without the label, so the reopened task
+    doesn't read as finished and a later cancel of it alone is told as usual.
+    """
+    family = factory.tickets.get_family(caller.project.id, task.id)
+    if family is None or not family.children:
+        return
+    for sub_task in read_sub_tasks(factory, caller.project, {task.id: family})[task.id]:
+        child = sub_task.ticket
+        if child is None or sub_task.project is None or not sub_task.editable:
+            continue
+        if not any(
+            label.get("key") == CANCELLED_WITH_LABEL and label.get("value") == task.id
+            for label in child.labels
+        ):
+            continue
+        stages = project_stages(factory_settings(sub_task.project.config))
+        acting = _cascade_caller(factory, caller, sub_task.project)
+        if acting is None:
+            continue
+        try:
+            tickets.update_ticket(
+                factory,
+                acting,
+                child.id,
+                stage_id=stages.initial.id if sub_task.status == "dropped" else None,
+                remove_labels=[CANCELLED_WITH_LABEL],
+            )
+        except Exception:
+            _logger.warning("Couldn't reopen sub-task %s with its task", child.id, exc_info=True)
+
+
+def _cascade_caller(
+    factory: FactoryRuntime, caller: FactoryCaller, project: Project
+) -> FactoryCaller | None:
+    """Who edits a sub-task on *project* for a task *caller* moved, or ``None`` to skip it.
+
+    A person edits the agent's own boards as they edit its sub-tasks; an agent session
+    only with its own Editor access there.
+    """
+    if caller.source_session_id is None:
+        return replace(caller, project=project, level=LEVEL_EDIT)
+    try:
+        acting = tickets.caller_on(factory, caller, project.id, writing=True)
+        require_level(acting, LEVEL_EDIT)
+    except OmnigentError:
+        return None
+    return acting
+
+
+def _is_complete(stages: Stages, ticket: Ticket) -> bool:
+    stage = stages.get(ticket.stage_id) if ticket.stage_id else None
+    return stage is not None and stage.is_complete
+
+
+def move_sub_task(
     factory: FactoryRuntime,
     caller: FactoryCaller,
     task_id: str,
@@ -684,8 +791,8 @@ def move_milestone(
     child_project_id: str | None = None,
     position: int,
 ) -> dict[str, Any]:
-    """Move a milestone to *position* in the task's order. The order is the task's own,
-    so this needs no access to the milestone's board."""
+    """Move a sub-task to *position* in the task's order. The order is the task's own,
+    so this needs no access to the sub-task's board."""
     _person(caller)
     task = _task(factory, caller, task_id)
     child = _ref(child_project_id, child_ticket_id, caller.project.id)
@@ -702,28 +809,28 @@ def move_milestone(
         raise OmnigentError(str(exc), code=ErrorCode.INVALID_INPUT) from exc
     if written is not None:
         tickets._announce_family_write(factory, written)
-    return task_milestones(factory, caller, task.id)
+    return task_sub_tasks(factory, caller, task.id)
 
 
-def milestone_progress(
+def sub_task_progress(
     factory: FactoryRuntime,
     project: Project,
     tasks: Iterable[Ticket],
     families: Mapping[str, TicketFamily],
     asks: Mapping[str, Ask | None],
-) -> tuple[dict[str, TaskProgress | None], dict[str, list[Milestone]]]:
+) -> tuple[dict[str, TaskProgress | None], dict[str, list[SubTask]]]:
     """Each task's progress, for a list of a project's tasks read together."""
     with_children = {
         ticket_id: family for ticket_id, family in families.items() if family.children
     }
-    milestones = read_milestones(factory, project, with_children) if with_children else {}
+    sub_tasks = read_sub_tasks(factory, project, with_children) if with_children else {}
     stages = project_stages(factory_settings(project.config))
     return (
         {
             ticket.id: progress(
-                stages.get(ticket.stage_id), asks.get(ticket.id), milestones.get(ticket.id, [])
+                stages.get(ticket.stage_id), asks.get(ticket.id), sub_tasks.get(ticket.id, [])
             )
             for ticket in tasks
         },
-        milestones,
+        sub_tasks,
     )

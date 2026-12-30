@@ -181,7 +181,7 @@ def test_phone_agent_chat_opens_tasks_from_the_header_in_one_tap(
 
 #: Near the longest choice an ask may offer, as a whole sentence.
 _LONG_CHOICE = (
-    "Leave the milestones open; I'll describe them in the thread once the release notes "
+    "Leave the sub-tasks open; I'll describe them in the thread once the release notes "
     "are drafted and checked"
 )
 
@@ -200,7 +200,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
     base_url, db_uri = board_server
     page.set_viewport_size(viewport)
     session_id, _board, _asked_id = _agent_thread_with_ask(
-        base_url, db_uri, "Which milestones should stay open?", options=("Red", _LONG_CHOICE)
+        base_url, db_uri, "Which sub-tasks should stay open?", options=("Red", _LONG_CHOICE)
     )
 
     page.goto(f"{base_url}/c/{session_id}")
@@ -299,7 +299,8 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     row = scope.locator("[data-testid^='global-task-']", has=title_in_row)
     title = row.locator("[data-testid^='task-row-title-']")
     expect(title).to_be_visible(timeout=60_000)
-    chip = row.locator("[data-testid^='task-row-hand-off-']")
+    # The hand-off leads the row's one gray line.
+    chip = row.locator("[data-testid^='task-row-subtitle-'] > span").first
     expect(chip).to_contain_text(f"Handed to {_LONG_AGENT}")
 
     row_box, title_box, chip_box = (locator.bounding_box() for locator in (row, title, chip))
@@ -308,11 +309,11 @@ def test_a_long_hand_off_chip_leaves_the_task_title_its_width(
     assert title_box["width"] >= 0.6 * row_box["width"], (title_box, row_box)
     # At most two lines.
     assert title_box["height"] <= 2 * 20 + 1, title_box
-    # The chip sits under the title and stays inside the row, shortened, with the whole
-    # status in its tooltip.
+    # The line sits under the title and stays inside the row, shortened, with the whole
+    # line in its tooltip.
     assert chip_box["y"] >= title_box["y"] + title_box["height"] - 0.5, (chip_box, title_box)
     assert chip_box["x"] + chip_box["width"] <= row_box["x"] + row_box["width"] + 0.5
-    expect(chip).to_have_attribute("title", chip.text_content() or "")
+    assert (chip.get_attribute("title") or "").startswith(f"Handed to {_LONG_AGENT}")
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-hand-off-chip-{name}.png"))

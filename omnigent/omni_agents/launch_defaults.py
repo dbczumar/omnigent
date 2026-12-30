@@ -13,6 +13,9 @@ Code only picks among the models it names as a default (a family alias such as
 ``opus``, or the row it marks as its own default): a picker can also list newer
 models the organization hasn't made a default, and those may bill somewhere a
 session can't run.
+
+Once one of an agent's sessions answers, its model is known to work, so the
+agent's next runs and workers start on it wherever their host lists it.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ DEFAULT_AGENT_EFFORT = "medium"
 DEFAULTS_APPLIED_LABEL_KEY = "omni_agent.launch_defaults"
 #: The label's value: applied under the current pick rule.
 DEFAULTS_APPLIED = "2"
+#: The label's value once a person picked "Default": the launch keeps it.
+DEFAULTS_DEFAULT_PICKED = "default"
 #: Applied under the earlier rule, which took a Claude host's newest listed
 #: model even when nothing named it a default. Such a pick is moved once.
 _LEGACY_DEFAULTS_APPLIED = "1"
@@ -191,6 +196,74 @@ def is_budget_exhausted(host_id: str | None, harness: str | None, model: str | N
     return bool(model) and model.lower() in budget_exhausted_models(host_id, harness)
 
 
+#: How long a model that never answered a run is passed over on its host. Much
+#: shorter than the budget skip, so one bad minute doesn't drop a model for good.
+UNRESPONSIVE_SKIP_S = 30 * 60
+# (host id, harness, lowercased model) -> monotonic time it was seen unresponsive.
+_unresponsive: dict[tuple[str, str, str], float] = {}
+
+
+def note_model_unresponsive(host_id: str | None, harness: str | None, model: str | None) -> None:
+    """Remember that *model* never answered on *host_id*, so launches there pass it over."""
+    if host_id and harness and model:
+        _unresponsive[(host_id, harness, model.lower())] = time.monotonic()
+
+
+def _skipped_models(host_id: str | None, harness: str | None) -> frozenset[str]:
+    """The models a launch on *host_id* passes over: out of budget, or recently unresponsive."""
+    if not host_id or not harness:
+        return frozenset()
+    cutoff = time.monotonic() - UNRESPONSIVE_SKIP_S
+    for key in [key for key, seen in _unresponsive.items() if seen < cutoff]:
+        del _unresponsive[key]
+    unresponsive = frozenset(
+        model for host, kind, model in _unresponsive if host == host_id and kind == harness
+    )
+    return budget_exhausted_models(host_id, harness) | unresponsive
+
+
+#: How long the model an agent last answered on is preferred for its new sessions.
+ANSWERED_MODEL_TTL_S = 24 * 60 * 60
+# Agent project id -> (concrete model a session there last answered on, monotonic time).
+# A host can list a newer model it can't serve; one the agent's chat just answered on
+# is known to work, so its runs and workers start there too.
+_answered_models: dict[str, tuple[str, float]] = {}
+
+
+def note_model_answered(project_id: str | None, model: str | None) -> None:
+    """Remember that a session in agent project *project_id* just answered on *model*."""
+    if project_id and model:
+        _answered_models[project_id] = (_model_key(model), time.monotonic())
+
+
+def answered_model(project_id: str | None) -> str | None:
+    """The model an agent's session last answered on, lowercased, or ``None``."""
+    entry = _answered_models.get(project_id) if project_id else None
+    if entry is None:
+        return None
+    model, seen = entry
+    if time.monotonic() - seen > ANSWERED_MODEL_TTL_S:
+        _answered_models.pop(project_id or "", None)
+        return None
+    return model
+
+
+def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> str | None:
+    """The id of the host's row that runs *model*, unless it's skipped."""
+    if model is None:
+        return None
+    matches = [
+        row
+        for row in rows
+        if isinstance(row, Mapping)
+        and isinstance(row.get("id"), str)
+        and row["id"]
+        and _model_key(str(row.get("model") or row["id"])) == model
+        and not _is_exhausted(row, skip)
+    ]
+    return str(max(matches, key=_rank)["id"]) if matches else None
+
+
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
     # A family alias such as "opus" runs its concrete model, so either name counts.
     return any(str(row.get(key) or "").lower() in skip for key in ("id", "model"))
@@ -253,19 +326,23 @@ async def _usable_rows(harness: str, model_options: Callable[[str], Any]) -> lis
 
 
 async def default_model(
-    harness: str, model_options: Callable[[str], Any], *, host_id: str | None = None
+    harness: str,
+    model_options: Callable[[str], Any],
+    *,
+    host_id: str | None = None,
+    proven: str | None = None,
 ) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
     :param model_options: Awaitable factory returning the host's rows for a harness.
     :param host_id: The host, so a model recently out of budget there is skipped.
+    :param proven: A concrete model known to answer (see :func:`answered_model`);
+        it wins when the host lists it.
     """
     try:
-        return pick_default_model(
-            harness,
-            await _usable_rows(harness, model_options),
-            skip=budget_exhausted_models(host_id, harness),
-        )
+        rows = await _usable_rows(harness, model_options)
+        skip = _skipped_models(host_id, harness)
+        return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
         return None
@@ -281,10 +358,12 @@ async def apply_agent_launch_defaults(
 ) -> None:
     """Pin an agent's session to the strongest model at Medium, once.
 
-    Only fills what is unset, so a model or effort someone picked stays. Once
-    a model is settled the session is marked, so a later "Default" pick
-    survives relaunches; a host that couldn't list its models in time is asked
-    again on the next launch. Never raises, so it can't fail a launch.
+    Only fills what is unset, so a model or effort someone picked stays,
+    "Default" included. The session is marked only once it has a model; a
+    session marked but left with none that nobody chose (a harness switch drops
+    the model, and the new harness's host may not list its models in time) is
+    pinned again, so it never starts on whatever lightweight model the host
+    falls back to. Never raises, so it can't fail a launch.
 
     :param conv: The session about to launch.
     :param conversation_store: Where the pinned values are saved.
@@ -310,7 +389,10 @@ async def _apply(
 
     if harness is None:
         return
-    if not after_harness_switch and DEFAULTS_APPLIED_LABEL_KEY in conv.labels:
+    mark = conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+    if not after_harness_switch and mark == DEFAULTS_DEFAULT_PICKED:
+        return
+    if not after_harness_switch and mark is not None and conv.model_override is not None:
         await _move_legacy_pick(conv, conversation_store, harness, model_options)
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
@@ -318,7 +400,12 @@ async def _apply(
     model = (
         None
         if conv.model_override is not None
-        else await default_model(harness, model_options, host_id=conv.host_id)
+        else await default_model(
+            harness,
+            model_options,
+            host_id=conv.host_id,
+            proven=answered_model(conv.project_id),
+        )
     )
     effort = default_effort(harness)
 
@@ -477,7 +564,7 @@ async def _repin_retired(
 
     if harness is None or not await asyncio.to_thread(_is_agent_session, conv):
         return None
-    skip = budget_exhausted_models(conv.host_id, harness) | {retired.lower()}
+    skip = _skipped_models(conv.host_id, harness) | {retired.lower()}
     target = pick_default_model(harness, await _usable_rows(harness, model_options), skip=skip)
     if target is None:
         return None
@@ -709,3 +796,83 @@ async def _move(
         extra={"session_id": conv.id, "from_model": failed, "model_override": target},
     )
     return target
+
+
+# Text Claude Code writes in place of a reply when the model call failed.
+_CLI_ERROR_REPLY = re.compile(r"\A\s*(?:Please run /login\s*·\s*)?API Error\b")
+# Session id -> the reply item last credited, so a later idle (after a model
+# switch, say) can't credit the new model with an old reply.
+_credited_replies: dict[str, str] = {}
+_CREDITED_REPLIES_MAX = 4096
+
+
+def reset_answered_models() -> None:
+    """Forget every recorded answer, as when a server starts."""
+    _answered_models.clear()
+    _credited_replies.clear()
+
+
+def _model_key(model: str) -> str:
+    """*model* spelled for comparison: lowercased, without a context marker or catalog prefix."""
+    key = model.strip().lower().removesuffix("[1m]")
+    at = key.find("claude-")
+    return key[at:] if at > 0 else key
+
+
+def _is_error_reply(text: str) -> bool:
+    from omnigent.runner.launch_failure import (
+        is_model_endpoint_disabled_error,
+        plain_budget_api_error,
+    )
+
+    return bool(
+        _CLI_ERROR_REPLY.match(text)
+        or is_model_endpoint_disabled_error(text)
+        or plain_budget_api_error(text) is not None
+    )
+
+
+def _latest_reply(conversation_store: ConversationStore, conversation_id: str) -> Any | None:
+    """The newest assistant message after the last user message, or ``None``."""
+    from omnigent.entities.conversation import MessageData
+
+    page = conversation_store.list_items(conversation_id, limit=20, order="desc", type="message")
+    for item in page.data:
+        data = item.data
+        if not isinstance(data, MessageData) or data.is_meta:
+            continue
+        return item if data.role == "assistant" else None
+    return None
+
+
+def note_answered_turn(conversation_store: ConversationStore, conversation_id: str) -> None:
+    """Record the model an agent's session answered on, once its turn ended with a reply.
+
+    Wired as a turn-ended and run-succeeded hook, so it runs on the live-state
+    worker and must stay quick. A reply that is Claude Code's own error text
+    doesn't count, and each reply is credited once. Never raises.
+
+    :param conversation_store: Where the session is read.
+    :param conversation_id: The session whose turn just ended.
+    """
+    try:
+        conv = conversation_store.get_conversation(conversation_id)
+        model = None if conv is None else conv.reported_model or conv.model_override
+        if conv is None or model is None or not conv.project_id:
+            return
+        if not _is_agent_session(conv):
+            return
+        reply = _latest_reply(conversation_store, conversation_id)
+        if reply is None or _credited_replies.get(conversation_id) == reply.id:
+            return
+        from omnigent.server.routes._sessions.helpers import _message_text
+
+        text = _message_text(reply.data.content)
+        if not text or _is_error_reply(text):
+            return
+        if len(_credited_replies) >= _CREDITED_REPLIES_MAX:
+            _credited_replies.clear()
+        _credited_replies[conversation_id] = reply.id
+        note_model_answered(conv.project_id, model)
+    except Exception:
+        _logger.debug("couldn't record %s's answering model", conversation_id, exc_info=True)

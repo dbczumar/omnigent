@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpToLineIcon,
@@ -8,11 +8,13 @@ import {
   PlusIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
+  SmilePlusIcon,
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
 import { toast } from "sonner";
-import { AgentEntryHoverCard } from "@/components/omniAgents/AgentEntry";
+import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
+import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,24 +23,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
+import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
 import { cn } from "@/lib/utils";
 import {
   DELETED_OMNI_AGENTS_QUERY_KEY,
+  NEW_AGENT_CHAT_PATH,
   OMNI_AGENTS_QUERY_KEY,
   canChatWithOmniAgent,
   canEditOmniAgent,
-  createOmniAgent,
   getOmniAgentThread,
   listDeletedOmniAgents,
   listOmniAgents,
@@ -48,6 +42,8 @@ import {
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
+import { AgentIconPalette, useChangeAgentIcon } from "@/components/omniAgents/AgentIconPalette";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
@@ -109,7 +105,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     onNavigate?.();
   };
   const [collapsed, setCollapsed] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<OmniAgent | null>(null);
   const [sharing, setSharing] = useState<OmniAgent | null>(null);
   // Creators the viewer expanded or collapsed by hand; otherwise a creator is open
@@ -121,6 +116,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
   });
+  const { agentWorking } = useOmniAgentsWorking({ enabled: agents.length > 0 });
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
@@ -207,7 +203,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           title="New agent"
           data-testid="sidebar-agents-new"
           className="mobile-touch-target absolute top-1/2 right-1 size-6 -translate-y-1/2"
-          onClick={() => setCreating(true)}
+          onClick={() => navigate(NEW_AGENT_CHAT_PATH)}
         >
           <PlusIcon className="ui-icon" />
         </Button>
@@ -220,6 +216,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
               <li key={agent.id}>
                 <AgentRow
                   agent={agent}
+                  working={agentWorking(agent.id)}
                   active={agent.id === activeAgentId}
                   onOpen={() => void open(agent)}
                   onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
@@ -240,6 +237,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       <li key={child.id}>
                         <AgentRow
                           agent={child}
+                          working={agentWorking(child.id)}
                           nested
                           active={child.id === activeAgentId}
                           onOpen={() => {
@@ -269,6 +267,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                   <li key={agent.id}>
                     <AgentRow
                       agent={agent}
+                      working={agentWorking(agent.id)}
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
@@ -297,17 +296,13 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           }}
         />
       )}
-      <NewAgentDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={(agent) => navigate(agentDestination(agent, null))}
-      />
     </section>
   );
 }
 
 function AgentRow({
   agent,
+  working = false,
   nested = false,
   active = false,
   caret,
@@ -318,6 +313,8 @@ function AgentRow({
   onDelete,
 }: {
   agent: OmniAgent;
+  /** A turn is running in one of its sessions, its task workers' included. */
+  working?: boolean;
   nested?: boolean;
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
@@ -331,9 +328,12 @@ function AgentRow({
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
   // Omni can't be deleted, only reset from its Settings page, so its row has no menu.
   const menu = agent.builtin !== "omni";
+  // Only its owner and Managers change an agent's look.
+  const [pickingIcon, setPickingIcon] = useState(false);
+  const canChangeIcon = menu && canEditOmniAgent(agent);
   return (
     <div className="group/agent relative flex items-center">
-      <AgentEntryHoverCard agent={agent} testId={`${testId}-entry`}>
+      <AgentHoverCard agent={agent} testId={`${testId}-entry`}>
         <button
           type="button"
           data-testid={testId}
@@ -352,16 +352,29 @@ function AgentRow({
         >
           <AgentIcon agent={agent} />
           <span className="min-w-0 truncate">{agent.name}</span>
+          {working && (
+            <span
+              data-testid={`${testId}-working`}
+              aria-label={`${agent.name} is working`}
+              role="status"
+              className="ml-auto flex shrink-0 items-center pl-1"
+            >
+              <RunningDot />
+            </span>
+          )}
           {agent.is_new && (
             <span
               data-testid={`${testId}-new`}
-              className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
+              className={cn(
+                !working && "ml-auto",
+                "shrink-0 rounded px-1 text-xs font-medium text-primary",
+              )}
             >
               new
             </span>
           )}
         </button>
-      </AgentEntryHoverCard>
+      </AgentHoverCard>
       {caret && (
         <Button
           variant="ghost"
@@ -385,12 +398,60 @@ function AgentRow({
           testId={testId}
           besideCaret={Boolean(caret)}
           onOpenSettings={onOpenSettings}
+          onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
           onDelete={onDelete}
         />
       )}
+      {canChangeIcon && (
+        <AgentIconPicker
+          agent={agent}
+          testId={testId}
+          besideCaret={Boolean(caret)}
+          open={pickingIcon}
+          onOpenChange={setPickingIcon}
+        />
+      )}
     </div>
+  );
+}
+
+/** The palette "Change icon" opens, anchored where the row's "…" menu sits. */
+function AgentIconPicker({
+  agent,
+  testId,
+  besideCaret,
+  open,
+  onOpenChange,
+}: {
+  agent: OmniAgent;
+  testId: string;
+  besideCaret: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const changeIcon = useChangeAgentIcon();
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverAnchor
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute top-1/2 size-6 -translate-y-1/2",
+          besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
+        )}
+      />
+      <PopoverContent align="start" className="w-auto p-1" data-testid={`${testId}-icon-picker`}>
+        <AgentIconPalette
+          value={agent.icon}
+          testId={`${testId}-icon-palette`}
+          onPick={(icon) => {
+            onOpenChange(false);
+            if (icon !== agent.icon) changeIcon.mutate({ agent, icon });
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -400,6 +461,7 @@ function AgentRowMenu({
   testId,
   besideCaret,
   onOpenSettings,
+  onChangeIcon,
   onPromote,
   onShare,
   onDelete,
@@ -408,12 +470,16 @@ function AgentRowMenu({
   testId: string;
   besideCaret: boolean;
   onOpenSettings: () => void;
+  /** Opens the icon palette; absent for Omni and when the caller can't edit the agent. */
+  onChangeIcon?: () => void;
   onPromote?: () => void;
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
+  // Opened once the menu has closed: its focus trap would pull focus out of the palette.
+  const changeIconOnCloseRef = useRef(false);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -430,7 +496,16 @@ function AgentRowMenu({
           <MoreHorizontalIcon className="ui-icon" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={cn("min-w-44", SIDEBAR_PHONE_MENU)}>
+      <DropdownMenuContent
+        align="start"
+        className={cn("min-w-44", SIDEBAR_PHONE_MENU)}
+        onCloseAutoFocus={(event) => {
+          if (!changeIconOnCloseRef.current) return;
+          changeIconOnCloseRef.current = false;
+          event.preventDefault();
+          onChangeIcon?.();
+        }}
+      >
         {onPromote && (
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
@@ -441,6 +516,17 @@ function AgentRowMenu({
           <UserPlusIcon />
           Share…
         </DropdownMenuItem>
+        {onChangeIcon && (
+          <DropdownMenuItem
+            data-testid={`${testId}-change-icon`}
+            onSelect={() => {
+              changeIconOnCloseRef.current = true;
+            }}
+          >
+            <SmilePlusIcon />
+            Change icon
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem data-testid={`${testId}-settings`} onSelect={onOpenSettings}>
           <SlidersHorizontalIcon />
           Agent settings
@@ -528,82 +614,4 @@ export function restoreHint(agent: OmniAgent): string {
     day: "numeric",
   });
   return `Can be restored until ${until}`;
-}
-
-function NewAgentDialog({
-  open,
-  onOpenChange,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onCreated: (agent: OmniAgent) => void;
-}) {
-  const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    setError(null);
-    try {
-      const agent = await createOmniAgent({ name: name.trim() });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
-        // The composer resolves `?project=` from the projects list.
-        queryClient.invalidateQueries({ queryKey: ["projects"] }),
-      ]);
-      setName("");
-      onOpenChange(false);
-      onCreated(agent);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-3">
-          <DialogHeader>
-            <DialogTitle>New agent</DialogTitle>
-            <DialogDescription>
-              An agent keeps one ongoing thread with you. Give it a purpose and instructions later
-              in Agent settings.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            aria-label="Name"
-            placeholder="Name"
-            value={name}
-            maxLength={120}
-            onChange={(event) => setName(event.target.value)}
-            autoFocus
-          />
-          {/* The server pins this on each of the agent's sessions at its first launch. */}
-          <div
-            className="flex items-baseline justify-between gap-3 text-sm"
-            data-testid="new-agent-model"
-            title="Its chats start on the strongest model the host offers. Pick another in any chat."
-          >
-            <span className="font-medium">Model</span>
-            <span className="text-muted-foreground">Strongest available · Medium effort</span>
-          </div>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saving || name.trim() === ""}>
-              Create
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
 }

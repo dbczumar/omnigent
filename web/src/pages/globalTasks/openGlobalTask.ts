@@ -1,14 +1,47 @@
 import type { GlobalTask } from "@/lib/globalTasksApi";
-import { getOmniAgentThread } from "@/lib/omniAgentsApi";
+import { getOmniAgent, getOmniAgentTaskChat, TASK_CHAT_PARAM } from "@/lib/omniAgentsApi";
 import { openTasksTab } from "@/store/sessionTasksActions";
-import { focusNextAgentThread, openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
+import { type FocusedTaskRef, openTask as focusTask, showTaskDetail } from "@/store/taskFocus";
+
+/** The new chat with an agent that starts the chat about *ticketId*. */
+export function taskChatLandingPath(agent: { id: string; name: string }, ticketId: string): string {
+  // Named by id too, so an agent shared with the viewer isn't a same-named one of theirs.
+  return (
+    `/?project=${encodeURIComponent(agent.name)}&agent=${encodeURIComponent(agent.id)}` +
+    `&${TASK_CHAT_PARAM}=${encodeURIComponent(ticketId)}`
+  );
+}
 
 /**
- * Where a Tasks page row goes. A task on an agent's board opens in the viewer's thread
- * with that agent, focused on the task with its detail in the Tasks tab, so the agent's
- * board stays internal. Before that thread exists, a new chat with the agent starts it.
- * A project task opens on its project's page, as does an agent's task when its thread
- * can't be read.
+ * Open the viewer's chat with an agent about one of its tasks, with the task's detail
+ * beside it. The first open starts that chat; later ones bring the same chat back. From
+ * that chat itself (*from*), the detail opens in place.
+ *
+ * :param agent: The agent, with its name when the caller has it.
+ * :raises: When the task or the agent can't be read by the viewer.
+ */
+export async function openAgentTaskChat(
+  agent: { id: string; name?: string | null },
+  task: FocusedTaskRef,
+  navigate: (to: string) => void,
+  from?: string | null,
+): Promise<void> {
+  const { conversation_id: chatId } = await getOmniAgentTaskChat(agent.id, task.ticketId);
+  if (!chatId) {
+    const name = agent.name || (await getOmniAgent(agent.id)).name;
+    navigate(taskChatLandingPath({ id: agent.id, name }, task.ticketId));
+    return;
+  }
+  focusTask(chatId, task);
+  showTaskDetail(chatId);
+  openTasksTab(chatId);
+  if (chatId !== from) navigate(`/c/${encodeURIComponent(chatId)}`);
+}
+
+/**
+ * Where a Tasks page row goes. A task on an agent's board opens in the viewer's chat with
+ * that agent about it, so the agent's board stays internal. A project task opens on its
+ * project's page, as does an agent's task the viewer can't chat about.
  */
 export async function openGlobalTask(
   task: GlobalTask,
@@ -21,32 +54,20 @@ export async function openGlobalTask(
     onItsBoard();
     return;
   }
-  let conversationId: string | null;
   try {
-    conversationId = (await getOmniAgentThread(task.agent_id)).conversation_id;
+    await openAgentTaskChat(
+      { id: task.agent_id, name: task.project_name },
+      {
+        projectId: task.project_id,
+        ticketId: task.id,
+        number: task.number ?? null,
+        title: task.title,
+      },
+      navigate,
+    );
   } catch {
     // An agent the viewer can't chat with, such as one shared only through its board, keeps
     // its task there; a new chat by name could open the viewer's own agent of that name.
     onItsBoard();
-    return;
   }
-  const focused = {
-    projectId: task.project_id,
-    ticketId: task.id,
-    number: task.number ?? null,
-    title: task.title,
-  };
-  if (!conversationId) {
-    // The new chat becomes the thread once its first message is sent; the shell focuses it then.
-    focusNextAgentThread(task.agent_id, focused);
-    // Named by id too, so an agent shared with the viewer isn't a same-named one of theirs.
-    navigate(
-      `/?project=${encodeURIComponent(task.project_name)}&agent=${encodeURIComponent(task.agent_id)}`,
-    );
-    return;
-  }
-  focusTask(conversationId, focused);
-  showTaskDetail(conversationId);
-  openTasksTab(conversationId);
-  navigate(`/c/${encodeURIComponent(conversationId)}`);
 }

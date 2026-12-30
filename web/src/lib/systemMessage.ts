@@ -380,6 +380,21 @@ export function stripAutomationContext(text: string): string {
 const BRIEF_OPEN = "\n\n<omni-agent-automation>\nYou are handling this automation (";
 const BRIEF_INTRO_TAIL =
   ") as yourself, the agent. Handle what it found. Do not post into anyone's chat with you.\n";
+// Each run is unattended; briefs stored before these lines lack them.
+const READ_ONLY_LINE =
+  "Investigating is read-only: post to an outside service as the owner (a note, comment, " +
+  "reply, message, issue or pull request) only if the person asked for that post. " +
+  "Otherwise leave it out, and if a post would help, ask the owner one plain question in " +
+  "your reply.\n";
+const TOOL_SEARCH_LINE =
+  "Before you conclude that a service has no tools here, search for them with tool search " +
+  "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
+  "up to two minutes in all; only then say the service is unreachable.\n";
+// Briefs from a short-lived earlier build waited about 30 seconds instead.
+const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
+  "up to two minutes in all",
+  "about 30 seconds in all",
+);
 const TRIGGER_SCOPE =
   "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
   "  MATCH: <the item's id or link and a short summary>\n" +
@@ -387,6 +402,11 @@ const TRIGGER_SCOPE =
 const MATCH_SCOPE_HEAD =
   "An earlier check of this automation found several items; this run handles only this one:\n  ";
 const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
+const BRIEF_TASK_LINE =
+  "The server files the task on your board for you; don't file it yourself.\n";
+const SAME_TITLE_SENTENCE =
+  "Without a THREAD line, a task with the same title as this automation's open one " +
+  "is added to that one.";
 const BRIEF_CLOSE =
   "Finish your final reply with exactly one of these:\n" +
   "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:\n" +
@@ -395,7 +415,19 @@ const BRIEF_CLOSE =
   "  TASK: <short task title>\n" +
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
   "  <what needs doing and where it stands>\n" +
-  "The server files the task on your board for you; don't file it yourself.\n" +
+  BRIEF_TASK_LINE +
+  "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:\n" +
+  "  THREAD: <its id or link>\n" +
+  "A repeat of it is then added to the open task instead of making a new one. " +
+  SAME_TITLE_SENTENCE +
+  "\n</omni-agent-automation>";
+
+// Runs stored before a same-titled task was added to the open one end with this.
+const BRIEF_CLOSE_BEFORE_SAME_TITLE = BRIEF_CLOSE.replace(` ${SAME_TITLE_SENTENCE}`, "");
+
+// Runs stored before the brief named a thread still end with this.
+const BRIEF_CLOSE_BEFORE_THREAD =
+  BRIEF_CLOSE.slice(0, BRIEF_CLOSE.indexOf(BRIEF_TASK_LINE) + BRIEF_TASK_LINE.length) +
   "</omni-agent-automation>";
 
 function escapeRegExp(text: string): string {
@@ -405,8 +437,9 @@ function escapeRegExp(text: string): string {
 // The whole brief must end the message; a lookalike block with any other line stays visible.
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
+    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
-    `${escapeRegExp(BRIEF_CLOSE)}$`,
+    `(?:${[BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD].map(escapeRegExp).join("|")})$`,
 );
 
 /** Hide the canonical agent-run brief at the end of a user message; other text stays visible. */

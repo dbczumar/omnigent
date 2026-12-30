@@ -577,7 +577,8 @@ function partitionTurn(
   return { segments, latest };
 }
 
-/** Gather every work run into the first, so what stays visible can't split the turn's fold. */
+/** Gather every work run into the first, so a chip or marker that stays visible
+ * can't split the turn's fold; later work then reads above it, inside the one row. */
 function mergeWork(segments: TurnSegment[]): TurnSegment[] {
   const merged: TurnSegment[] = [];
   let work: Extract<TurnSegment, { items: RenderItem[] }> | undefined;

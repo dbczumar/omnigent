@@ -1,4 +1,4 @@
-"""A task on an agent's board is a ticket whose ordered children are its milestones."""
+"""A task on an agent's board is a ticket whose ordered children are its sub-tasks."""
 
 from __future__ import annotations
 
@@ -86,12 +86,12 @@ async def _briefs(client: httpx.AsyncClient, project_id: str, ticket_id: str) ->
     ]
 
 
-async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
+async def test_a_task_with_three_sub_tasks_on_two_boards_tracks_and_closes(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a task reads 1/3, then waiting on you when a milestone asks, and closes
-    when its last milestone is done, with one brief per change and none for quiet writes."""
+    """Guards that a task reads 1/3, then waiting on you when a sub-task asks, and closes
+    when its last sub-task is done, with one brief per change and none for quiet writes."""
     client, _provider, app = await server("factory")
     admin = await _project(client, db_uri)
     internal = await _project(client, db_uri)
@@ -115,7 +115,7 @@ async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
     assert await briefs.reconcile(admin, task) == "brief"
     row = await _row(client, admin, task)
     assert row["progress"] == {"done": 1, "total": 3, "state": "in_progress"}
-    # Milestones show in their task, not as tasks of their own.
+    # Sub-tasks show in their task, not as tasks of their own.
     assert row["listed"] == {task}
     assert row["latest_update"] == "1 of 3 sub-tasks done. Next: “Released”."
     # Nothing changed, so a second pass writes nothing.
@@ -135,11 +135,11 @@ async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
     assert row["waiting_on"]["ticket_id"] == second
     assert row["waiting_on"]["ask"]["question"] == "Ship on Friday?"
     assert row["latest_update"] == "Question on “Released”: Ship on Friday?"
-    read = await client.get(f"/v1/projects/{admin}/tickets/{task}/milestones", headers=AS_ALICE)
+    read = await client.get(f"/v1/projects/{admin}/tickets/{task}/sub-tasks", headers=AS_ALICE)
     assert read.status_code == 200, read.text
-    milestones = read.json()["data"]
-    assert [entry["status"] for entry in milestones] == ["done", "waiting", "not_started"]
-    assert milestones[1]["needs_you"] is True and milestones[1]["editable"] is True
+    sub_tasks = read.json()["data"]
+    assert [entry["status"] for entry in sub_tasks] == ["done", "waiting", "not_started"]
+    assert sub_tasks[1]["needs_you"] is True and sub_tasks[1]["editable"] is True
 
     await _patch(client, internal, second, {"remove_labels": ["needs-human"], "stage_id": "done"})
     await briefs.heard(internal, second)
@@ -158,11 +158,11 @@ async def test_a_task_with_three_milestones_on_two_boards_tracks_and_closes(
     ]
 
 
-async def test_people_edit_milestones_from_the_task_without_board_access(
+async def test_people_edit_sub_tasks_from_the_task_without_board_access(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that an Editor of the task adds, renames, reorders and drops milestones,
+    """Guards that an Editor of the task adds, renames, reorders and drops sub-tasks,
     including one on the agent's internal board they can't open, and that each change
     leaves one line on the task."""
     client, _provider, _app = await server("factory")
@@ -182,7 +182,7 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
         )
         assert placed.status_code == 200, placed.text
     await _patch(client, internal, working, {"stage_id": "in_progress"})
-    path = f"/v1/projects/{admin}/tickets/{task}/milestones"
+    path = f"/v1/projects/{admin}/tickets/{task}/sub-tasks"
 
     _share(db_uri, admin, LEVEL_READ)
     refused = await client.post(path, headers=AS_BOB, json={"title": "Nope"})
@@ -204,8 +204,8 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
     new = rows[2]["ticket_id"]
     assert task in (await _ticket_view(client, admin, new))["related_ids"]
 
-    # Bob can't open the internal board, but renames its milestone through the task, and
-    # the in-progress milestone hears about it.
+    # Bob can't open the internal board, but renames its sub-task through the task, and
+    # the in-progress sub-task hears about it.
     assert (
         await client.get(f"/v1/projects/{internal}/tickets/{working}", headers=AS_BOB)
     ).status_code == 404
@@ -227,7 +227,7 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
         event["kind"] == "comment" and "renamed this sub-task" in event["payload"]["text"]
         for event in events
     )
-    # A milestone on a board that isn't the agent's own is changed by asking the agent.
+    # A sub-task on a board that isn't the agent's own is changed by asking the agent.
     refused = await client.patch(
         path,
         headers=AS_BOB,
@@ -271,13 +271,13 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
     timeline = (
         await client.get(f"/v1/projects/{admin}/tickets/{task}/events", headers=AS_ALICE)
     ).json()["data"]
-    milestone_lines = [
-        event["payload"]["changes"].get("milestone", {}).get("action")
+    sub_task_lines = [
+        event["payload"]["changes"].get("sub_task", {}).get("action")
         or event["payload"]["changes"].get("children", {}).get("action")
         for event in timeline
         if event["kind"] == "updated" and isinstance(event["payload"].get("changes"), dict)
     ]
-    assert [line for line in milestone_lines if line] == [
+    assert [line for line in sub_task_lines if line] == [
         "added",
         "added",
         "added",
@@ -291,12 +291,12 @@ async def test_people_edit_milestones_from_the_task_without_board_access(
     assert as_agent.status_code == 403, as_agent.text
 
 
-async def test_a_task_closes_only_when_every_milestone_is_done_and_stays_reopened(
+async def test_a_task_closes_only_when_every_sub_task_is_done_and_stays_reopened(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that moving a done milestone last doesn't close its task, that renaming a
-    milestone with an open question doesn't answer it, that a milestone someone filed
+    """Guards that moving a done sub-task last doesn't close its task, that renaming a
+    sub-task with an open question doesn't answer it, that a sub-task someone filed
     keeps its task in their own list, and that a task a person reopens stays open."""
     client, _provider, app = await server("factory")
     admin = await _project(client, db_uri)
@@ -317,9 +317,9 @@ async def test_a_task_closes_only_when_every_milestone_is_done_and_stays_reopene
             json={"child_ticket_id": child},
         )
         assert placed.status_code == 200, placed.text
-    path = f"/v1/projects/{admin}/tickets/{task}/milestones"
+    path = f"/v1/projects/{admin}/tickets/{task}/sub-tasks"
 
-    # Bob filed a milestone, not the task, and still sees the task in his own list.
+    # Bob filed a sub-task, not the task, and still sees the task in his own list.
     mine = await client.get(
         "/v1/factory/tasks", params={"show": "mine", "project": admin}, headers=AS_BOB
     )
@@ -355,11 +355,11 @@ async def test_a_task_closes_only_when_every_milestone_is_done_and_stays_reopene
     assert (await _ticket_view(client, admin, task))["stage_id"] == "in_progress"
 
 
-async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
+async def test_dropping_a_sub_task_on_an_ordinary_board_unassigns_it(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards that a board outside the agent rules still unassigns a dropped milestone
+    """Guards that a board outside the agent rules still unassigns a dropped sub-task
     when it has no Dropped stage, so no worker carries on."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
@@ -376,11 +376,11 @@ async def test_dropping_a_milestone_on_an_ordinary_board_unassigns_it(
     assert any(label["key"] == "dropped-by" for label in kept["labels"])
 
 
-async def test_dropping_a_milestone_on_a_default_board_cancels_it(
+async def test_dropping_a_sub_task_on_a_default_board_cancels_it(
     server: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """The default stages end in Canceled too, so a dropped milestone finishes there."""
+    """The default stages end in Canceled too, so a dropped sub-task finishes there."""
     client, _provider, _app = await server("factory")
     board = await _project(client, db_uri)
     kept = await _drop_a_step(client, board)
@@ -399,9 +399,273 @@ async def _drop_a_step(client: Any, board: str) -> dict[str, Any]:
     )
     assert placed.status_code == 200, placed.text
     dropped = await client.post(
-        f"/v1/projects/{board}/tickets/{task}/milestones/drop",
+        f"/v1/projects/{board}/tickets/{task}/sub-tasks/drop",
         headers=AS_ALICE,
         json={"child_ticket_id": step, "reason": "Nobody reads them."},
     )
     assert dropped.status_code == 200, dropped.text
     return await _ticket_view(client, board, step)
+
+
+async def _child(client: Any, board: str, task: str, title: str) -> str:
+    child = await _ticket(client, board, title)
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": child, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    return child
+
+
+async def test_cancelling_a_task_cancels_its_open_sub_tasks_with_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a cancelled task leaves no open sub-tasks: unstarted and running ones
+    end Canceled, labeled with the task, a done one stays done, and one line names them."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    unstarted = await _child(client, board, task, "Step one")
+    running = await _child(client, board, task, "Step two")
+    finished = await _child(client, board, task, "Step zero")
+    await _patch(client, board, running, {"stage_id": "in_progress"})
+    await _patch(client, board, finished, {"stage_id": "done"})
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    for child in (unstarted, running):
+        view = await _ticket_view(client, board, child)
+        assert view["stage_id"] == "canceled"
+        assert {"key": "cancelled-with", "value": task} in [
+            {"key": label["key"], "value": label["value"]} for label in view["labels"]
+        ]
+    assert (await _ticket_view(client, board, finished))["stage_id"] == "done"
+    events = (
+        await client.get(f"/v1/projects/{board}/tickets/{task}/events", headers=AS_ALICE)
+    ).json()["data"]
+    notes = [
+        event["payload"]["changes"]["sub_task"]
+        for event in events
+        if event["kind"] == "updated" and "sub_task" in event["payload"].get("changes", {})
+    ]
+    numbers = [
+        f"T-{(await _ticket_view(client, board, child))['number']}"
+        for child in (unstarted, running)
+    ]
+    assert notes == [{"action": "cancelled", "references": numbers}]
+
+
+async def test_cancelling_a_ticket_on_an_ordinary_board_leaves_its_children(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Only an agent's tasks cascade; a team board's child tickets are its own to move."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    task = await _ticket(client, board, "Tidy the wiki")
+    child = await _child(client, board, task, "Archive old pages")
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    assert (await _ticket_view(client, board, child))["stage_id"] != "canceled"
+
+
+async def test_reopening_a_cancelled_task_brings_back_the_sub_tasks_cancelled_with_it(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """With only its done sub-task left open, a reopened task would read as finished."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    unstarted = await _child(client, board, task, "Step one")
+    finished = await _child(client, board, task, "Step zero")
+    await _patch(client, board, finished, {"stage_id": "done"})
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    await _patch(client, board, task, {"stage_id": "in_progress"})
+
+    restored = await _ticket_view(client, board, unstarted)
+    assert restored["stage_id"] == "open"
+    assert "cancelled-with" not in [label["key"] for label in restored["labels"]]
+    assert (await _ticket_view(client, board, finished))["stage_id"] == "done"
+    assert (await _ticket_view(client, board, task))["stage_id"] == "in_progress"
+
+
+async def test_a_task_is_cancelled_even_when_its_sub_tasks_cant_be(
+    server: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import sub_tasks
+
+    def fail(*_args: object) -> None:
+        raise RuntimeError("board unavailable")
+
+    monkeypatch.setattr(sub_tasks, "cancel_open_sub_tasks", fail)
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    await _child(client, board, task, "Step one")
+
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    assert (await _ticket_view(client, board, task))["stage_id"] == "canceled"
+
+
+async def test_a_cancelled_task_moved_on_to_done_keeps_its_sub_tasks_closed(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Only reopening brings sub-tasks back: a finished task mustn't start them again."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    task = await _ticket(client, board, "Pick a demo color")
+    step = await _child(client, board, task, "Step one")
+    await _patch(client, board, task, {"stage_id": "canceled"})
+
+    await _patch(client, board, task, {"stage_id": "done"})
+
+    assert (await _ticket_view(client, board, step))["stage_id"] == "canceled"
+
+
+async def test_a_task_lists_every_waiting_sub_task_in_its_own_order(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that two open sub-task questions both reach the task row, in the task's
+    order, so the list can show each in a stable place."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _ticket(client, board, "Tidy the chat")
+    first = await _ticket(client, board, "Pick the code colours")
+    second = await _ticket(client, board, "Sign off the project")
+    for child in (first, second):
+        placed = await client.put(
+            f"/v1/projects/{board}/tickets/{task}/children",
+            headers=AS_ALICE,
+            json={"child_ticket_id": child, "child_project_id": board},
+        )
+        assert placed.status_code == 200, placed.text
+    # The later sub-task asks first; the order still follows the task's.
+    await _patch(
+        client,
+        board,
+        second,
+        {"add_labels": [{"key": "needs-human", "value": "Approve the project?"}]},
+        headers=AS_BOB,
+    )
+    await _patch(
+        client,
+        board,
+        first,
+        {"add_labels": [{"key": "needs-human", "value": "Which code colours?"}]},
+        headers=AS_BOB,
+    )
+    for _ in range(3):
+        row = await _row(client, board, task)
+        assert row["needs_you"] is True
+        assert [entry["ticket_id"] for entry in row["waiting_on_all"]] == [first, second]
+        assert [entry["ask"]["question"] for entry in row["waiting_on_all"]] == [
+            "Which code colours?",
+            "Approve the project?",
+        ]
+        assert row["waiting_on"] == row["waiting_on_all"][0]
+
+
+async def test_the_old_sub_task_path_still_answers_for_one_release(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a tab loaded before the rename still reads and edits a task's
+    sub-tasks through the old path, with the same answer the new path gives."""
+    from omnigent.factory.ticket_routes import OLD_SUB_TASKS_PATH
+
+    client, _provider, _app = await server("factory")
+    admin = await _project(client, db_uri)
+    _agent_board(db_uri, admin)
+    task = await _ticket(client, admin, "Move the docs")
+    base = f"/v1/projects/{admin}/tickets/{task}"
+    old, new = base + OLD_SUB_TASKS_PATH, base + "/sub-tasks"
+
+    for title in ("Draft", "Ship"):
+        added = await client.post(old, headers=AS_ALICE, json={"title": title})
+        assert added.status_code == 200, added.text
+    read_old = await client.get(old, headers=AS_ALICE)
+    read_new = await client.get(new, headers=AS_ALICE)
+    assert read_old.status_code == read_new.status_code == 200, read_old.text
+    assert read_old.json() == read_new.json()
+    rows = read_new.json()["data"]
+    assert [row["title"] for row in rows] == ["Draft", "Ship"]
+
+    target = {"child_ticket_id": rows[1]["ticket_id"], "child_project_id": rows[1]["project_id"]}
+    moved = await client.post(old + "/move", headers=AS_ALICE, json={**target, "position": 0})
+    assert moved.status_code == 200, moved.text
+    assert [row["title"] for row in moved.json()["data"]] == ["Ship", "Draft"]
+    dropped = await client.post(
+        old + "/drop", headers=AS_ALICE, json={**target, "reason": "Not needed"}
+    )
+    assert dropped.status_code == 200, dropped.text
+    assert next(row for row in dropped.json()["data"] if row["title"] == "Ship")["status"] == (
+        "dropped"
+    )
+
+
+async def test_a_task_row_says_whether_its_own_ask_is_the_viewers(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a viewer waited on only through a sub-task isn't told the task's own
+    question is theirs: the row carries that ask whoever answers it."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    _share(db_uri, board, LEVEL_EDIT)
+    task = await _ticket(client, board, "Tidy the chat")
+    created = await client.post(
+        f"/v1/projects/{board}/tickets", headers=AS_BOB, json={"title": "Pick the code colours"}
+    )
+    assert created.status_code == 200, created.text
+    step = created.json()["id"]
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": step, "child_project_id": board},
+    )
+    assert placed.status_code == 200, placed.text
+    # Bob asks the task's requester (Alice); Alice asks the sub-task's requester (Bob).
+    await _patch(
+        client,
+        board,
+        task,
+        {"add_labels": [{"key": "needs-human", "value": "Which repo?"}]},
+        headers=AS_BOB,
+    )
+    await _patch(
+        client,
+        board,
+        step,
+        {"add_labels": [{"key": "needs-human", "value": "Which code colours?"}]},
+        headers=AS_ALICE,
+    )
+
+    listed = await client.get(
+        "/v1/factory/tasks", params={"show": "all", "project": board}, headers=AS_BOB
+    )
+    assert listed.status_code == 200, listed.text
+    bobs = {row["id"]: row for row in listed.json()["data"]}[task]
+    assert bobs["ask"]["question"] == "Which repo?"
+    assert bobs["needs_you"] is True
+    assert bobs["ask_needs_you"] is False
+    assert [entry["ticket_id"] for entry in bobs["waiting_on_all"]] == [step]
+
+    alices = await _row(client, board, task)
+    assert alices["ask_needs_you"] is True

@@ -280,12 +280,21 @@ function joined(phrases: readonly string[]): string {
  * labels it left.
  */
 /** A person’s change to one of a task’s sub-tasks, made from the task. */
-function milestonePhrase(change: {
+function subtaskPhrase(change: {
   action?: unknown;
   title?: unknown;
   target_date?: unknown;
   reason?: unknown;
+  references?: unknown;
 }): string {
+  if (change.action === "cancelled") {
+    const references = Array.isArray(change.references)
+      ? change.references.filter((reference): reference is string => typeof reference === "string")
+      : [];
+    if (references.length === 0) return "cancelled its open sub-tasks with it";
+    const noun = references.length === 1 ? "sub-task" : "sub-tasks";
+    return `cancelled its ${noun} with it: ${references.join(", ")}`;
+  }
   if (change.action === "renamed" && typeof change.title === "string")
     return `renamed a sub-task to “${change.title}”`;
   if (change.action === "dated")
@@ -380,10 +389,18 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
               : `${verb} a child ticket`,
         );
       }
-      const milestone = fields.milestone as
-        { action?: unknown; title?: unknown; target_date?: unknown; reason?: unknown } | undefined;
-      if (typeof milestone === "object" && milestone !== null) {
-        phrases.push(milestonePhrase(milestone));
+      // Events stored before the rename name the change `milestone`.
+      const subtask = (fields.sub_task ?? fields.milestone) as
+        | {
+            action?: unknown;
+            title?: unknown;
+            target_date?: unknown;
+            reason?: unknown;
+            references?: unknown;
+          }
+        | undefined;
+      if (typeof subtask === "object" && subtask !== null) {
+        phrases.push(subtaskPhrase(subtask));
       }
       if ("parent" in fields) {
         phrases.push(

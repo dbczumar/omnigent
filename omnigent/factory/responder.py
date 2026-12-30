@@ -130,6 +130,16 @@ def priority_turn(ticket: Ticket, previous: str | None) -> str:
     )
 
 
+def urgent_router_turn(ticket: Ticket, *, worker_told: bool) -> str:
+    """The coordinator's turn when a ticket is raised to Urgent."""
+    worker = (
+        "Its worker has been told; check the ticket"
+        if worker_told
+        else "No worker was told, so make sure one picks it up"
+    )
+    return f"Ticket `{ticket.id}` was raised to Urgent. {worker} and keep the Urgent work moving."
+
+
 #: Longest comment a digest line quotes; the ticket's activity has the rest.
 DIGEST_TEXT_MAX_CHARS = 280
 _DIGEST_HEADING = (
@@ -230,8 +240,14 @@ def _event_line(event: TicketEvent, limit: int) -> str:
         key for key in changes if key not in ("labels", "stage_id", "title", "priority")
     )
     if others:
-        parts.append(f"{', '.join(key.replace('_', ' ') for key in others)} changed")
+        parts.append(
+            f"{', '.join(_CHANGE_NAMES.get(key, key.replace('_', ' ')) for key in others)} changed"
+        )
     return "- " + ("; ".join(parts) if parts else event.kind)
+
+
+#: Change keys whose spoken name isn't just the key with spaces.
+_CHANGE_NAMES = {"sub_task": "sub-task"}
 
 
 def _event_priority(event: TicketEvent) -> int | None:

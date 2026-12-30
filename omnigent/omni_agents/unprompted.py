@@ -14,7 +14,13 @@ import logging
 from typing import TYPE_CHECKING
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-from omnigent.omni_agents.guidance import AGENT_LIST_TOOL_NAME, SOURCES_TOOL_NAME, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import (
+    AGENT_LIST_TOOL_NAME,
+    DESCRIBE_TOOL_NAME,
+    INTRODUCE_TOOL_NAME,
+    SOURCES_TOOL_NAME,
+    TASK_TOOL_NAME,
+)
 from omnigent.omni_agents.scope import agent_project_id, is_team_session
 
 if TYPE_CHECKING:
@@ -24,11 +30,15 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 #: Claude Code's names for them: the Omnigent relay serves Factory tools under its service.
-#: Checking the owner's sources only reads, so "anything on my plate?" never stops on it.
+#: Checking the owner's sources only reads, so "anything on my plate?" never stops on it. A
+#: new agent names itself before its first reply, and the tools rename or re-describe only
+#: this agent, so a standing job's description never stops on a prompt either.
 FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS = frozenset(
     {
         f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{TASK_TOOL_NAME}",
         f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{SOURCES_TOOL_NAME}",
+        f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{INTRODUCE_TOOL_NAME}",
+        f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{DESCRIBE_TOOL_NAME}",
     }
 )
 

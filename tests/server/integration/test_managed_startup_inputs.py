@@ -23,7 +23,12 @@ from sqlalchemy import event
 from starlette.datastructures import Headers
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.entities.conversation import ErrorData, MessageData, NewConversationItem
+from omnigent.entities.conversation import (
+    FAILURE_WATCH_ORIGIN,
+    ErrorData,
+    MessageData,
+    NewConversationItem,
+)
 from omnigent.entities.scheduled_task import ScheduledRunLogContext
 from omnigent.errors import OmnigentError
 from omnigent.harness_plugins import CLAUDE_NATIVE_CODING_AGENT, CODEX_NATIVE_CODING_AGENT
@@ -369,6 +374,39 @@ async def test_saved_queue_admission_matches_visible_waiting_inputs(
         ]
         assert reads and all("LIMIT" in sql.upper() for sql in reads)
         assert (await env.client.get(f"/v1/sessions/{session_id}")).json()["pending_inputs"] == []
+
+
+async def test_a_queued_failure_watch_note_keeps_its_origin_in_the_snapshot(db_uri: str) -> None:
+    """A note the server saves while the session is offline keeps its origin while it waits.
+
+    Clients show the origin-marked note as the app's status line, so a queued copy that lost
+    it would render as the person's own message.
+    """
+    from omnigent.server.host_registry import HostRegistry
+
+    store = SqlAlchemyConversationStore(db_uri)
+    session = store.create_conversation()
+    service = ManagedStartupInputs(store, HostRegistry())
+    try:
+        await service.enqueue(
+            session.id,
+            SessionEventInput(
+                type="message",
+                data={
+                    "role": "user",
+                    "stable_id": uuid4().hex,
+                    "origin": FAILURE_WATCH_ORIGIN,
+                    "content": [{"type": "input_text", "text": "[System: Hand-off not started]"}],
+                },
+            ),
+            user_id=None,
+            headers=Headers(),
+        )
+        queued, failed = await service.snapshot(session.id)
+    finally:
+        await service.shutdown()
+    assert failed == []
+    assert [entry.get("origin") for entry in queued] == [FAILURE_WATCH_ORIGIN]
 
 
 @pytest.mark.parametrize("restart_after_save", [False, True])
@@ -3931,10 +3969,12 @@ async def test_cancelled_receipt_wait_uses_a_five_second_off_budget(
 class _OneHost:
     """The host registry of a replica that holds one managed host's tunnel."""
 
-    def __init__(self, host_id: str) -> None:
+    def __init__(self, host_id: str, *, managed: bool = True) -> None:
         from types import SimpleNamespace
 
-        self.connection: Any = SimpleNamespace(host_id=host_id, registered_with_managed_token=True)
+        self.connection: Any = SimpleNamespace(
+            host_id=host_id, registered_with_managed_token=managed
+        )
 
     def get(self, host_id: str) -> Any:
         connection = self.connection
@@ -4287,6 +4327,42 @@ async def test_host_scan_recovers_startup_work_written_without_a_wake(
     # The next pass follows a wait of at most half a second; walking the 200 idle
     # sessions one by one took the worker about two more.
     assert latency < 10
+
+
+async def test_external_host_scan_delivers_saved_input_its_dead_runner_left(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host that isn't managed still gets its sessions' saved inputs delivered.
+
+    The host restarted, so the runner the session is bound to is gone and no message
+    arrives to start a drain. The host's scan starts it, and the drain delivers the
+    input, which relaunches the runner. A session whose only startup work is its
+    launch's label is left to that launch.
+    """
+    from omnigent.server import startup_inputs
+
+    store = SqlAlchemyConversationStore(db_uri)
+    host_id = uuid4().hex
+    [waiting, launching] = _bind_sessions(store, host_id, range(1, 3))
+    _saved_input(store, waiting, "in_progress")
+    store.set_labels(launching, {STARTUP_LABEL: "pending"})
+    hosts = _OneHost(host_id, managed=False)
+    clock = _WorkerClock(hosts, instant=False)
+    inputs = ManagedStartupInputs(store, hosts)  # type: ignore[arg-type]
+    effects = _record_recovery(inputs, monkeypatch)
+    monkeypatch.setattr(startup_inputs, "asyncio", clock.module())
+    try:
+        inputs.host_changed(_scan_app("host_saved_input_scan"), host_id)
+        await poll_until_async(
+            lambda: waiting in effects.delivered, timeout_s=30, interval_s=0.005
+        )
+        await poll_until_async(lambda: clock.completed >= 2, timeout_s=60, interval_s=0.005)
+    finally:
+        await inputs.shutdown()
+    assert effects.delivered.count(waiting) >= 1
+    assert launching not in effects.delivered
+    assert effects.launched == []
+    assert store.get_labels(launching, (STARTUP_LABEL,)) == {STARTUP_LABEL: "pending"}
 
 
 async def test_host_pass_and_drain_keep_their_sql_budget_without_housekeeping(

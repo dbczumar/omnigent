@@ -75,11 +75,41 @@ async def test_a_trigger_template_saves_what_its_form_would(
         "scopeOperator": "contains",
         "conditions": [{"field": "urgency", "operator": "is", "value": "high"}],
         "instructions": "Investigate the incident and post what you find.",
-        "linkBack": True,
+        "linkBack": False,
+        "linkBackTouched": True,
         "worker": {"placement": "same_host", "agentId": None, "model": "", "effort": ""},
     }
     assert "Investigate the incident and post what you find." in body
-    assert "/c/CONVERSATION_ID" in body
+    # No link_back named, so no session link is posted on the incident.
+    assert "/c/CONVERSATION_ID" not in body
+
+
+async def test_a_gmail_trigger_template_watches_the_inbox_without_reading_bodies(
+    auth_client: httpx.AsyncClient,  # noqa: F811
+    db_uri: str,
+) -> None:
+    _make_user(db_uri)
+    template = {
+        "source": "gmail",
+        "event": "received",
+        "scope": "INBOX",
+        "scope_operator": "in",
+        "conditions": [{"field": "from", "operator": "contains", "value": "billing@example.com"}],
+        "instructions": "Check the invoice and draft a reply.",
+    }
+    resp = await auth_client.post(
+        "/v1/scheduled-tasks",
+        json=_trigger_body(template, name="Billing email"),
+        headers=_headers(),
+    )
+    assert resp.status_code == 200, resp.text
+    config, body = _saved_config(resp.json()["prompt"])
+    # Link-back would draft a reply in the owner's mailbox, so it starts off.
+    assert (config["source"], config["event"], config["linkBack"]) == ("gmail", "received", False)
+    assert body.startswith("This automation watches Gmail and starts one Omnigent session")
+    assert 'q set to "in:inbox after:<that time in Unix seconds>"' in body
+    assert "never its body" in body
+    assert 'title "Gmail <message ID>"' in body
 
 
 async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
@@ -124,6 +154,8 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
             400,
             "doesn't filter on assignee",
         ),
+        ({**_PAGERDUTY, "scope": "all", "scope_operator": "is"}, {}, 400, "isn't a service name"),
+        ({**_PAGERDUTY, "scope": "Checkout, *", "scope_operator": "in"}, {}, 400, "'*'"),
     ],
     ids=[
         "unknown-event",
@@ -133,6 +165,8 @@ async def test_a_trigger_template_keeps_a_chosen_link_back_and_worker_settings(
         "with-session",
         "other-source",
         "hidden-field",
+        "all-services",
+        "wildcard-service",
     ],
 )
 async def test_a_trigger_template_the_form_would_refuse_is_refused(

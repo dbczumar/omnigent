@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from omnigent.factory import gitlab_status, inbox, milestones, sign_off_actions, tickets
+from omnigent.factory import gitlab_status, inbox, sign_off_actions, sub_tasks, tickets
 from omnigent.factory.access import FactoryAccess, FactoryCaller, factory_for, require_project
 from omnigent.factory.module import gate
 from omnigent.factory.priority import PriorityName
@@ -201,7 +201,8 @@ class TicketSignOff(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self) -> "TicketSignOff":
-        if (self.sha is not None) != (self.id in ("approved", "owner-ok") and not self.withdraw):
+        # A commit approval without a SHA signs off the pull request's current head.
+        if self.sha is not None and (self.id not in ("approved", "owner-ok") or self.withdraw):
             raise ValueError("Supply a full commit SHA only for commit approvals")
         return self
 
@@ -230,8 +231,13 @@ class SeenMark(BaseModel):
 _DATE = r"^(\d{4}-\d{2}-\d{2})?$"
 
 
-class MilestoneAdd(BaseModel):
-    """A milestone a person adds to a task from the task."""
+#: The sub-task routes' old path, kept for one release so tabs open across the deploy keep
+#: working; remove it in the next release.
+OLD_SUB_TASKS_PATH = "/milestones"
+
+
+class SubTaskAdd(BaseModel):
+    """A sub-task a person adds to a task from the task."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -240,8 +246,8 @@ class MilestoneAdd(BaseModel):
     target_date: str | None = Field(default=None, pattern=_DATE)
 
 
-class MilestoneRef(BaseModel):
-    """Which of the task's milestones."""
+class SubTaskRef(BaseModel):
+    """Which of the task's sub-tasks."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -249,18 +255,18 @@ class MilestoneRef(BaseModel):
     child_project_id: Id | None = None
 
 
-class MilestoneEdit(MilestoneRef):
+class SubTaskEdit(SubTaskRef):
     """A rename, or a new or cleared (``""``) target date."""
 
     title: str | None = Field(default=None, min_length=1, max_length=tickets.TITLE_MAX_CHARS)
     target_date: str | None = Field(default=None, pattern=_DATE)
 
 
-class MilestoneDrop(MilestoneRef):
-    reason: str = Field(min_length=1, max_length=milestones.DROP_REASON_MAX)
+class SubTaskDrop(SubTaskRef):
+    reason: str = Field(min_length=1, max_length=sub_tasks.DROP_REASON_MAX)
 
 
-class MilestoneMove(MilestoneRef):
+class SubTaskMove(SubTaskRef):
     position: int = Field(ge=0, le=CHILDREN_MAX)
 
 
@@ -401,6 +407,10 @@ async def handle_ticket_writes(
         background.add_task(_record_triggers, recordable)
     if push is not None:
         background.add_task(push.after_write, list(changes))
+
+
+# Pages of linked pull requests read to find the one a sign-off records.
+_PULL_REQUEST_PAGES_MAX = 10
 
 
 def create_ticket_router(access: FactoryAccess) -> APIRouter:
@@ -758,7 +768,15 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
         body: TicketSignOff,
         caller: person,
     ) -> dict[str, Any]:
-        """Give a ticket-wide sign-off under the existing label policy; stale views get 409."""
+        """Give a ticket-wide sign-off under the existing label policy; stale views get 409.
+
+        A commit approval sent without a SHA records the head of the ticket's one open
+        GitHub pull request, read now as the person, so nobody has to copy a hash.
+        """
+        if body.id in ("approved", "owner-ok") and not body.withdraw and body.sha is None:
+            body = body.model_copy(
+                update={"sha": await _current_pull_request_head(request, caller, ticket_id)}
+            )
         return await run_write(
             background,
             request,
@@ -767,6 +785,48 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             ticket_id,
             **body.model_dump(),
         )
+
+    async def _current_pull_request_head(
+        request: Request, caller: FactoryCaller, ticket_id: str
+    ) -> str:
+        urls: list[str] = []
+        after: str | None = None
+        for _ in range(_PULL_REQUEST_PAGES_MAX):
+            page = await run(request, caller, tickets.pull_requests, ticket_id, after=after)
+            for pr in page["data"]:
+                url = pr["url"]
+                if github_pr_status.is_github_pull_request(url) and url not in urls:
+                    urls.append(url)
+            after = page.get("next_cursor")
+            if after is None:
+                break
+        else:
+            raise HTTPException(
+                409, "This task links too many pull requests to tell which to sign off"
+            )
+        scope, token = await github_pr_status.viewer_credential(request.app.state, caller.user_id)
+        statuses = await github_pr_status.pull_request_statuses(
+            urls, scope=scope, token=token, checks=False
+        )
+        # An unreadable link could be a second open pull request, so never guess past it.
+        if any(
+            status.get("state") is None
+            or (status["state"] == "OPEN" and not isinstance(status.get("head_sha"), str))
+            for status in statuses
+        ):
+            raise HTTPException(
+                409, "Couldn't read this task's pull requests from GitHub. Try again shortly"
+            )
+        heads = {status["head_sha"] for status in statuses if status["state"] == "OPEN"}
+        if len(heads) != 1:
+            raise HTTPException(
+                409,
+                "There's no open pull request to sign off on this task"
+                if not heads
+                else "This task has more than one open pull request, so it isn't clear which "
+                "to sign off",
+            )
+        return heads.pop()
 
     @router.get(ticket_path + "/pull-requests")
     async def list_pull_requests(
@@ -956,47 +1016,50 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             child_project_id=child_project_id,
         )
 
-    @router.get(ticket_path + "/milestones")
-    async def task_milestones(
+    @router.get(ticket_path + "/sub-tasks")
+    @router.get(ticket_path + OLD_SUB_TASKS_PATH)
+    async def task_sub_tasks(
         request: Request, ticket_id: TicketId, caller: reader
     ) -> dict[str, Any]:
-        """A task's milestones, its ordered children, with its derived progress and state."""
-        return await run(request, caller, milestones.task_milestones, ticket_id)
+        """A task's sub-tasks, its ordered children, with its derived progress and state."""
+        return await run(request, caller, sub_tasks.task_sub_tasks, ticket_id)
 
-    @router.post(ticket_path + "/milestones")
-    async def add_milestone(
+    @router.post(ticket_path + "/sub-tasks")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH)
+    async def add_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneAdd,
+        body: SubTaskAdd,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Add a milestone to a task (Editor, in person)."""
+        """Add a sub-task to a task (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.add_milestone,
+            sub_tasks.add_sub_task,
             ticket_id,
             title=body.title,
             position=body.position,
             target_date=body.target_date,
         )
 
-    @router.patch(ticket_path + "/milestones")
-    async def edit_milestone(
+    @router.patch(ticket_path + "/sub-tasks")
+    @router.patch(ticket_path + OLD_SUB_TASKS_PATH)
+    async def edit_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneEdit,
+        body: SubTaskEdit,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Rename a milestone or change its target date (Editor, in person)."""
+        """Rename a sub-task or change its target date (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.edit_milestone,
+            sub_tasks.edit_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,
@@ -1004,40 +1067,42 @@ def create_ticket_router(access: FactoryAccess) -> APIRouter:
             target_date=body.target_date,
         )
 
-    @router.post(ticket_path + "/milestones/drop")
-    async def drop_milestone(
+    @router.post(ticket_path + "/sub-tasks/drop")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH + "/drop")
+    async def drop_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneDrop,
+        body: SubTaskDrop,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Drop a milestone with a reason; it moves to its board's cancelled stage."""
+        """Drop a sub-task with a reason; it moves to its board's cancelled stage."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.drop_milestone,
+            sub_tasks.drop_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,
             reason=body.reason,
         )
 
-    @router.post(ticket_path + "/milestones/move")
-    async def move_milestone(
+    @router.post(ticket_path + "/sub-tasks/move")
+    @router.post(ticket_path + OLD_SUB_TASKS_PATH + "/move")
+    async def move_sub_task(
         request: Request,
         background: BackgroundTasks,
         ticket_id: TicketId,
-        body: MilestoneMove,
+        body: SubTaskMove,
         caller: human_editor,
     ) -> dict[str, Any]:
-        """Move a milestone to a position in the task's order (Editor, in person)."""
+        """Move a sub-task to a position in the task's order (Editor, in person)."""
         return await run_write(
             background,
             request,
             caller,
-            milestones.move_milestone,
+            sub_tasks.move_sub_task,
             ticket_id,
             body.child_ticket_id,
             child_project_id=body.child_project_id,

@@ -54,14 +54,14 @@ async def test_a_ticket_worker_writes_only_to_its_persons_tickets(
         bob = _session(db_uri, project_id, BOB)
         alice_task = await _task(client, alice, "Plan the offsite agenda")
         bob_task = await _task(client, bob, "Book the offsite venue")
-        failed, bob_milestone = await _call(
+        failed, bob_sub_task = await _call(
             client, bob, "ticket_create", title="Venue shortlist", related_ids=[bob_task]
         )
-        assert not failed, bob_milestone
+        assert not failed, bob_sub_task
         worker = worker_for(db_uri, project_id, bob_task)
 
         # Its own ticket and Bob's other tickets take its writes.
-        for ticket_id in (bob_task, bob_milestone["id"]):
+        for ticket_id in (bob_task, bob_sub_task["id"]):
             failed, receipt = await _call(
                 client, worker, "ticket_comment", ticket_id=ticket_id, text="Shortlist ready"
             )
@@ -105,14 +105,14 @@ async def test_a_ticket_a_worker_files_is_requested_by_its_person(
         project_id = await _shared_agent(client, db_uri)
         bob = _session(db_uri, project_id, BOB)
         bob_task = await _task(client, bob, "Book the offsite venue")
-        failed, milestone = await _call(
+        failed, sub_task = await _call(
             client, bob, "ticket_create", title="Venue shortlist", related_ids=[bob_task]
         )
-        assert not failed, milestone
+        assert not failed, sub_task
         tickets = SqlAlchemyProjectTicketStore(db_uri)
 
-        # A worker on the task, and one on the task's milestone, both file for Bob.
-        for worked in (bob_task, milestone["id"]):
+        # A worker on the task, and one on the task's sub-task, both file for Bob.
+        for worked in (bob_task, sub_task["id"]):
             worker = worker_for(db_uri, project_id, worked)
             failed, filed = await _call(
                 client, worker, "ticket_create", title=f"Call the venue ({worked[:6]})"

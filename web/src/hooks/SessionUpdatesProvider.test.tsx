@@ -71,6 +71,7 @@ import { useSaveProjectOrder } from "./useProjectOrder";
 import * as identity from "@/lib/identity";
 import * as projectsApi from "@/lib/projectsApi";
 import { modalHostId } from "@/lib/sessionHost";
+import { OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 
 type SidebarDataValue = NonNullable<ContextType<typeof SidebarDataContext>>;
 const identityPendingSidebarData = {
@@ -2100,6 +2101,18 @@ describe("SessionUpdatesProvider projects_changed frames", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["projects"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project-order"] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["project-config"] });
+  });
+
+  it("refreshes the agents list when an agent renames itself and its project changes", () => {
+    // A new agent is named "New agent" and renames itself on its first turn; the rename
+    // arrives as this frame, and the nav and the thread header read the agents list.
+    const client = new QueryClient();
+    seedConversations(client, ["conv_a"]);
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    renderProvider(client, ["/"]);
+    const frameListener = subscribe.mock.calls.at(-1)?.[0] as unknown as (frame: unknown) => void;
+    act(() => frameListener({ type: "projects_changed" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: OMNI_AGENTS_QUERY_KEY });
   });
 
   it("refreshes both caches when a change arrives during the save's settlement refetch", async () => {

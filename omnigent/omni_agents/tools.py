@@ -12,7 +12,7 @@ over the same bridge. Both refuse outside an agent's project.
   creating agent's owner and, copied once at creation, its Managers; it nests under its
   creator, is turned on, and lets its creator's board file work on it.
 - ``agent_list``: the person's other agents, each with what it takes on, its owner,
-  Managers and this month's activity, and the person's own thread with it. Naming one
+  Managers, and the person's own thread with it. Naming one
   gets that thread, made on first use, so a chat reaches the agent with
   ``sys_session_message`` under the usual thread rules.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
@@ -32,11 +32,19 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
+from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
@@ -52,6 +60,8 @@ from omnigent.omni_agents.guidance import (
     AGENT_LIST_TOOL_NAME,
     BUDGET_PAUSED_RULE,
     BUDGET_TOOL_NAME,
+    DESCRIBE_TOOL_NAME,
+    INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
@@ -67,15 +77,20 @@ from omnigent.omni_agents.hand_offs import (
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
     MandateEdit,
+    access_role,
     apply_mandate_edit,
+    level_role,
     mandate_size,
     over_target_note,
+    worker_description_refusal,
+    worker_mandate_refusal,
 )
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
+    acting_for,
     agent_project_id,
     front_lead_scope,
     is_team_session,
@@ -83,6 +98,7 @@ from omnigent.omni_agents.scope import (
 )
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
     factory_settings,
     validate_mandate,
 )
@@ -168,6 +184,50 @@ class TaskRecord(BaseModel):
             "description fits, or none fits. Never shown to the person."
         ),
     )
+    priority: Literal["urgent", "high", "medium", "low"] | None = Field(
+        default=None,
+        description=(
+            "The task's priority, only when the person made it clear: urgent for "
+            '"urgent", "ASAP", "right away" or an outage; low for "no rush" or '
+            '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
+        ),
+    )
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _board_spelling(cls, value: Any) -> Any:
+        # The board takes any case and "none"; a model writing either still files the task.
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return None if value == "none" else value
+        return value
+
+
+def hand_off_request(
+    chat_id: str,
+    agent_name: str,
+    number: int,
+    title: str,
+    details: str,
+    priority: str | None,
+) -> str:
+    """The message a handed-off task sends into the receiving agent's thread.
+
+    Its Priority line is what lets the receiver file the task at the same level.
+    """
+    from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
+
+    details = details.strip()
+    level = priority_title(priority_level(priority)) if priority else None
+    return (
+        f"{PEER_MESSAGE_PREFIX}{chat_id}]\n"
+        f"{agent_name} recorded this as T-{number} and handed it to you.\n\n"
+        f"{title}\n\n"
+        + (f"{details}\n\n" if details else "")
+        + (f"Priority: {level}. File it with that priority.\n\n" if level else "")
+        + "File it on your board and reply to this session with your task number only, "
+        "not whether work has started. Reply again when it's done or waiting."
+    )
 
 
 _SCHEMA = {
@@ -194,7 +254,9 @@ _MANDATE_SCHEMA = {
         f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
         "`note` when it's over that target, and `saved`: false when it was proposed for "
         "a person to accept instead. Managers see each change in the mandate's history "
-        "and can undo it. Only works in an Omni Agent's sessions."
+        "and can undo it. Only a Manager can change it: in a person's chat, that person; "
+        "on a task, the person it's for. Otherwise it's refused. Only works in an Omni "
+        "Agent's sessions."
     ),
     "inputSchema": MandateEdit.model_json_schema(),
 }
@@ -209,6 +271,79 @@ _SHARE_REVIEW_SCHEMA = {
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }
+
+
+class AgentIntroduce(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        min_length=1,
+        max_length=40,
+        description="A short name for your job, two or three words, such as Alert Triage.",
+    )
+    icon: str = Field(description="The pixel avatar that suits your job, from the list.")
+    description: str = Field(
+        min_length=1, max_length=200, description="One line on what you're for."
+    )
+    instructions: str = Field(
+        default="",
+        max_length=4000,
+        description=(
+            "Your starting instructions, only on your first naming: what you do, how, and "
+            "what you never do, from what the person asked. Later changes go through "
+            f"{MANDATE_TOOL_NAME}."
+        ),
+    )
+
+
+def _introduce_schema() -> dict[str, Any]:
+    from omnigent.server.omni_agents import AGENT_ICONS
+
+    schema = AgentIntroduce.model_json_schema()
+    schema["properties"]["icon"]["enum"] = list(AGENT_ICONS)
+    return {
+        "name": INTRODUCE_TOOL_NAME,
+        "description": (
+            "Set your own name, pixel-avatar icon and one-line description, which the "
+            "person's header and Agents list show at once; on your first naming, also seed "
+            "your instructions. Only in a person's chat with you, for its owner or a "
+            "Manager. Returns your new name and icon. Only works in an Omni Agent's sessions."
+        ),
+        "inputSchema": schema,
+    }
+
+
+class AgentDescribe(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(
+        min_length=1,
+        max_length=200,
+        description="One line on what you're for, in the person's terms.",
+    )
+
+    @field_validator("description")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("description must not be blank")
+        if len(text.splitlines()) > 1:
+            raise ValueError("description must be one line")
+        return text
+
+
+def _describe_schema() -> dict[str, Any]:
+    return {
+        "name": DESCRIBE_TOOL_NAME,
+        "description": (
+            "Set your one-line description, which the person's header and Agents list show, "
+            "when they give you a standing job or say what you're for. Needs Editor access: "
+            "the owner or an Editor or Manager in a person's chat, or a task whose requester "
+            "is one. Only works in an Omni Agent's sessions."
+        ),
+        "inputSchema": AgentDescribe.model_json_schema(),
+    }
 
 
 class AgentCreate(BaseModel):
@@ -237,8 +372,10 @@ _CREATE_SCHEMA = {
         "Make a new Omni Agent for a kind of work that needs its own process, instead of "
         "a second board. It's private: it gets this agent's owner and Managers, and nests "
         "under this agent. It's turned on and this agent's board may file tickets on it "
-        "with project_ticket_file. Returns its id, name, managers and `announcement`: the "
-        "one line to tell the person. Only works in an Omni Agent's sessions."
+        "with project_ticket_file. For recurring work, aim its automation at it by passing "
+        "its id as project_id to sys_scheduled_task_create. Returns its id, name, managers "
+        "and `announcement`: the one line to tell the person. Only works in an Omni "
+        "Agent's sessions."
     ),
     "inputSchema": AgentCreate.model_json_schema(),
 }
@@ -285,9 +422,8 @@ _LIST_SCHEMA = {
     "description": (
         "The person's other Omni Agents, and those shared with them as Editor or Manager: "
         "id, name, description, `intake` (what it takes on and how to ask), `access` "
-        "(owner, editor or manager), `owner`, `managers`, `activity` (this month's work "
-        "from its board, with a one-line `summary`, or null while its board is off) and "
-        "`session_id`, the person's own thread with it, or null until they have one. "
+        "(owner, editor or manager), `owner`, `managers` and `session_id`, the person's "
+        "own thread with it, or null until they have one. "
         "Pass agent_id, or the name the person called it, to get that agent's thread, made "
         "on first use. Reach the agent "
         "by sending its session_id a message with "
@@ -461,20 +597,67 @@ MANAGERS_ONLY_MANDATE = (
 def _mandate_refusal(
     factory: FactoryRuntime, conversation: Conversation, project: Project
 ) -> str | None:
-    """Why *conversation* may not edit the agent's rules, or ``None`` when it may."""
-    from omnigent.factory.access import LEVEL_NAMES
+    """Why *conversation* may not edit the agent's rules, or ``None`` when it may.
+
+    A person's chat is held to its own person; a worker on a task to the task's
+    requester, so the owner's Manager rights never carry it. Other role sessions keep
+    Factory's path.
+    """
     from omnigent.omni_agents.automations import agent_level
 
     scope = front_lead_scope(factory, conversation)
     if scope is None:
-        return None
+        reason = worker_mandate_refusal(
+            acting_for(factory, project, conversation), proposing=False
+        )
+        return None if reason is None else f"Refused: {reason}"
     level = agent_level(factory, project, scope.person) if scope.person else None
     if level is not None and level >= LEVEL_MANAGE:
         return None
-    role = {"Editor": "an Editor", "Viewer": "a Viewer"}.get(
-        LEVEL_NAMES.get(level, "") if level is not None else "", "not a Manager"
-    )
-    return MANAGERS_ONLY_MANDATE.format(role=role)
+    return MANAGERS_ONLY_MANDATE.format(role=level_role(level))
+
+
+#: Why a role or helper session with no ticket can't set the description: no person's rights.
+TEAM_DESCRIPTION_REFUSAL = (
+    "a role or helper session can't change the agent's description, since it works for no "
+    "single person. Only an Editor or a Manager, in their own chat or on a task they asked "
+    "for, can."
+)
+#: Why a person's chat with less than Editor access can't set the description.
+DESCRIPTION_NEEDS_EDITOR = (
+    "Refused: only an Editor or a Manager of this agent can change its description, and the "
+    "person in this chat is {role}. Don't change it or work around it. Tell them it's an "
+    "Editor's change and offer to ask one of the agent's Managers."
+)
+
+
+def description_refusal(
+    factory: FactoryRuntime, conversation: Conversation, project: Project
+) -> str | None:
+    """Why *conversation* may not set the agent's description, or ``None`` when it may.
+
+    The same holders as the mandate's routing, but one level lower: an Editor may set the
+    description, not the rules. A worker on a task acts with its requester's rights. The
+    turn's own cap is checked by the tool, which resolves it.
+    """
+    from omnigent.omni_agents.automations import agent_level
+
+    scope = front_lead_scope(factory, conversation)
+    if scope is None:
+        acting = acting_for(factory, project, conversation)
+        # A role or helper session with no ticket works for no one, so it has no one's rights.
+        if (
+            acting is None
+            and factory.authenticated
+            and omni_budget.team_session(factory, conversation)
+        ):
+            return f"Refused: {TEAM_DESCRIPTION_REFUSAL}"
+        reason = worker_description_refusal(acting)
+        return None if reason is None else f"Refused: {reason}"
+    level = agent_level(factory, project, scope.person) if scope.person else None
+    if level is not None and level >= LEVEL_EDIT:
+        return None
+    return DESCRIPTION_NEEDS_EDITOR.format(role=access_role(level))
 
 
 class OmniTaskTools:
@@ -506,6 +689,8 @@ class OmniTaskTools:
             _LIST_SCHEMA,
             _SCALE_UP_SCHEMA,
             _SOURCES_SCHEMA,
+            _introduce_schema(),
+            _describe_schema(),
         ]
 
     def _agent_service(self) -> OmniAgentService:
@@ -550,6 +735,10 @@ class OmniTaskTools:
             return await self._scale_up(conversation, arguments, actor, request)
         if name == SOURCES_TOOL_NAME:
             return await self._sources(conversation, actor, request)
+        if name == INTRODUCE_TOOL_NAME:
+            return await self._introduce(conversation, arguments, actor, request)
+        if name == DESCRIBE_TOOL_NAME:
+            return await self._describe(conversation, arguments, actor, request)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -624,7 +813,12 @@ class OmniTaskTools:
         created = await self._board_tools.call(
             conversation,
             "ticket_create",
-            {"title": title, "description": details, "labels": labels},
+            {
+                "title": title,
+                "description": details,
+                "labels": labels,
+                **({"priority": record.priority} if record.priority else {}),
+            },
             actor,
             request=request,
         )
@@ -661,7 +855,7 @@ class OmniTaskTools:
             )
             receipt["delivered"] = failure is None
             if failure is not None:
-                from omnigent.factory.milestones import STUCK_LABEL
+                from omnigent.factory.sub_tasks import STUCK_LABEL
 
                 receipt["reply"] = hand_off_line(
                     recorded_title, via=handed["name"], failure=failure
@@ -829,7 +1023,6 @@ class OmniTaskTools:
         from omnigent.planes.api import TurnDeliveryRequest
         from omnigent.server.factory_turn_cap import effective_level_cap
         from omnigent.server.feature_flags import Feature
-        from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
         from omnigent.server.sharing_settings import peer_session_messaging_enabled
         from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
 
@@ -861,14 +1054,13 @@ class OmniTaskTools:
         author = (actor or {}).get("run_as") or None
         if author is not None and person is not None and author != person:
             return "only the chat's owner can hand work on from it"
-        details = record.details.strip()
-        text = (
-            f"{PEER_MESSAGE_PREFIX}{conversation.id}]\n"
-            f"{project.name} recorded this as T-{ticket['number']} and handed it to you.\n\n"
-            f"{ticket.get('title', record.title)}\n\n"
-            + (f"{details}\n\n" if details else "")
-            + "File it on your board and reply to this session with your task number only, "
-            "not whether work has started. Reply again when it's done or waiting."
+        text = hand_off_request(
+            conversation.id,
+            project.name,
+            ticket["number"],
+            ticket.get("title", record.title),
+            record.details,
+            record.priority,
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
@@ -1009,6 +1201,128 @@ class OmniTaskTools:
             updated = await to_thread_joined(self._factory.project, project.id, refresh_gate=False)
             if updated is not None:
                 watch.schedule_limit_changed(updated, previous)
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _introduce(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        from omnigent.factory.mandate_write import replace_mandate
+        from omnigent.omni_agents.automations import agent_level
+        from omnigent.server.routes.sessions import announce_projects_changed
+
+        try:
+            spec = AgentIntroduce.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{INTRODUCE_TOOL_NAME} only works in an Omni Agent's sessions")
+        # Its name and look are its Managers' to set, as on its Settings page; the team's
+        # sessions run as the owner, so only a person's chat with it renames it.
+        if caller.level < LEVEL_MANAGE or await to_thread_joined(
+            omni_budget.team_session, self._factory, conversation
+        ):
+            return _error("Only the owner's or a Manager's chat with this agent renames it")
+        service = self._agent_service()
+        agent = await to_thread_joined(service.get, project.user_id, project.id)
+        if agent is None:
+            return _error("This agent wasn't found")
+        if agent.builtin is not None:
+            return _error("Omni keeps its own name")
+        instructions = spec.instructions.strip()
+        if instructions and not agent.unnamed:
+            return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
+        try:
+            # Seeded before the naming ends the placeholder, so a failed write can be retried.
+            if instructions:
+                validate_mandate(instructions)
+                if factory_enabled(agent.project.config) and request is not None:
+                    level = await to_thread_joined(
+                        agent_level, self._factory, agent.project, caller.user_id
+                    )
+                    await replace_mandate(
+                        request.app,
+                        self._factory,
+                        agent.id,
+                        user_id=caller.user_id,
+                        level=level,
+                        mandate=instructions,
+                    )
+                else:
+                    await to_thread_joined(
+                        lambda: service.update(
+                            project.user_id, project.id, instructions=instructions
+                        )
+                    )
+            agent = await to_thread_joined(
+                lambda: service.introduce(
+                    project.user_id,
+                    project.id,
+                    name=spec.name,
+                    icon=spec.icon,
+                    description=spec.description,
+                )
+            )
+        except OmnigentError as exc:
+            return _error(exc.message)
+        if agent is None:
+            return _error("This agent wasn't found")
+        # A Manager's chat renames it too, and their header and nav show it.
+        for user_id in {project.user_id, caller.user_id}:
+            announce_projects_changed(user_id)
+        receipt = {"name": agent.name, "icon": agent.icon, "description": agent.description}
+        return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _describe(
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        from omnigent.server.routes.sessions import announce_projects_changed
+
+        try:
+            spec = AgentDescribe.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
+        try:
+            # Resolves the turn's cap too, so a forwarded or read-only turn is held to it.
+            caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
+        except OmnigentError as exc:
+            return _error(exc.message)
+        project = caller.project
+        if agent_block(project.config) is None:
+            return _error(f"{DESCRIBE_TOOL_NAME} only works in an Omni Agent's sessions")
+        if caller.level < LEVEL_EDIT:
+            return _error(DESCRIPTION_NEEDS_EDITOR.format(role=access_role(caller.level)))
+        refusal = await to_thread_joined(description_refusal, self._factory, conversation, project)
+        if refusal is not None:
+            return _error(refusal)
+        service = self._agent_service()
+        try:
+            agent = await to_thread_joined(
+                lambda: service.update(project.user_id, project.id, description=spec.description)
+            )
+        except OmnigentError as exc:
+            return _error(exc.message)
+        if agent is None:
+            return _error("This agent wasn't found")
+        scope = await to_thread_joined(front_lead_scope, self._factory, conversation)
+        # The header and Agents list reread the agent for its owner and the person in the chat.
+        for user_id in {project.user_id, scope.person if scope else None} - {None}:
+            announce_projects_changed(user_id)
+        receipt = {"description": agent.description}
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _sources(
@@ -1356,8 +1670,9 @@ class OmniTaskTools:
         project = await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
         if project is None or agent_block(project.config) is None:
             return _error(f"{MANDATE_TOOL_NAME} only works in an Omni Agent's sessions")
-        # In a person's chat the agent's rules change only for its Managers. Role
-        # sessions keep Factory's path, where a write below Manager is a proposal.
+        # The agent's rules change only for a Manager: in a person's chat, or on a task
+        # for its requester. Factory's own check reads the session owner's level, which
+        # would let the agent's rights through, so it's not the gate here.
         refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)

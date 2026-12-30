@@ -28,6 +28,7 @@ TRIGGER_SOURCES: tuple[str, ...] = (
     "linear",
     "pagerduty",
     "google_calendar",
+    "gmail",
 )
 
 # Placeholder for the worker's session ID in a link; bare letters so a share-link transform
@@ -157,6 +158,12 @@ _GOOGLE_CALENDAR_FIELDS_BY_ID = {
     "external": ("not_empty", "empty"),
     "topic": ("about",),
 }
+_GMAIL_FIELDS = {
+    "from": ("contains", "not_contains"),
+    "to": ("contains", "not_contains"),
+    "subject": ("contains", "not_contains"),
+    "topic": ("about",),
+}
 
 TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
     "jira": {
@@ -250,6 +257,17 @@ TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
             {"id": "ended", "link_back_default": False},
         ],
         "fields": _GOOGLE_CALENDAR_FIELDS_BY_ID,
+    },
+    "gmail": {
+        "name": "Gmail emails",
+        "service": "Gmail",
+        "tools_example": "a Gmail MCP server",
+        "scope_label": "label",
+        "default_scope": "INBOX",
+        "scope_operators": ("in",),
+        # A draft reply holds the link, so it reaches no one until the owner sends it.
+        "events": [{"id": "received", "link_back_default": False}],
+        "fields": _GMAIL_FIELDS,
     },
 }
 
@@ -419,6 +437,9 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
     problem = trigger_config_error(config, TRIGGER_TEMPLATE_INSTRUCTIONS_MAX_CHARS)
     if problem is not None:
         return problem
+    problem = _placeholder_scope_error(config)
+    if problem is not None:
+        return problem
     event = _event(config["source"], config["event"])
     hidden = event.get("hidden_fields", ())
     for index, condition in enumerate(config["conditions"]):
@@ -429,6 +450,59 @@ def trigger_template_error(config: dict[str, Any]) -> str | None:
                 + ("; name whose items to watch in target" if event.get("target") else "")
             )
     return None
+
+
+# Scope an agent writes to mean "everything", which a watch matches as a name and so
+# never fires: a wildcard anywhere (including a GitHub "org/*"), and "all <label>s".
+_WILDCARD_SCOPE = re.compile(r"[*%]|.*/\*")
+_EVERYTHING_WORDS = r"(?:all|any|every|everything)"
+
+
+def _placeholder_scope_error(config: dict[str, Any]) -> str | None:
+    """Refuse a scope entry like "*" or "all services", which no real name matches.
+
+    A bare word such as "all" is refused only for PagerDuty, whose service names are free
+    text: elsewhere it can be a real Jira key, channel or team, and "contains" matches it
+    as part of a name. The server can't list the service's names, so the refusal tells the
+    agent to.
+    """
+    source = config["source"]
+    template = TRIGGER_TEMPLATES[source]
+    event = _event(source, config["event"])
+    prefix = _scope_prefix(event)
+    label = "person" if prefix == "@" else str(event.get("scope_label", template["scope_label"]))
+    plural = "people" if label == "person" else f"{label}s"
+    words_refused = config.get("scopeOperator") != "contains"
+    bare_word = "?" if source == "pagerduty" else ""
+    everything = re.compile(
+        rf"{_EVERYTHING_WORDS}(?:\s+(?:{re.escape(label)}|{re.escape(plural)})){bare_word}",
+        re.IGNORECASE,
+    )
+
+    def placeholder(entry: str) -> bool:
+        name = entry.strip("\"'").removeprefix(prefix)
+        return bool(_WILDCARD_SCOPE.fullmatch(name)) or (
+            words_refused and everything.fullmatch(name) is not None
+        )
+
+    refused = next(
+        (entry for entry in _scope_entries(prefix, config["scope"]) if placeholder(entry)), None
+    )
+    if refused is None:
+        return None
+    service = _SERVICE_NAMES[source]
+    contains = (
+        f'. To watch every {label} whose name contains a shared part such as "Omnigent", pass '
+        'that part with scope_operator "contains"'
+        if "contains" in _scope_operators(source)
+        else ""
+    )
+    return (
+        f"scope {refused!r} isn't a {label} name. A watch only sees the {plural} its scope "
+        f"names, so this one would never start a session. Use your {service} tools to list the "
+        f"{plural} and tell the user which ones match, then name them in scope, separated by "
+        f'commas, with scope_operator "in"{contains}.'
+    )
 
 
 def trigger_watch_text(config: dict[str, Any]) -> str:
@@ -480,12 +554,11 @@ def trigger_template_config(
         ],
         **_template_target(template),
         "instructions": template.get("instructions"),
-        "linkBack": (
-            default_link_back(str(template.get("source")), str(template.get("event")))
-            if link_back is None
-            else link_back
-        ),
-        **({"linkBackTouched": True} if link_back is not None else {}),
+        # The form starts some events checked, where the person sees and can clear it; an
+        # agent posts on the person's behalf only when they asked it to.
+        # A non-bool is kept so trigger_config_error refuses it, not read as off.
+        "linkBack": False if link_back is None else link_back,
+        "linkBackTouched": True,
         "worker": {
             "placement": "managed" if managed else "same_host",
             "agentId": None,
@@ -1077,6 +1150,35 @@ def _describe_google_calendar_filter(fields: dict[str, Any]) -> str:
     return f"that {_join_and(phrases)}" if phrases else ""
 
 
+def _describe_gmail_filter(fields: dict[str, Any]) -> str:
+    phrases = []
+    for c in fields["conditions"]:
+        value = f'"{_trim(c["value"])}"'
+        negative = c["operator"] == "not_contains"
+        are = "aren't" if negative else "are"
+        field_id = c["field"]
+        if field_id == "from":
+            phrases.append(f"{are} from an address or name containing {value}")
+        elif field_id == "to":
+            phrases.append(f"{are} addressed to an address or name containing {value}")
+        elif field_id == "topic":
+            phrases.append(f"are about {_trim(c['value'])}")
+        else:
+            have = "don't have" if negative else "have"
+            phrases.append(f"{have} {value} in the subject")
+    return f"that {_join_and(phrases)}" if phrases else ""
+
+
+def _gmail_label_name(label: str) -> str:
+    """A label as both the prompt and its search show it: quotes and braces would break the query."""
+    return re.sub(r'["{}]', "", label).strip()
+
+
+def _gmail_label_query(label: str) -> str:
+    """The Gmail search operator for one label, e.g. ``in:inbox`` or ``label:"Customers"``."""
+    return "in:inbox" if label.lower() == "inbox" else f'label:"{label}"'
+
+
 @dataclass(frozen=True)
 class _SourceText:
     """The source-specific sentences a prompt's steps are built from."""
@@ -1139,6 +1241,8 @@ def _source_text(source: str, fields: dict[str, Any], shared: bool) -> _SourceTe
         return _pagerduty_text(fields, handled, start_none)
     if source == "google_calendar":
         return _google_calendar_text(fields, handled, start_none)
+    if source == "gmail":
+        return _gmail_text(fields, handled, start_none)
     return _github_text(fields, shared, handled, start_none)
 
 
@@ -1540,6 +1644,57 @@ def _google_calendar_text(fields: dict[str, Any], handled: str, start_none: str)
         title='"Google Calendar <event ID>"',
         details=details,
         link_back=link_back,
+    )
+
+
+def _gmail_text(fields: dict[str, Any], handled: str, start_none: str) -> _SourceText:
+    labels = [name for name in map(_gmail_label_name, _scope_list(fields["scope"])) if name] or [
+        "INBOX"
+    ]
+    where = _join_and(
+        ["your inbox" if label.lower() == "inbox" else f'label "{label}"' for label in labels]
+    )
+    if len(labels) == 1:
+        label_query = _gmail_label_query(labels[0])
+    else:
+        label_query = "{" + " ".join(_gmail_label_query(label) for label in labels) + "}"
+    filter_text = _describe_gmail_filter(fields)
+    watched = f" {filter_text}" if filter_text != "" else ""
+    if filter_text != "":
+        tail = (
+            f" Only emails {filter_text} count. Check the conditions against each message's From, "
+            "To, Cc and Subject headers yourself, ignoring case."
+        )
+    else:
+        tail = " Every email counts."
+    return _SourceText(
+        watch=f"Watch: new Gmail emails in {where}{watched}",
+        search=(
+            f"Use your Gmail tools to search for the messages in {where} received since that time, "
+            f'for example users.messages.list with q set to "{label_query} after:<that time in Unix '
+            'seconds>". A search by time can include older messages, so keep only the ones whose '
+            "internalDate is since that time. Messages you sent, drafts, spam and trash don't count; "
+            "you are the account your Gmail tools use. Ask only for each message's ID, thread ID, "
+            "headers and labels, never its body." + tail
+        ),
+        read_order=(
+            "The tool lists newest first: follow nextPageToken until you have read every page, then "
+            "work through the results oldest first by their internalDate. If you can't read every "
+            f"page, {start_none} in this run and keep the previous check time."
+        ),
+        created_at="received",
+        item="email",
+        fence="gmail-message",
+        title='"Gmail <message ID>"',
+        details=(
+            "the email's message ID, thread ID, sender, recipients, date and subject, never its "
+            "body,"
+        ),
+        link_back=lambda link: (
+            f'For each email {handled}, create a draft reply in its thread with the text "{link}", '
+            "and never send it."
+        ),
+        opening="newly received email",
     )
 
 

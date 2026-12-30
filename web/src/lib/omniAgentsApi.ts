@@ -7,19 +7,6 @@ import { authenticatedFetch } from "./identity";
 import { apiErrorFromResponse } from "./apiError";
 import { timezoneRequestHeaders } from "./timezones";
 
-/** This month's work from an agent's board (server: `agent_activity`). */
-export interface OmniAgentActivity {
-  /** PRs merged since `since`, or null until the board's PR snapshot is built. */
-  merged_prs: number | null;
-  merged_prs_more?: boolean;
-  tasks_done: number;
-  tasks_done_more?: boolean;
-  /** Start of the month counted, in epoch seconds (UTC). */
-  since: number;
-  /** One line, e.g. "7 PRs merged · 12 tasks done this month". */
-  summary: string;
-}
-
 export interface OmniAgent {
   object: "omni_agent";
   id: string;
@@ -52,8 +39,6 @@ export interface OmniAgent {
   is_new?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
-  /** What the agent got done this month, or null when its board can't be read. */
-  activity?: OmniAgentActivity | null;
   /** When the agent was deleted, for one in the recently deleted list. */
   deleted_at?: number | null;
   /** Last moment a deleted agent can be restored. */
@@ -90,6 +75,67 @@ export interface OmniAgentThread {
 /** Chat label naming the agent a thread belongs to (server: `THREAD_LABEL_KEY`). */
 export const OMNI_AGENT_THREAD_LABEL = "omni_agent_thread";
 
+/** Server-set label on a person's chat about one task: its ticket id (server: `TASK_CHAT_LABEL_KEY`). */
+export const OMNI_AGENT_TASK_CHAT_LABEL = "omni_agent_task_chat";
+
+/** The new-chat page's parameter naming the task the chat it starts is about. */
+export const TASK_CHAT_PARAM = "task-chat";
+
+/**
+ * The agent a chat talks with: the thread's label, or for a chat about one task, its project
+ * (an agent's id is its project's). Null for any other chat.
+ */
+export function agentOfChat(
+  labels: Record<string, string> | null | undefined,
+  projectId: string | null | undefined,
+): string | null {
+  const thread = labels?.[OMNI_AGENT_THREAD_LABEL];
+  if (thread) return thread;
+  return labels?.[OMNI_AGENT_TASK_CHAT_LABEL] && projectId ? projectId : null;
+}
+
+export interface OmniAgentTaskChat {
+  agent_id: string;
+  ticket_id: string;
+  conversation_id: string | null;
+  claimed?: boolean;
+}
+
+/** The caller's chat about the task *ticketId* on the agent's board, or null before its first open. */
+export async function getOmniAgentTaskChat(
+  agentId: string,
+  ticketId: string,
+): Promise<OmniAgentTaskChat> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
+    ),
+  );
+}
+
+/**
+ * Make the new chat *conversationId* the caller's chat about *ticketId*. When one already
+ * exists it wins and *conversationId* is archived; the reply names the chat to open.
+ */
+export async function claimOmniAgentTaskChat(
+  agentId: string,
+  ticketId: string,
+  conversationId: string,
+): Promise<OmniAgentTaskChat> {
+  return json(
+    await authenticatedFetch(
+      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId }),
+        retryRateLimited: true,
+        replaces: `omni-agent:${agentId}:task-chat:${ticketId}`,
+      },
+    ),
+  );
+}
+
 export const OMNI_AGENTS_QUERY_KEY = ["omni-agents"] as const;
 
 /** Label on a ticket that is a task someone gave an agent (server: `TASK_LABEL_KEY`). */
@@ -108,10 +154,19 @@ export async function listOmniAgents(signal?: AbortSignal): Promise<OmniAgent[]>
   return body.data;
 }
 
+/** The new-agent chat: nothing is created until its first message is sent. */
+export const NEW_AGENT_PARAM = "new-agent";
+export const NEW_AGENT_CHAT_PATH = `/?${NEW_AGENT_PARAM}=1`;
+
+/** With no name the server names the agent "New agent" and it renames itself on its first turn. */
 export async function createOmniAgent(input: {
-  name: string;
+  name?: string;
   description?: string;
   instructions?: string;
+  /** A name the person typed before the first message, which the agent keeps. */
+  chosen_name?: string;
+  /** An avatar the person picked before the first message, kept the same way. */
+  icon?: string;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {
@@ -123,10 +178,15 @@ export async function createOmniAgent(input: {
   );
 }
 
-export async function getOmniAgentThread(agentId: string): Promise<OmniAgentThread> {
+/** With *peek*, only reads the thread: opening it also turns the agent on and arms its check-in. */
+export async function getOmniAgentThread(
+  agentId: string,
+  { peek = false }: { peek?: boolean } = {},
+): Promise<OmniAgentThread> {
   // The time zone is kept on the thread, so the agent reads today's date as the person does.
+  const query = peek ? "?peek=true" : "";
   return json(
-    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread`, {
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/thread${query}`, {
       headers: timezoneRequestHeaders(),
     }),
   );
@@ -186,6 +246,7 @@ export async function updateOmniAgent(
     name?: string;
     description?: string;
     instructions?: string;
+    icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
   },
@@ -316,7 +377,7 @@ export interface OmniAgentSpend {
     /** The rest of the month, which no task's sessions spent; with the tasks it adds up to
      * `spent_micros`. */
     coordination_micros?: number;
-    /** By task: what other agents paid for its milestones on their boards. */
+    /** By task: what other agents paid for its sub-tasks on their boards. */
     via?: Record<string, PaidByAgent[]>;
     refreshing?: boolean;
   };
@@ -421,6 +482,19 @@ export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
       replaces: `omni-agent:${agentId}:deleted`,
     }),
   );
+}
+
+/** The caller's agents with a turn running, and the tasks their workers run. */
+export interface OmniAgentsWorking {
+  agents: string[];
+  tasks: { project_id: string; ticket_id: string }[];
+}
+
+/** Its own root, so refreshing the agent list doesn't refetch it and the reverse. */
+export const OMNI_AGENTS_WORKING_QUERY_KEY = ["omni-agents-working"] as const;
+
+export async function getOmniAgentsWorking(signal?: AbortSignal): Promise<OmniAgentsWorking> {
+  return json(await authenticatedFetch(`${BASE}/working`, { signal }));
 }
 
 export const DELETED_OMNI_AGENTS_QUERY_KEY = ["omni-agents", "deleted"] as const;
@@ -614,6 +688,9 @@ export async function updateOmniAgentSkill(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(change),
         retryRateLimited: true,
+        replaces: Object.keys(change).map(
+          (field) => `omni-agent:${agentId}:skill:${name}:${field}`,
+        ),
       },
     ),
   );

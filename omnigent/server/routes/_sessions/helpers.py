@@ -303,6 +303,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _STOP_SESSION_TYPE,
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
+    _TURN_PERSON_STARTED_LABEL,
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
@@ -3951,6 +3952,40 @@ async def _persist_approval_card_permission_mode(
         _logger.exception("Could not store the card's permission mode for %s", session_id)
 
 
+async def _save_card_standing_approval(
+    factory: Any,
+    conversation: Any,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+) -> None:
+    """Save a task worker's "Don't ask again" for the person who answered it.
+
+    The live session already got its rule from the verdict; this keeps it for that
+    person's later workers on the agent. See :mod:`omnigent.omni_agents.standing_approvals`.
+
+    :param factory: The server's Factory runtime, or ``None`` when Factory is off.
+    :param conversation: The answered session.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept", "content": {"remember": True}}``.
+    :param user_id: The authenticated person who answered.
+    """
+    if factory is None or conversation is None:
+        return
+    from omnigent.omni_agents.standing_approvals import save_from_answer
+
+    try:
+        await asyncio.to_thread(
+            save_from_answer, factory, conversation, pending_event, data, user_id=user_id
+        )
+    except Exception:  # noqa: BLE001
+        # The answer is delivered; only later workers lose the rule.
+        _logger.warning(
+            "Could not save the standing approval for %s", conversation.id, exc_info=True
+        )
+
+
 async def _store_owner_card_permission_mode(
     session_id: str,
     mode: str,
@@ -4391,6 +4426,7 @@ def _publish_external_output_text_delta(session_id: str, body: SessionEventInput
         index=index,
         final=final,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4419,6 +4455,7 @@ def _publish_external_tool_output_delta(session_id: str, body: SessionEventInput
         call_id=call_id,
         delta=delta,
     )
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -4461,6 +4498,7 @@ def _publish_external_output_reasoning_delta(session_id: str, body: SessionEvent
             ReasoningStartedEvent(type="response.reasoning.started").model_dump(exclude_none=True),
         )
     event = ReasoningTextDeltaEvent(type="response.reasoning_text.delta", delta=delta)
+    session_live_state.note_scheduled_run_output(session_id)
     session_stream.publish(session_id, event.model_dump(exclude_none=True))
 
 
@@ -6373,6 +6411,7 @@ def _publish_status(
     status_intake: int | None = None,
     status_at_intake: str | None = None,
     stored_elsewhere: bool = False,
+    settles_scheduled_run: bool = True,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -6400,6 +6439,9 @@ def _publish_status(
         run, logged a failure and resolved a sticky ``failed``, so this one only updates
         its caches and streams. It takes no intake, so an edge this instance is still
         preparing isn't dropped as stale behind it.
+    :param settles_scheduled_run: Whether a terminal edge may settle the session's
+        running scheduled run. ``False`` for an edge that only frees waiting tabs
+        and reports no turn of its own.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -6450,7 +6492,9 @@ def _publish_status(
         )
         # Completion belongs to the ended turn, even when a newer turn is running.
         # The store transitions a scheduled run only while that run is still running.
-        if status == "idle" and scheduled_run_outcome != "failed":
+        if not settles_scheduled_run:
+            pass
+        elif status == "idle" and scheduled_run_outcome != "failed":
             session_live_state.persist_scheduled_run_completion(
                 session_id, "succeeded", turn_completed=turn_completed
             )
@@ -6549,6 +6593,8 @@ def _publish_status(
     ):
         # Events an automation held while this session was busy can go out now.
         session_triggers.notify_session_idle(session_id)
+        # The next turn, not this one, decides who it was started by.
+        session_live_state.clear_turn_source(session_id, time.time())
     if status == "idle" and previous_status in ("running", "waiting") and persist_live_status:
         # A turn can open or merge a PR while nobody watches, and the first turn's
         # reply can name a session better than its first message did. Stops and
@@ -6594,7 +6640,7 @@ def _publish_status(
     # the common case: interactive (non-scheduled) conversations have no
     # running run, and the reverse lookup cheaply returns None. running/waiting
     # edges are skipped entirely so the hot path pays nothing mid-turn.
-    if stored_elsewhere:
+    if stored_elsewhere or not settles_scheduled_run:
         pass
     elif scheduled_run_outcome == "failed":
         session_live_state.persist_scheduled_run_completion(
@@ -8259,11 +8305,13 @@ async def move_agent_legacy_auto_pick(
     from omnigent.omni_agents.launch_defaults import (
         DEFAULTS_APPLIED,
         DEFAULTS_APPLIED_LABEL_KEY,
+        DEFAULTS_DEFAULT_PICKED,
         move_legacy_auto_pick,
     )
 
     if (
-        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY) in (None, DEFAULTS_APPLIED)
+        conv.labels.get(DEFAULTS_APPLIED_LABEL_KEY)
+        in (None, DEFAULTS_APPLIED, DEFAULTS_DEFAULT_PICKED)
         or conv.id in _LEGACY_AUTO_PICK_TRIED
     ):
         return None
@@ -13664,13 +13712,15 @@ def _reject_server_reserved_label_seed(
             f"label {WORKTREE_ROOT_LABEL_KEY!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
     from omnigent.session_level_cap import reject_level_cap_labels
 
-    if _TURN_ACTOR_LABEL in labels:
-        raise OmnigentError(
-            f"label {_TURN_ACTOR_LABEL!r} is server-internal and cannot be set by clients",
-            code=ErrorCode.INVALID_INPUT,
-        )
+    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL, TASK_CHAT_LABEL_KEY):
+        if server_key in labels:
+            raise OmnigentError(
+                f"label {server_key!r} is server-internal and cannot be set by clients",
+                code=ErrorCode.INVALID_INPUT,
+            )
     # Permission state is server-owned: a copied value on create grants nothing,
     # and a client may not set it on an existing session.
     from omnigent.factory.role_launch import (
@@ -15783,6 +15833,7 @@ __all__ = [
     "_runner_launch_owner",
     "_same_provider_family",
     "_same_provider_family_impl",
+    "_save_card_standing_approval",
     "_scope_muted_label_seed",
     "_seed_missing_title",
     "_seed_missing_title_from_user_message",

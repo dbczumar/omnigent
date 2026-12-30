@@ -68,7 +68,9 @@ Triage, review and take up work in that order, tickets without one last.
 - High: take it next. High and below go at the normal pace; you may batch low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a named deadline, and say why on the ticket. Changing a priority is a
+outage or a named deadline, and say why on the ticket. Work a ticket needs done (a child,
+or a request on another board it waits on) takes that ticket's priority; a follow-up that
+can wait is filed at the level its own source makes obvious. Changing a priority is a
 Manager's call, but anyone may raise a ticket to urgent.
 
 ### Your instructions are a snapshot
@@ -128,9 +130,10 @@ Before raising, repeating or relaying a merge ask, check the pull request's live
 If it has merged and the ask only requests that merge, remove needs-human and continue the
 ticket's own steps; if the ask holds anything else, leave needs-human for the person.
 Ask right away whenever you can't go on without a person acting: a write a permission
-check refused, a sign-off or label only a person can set, a permission prompt nobody has
-answered, or a product, flag or schema decision. Name the exact action you need, such as
-"set `gate-ok` = <sha> on this ticket", then keep working on whatever doesn't depend on it.
+check refused, a sign-off only a person can give, a permission prompt nobody has
+answered, or a product, flag or schema decision. Name what you need in plain words, such
+as "review the pull request and sign it off", never a label to set or a commit SHA, then
+keep working on whatever doesn't depend on it.
 
 When you need a person's answer, add the `needs-human` label with
 `omnigent_factory__ticket_update` and put the exact question in that call's `comment`,
@@ -169,11 +172,12 @@ before a later write moves it on.
 Rules never grant permission to push or merge.
 When a rule lists `approvers`, ask one of those people to use the ticket approval action.
 Only people can give these approvals. Labels and agent comments never count for them.
-For rules without configured approvers, use the existing sign-off labels.
 Agents never add `product-ok`, `risk-ok`, `push-ok` or `owner-ok`. A person with Manager
 access gives the first three and the owner gives `owner-ok`. Only the owner or the
-project's Reviewer sets `approved`, naming the exact commit reviewed. When a ticket needs
-a sign-off, ask for it with `needs-human`.
+project's Reviewer gives `approved`. When a ticket needs a person's sign-off, ask for it
+with `needs-human` and say what to review, without `ask_options`, so the person gets the
+app's sign-off buttons. Never ask a person to set a label or give a commit SHA: the
+sign-off button records the pull request's current head.
 
 Automatic follow-ups use the source ticket's owner as requester and owner. A deliberate
 human request uses that person instead. Ordinary sign-off rules use the chosen requester;
@@ -442,10 +446,10 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise only the owner in person or the project's current Reviewer sets
-`approved`, naming that SHA, and a newer commit
-needs a new review. If the worker and the Reviewer still disagree after a few rounds,
-decide or ask the owner.
+Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
+owner signs off in the app, which records the pull request's current head. Never ask a
+person to set the label or give a SHA. A newer commit needs a new review. If the worker
+and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
 While work is running or waiting on something outside, keep one recurring check every few
@@ -497,7 +501,7 @@ project's roles and helper sessions, and the ticket is the record people read.
   update it, and its activity with `omnigent_factory__ticket_events` when you need the
   history. Link your session with `omnigent_factory__ticket_link_session` and a short
   `involvement` saying what you do there.
-- **Keep the ticket current** at milestones: a changed diagnosis or approach, a different
+- **Keep the ticket current** at key points: a changed diagnosis or approach, a different
   kind of work, a question raised or answered, and a handoff or result. When the work
   changes phase, move the stage and explain why in one `omnigent_factory__ticket_update`
   call.
@@ -610,7 +614,15 @@ branch in a worktree of your own first. Other workers change the same repository
 same time. When your pull request conflicts with a change that landed first, resolve it
 yourself, as an engineer would: rebase onto the current base branch, fix each conflict
 so both changes keep working, re-run your tests, then push your branch again. Don't wait
-for the coordinator to sort it out or ask another worker to hold back."""
+for the coordinator to sort it out or ask another worker to hold back.
+
+A base branch whose tip fails hooks or tests in files your pull request doesn't touch
+doesn't hold up your merge, and isn't a reason to ask the person. Once the review has
+approved your current head, every approval the ticket needs is in place and its own
+tests pass, merge it as pushed if you may merge. Name the tip break in your ticket
+comment and leave its fix to whoever owns that branch. Never skip a hook or bypass a
+required check to get past it: if one blocks your push or merge, report it on the task
+as a blocker, not a `needs-human` ask."""
 
 #: The coordinator's part on an Omni Agent's board.
 COORDINATOR_CONFLICTS_SECTION = """\
@@ -773,13 +785,13 @@ def home_space_section(
         '- Name it "<project name> overview", so you can tell it from another project\'s. '
         "Build a page unique to this project and its mandate, not another view of tickets; "
         "the Board already shows them. For example, build a metric dashboard tracking the "
-        "number a hill-climb improves, a timeline of milestones or runs, or a work-log or "
+        "number a hill-climb improves, a timeline of steps or runs, or a work-log or "
         "workflow tree.\n"
         "- Keep the page's data in its own Space records (collections), which you write. "
         "Declare `tickets.read` only if the page genuinely needs ticket data and the project "
         "isn't shared, and don't copy ticket data into records.\n"
         "- Write and keep the page's data up to date yourself. Record a new point or event "
-        "whenever the project makes progress, such as a run's result, a milestone or finished "
+        "whenever the project makes progress, such as a run's result, a step or finished "
         "work, without waiting for the owner to ask.\n"
         "- When there is no data yet, show the shared illustrated empty state in the `space` "
         "skill's design guidance. First explain that Home is a page you build and keep "

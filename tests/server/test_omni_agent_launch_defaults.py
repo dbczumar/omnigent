@@ -37,6 +37,7 @@ from omnigent.omni_agents.launch_defaults import (
     DEFAULT_AGENT_EFFORT,
     DEFAULTS_APPLIED,
     DEFAULTS_APPLIED_LABEL_KEY,
+    DEFAULTS_DEFAULT_PICKED,
     apply_agent_launch_defaults,
     default_model,
     move_legacy_auto_pick,
@@ -170,6 +171,52 @@ class TestBudgetExhaustedSkip:
         assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
 
+class TestUnresponsiveSkip:
+    @pytest.fixture(autouse=True)
+    def _forget(self) -> Any:
+        launch_defaults._unresponsive.clear()
+        yield
+        launch_defaults._unresponsive.clear()
+
+    async def test_default_model_skips_a_model_that_never_answered_on_that_host(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS.upper())
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        # Another host has its own record of the model.
+        assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
+
+    async def test_the_skip_expires_after_thirty_minutes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: now[0])
+
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return MANAGED_ROWS
+
+        assert launch_defaults.UNRESPONSIVE_SKIP_S == 30 * 60
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS)
+        now[0] += launch_defaults.UNRESPONSIVE_SKIP_S - 1
+        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        now[0] += 2
+        assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
+
+    async def test_an_unresponsive_model_is_skipped_by_the_pick_it_runs_as(self) -> None:
+        async def rows(_harness: str) -> list[dict[str, Any]]:
+            return CLAUDE_ROWS
+
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", "claude-opus-5-5")
+        assert await default_model("claude-native", rows, host_id="host-a") == "sonnet"
+
+    def test_nothing_is_recorded_without_a_host_harness_or_model(self) -> None:
+        launch_defaults.note_model_unresponsive(None, "claude-native", DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", None, DEFAULT_OPUS)
+        launch_defaults.note_model_unresponsive("host-a", "claude-native", None)
+        assert launch_defaults._unresponsive == {}
+
+
 class TestStrongestModel:
     def test_the_strongest_family_beats_the_harness_default(self) -> None:
         assert strongest_model(CLAUDE_ROWS) == "opus"
@@ -269,6 +316,25 @@ async def _rows(_harness: str) -> list[dict[str, Any]]:
     return CLAUDE_ROWS
 
 
+# A gateway host whose own Claude config defaults to Haiku: it lists Haiku as its
+# default, a Sonnet, its organization's default Opus and a newer Opus.
+LIGHTWEIGHT_DEFAULT_HOST_ROWS = [
+    {
+        "id": "gw.claude-haiku-4-5",
+        "model": "gw.claude-haiku-4-5",
+        "displayName": "Haiku 4.5",
+        "isDefault": True,
+    },
+    {"id": "gw.claude-sonnet-4-6", "model": "gw.claude-sonnet-4-6", "displayName": "Sonnet 4.6"},
+    {"id": DEFAULT_OPUS, "model": DEFAULT_OPUS, "displayName": "Opus 5.5"},
+    {"id": NEWER_OPUS, "model": NEWER_OPUS, "displayName": "Opus 5.6"},
+]
+
+
+async def _host_with_a_lightweight_default(_harness: str) -> list[dict[str, Any]]:
+    return LIGHTWEIGHT_DEFAULT_HOST_ROWS
+
+
 async def _apply(store: _Store, rows: Any = _rows, **kwargs: Any) -> None:
     await apply_agent_launch_defaults(store.conv, store, "claude-native", rows, **kwargs)  # type: ignore[arg-type]
 
@@ -286,12 +352,55 @@ class TestApplyDefaults:
         await _apply(store)
         assert store.updates == [{"reasoning_effort": "medium"}]
 
-    async def test_a_later_default_pick_survives_relaunches(self) -> None:
+    async def test_a_session_marked_but_left_without_a_model_is_pinned_again(self) -> None:
         store = _Store(_Conv())
         await _apply(store)
         store.conv.model_override = store.conv.reasoning_effort = None
         await _apply(store)
-        assert (store.conv.model_override, store.conv.reasoning_effort) == (None, None)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+    async def test_a_persons_default_pick_survives_relaunches(self) -> None:
+        store = _Store(_Conv())
+        await _apply(store)
+        store.conv.model_override = None
+        store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] = DEFAULTS_DEFAULT_PICKED
+        await _apply(store)
+        assert store.conv.model_override is None
+
+    async def test_a_switch_whose_host_cant_list_models_yet_leaves_no_applied_pin(self) -> None:
+        # The new harness's host lists nothing in time, so nothing is pinned;
+        # the next launch must still pin the strongest model, not skip.
+        async def cold(_harness: str) -> list[dict[str, Any]]:
+            raise TimeoutError
+
+        store = _Store(_Conv())
+        await _apply(store)
+        store.conv.model_override = store.conv.reasoning_effort = None
+        await _apply(store, cold, after_harness_switch=True)
+        assert store.conv.model_override is None
+        await _apply(store, _host_with_a_lightweight_default)
+        assert store.conv.model_override == DEFAULT_OPUS
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_a_new_agents_chat_on_a_host_that_defaults_to_haiku_starts_on_opus(
+        self,
+    ) -> None:
+        store = _Store(_Conv())
+        await _apply(store, _host_with_a_lightweight_default)
+        assert (store.conv.model_override, store.conv.reasoning_effort) == (
+            DEFAULT_OPUS,
+            "medium",
+        )
+        assert store.conv.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+    async def test_never_marked_without_a_model(self) -> None:
+        async def empty(_harness: str) -> list[dict[str, Any]]:
+            return []
+
+        store = _Store(_Conv())
+        await _apply(store, empty)
+        assert store.conv.model_override is None
+        assert DEFAULTS_APPLIED_LABEL_KEY not in store.conv.labels
 
     async def test_a_pick_made_while_the_host_listed_models_wins(self) -> None:
         store = _Store(_Conv())
@@ -685,6 +794,53 @@ async def test_an_agents_chat_stays_on_a_strong_model_when_a_restart_retires_its
     reset_plain = store.get_conversation(plain.id)
     assert reset_plain is not None
     assert reset_plain.model_override is None
+
+
+async def test_a_chat_that_lost_its_pin_is_pinned_again_but_a_default_pick_stays(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    app, project_id, _role_id, _turns = await _board(client_for("factory"), db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    async with _claude_host(app, db_uri, rows=LIGHTWEIGHT_DEFAULT_HOST_ROWS) as (host_id, _):
+        chat = store.create_conversation(
+            title="Chat",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        SqlAlchemyPermissionStore(db_uri).grant(ALICE, chat.id, LEVEL_OWNER)
+        started = await _launch(app, db_uri, chat.id, host_id)
+        assert (started.model_override, started.reasoning_effort) == (DEFAULT_OPUS, "medium")
+
+        # Something other than a person drops the pin but leaves the mark:
+        # the next launch pins again instead of starting on the host's Haiku.
+        store.update_conversation(chat.id, _unset_model_override=True)
+        relaunched = await _launch(app, db_uri, chat.id, host_id)
+        assert relaunched.model_override == DEFAULT_OPUS
+        assert relaunched.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_APPLIED
+
+        # A person picks Default (the session PATCH's label, without the live
+        # model switch this fake host can't run): relaunches keep it. A silent
+        # startup write isn't a pick and records nothing.
+        from omnigent.server.routes.sessions.routes_core import _agent_default_pick_label
+
+        assert _agent_default_pick_label(relaunched, True, silent=True) == {}
+        store.update_conversation_with_changes(
+            chat.id,
+            _unset_model_override=True,
+            label_updates=_agent_default_pick_label(relaunched, True, silent=False),
+        )
+        kept = await _launch(app, db_uri, chat.id, host_id)
+        assert kept.model_override is None
+        assert kept.labels[DEFAULTS_APPLIED_LABEL_KEY] == DEFAULTS_DEFAULT_PICKED
 
 
 async def test_the_composer_reads_the_model_and_effort_the_first_launch_pins(
@@ -1171,3 +1327,228 @@ async def test_a_budget_refusal_moves_the_chat_and_shows_one_plain_line(
         again = store.get_conversation(conv.id)
         assert again is not None and again.model_override == NEWER_OPUS
     launch_defaults._budget_exhausted.clear()
+
+
+# A host whose "opus" alias runs a newer Opus that may not answer, beside the
+# concrete Opus the agent's chat is answering on elsewhere.
+ALIAS_TO_NEWER_OPUS_ROWS = [
+    {"id": "opus", "model": "claude-opus-5-6", "displayName": "Opus 5.6"},
+    {"id": "sonnet", "model": "claude-sonnet-5-5", "displayName": "Sonnet 5.5"},
+    {"id": "claude-opus-5-5", "model": "claude-opus-5-5", "displayName": "Opus 5.5"},
+]
+
+
+async def _alias_to_newer_opus(_harness: str) -> list[dict[str, Any]]:
+    return ALIAS_TO_NEWER_OPUS_ROWS
+
+
+@pytest.fixture
+def no_answered_models() -> Any:
+    launch_defaults.reset_answered_models()
+    yield
+    launch_defaults.reset_answered_models()
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+class TestAnsweredModel:
+    async def test_a_run_starts_on_the_model_the_agents_chat_answers_on(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "claude-opus-5-5"
+        assert run.conv.reasoning_effort == "medium"
+
+    async def test_without_an_answer_the_usual_pick_stands(self) -> None:
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_a_model_the_host_doesnt_list_falls_back_to_the_usual_pick(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-4-1")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_an_answer_in_another_agent_doesnt_carry_over(self) -> None:
+        launch_defaults.note_model_answered("other-agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "opus"
+
+    async def test_an_answered_model_out_of_budget_is_passed_over(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        launch_defaults.note_budget_exhausted("host", "claude-native", "claude-opus-5-5")
+        try:
+            run = _Store(_Conv(id="run"))
+            await _apply(run, _alias_to_newer_opus)
+            assert run.conv.model_override == "opus"
+        finally:
+            launch_defaults._budget_exhausted.clear()
+
+    async def test_an_alias_row_that_runs_the_answered_model_counts(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run"))
+        await _apply(run)  # CLAUDE_ROWS: "opus" runs claude-opus-5-5
+        assert run.conv.model_override == "opus"
+
+    async def test_an_old_answer_expires(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        later = launch_defaults.time.monotonic() + launch_defaults.ANSWERED_MODEL_TTL_S + 1
+        monkeypatch.setattr(launch_defaults.time, "monotonic", lambda: later)
+        assert launch_defaults.answered_model("agent") is None
+
+    async def test_a_persons_pick_on_a_run_stays(self) -> None:
+        launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+        run = _Store(_Conv(id="run", model_override="sonnet"))
+        await _apply(run, _alias_to_newer_opus)
+        assert run.conv.model_override == "sonnet"
+
+
+class _Item:
+    def __init__(self, item_id: str, role: str, text: str, *, is_meta: bool = False) -> None:
+        from omnigent.entities.conversation import MessageData
+
+        self.id = item_id
+        self.data = MessageData.model_construct(
+            role=role, content=[{"type": "output_text", "text": text}], is_meta=is_meta
+        )
+
+
+class _TranscriptStore(_Store):
+    """A session and its messages, newest last."""
+
+    def __init__(self, conv: _Conv, items: list[_Item]) -> None:
+        super().__init__(conv)
+        self.items = items
+
+    def list_items(self, conversation_id: str, **_kw: Any) -> Any:
+        class _Page:
+            data = list(reversed(self.items))
+
+        return _Page()
+
+
+def _answered(store: _TranscriptStore) -> str | None:
+    launch_defaults.note_answered_turn(store, store.conv.id)  # type: ignore[arg-type]
+    return launch_defaults.answered_model("agent")
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+class TestNoteAnsweredTurn:
+    def test_a_reply_records_the_model_the_harness_reported(self) -> None:
+        store = _TranscriptStore(
+            _Conv(model_override="opus", reported_model="claude-opus-5-5[1m]"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_without_a_report_the_pick_is_recorded(self) -> None:
+        store = _TranscriptStore(
+            _Conv(model_override="gw.claude-opus-5-5", reported_model=None),
+            [_Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_a_turn_with_no_reply_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-6"),
+            [_Item("a0", "assistant", "Earlier"), _Item("u1", "user", "Hi")],
+        )
+        assert _answered(store) is None
+
+    def test_an_api_error_in_place_of_a_reply_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-6"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "API Error: 404 not found")],
+        )
+        assert _answered(store) is None
+
+    def test_a_model_switch_after_the_reply_isnt_credited_with_it(self) -> None:
+        store = _TranscriptStore(
+            _Conv(reported_model="claude-opus-5-5"),
+            [_Item("u1", "user", "Hi"), _Item("a1", "assistant", "OK")],
+        )
+        assert _answered(store) == "claude-opus-5-5"
+        store.conv.reported_model = "claude-opus-5-6"
+        assert _answered(store) == "claude-opus-5-5"
+
+    def test_a_session_outside_an_agent_records_nothing(self) -> None:
+        store = _TranscriptStore(
+            _Conv(project_id="plain", reported_model="claude-opus-5-5"),
+            [_Item("a1", "assistant", "OK")],
+        )
+        launch_defaults.note_answered_turn(store, "conv")  # type: ignore[arg-type]
+        assert launch_defaults.answered_model("plain") is None
+
+
+@pytest.mark.usefixtures("agent_projects", "no_answered_models")
+async def test_a_prefixed_row_runs_the_model_the_chat_answered_on() -> None:
+    launch_defaults.note_model_answered("agent", "claude-opus-5-5")
+    run = _Store(_Conv(id="run"))
+    await _apply(run, _host_with_a_lightweight_default)
+    assert run.conv.model_override == DEFAULT_OPUS
+
+
+@pytest.mark.parametrize(
+    ("failure_source", "from_runner", "skipped"),
+    [
+        ("claude_unserved_model", True, True),
+        ("claude_hook", True, False),
+        # A person can't steer the host's launches by posting the same report.
+        ("claude_unserved_model", False, False),
+    ],
+)
+async def test_a_turn_failed_on_an_unserved_model_skips_it_on_the_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    failure_source: str,
+    from_runner: bool,
+    skipped: bool,
+) -> None:
+    from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
+    from omnigent.server.auth import LEVEL_OWNER
+    from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+
+    launch_defaults._unresponsive.clear()
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+    token = "unserved-model-runner-token"
+    try:
+        async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+            conv = store.create_conversation(
+                title="Chat",
+                agent_id=NATIVE_AGENT_ID,
+                host_id=host_id,
+                workspace=str(workspace),
+                project_id=project_id,
+                runner_id=token_bound_runner_id(token),
+            )
+            store.update_conversation_with_changes(conv.id, model_override="opus")
+            SqlAlchemyPermissionStore(db_uri).grant(ALICE, conv.id, LEVEL_OWNER)
+            headers = {"X-Forwarded-Email": ALICE}
+            if from_runner:
+                headers[RUNNER_TUNNEL_TOKEN_HEADER] = token
+            status = await client.post(
+                f"/v1/sessions/{conv.id}/events",
+                headers=headers,
+                json={
+                    "type": "external_session_status",
+                    "data": {
+                        "status": "failed",
+                        "failure_detail": "The model isn't available.",
+                        "failure_context": {
+                            "failure_source": failure_source,
+                            "native_model": NEWER_OPUS,
+                        },
+                    },
+                },
+            )
+            assert status.status_code == 202, status.text
+            skip = launch_defaults._skipped_models(host_id, "claude-native")
+            assert skip == ({NEWER_OPUS.lower()} if skipped else frozenset())
+    finally:
+        launch_defaults._unresponsive.clear()

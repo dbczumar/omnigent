@@ -17,6 +17,12 @@ DELIVERY_RETRY_WINDOW = 24 * 60 * 60
 DELIVERY_SAVE_GRACE = 60 * 60
 RECEIPT_MAX_AGE = DELIVERY_RETRY_WINDOW + DELIVERY_SAVE_GRACE
 _ENTRY = struct.Struct(">16s16sI")
+# A native transcript replaces a saved input under a new id; these buckets record which
+# one. They sit inside the receipt range, so ordinary label reads skip them, and keep
+# each bucket's newest entries that fit one label.
+ECHO_LABEL_PREFIX = RECEIPT_LABEL_PREFIX + "echo."
+_ECHO_ENTRY = struct.Struct(">16s16s")
+_ECHO_BUCKET_ENTRIES = 6
 
 
 class FactoryDeliveryCollision(OmnigentError):
@@ -119,6 +125,46 @@ def receipt_exists(value: str | None, delivery_id: str, fingerprint: bytes | Non
                 raise FactoryDeliveryCollision()
             return True
     return False
+
+
+def echo_label(delivery_id: str) -> str:
+    """The bounded bucket recording which transcript item took this input's place."""
+    bucket = int.from_bytes(hashlib.sha256(delivery_id.encode()).digest()[:4]) % RECEIPT_BUCKETS
+    return f"{ECHO_LABEL_PREFIX}{bucket:03x}"
+
+
+def _echo_ids(item_id: str) -> bytes | None:
+    try:
+        raw = bytes.fromhex(item_id)
+    except ValueError:
+        return None
+    return raw if len(raw) == _ECHO_ENTRY.size // 2 else None
+
+
+def find_echo(value: str | None, delivery_id: str) -> str | None:
+    """The id of the item that took this input's place, if its bucket still records it."""
+    if not value:
+        return None
+    token = hashlib.sha256(delivery_id.encode()).digest()[:16]
+    for saved_id, echo_id in _ECHO_ENTRY.iter_unpack(base64.b64decode(value, validate=True)):
+        if saved_id == token:
+            return echo_id.hex()
+    return None
+
+
+def record_echo(value: str | None, delivery_id: str, echo_id: str) -> str | None:
+    """*value* with this input's echo added, dropping the bucket's oldest; ``None`` when
+    *echo_id* isn't a store-minted id."""
+    echo = _echo_ids(echo_id)
+    if echo is None:
+        return None
+    token = hashlib.sha256(delivery_id.encode()).digest()[:16]
+    raw = base64.b64decode(value, validate=True) if value else b""
+    entries = [entry for entry in _ECHO_ENTRY.iter_unpack(raw) if entry[0] != token]
+    entries = [*entries[-(_ECHO_BUCKET_ENTRIES - 1) :], (token, echo)]
+    return base64.b64encode(b"".join(_ECHO_ENTRY.pack(*entry) for entry in entries)).decode(
+        "ascii"
+    )
 
 
 def reserve_receipt(

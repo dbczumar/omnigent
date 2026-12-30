@@ -4,8 +4,8 @@
 /** Which path answered: the session host's provider CLI, or the desktop app itself. */
 export type PullRequestReadPath = "host" | "desktop";
 
-/** Milestones after the panel asks for its info, in the order a PR view usually reaches them. */
-export type PullRequestTimingMilestone =
+/** Checkpoints after the panel asks for its info, in the order a PR view usually reaches them. */
+export type PullRequestTimingCheckpoint =
   "state" | "header" | "patchRequested" | "diff" | "changesShown" | "diffShown";
 
 export interface PullRequestTimingReport {
@@ -29,21 +29,21 @@ export interface PullRequestTimingReport {
   diffShownMs?: number;
 }
 
-/** The report field of each milestone past the panel's state. */
-const MILESTONE_FIELDS = {
+/** The report field of each checkpoint past the panel's state. */
+const CHECKPOINT_FIELDS = {
   header: "headerMs",
   patchRequested: "patchRequestedMs",
   diff: "diffMs",
   changesShown: "changesShownMs",
   diffShown: "diffShownMs",
-} as const satisfies Record<Exclude<PullRequestTimingMilestone, "state">, string>;
+} as const satisfies Record<Exclude<PullRequestTimingCheckpoint, "state">, string>;
 
 /** Durations past this are a parked or suspended window, not a load. */
 const MAX_DURATION_MS = 10 * 60_000;
 
 /** One opening of the panel for one session, from its first info request. */
 export class PullRequestTiming {
-  private readonly marks = new Map<PullRequestTimingMilestone, number>();
+  private readonly marks = new Map<PullRequestTimingCheckpoint, number>();
   private outcome: string | null = null;
   private reported = false;
   // Whether Changes shows now; its first showing is kept apart, as the `changesShown` mark.
@@ -62,31 +62,31 @@ export class PullRequestTiming {
   }
 
   /**
-   * Record the first time a milestone is reached; later repeats are ignored. Any
+   * Record the first time a checkpoint is reached; later repeats are ignored. Any
    * order is accepted: a child view's effect can report its header before the
    * panel's own effect marks the state in the same render.
    */
   mark(
-    milestone: Exclude<PullRequestTimingMilestone, "changesShown">,
+    checkpoint: Exclude<PullRequestTimingCheckpoint, "changesShown">,
     at: number,
     outcome?: string,
   ): void {
     // A state without its outcome is ignored, so a later mark can still name it.
-    if (milestone === "state" && !outcome) return;
-    if (this.record(milestone, at) && milestone === "state") this.outcome = outcome ?? null;
+    if (checkpoint === "state" && !outcome) return;
+    if (this.record(checkpoint, at) && checkpoint === "state") this.outcome = outcome ?? null;
   }
 
-  /** Changes started or stopped showing; its first showing is the `changesShown` milestone. */
+  /** Changes started or stopped showing; its first showing is the `changesShown` checkpoint. */
   showChanges(showing: boolean, at: number): void {
     if (this.reported) return;
     this.changesShowing = showing;
     if (showing) this.record("changesShown", at);
   }
 
-  /** Whether this was the milestone's first time. */
-  private record(milestone: PullRequestTimingMilestone, at: number): boolean {
-    if (this.reported || this.marks.has(milestone)) return false;
-    this.marks.set(milestone, at);
+  /** Whether this was the checkpoint's first time. */
+  private record(checkpoint: PullRequestTimingCheckpoint, at: number): boolean {
+    if (this.reported || this.marks.has(checkpoint)) return false;
+    this.marks.set(checkpoint, at);
     return true;
   }
 
@@ -117,15 +117,15 @@ export class PullRequestTiming {
       cached: this.cached,
       stateMs,
     };
-    for (const [milestone, field] of Object.entries(MILESTONE_FIELDS)) {
-      const elapsed = this.duration(milestone as keyof typeof MILESTONE_FIELDS);
+    for (const [checkpoint, field] of Object.entries(CHECKPOINT_FIELDS)) {
+      const elapsed = this.duration(checkpoint as keyof typeof CHECKPOINT_FIELDS);
       if (elapsed !== null) report[field] = elapsed;
     }
     return report;
   }
 
-  private duration(milestone: PullRequestTimingMilestone): number | null {
-    const at = this.marks.get(milestone);
+  private duration(checkpoint: PullRequestTimingCheckpoint): number | null {
+    const at = this.marks.get(checkpoint);
     if (at === undefined) return null;
     const elapsed = Math.round(at - this.startedAt);
     return elapsed >= 0 && elapsed <= MAX_DURATION_MS ? elapsed : null;

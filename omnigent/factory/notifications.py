@@ -103,6 +103,7 @@ from omnigent.factory.notification_outcomes import (
 from omnigent.factory.notification_outcomes import (
     record_outcome as _record_outcome,
 )
+from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT, priority_name
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import (
     ASSIGNEE,
@@ -119,6 +120,7 @@ from omnigent.factory.responder import (
     responder_order,
     review_turn,
     ticket_batch_turn,
+    urgent_router_turn,
 )
 from omnigent.factory.signoffs import APPROVED_LABEL, label_values
 from omnigent.factory.stages import project_stages, review_stage
@@ -1606,15 +1608,17 @@ class FactoryNotifications:
         if not is_agent_board(project):
             return set()
         settings = factory_settings(project.config)
-        labels: dict[str, list[dict[str, str]]] = {}
+        tickets: dict[str, Ticket | None] = {}
         urgent: set[str] = set()
         for event in events:
             person = event.actor.session_id is None and event.actor.agent_id is None
             if person or event.notification_state != NOTIFICATION_DIGEST_PENDING:
                 continue
-            if event.ticket_id not in labels:
-                ticket = self._runtime.tickets.get_ticket(project.id, event.ticket_id)
-                labels[event.ticket_id] = ticket.labels if ticket is not None else []
+            if event.ticket_id not in tickets:
+                tickets[event.ticket_id] = self._runtime.tickets.get_ticket(
+                    project.id, event.ticket_id
+                )
+            ticket = tickets[event.ticket_id]
             mentions = event.kind == "comment" and self._mentions_router(
                 project, event, load_roles
             )
@@ -1622,7 +1626,8 @@ class FactoryNotifications:
                 project,
                 event,
                 settings,
-                ticket_labels=labels[event.ticket_id],
+                ticket_labels=ticket.labels if ticket is not None else [],
+                ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
             )
             if wakes_now(wake):
@@ -2833,15 +2838,28 @@ class FactoryNotifications:
             or set(changes) != {"priority"}
         ):
             return None
-        worker_id = self._assignee_session(project, ticket, load_roles())
-        if worker_id is None or worker_id == event.actor.session_id:
-            return None
-        worker = self._project_session(project, worker_id)
-        if worker is None:
-            return None
         previous = event.payload.get("previous_priority")
-        turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
-        return _Plan([[_Delivery(worker, turn)]])
+        deliveries: list[_Delivery] = []
+        worker_id = self._assignee_session(project, ticket, load_roles())
+        worker = (
+            self._project_session(project, worker_id)
+            if worker_id is not None and worker_id != event.actor.session_id
+            else None
+        )
+        if worker is not None:
+            turn = priority_turn(ticket, str(previous) if isinstance(previous, str) else None)
+            deliveries.append(_Delivery(worker, turn))
+        # Raised to Urgent on an agent's board, the coordinator hears of it now too.
+        if is_agent_board(project) and changes.get("priority") == priority_name(PRIORITY_URGENT):
+            router = self._router(project, load_roles)
+            if (
+                router is not None
+                and router.id != event.actor.session_id
+                and (worker is None or router.id != worker.id)
+            ):
+                turn = urgent_router_turn(ticket, worker_told=worker is not None)
+                deliveries.append(_Delivery(router, turn, worker=False))
+        return _Plan([deliveries]) if deliveries else None
 
     def _agent_comment_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles

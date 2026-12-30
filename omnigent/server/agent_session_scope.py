@@ -82,6 +82,14 @@ _FORK_ANCESTRY_KEY = "omnigent.agent_fork_ancestry"
 _logger = logging.getLogger(__name__)
 
 
+# What a person's chat with an Omni Agent changes when it names someone else's agent or
+# project for an automation that should run as its own agent.
+_AGENT_CHAT_FIXES = {
+    "project differs": "leave out project_id, so it goes on the agent's own project.",
+    "agent differs": "leave out agent_id, or name the chat's own agent.",
+}
+
+
 @dataclass(frozen=True)
 class AgentSource:
     """Verified origins and their effective projects; empty means unverified."""
@@ -420,13 +428,20 @@ class AgentSessionScope:
                     ("session mode", session_mode not in ("new", "continue")),
                     ("names a session", session_id is not None or source_session_id is not None),
                     ("no project or agent", not project_id or agent_id is None),
-                    ("project differs", source is None or source.project_id != project_id),
                     ("agent differs", source is None or source.agent_id != agent_id),
                 )
                 if refused
             ),
             None,
         )
+        if (
+            failed is None
+            and source is not None
+            and source.project_id != project_id
+            # Recurring work the agent gave an agent of its own runs there, not as itself.
+            and not self._made_by_chat_agent(project_id, source.project_id)
+        ):
+            failed = "project differs"
         if failed is None:
             assert source is not None
             chat = self._conversations.get_conversation(source.id, label_keys=_CHAT_LABEL_KEYS)
@@ -442,6 +457,38 @@ class AgentSessionScope:
             if project is None or agent_block(project.config) is None:
                 failed = "not an agent's project"
         return failed
+
+    def _is_agent_chat(self, origin: Any) -> bool:
+        """Whether the caller is a person's own chat with an Omni Agent."""
+        source = origin.source if origin is not None else None
+        return source is not None and (
+            self._agent_chat_refusal(
+                None,
+                source.project_id,
+                session_mode="new",
+                agent_id=source.agent_id,
+                source_session_id=None,
+                origin=origin,
+            )
+            is None
+        )
+
+    def _made_by_chat_agent(self, project_id: str | None, chat_project_id: str | None) -> bool:
+        """Whether *project_id* is an agent the chat's agent made, with the same owner."""
+        from omnigent.omni_agents import agent_block
+
+        if self._projects is None or not project_id or not chat_project_id:
+            return False
+        found = self._projects.get_for_access([project_id, chat_project_id])
+        made, maker = found.get(project_id), found.get(chat_project_id)
+        if made is None or maker is None or agent_block(maker.config) is None:
+            return False
+        block = agent_block(made.config)
+        return (
+            block is not None
+            and block.get("created_by") == maker.id
+            and made.user_id == maker.user_id
+        )
 
     def _relayed_chat(self, origin: Any) -> bool:
         """Whether the calling chat is running a message another session relayed to it."""
@@ -801,8 +848,21 @@ class AgentSessionScope:
                     code=ErrorCode.FORBIDDEN,
                 )
             # Deferred creation has no persisted origin to enforce when the task fires.
+            fix = _AGENT_CHAT_FIXES.get(chat_refusal)
+            if fix and (
+                session_mode is None
+                or not self._is_agent_chat(
+                    getattr(connection.state, "verified_agent_origin", None)
+                )
+            ):
+                fix = None
             raise OmnigentError(
-                "This agent can only manage automations that continue a session",
+                "This agent can only manage automations that continue a session"
+                + (
+                    f". To make one that runs as an Omni Agent from its own chat, {fix}"
+                    if fix
+                    else ""
+                ),
                 code=ErrorCode.FORBIDDEN,
             )
 

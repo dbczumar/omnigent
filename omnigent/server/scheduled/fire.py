@@ -83,7 +83,7 @@ from starlette.datastructures import Headers
 
 from omnigent._wrapper_labels import UI_MODE_LABEL_KEY, UI_MODE_TERMINAL_VALUE
 from omnigent.db.account_authority import account_authority_scope, account_checks_enabled
-from omnigent.db.db_models import workspace_scope
+from omnigent.db.db_models import current_workspace_id, workspace_scope
 from omnigent.debug_logging import set_current_session_id
 from omnigent.entities import Agent, Conversation, Project, ScheduledTask, ScheduledTaskRun
 from omnigent.entities.workflow import Workflow
@@ -108,6 +108,7 @@ from omnigent.native.permission_modes import (
     genie_session_permission_mode,
 )
 from omnigent.omni_agents import automations as omni_agent_automations
+from omnigent.omni_agents.launch_defaults import note_model_unresponsive
 from omnigent.scheduled_context import current_scheduled_run
 from omnigent.server.auth import (
     LEVEL_EDIT,
@@ -143,9 +144,13 @@ from omnigent.server.routes._sessions.common import (
     _CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY,
     _CLAUDE_NATIVE_OWNER_PERMISSION_MODES,
     _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY,
+    _INTERRUPT_TYPE,
 )
 from omnigent.server.routes._sessions.helpers import (
     _announce_session_added,
+    _get_runner_client,
+    _persist_session_status_error_labels,
+    _resolve_harness,
     _session_status_from_cache,
 )
 from omnigent.server.scheduled import session_triggers
@@ -192,6 +197,7 @@ from omnigent.server.scheduled.schedule import (
     task_timezone,
     timer_interval,
     timer_origin,
+    trigger_service_name,
 )
 from omnigent.server.scheduled.source_session import (
     MANAGER_RECOVERY,
@@ -223,7 +229,7 @@ from omnigent.server.scheduled.telemetry import (
     startup_failure_stage,
 )
 from omnigent.server.scheduled.workflow_automations import task_workflow_id
-from omnigent.server.schemas import SessionEventInput
+from omnigent.server.schemas import ErrorDetail, SessionEventInput
 from omnigent.server.session_journal import (
     WorkflowNotFoundError,
     initialize_workflow_plan,
@@ -240,6 +246,7 @@ from omnigent.stores.conversation_store import (
     CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY,
     LOOP_TIMER_LABEL_KEY,
     LOOP_TIMER_SUPERSEDED_LABEL_KEY,
+    SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
     SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
     SCHEDULED_TASK_POLICIES_LABEL_KEY,
@@ -398,6 +405,8 @@ class FireDeps:
     # ``app.state``, read per fire for the default-public-sessions policy.
     # ``None`` (tests, embedders) leaves every fired session private.
     app_state: Any | None = None
+    # The app itself, so a stalled run can be stopped through the Stop handler.
+    app: Any | None = None
     # Confirms a task's project still exists before filing the session into it.
     project_store: Any | None = None
     # Who owns a single-user task's projects and open tabs: "local" behind an
@@ -1425,6 +1434,7 @@ async def _run_fire_for_task_body(
         )
     else:
         await recorder.finish("running", conversation_id=conv.id)
+        _start_first_output_watch(deps, recorder.run_id, conv.id)
     _logger.info("scheduled fire: task %s fired session %s", task.id, conv.id)
 
 
@@ -2068,7 +2078,6 @@ def session_approval_skipping_mode(
         return claude_mode if claude_mode in APPROVAL_SKIPPING_PERMISSION_MODES else None
     if conv.labels.get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) == "1":
         return "bypass"
-    from omnigent.server.routes._sessions.helpers import _resolve_harness
 
     launch_args = getattr(conv, "terminal_launch_args", None) or ()
     if harness is _Unresolved.HARNESS:
@@ -4188,6 +4197,8 @@ async def _send_prompt(
         await _ensure_runner_session_initialized(
             conv.id, conv, runner_client, deps.conversation_store
         )
+    with fire_stage("mcp_reconnect", session_id=conv.id):
+        await _reconnect_failed_mcp_servers(deps, conv, task)
     with fire_stage("prompt_prepare", session_id=conv.id):
         agent_revision = await _agent_revision(deps, conv)
     with fire_stage("prompt_send", session_id=conv.id):
@@ -4227,6 +4238,100 @@ async def _send_prompt(
             if task.kind == "timer":
                 # The timer's run must say its wake never went in; nothing resends it.
                 raise RuntimeError(f"session {conv.id} did not accept the timer's wake")
+
+
+# A busy host can take a while to answer, and a reconnect can take most of a minute.
+_MCP_STATUS_TIMEOUT_S = 20.0
+_MCP_RECONNECT_TIMEOUT_S = 70.0
+_MCP_RECONNECT_MAX = 3
+# Bounds the whole stage, so a slow host costs the run this much at most.
+_MCP_RECONNECT_STAGE_TIMEOUT_S = 90.0
+
+
+def _plain_server_name(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+async def _reconnect_failed_mcp_servers(
+    deps: FireDeps, conv: Conversation, task: ScheduledTask
+) -> None:
+    """Reconnect the MCP servers a continued session's harness gave up on.
+
+    A harness that times out connecting a server, as on a loaded host, keeps it failed for
+    the rest of its life, so every later run would go without it. Some harnesses never
+    report a connection's state, so a watch's own service is reconnected too unless it's
+    known to be connected, connecting, turned off or waiting on a sign-in. Never fails the
+    run.
+    """
+    try:
+        async with asyncio.timeout(_MCP_RECONNECT_STAGE_TIMEOUT_S):
+            await _reconnect_mcp_servers(deps, conv, task)
+    except TimeoutError:
+        _logger.info("gave up reconnecting session %s's MCP servers before its run", conv.id)
+
+
+async def _reconnect_mcp_servers(deps: FireDeps, conv: Conversation, task: ScheduledTask) -> None:
+    from omnigent.server.routes.session_mcp_servers import (
+        _live_mcp_runner_request,
+        _live_mcp_servers_from_runner,
+    )
+
+    try:
+        response = await _live_mcp_runner_request(
+            deps.runner_router,
+            conv.id,
+            "GET",
+            "live-mcp-servers",
+            timeout=_MCP_STATUS_TIMEOUT_S,
+            conversation=conv,
+        )
+        if response is None or response.is_error:
+            return
+        live = _live_mcp_servers_from_runner(response)
+    except Exception:
+        _logger.info(
+            "couldn't read session %s's MCP servers before its run", conv.id, exc_info=True
+        )
+        return
+    if not live.live:
+        return
+    names = [server.name for server in live.servers if server.status == "failed"]
+    service = trigger_service_name(task.prompt)
+    wanted = _plain_server_name(service) if service else ""
+    if wanted:
+        # The harness may know it by a longer name, such as "pagerduty-mcp".
+        match = next((s for s in live.servers if wanted in _plain_server_name(s.name)), None)
+        # Connected, connecting, turned off by the person, or waiting on their sign-in.
+        settled = match is not None and match.status in (
+            "connected",
+            "pending",
+            "disabled",
+            "needs-auth",
+        )
+        if not settled:
+            name = match.name if match is not None else wanted
+            # The run's own service goes first, so other failures can't crowd it out.
+            names = [name, *(other for other in names if other != name)]
+    for name in names[:_MCP_RECONNECT_MAX]:
+        try:
+            reconnected = await _live_mcp_runner_request(
+                deps.runner_router,
+                conv.id,
+                "POST",
+                "live-mcp-servers/reconnect",
+                json={"name": name},
+                timeout=_MCP_RECONNECT_TIMEOUT_S,
+                conversation=conv,
+            )
+        except Exception:
+            _logger.info(
+                "couldn't reconnect MCP server %r for session %s", name, conv.id, exc_info=True
+            )
+            continue
+        status = None if reconnected is None else reconnected.status_code
+        _logger.info(
+            "reconnect of MCP server %r before session %s's run answered %s", name, conv.id, status
+        )
 
 
 def _make_managed_sandbox_dispatch(deps: FireDeps) -> LaunchDispatch:
@@ -4534,6 +4639,178 @@ async def _fail_running_run(
             failure_stage=startup_failure_stage(error_code),
             error_code=error_code,
         )
+
+
+#: How long a run's session may stream nothing before the run fails. Only time the
+#: session isn't parked on an approval or input card counts toward it. Some
+#: harnesses don't stream thinking, so this leaves room for a long first thought.
+FIRST_OUTPUT_TIMEOUT_S = 180.0
+#: How often a first-output watch looks at its session.
+FIRST_OUTPUT_CHECK_INTERVAL_S = 5.0
+_NO_FIRST_OUTPUT_ERROR_CODE = "no_first_output"
+# Strong references to in-flight watches, as _PENDING_FIRES does for fires.
+# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
+_FIRST_OUTPUT_WATCHES: set[asyncio.Task[None]] = set()
+
+
+class _WatchVerdict(Enum):
+    ACTIVE = "active"  # no output yet, and not parked: the clock runs
+    WAITING = "waiting"  # parked on an approval or input card: the clock pauses
+    SETTLED = "settled"  # output arrived, or the run is no longer being watched
+
+
+def _start_first_output_watch(deps: FireDeps, run_id: str, conversation_id: str) -> None:
+    """Fail a new session's run if it streams nothing for :data:`FIRST_OUTPUT_TIMEOUT_S`.
+
+    A run that continues a session isn't watched: it's settled at delivery, and the
+    session may be busy with a person's own turn.
+    """
+    task = asyncio.create_task(
+        _watch_first_output(
+            deps,
+            current_workspace_id(),
+            run_id,
+            conversation_id,
+        ),
+        name=f"scheduled-first-output-{run_id}",
+    )
+    _FIRST_OUTPUT_WATCHES.add(task)
+    task.add_done_callback(_FIRST_OUTPUT_WATCHES.discard)
+
+
+async def _watch_first_output(
+    deps: FireDeps,
+    workspace_id: int,
+    run_id: str,
+    conversation_id: str,
+) -> None:
+    """Background body of :func:`_start_first_output_watch`; logs rather than raises."""
+    try:
+        with workspace_scope(workspace_id):
+            silent_for = 0.0
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(FIRST_OUTPUT_CHECK_INTERVAL_S)
+                verdict = await asyncio.to_thread(
+                    _first_output_verdict, deps, run_id, conversation_id
+                )
+                now = time.monotonic()
+                if verdict is _WatchVerdict.SETTLED:
+                    return
+                if verdict is _WatchVerdict.ACTIVE:
+                    # An interval counts only when the session was not parked at its end.
+                    silent_for += now - last
+                    if silent_for >= FIRST_OUTPUT_TIMEOUT_S:
+                        break
+                last = now
+            await _fail_without_first_output(deps, run_id, conversation_id)
+    except Exception:
+        _logger.exception("scheduled run %s: the first-output watch failed", run_id)
+
+
+def _first_output_verdict(deps: FireDeps, run_id: str, conversation_id: str) -> _WatchVerdict:
+    """Whether a watched run still awaits its session's first output."""
+    conv = deps.conversation_store.get_conversation(conversation_id)
+    if conv is None:
+        return _WatchVerdict.SETTLED
+    # The run's activity label is latched by any output, streamed or persisted.
+    if conv.labels.get(SCHEDULED_TASK_ACTIVITY_LABEL_KEY) == run_id:
+        return _WatchVerdict.SETTLED
+    # A later run has taken over the session.
+    if conv.labels.get(SCHEDULED_TASK_RUN_LABEL_KEY) != run_id:
+        return _WatchVerdict.SETTLED
+    run = deps.scheduled_task_store.get_run(run_id)
+    if run is None or run.status != "running":
+        return _WatchVerdict.SETTLED
+    if conv.pending_elicitation_count or conv.blocked_on:
+        return _WatchVerdict.WAITING
+    return _WatchVerdict.ACTIVE
+
+
+async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_id: str) -> None:
+    """Fail a silent run visibly, stop its turn, and skip its model on this host.
+
+    Each step is best-effort on its own, so one failing does not stop the others.
+    """
+    conv = await asyncio.to_thread(deps.conversation_store.get_conversation, conversation_id)
+    if conv is None:
+        return
+    model = conv.reported_model or conv.model_override
+    try:
+        harness = await asyncio.to_thread(_resolve_harness, conv, agent_store=deps.agent_store)
+    except Exception:
+        _logger.warning("scheduled run %s: could not resolve its harness", run_id, exc_info=True)
+        harness = None
+    minutes = round(FIRST_OUTPUT_TIMEOUT_S / 60)
+    error = (
+        f"{model or 'its model'} didn't respond within {minutes} minutes, so the run was stopped."
+    )
+    _logger.warning(
+        "scheduled run %s: no output within %s seconds on session %s",
+        run_id,
+        FIRST_OUTPUT_TIMEOUT_S,
+        conversation_id,
+    )
+    try:
+        failed = await asyncio.to_thread(
+            deps.scheduled_task_store.update_run,
+            run_id,
+            status="failed",
+            finished_at=int(time.time()),
+            error=error,
+            error_code=_NO_FIRST_OUTPUT_ERROR_CODE,
+        )
+    except Exception:
+        _logger.exception("scheduled run %s: could not fail the run", run_id)
+        return
+    # The run may have finished since the last check; then it isn't ours to stop.
+    if failed is None or failed.status != "failed":
+        return
+    await _interrupt_stuck_turn(deps, conv)
+    try:
+        await _persist_session_status_error_labels(
+            conversation_id,
+            ErrorDetail(code=_NO_FIRST_OUTPUT_ERROR_CODE, message=error),
+            deps.conversation_store,
+            owner_runner_id=conv.runner_id,
+        )
+    except Exception:
+        _logger.exception("scheduled run %s: could not record the session's error", run_id)
+    # The pick may be an alias of the reported model; skip whichever names it.
+    for name in {conv.model_override, conv.reported_model} - {None}:
+        note_model_unresponsive(conv.host_id, harness, name)
+
+
+async def _interrupt_stuck_turn(deps: FireDeps, conv: Conversation) -> None:
+    """Stop the session's turn the way Stop does, best-effort: the turn may already be gone.
+
+    The server's own interrupt handler also cancels queued inputs and tells open
+    tabs the turn stopped; posting to the runner directly would leave them spinning.
+    """
+    app = getattr(deps, "app", None)
+    handler = getattr(getattr(app, "state", None), "session_interrupt", None)
+    try:
+        if handler is None:
+            client = await _get_runner_client(
+                conv.id, deps.runner_router, conversation=conv, for_control=True
+            )
+            if client is not None:
+                await client.post(
+                    f"/v1/sessions/{conv.id}/events", json={"type": _INTERRUPT_TYPE}, timeout=5.0
+                )
+            return
+        owner_id = None
+        if getattr(getattr(app, "state", None), "permission_store", None) is not None:
+            owner = await asyncio.to_thread(
+                deps.conversation_store.get_session_owner_bounded, conv.root_conversation_id
+            )
+            owner_id = owner.user_id if owner.complete else None
+        from omnigent.server.startup_inputs import InterruptContext
+
+        context = InterruptContext(app, Headers(), owner_id, "", ancestry={})
+        await handler(context, conv.id, require_confirmed_stop=True, interrupt_target=conv)
+    except Exception:
+        _logger.warning("could not interrupt session %s", conv.id, exc_info=True)
 
 
 class _ClaimedRunRecorder:

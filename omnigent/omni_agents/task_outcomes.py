@@ -21,13 +21,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     STUCK_VIA_LABEL,
+    URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
 )
@@ -54,7 +55,7 @@ _REASON_CHARS = 200
 _CHAT_ANCESTORS = 5
 #: How many sub-tasks' outcomes stand in for a parent whose own update only counts them.
 _SUB_TASK_OUTCOMES = 3
-#: The count-only brief a task closed by its sub-tasks gets (``milestones.done_brief`` and
+#: The count-only brief a task closed by its sub-tasks gets (``sub_tasks.done_brief`` and
 #: its legacy wording): it says nothing about what was delivered.
 _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
@@ -63,17 +64,25 @@ _COUNT_BRIEF = re.compile(
 _BOARD_SUMMARY = re.compile(
     r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
+#: The note the board's own Cancel writes; the line's verb already says it was cancelled.
+_REQUESTER_CANCEL = re.compile(r"^canceled by its requester(?:\s*:\s*|\.?\s*$)", re.IGNORECASE)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
 
 def outcome_line(
-    reference: str, outcome: Outcome, reason: str = "", *, part_of: str | None = None
+    reference: str,
+    outcome: Outcome,
+    reason: str = "",
+    *,
+    part_of: str | None = None,
+    sub_tasks: int = 0,
 ) -> str:
     """The chat's line for a task *reference* that ended as *outcome*.
 
     *part_of* names the recorded task a sub-task belongs to. *reason* is the outcome text,
-    trimmed to one line; an empty one leaves the line without a colon.
+    trimmed to one line; an empty one leaves the line without a colon. *sub_tasks* counts
+    the sub-tasks cancelled with a cancelled task.
     """
     subject = reference if part_of is None else f"{reference} (part of {part_of})"
     verb = {
@@ -81,6 +90,8 @@ def outcome_line(
         "cancelled": "couldn't be finished",
         "stuck": "is stuck",
     }[outcome]
+    if outcome == "cancelled" and sub_tasks:
+        verb += f", with {sub_tasks} sub-task" + ("" if sub_tasks == 1 else "s")
     text = _one_line(reason)
     if not text:
         return f"{subject} {verb}."
@@ -91,9 +102,14 @@ def outcome_line(
 _CLIP = "…"
 
 
+#: A markdown link; the line renders as plain text, so only its words are kept.
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+
+
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
+    plain = _MARKDOWN_LINK.sub(r"\1", text)
+    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
@@ -159,7 +175,7 @@ def _final_update(
     """
     text = _own_update(factory, project, ticket)
     if outcome != "done":
-        return _DONE_PREFIX.sub("", text)
+        return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
         stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)
@@ -247,6 +263,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     stage = stages.get(stage_id) if isinstance(stage_id, str) else None
     if stage is not None and stage.is_complete:
         outcome: Outcome = "cancelled" if stage.outcome == CANCELLED else "done"
+        if outcome == "cancelled" and _cancelled_with_its_task(factory, project, ticket):
+            # Its task's own line counts it.
+            return
         # A sub-task that's done is part of a recorded task's stream: it posts nothing.
         chat = _chat_for(factory, project, ticket, direct_only=outcome == "done")
         if chat is None:
@@ -265,13 +284,52 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         project,
         chat_id,
         ticket,
-        outcome_line(f"T-{ticket.number}", outcome, reason, part_of=part_of),
+        outcome_line(
+            f"T-{ticket.number}",
+            outcome,
+            reason,
+            part_of=part_of,
+            sub_tasks=_cancelled_with(factory, project, ticket) if outcome == "cancelled" else 0,
+        ),
         outcome_item_id(ticket.id, key),
         outcome=outcome,
     )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
         _post_to_asker(factory, project, ticket, chat_id, outcome, reason, f"asked:{ticket.id}")
+
+
+def _cancelled_with_its_task(factory: FactoryRuntime, project: Project, ticket: Ticket) -> bool:
+    """Whether *ticket* was cancelled with its still-cancelled task and has no chat of its own.
+
+    A sub-task handed off from a chat still tells that chat.
+    """
+    task_id = _label(ticket, CANCELLED_WITH_LABEL)
+    if not task_id or _label(ticket, HAND_OFF_CHAT_LABEL):
+        return False
+    # The task may be on another of the agent's boards than this sub-task.
+    family = factory.tickets.get_family(project.id, ticket.id)
+    parent = family.parent if family is not None else None
+    if parent is None or parent.ticket_id != task_id:
+        return False
+    task = factory.tickets.get_ticket(parent.project_id, task_id)
+    stage_id = task.stage_id if task is not None else None
+    stage = project_stages(factory_settings(project.config)).get(stage_id) if stage_id else None
+    return stage is not None and stage.outcome == CANCELLED
+
+
+def _cancelled_with(factory: FactoryRuntime, project: Project, ticket: Ticket) -> int:
+    """How many of *ticket*'s sub-tasks, on any board, were cancelled because it was."""
+    family = factory.tickets.get_family(project.id, ticket.id)
+    by_board: dict[str, list[str]] = {}
+    for child in family.children if family is not None else []:
+        by_board.setdefault(child.project_id, []).append(child.ticket_id)
+    return sum(
+        1
+        for board, ids in by_board.items()
+        for child in factory.tickets.get_tickets(board, ids).values()
+        if _label(child, CANCELLED_WITH_LABEL) == ticket.id
+    )
 
 
 def _post_to_asker(
@@ -486,20 +544,23 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
     if stuck is None or chat is None:
         return
     chat_id, part_of = chat
+    # The reason stands for the flag, so a label edit that leaves it stuck posts once. An
+    # Urgent task's early ask repeats its reason on a later failure, so its cycle tells them apart.
+    cycle = _label(ticket, URGENT_ASK_LABEL)
+    flag = f"{stuck}:{cycle}" if cycle else stuck
     _write_line(
         factory,
         project,
         chat_id,
         ticket,
         outcome_line(f"T-{ticket.number}", "stuck", stuck, part_of=part_of),
-        # The reason stands for the flag, so a label edit that leaves it stuck posts once.
-        outcome_item_id(ticket.id, f"stuck:{stuck}"),
+        outcome_item_id(ticket.id, f"stuck:{flag}"),
         outcome="stuck",
     )
     if part_of is None:
         # The chat that handed it over would otherwise only hear "filed it" and wait.
         _post_to_asker(
-            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{stuck}"
+            factory, project, ticket, chat_id, "stuck", stuck, f"asked-stuck:{ticket.id}:{flag}"
         )
 
 

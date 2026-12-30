@@ -43,6 +43,8 @@ from omnigent.git_providers import resolve_pr_url
 from omnigent.server.auth import LEVEL_MANAGE
 
 ASK_EVENT = "ask"
+#: Set on an ``ask`` event that rewords an ask still open rather than raising a new one.
+ASK_REWORDED_PAYLOAD_KEY = "reworded"
 QUESTION = "question"
 #: Most people one ask is routed to.
 ASK_RESPONDERS_MAX = 20
