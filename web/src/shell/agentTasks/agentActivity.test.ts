@@ -229,4 +229,25 @@ describe("watchSourceLabel", () => {
     ).toBe("Watch the vendor invoic…");
     expect(watchSourceLabel(task({ name: "Short", prompt: "Plain." }))).toBe("Short");
   });
+
+  it("adds the count of the other named Slack channels, and skips channel IDs", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general, #random, C0123ABCD");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general +1");
+  });
+
+  it("caps a long Slack channel name with the same ellipsis as a fallback name", () => {
+    const prompt = triggerPrompt("slack", "posted", "#release-notification-updates-archive");
+    expect(watchSourceLabel(task({ name: "Release notes", prompt }))).toBe(
+      "#release-notification-u…",
+    );
+    const several = triggerPrompt("slack", "posted", "#release-notification-updates, #random");
+    const label = watchSourceLabel(task({ name: "Release notes", prompt: several }));
+    expect(label).toBe("#release-notificatio… +1");
+    expect(Array.from(label)).toHaveLength(24);
+  });
+
+  it("cuts a fallback name by code points, so an emoji is never split", () => {
+    const name = "🚀".repeat(30);
+    expect(watchSourceLabel(task({ name, prompt: "Plain." }))).toBe(`${"🚀".repeat(23)}…`);
+  });
 });

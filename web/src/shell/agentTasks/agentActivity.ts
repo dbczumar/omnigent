@@ -59,27 +59,35 @@ export function watchSourceOf(task: ScheduledTask) {
   return source === null ? null : TRIGGER_TEMPLATES[source];
 }
 
-/** Longest automation name a watch chip shows as its label, before it is cut short. */
-const WATCH_NAME_LABEL_MAX = 24;
+/** Most code points a watch chip's label shows, before it is cut short with an ellipsis. */
+const WATCH_LABEL_MAX = 24;
+
+/** Cuts text to at most `max` code points, ending with an ellipsis when it is cut. */
+export function truncateLabel(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
 
 /**
  * A watch chip's source label: the service, e.g. "PagerDuty", or a Slack watch's channel, e.g.
- * "#general". A Slack watch with no named channel, such as a direct message, takes the service
- * name. A prompt with no known source falls back to the automation's own name, cut short.
+ * "#general", with "+N" when it names more channels. A Slack watch with no named channel, such as
+ * a direct message, takes the service name. A prompt with no known source falls back to the
+ * automation's own name. Every label is capped at WATCH_LABEL_MAX code points.
  */
 export function watchSourceLabel(task: ScheduledTask): string {
   const source = watchSourceOf(task);
-  if (source === null) {
-    const name = task.name;
-    return name.length > WATCH_NAME_LABEL_MAX
-      ? `${name.slice(0, WATCH_NAME_LABEL_MAX - 1)}…`
-      : name;
-  }
+  if (source === null) return truncateLabel(task.name, WATCH_LABEL_MAX);
   const config = decodeTriggerPrompt(task.prompt);
-  if (config !== null && slackTriggerChannels(config) !== null) {
-    // A channel an ID names has no readable name, so only a "#name" entry is shown.
-    const first = slackChannels(config.scope).split(", ")[0];
-    if (first.startsWith("#")) return first;
+  const channels = config === null ? null : slackTriggerChannels(config);
+  if (channels !== null) {
+    // An ID names a channel with no readable name, so only the named channels are shown.
+    const named = channels
+      .map((channel) => slackChannels(channel))
+      .filter((c) => c.startsWith("#"));
+    if (named.length > 0) {
+      const more = named.length > 1 ? ` +${named.length - 1}` : "";
+      return truncateLabel(named[0], WATCH_LABEL_MAX - more.length) + more;
+    }
   }
   return triggerServiceName(source.source);
 }

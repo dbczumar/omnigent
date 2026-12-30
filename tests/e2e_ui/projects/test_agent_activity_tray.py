@@ -2,8 +2,8 @@
 
 Real server, built web app. The agent's chat is a session made its thread. An automation filed
 under the agent watches an outside service and has a source chip in the tray; a task that
-automation filed, not yet opened, has a task chip beside it. A worker session that runs a task
-needs a live runner, so running task chips are covered by the unit tests only.
+automation filed, not yet opened, has a task chip beside it. A running task chip is a worker
+session on a live runner, which the test seeds in the store.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.automations import (
     OUTCOME_LABEL_PREFIX,
     TICKET_LABEL_PREFIX,
@@ -50,10 +51,20 @@ _PAGERDUTY_TEMPLATE = {
     "conditions": [],
     "instructions": "Summarize the incident and start an investigation.",
 }
-# The longest watch name a person is likely to give an automation on call.
+# A neutral channel name, long enough to need the label cap.
+_SLACK_TEMPLATE = {
+    "source": "slack",
+    "event": "posted",
+    "scope": "release-notification-updates-archive",
+    "scope_operator": "in",
+    "conditions": [],
+    "instructions": "Summarize the new messages.",
+}
 _LONG_WATCH_NAME = "Omnigent PagerDuty on-call investigator"
 # A phone touch target is at least this many CSS pixels on each side.
 _TOUCH_MIN_PX = 44
+# A running task keeps this much of its chip visible when the row is narrow (the tray's minimum).
+_RUNNING_CHIP_MIN_PX = 72
 
 
 @pytest.fixture(scope="module")
@@ -96,6 +107,27 @@ def _agent_thread(base_url: str, agent_id: str, project_id: str) -> str:
     return session_id
 
 
+def _add_watch(
+    base_url: str, project_id: str, name: str, template: dict, runner: str | None = None
+) -> str:
+    """A watch filed under the agent's board. Returns its id."""
+    if runner is None:
+        runner = httpx.get(f"{base_url}/v1/agents", timeout=20.0).json()["data"][0]["id"]
+    watch = httpx.post(
+        f"{base_url}/v1/scheduled-tasks",
+        json={
+            "name": name,
+            "agent_id": runner,
+            "omni_agent_id": project_id,
+            "trigger_template": template,
+            "timezone": "UTC",
+        },
+        timeout=20.0,
+    )
+    watch.raise_for_status()
+    return str(watch.json()["id"])
+
+
 def _seed_agent_with_watch(
     base_url: str, watch_name: str | None = None, template: dict | None = None
 ) -> tuple[str, str, str]:
@@ -113,22 +145,26 @@ def _seed_agent_with_watch(
     project_id = str(agent["project_id"])
     # Reading the thread first sets the agent's board up, as opening its chat does.
     httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}/thread", timeout=20.0).raise_for_status()
-    # The watch runs as a registered agent and is filed under the Omni agent's board.
-    runner = httpx.get(f"{base_url}/v1/agents", timeout=20.0).json()["data"][0]["id"]
-    watch = httpx.post(
-        f"{base_url}/v1/scheduled-tasks",
-        json={
-            "name": watch_name or f"Inbound mail {suffix}",
-            "agent_id": runner,
-            "omni_agent_id": project_id,
-            "trigger_template": template or _GMAIL_TEMPLATE,
-            "timezone": "UTC",
-        },
-        timeout=20.0,
+    watch_id = _add_watch(
+        base_url,
+        project_id,
+        watch_name or f"Inbound mail {suffix}",
+        template or _GMAIL_TEMPLATE,
     )
-    watch.raise_for_status()
     thread = _agent_thread(base_url, str(agent["id"]), project_id)
-    return thread, project_id, str(watch.json()["id"])
+    return thread, project_id, watch_id
+
+
+def _enable_factory(base_url: str, project_id: str) -> None:
+    """Turn the factory on for a board, with a managed runtime, so it lists its tasks."""
+    project = httpx.get(f"{base_url}/v1/projects/{project_id}", timeout=20.0).json()
+    config = {**(project.get("config") or {}), "host_type": "managed"}
+    httpx.patch(
+        f"{base_url}/v1/projects/{project_id}", json={"config": config}, timeout=20.0
+    ).raise_for_status()
+    httpx.put(
+        f"{base_url}/v1/projects/{project_id}/factory", json={"enabled": True}, timeout=30.0
+    ).raise_for_status()
 
 
 def _file_task_by_watch(
@@ -139,16 +175,7 @@ def _file_task_by_watch(
     A watch run needs a live runner to file a task itself, so the run row and its labels are
     written as the scheduler would write them after a run that filed the ticket.
     """
-    # The board lists its tasks only once its factory is on, and a factory board needs a
-    # runtime: a managed one, as a board in the Tasks page gets.
-    project = httpx.get(f"{base_url}/v1/projects/{project_id}", timeout=20.0).json()
-    config = {**(project.get("config") or {}), "host_type": "managed"}
-    httpx.patch(
-        f"{base_url}/v1/projects/{project_id}", json={"config": config}, timeout=20.0
-    ).raise_for_status()
-    httpx.put(
-        f"{base_url}/v1/projects/{project_id}/factory", json={"enabled": True}, timeout=30.0
-    ).raise_for_status()
+    _enable_factory(base_url, project_id)
     ticket = httpx.post(
         f"{base_url}/v1/projects/{project_id}/tickets", json={"title": title}, timeout=20.0
     )
@@ -181,54 +208,97 @@ def _file_task_by_watch(
     )
 
 
-# Each tap target in the tray, measured as its extended box: the element's own box plus the
-# invisible ::after extension that makes the target at least 44px tall. The visible pill is
-# reported too. A task chip's extension is clipped to its group's width, as a finger reaches it.
+def _run_task(base_url: str, db_uri: str, project_id: str, title: str) -> None:
+    """A task with a worker session running on a live runner, as the board reads a running task.
+
+    The runner is registered only in the store, with a fresh heartbeat, which is what makes the
+    worker's status "running" to the board.
+    """
+    _enable_factory(base_url, project_id)
+    ticket = httpx.post(
+        f"{base_url}/v1/projects/{project_id}/tickets", json={"title": title}, timeout=20.0
+    )
+    ticket.raise_for_status()
+    created = post_session_bundle(
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": project_id},
+        timeout=30.0,
+    )
+    created.raise_for_status()
+    conversation_id = str(created.json()["session_id"])
+    ticket_id = str(ticket.json()["id"])
+    # The board reads a task's workers from the ticket's session links, and a worker is the
+    # session labelled as the ticket's worker.
+    httpx.put(
+        f"{base_url}/v1/projects/{project_id}/tickets/{ticket_id}/sessions/{conversation_id}",
+        json={"involvement": "worker"},
+        timeout=20.0,
+    ).raise_for_status()
+    store = SqlAlchemyConversationStore(db_uri)
+    runner_id = f"e2e-runner-{uuid.uuid4().hex[:8]}"
+    store.set_labels(conversation_id, {TICKET_WORKER_LABEL_KEY: ticket_id})
+    store.set_runner_id(conversation_id, runner_id)
+    store.touch_runner_liveness([runner_id], int(time.time()))
+    store.set_session_live_status(conversation_id, "running")
+
+
+# Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
+# by its computed top and margin, and a hit test at its top and bottom edges shows the target is
+# reachable there. The tray's own box is reported too, so a target can be checked against it.
 _HIT_READOUT_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
-  return [...tray.querySelectorAll('[data-hit-kind]')].map((el) => {
-    const r = el.getBoundingClientRect();
-    const after = getComputedStyle(el, '::after');
-    const originX = r.left + el.clientLeft;
-    const originY = r.top + el.clientTop;
-    // An element with no ::after box reads as 'auto', which parses to NaN; report it as 0px.
-    const px0 = (v) => parseFloat(v) || 0;
-    const x = originX + px0(after.left);
-    const y = originY + px0(after.top);
-    const w = px0(after.width);
-    const h = px0(after.height);
-    const group = el.closest('[data-testid="agent-activity-tasks"]');
-    const clip = group ? group.getBoundingClientRect() : r;
-    const visibleW = Math.max(0, Math.min(x + w, clip.right) - Math.max(x, clip.left));
-    // The extension's top and bottom edges must hit-test to the target, not to whatever is
-    // underneath, which proves no ancestor clips the extension.
-    const px = Math.max(x, clip.left) + 2;
-    const hitsTarget = (py) => {
-      const hit = document.elementFromPoint(px, py);
-      return hit !== null && el.contains(hit);
-    };
-    return {
-      kind: el.dataset.hitKind, label: el.textContent,
-      x, y, w, h, pillH: r.height, visibleW,
-      hitTop: hitsTarget(y + 1), hitBottom: hitsTarget(y + h - 1),
-    };
-  });
+  const trayRect = tray.getBoundingClientRect();
+  // A pseudo-element with no box reads as 'auto', which parses to NaN; report it as 0px.
+  const px = (v) => parseFloat(v) || 0;
+  return {
+    tray: { top: trayRect.top, bottom: trayRect.bottom, right: trayRect.right },
+    targets: [...tray.querySelectorAll('[data-hit-kind]')].map((el) => {
+      const r = el.getBoundingClientRect();
+      const after = getComputedStyle(el, '::after');
+      const x = r.left + el.clientLeft + px(after.left);
+      const y = r.top + el.clientTop + px(after.top) + px(after.marginTop);
+      const w = px(after.width);
+      const h = px(after.height);
+      const group = el.closest('[data-testid="agent-activity-tasks"]');
+      const clip = group.getBoundingClientRect();
+      const chip = el.parentElement.getBoundingClientRect();
+      const visibleW = Math.max(0, Math.min(x + w, clip.right) - Math.max(x, clip.left));
+      const hitX = Math.max(x, clip.left) + 2;
+      const hitsTarget = (hitY) => {
+        const hit = document.elementFromPoint(hitX, hitY);
+        return hit !== null && el.contains(hit);
+      };
+      return {
+        kind: el.dataset.hitKind, label: el.textContent,
+        x, y, w, h, visibleW,
+        groupL: clip.left, groupR: clip.right, chipL: chip.left, chipR: chip.right,
+        hitTop: hitsTarget(y + 1), hitBottom: hitsTarget(y + h - 1),
+      };
+    }),
+  };
 }"""
 
 
-def _hit_readout(page: Page) -> list[dict[str, object]]:
-    """Each tap target in the tray: its kind, its label and its box in CSS pixels."""
+def _hit_readout(page: Page) -> dict[str, object]:
+    """The tray's box, and each task chip's tap target, in CSS pixels."""
     return page.evaluate(_HIT_READOUT_JS)
 
 
 def _write_readout(page: Page) -> list[dict[str, object]]:
-    """Print the tray's tap targets, one line each, and write them out when asked to."""
+    """Print the tray's task targets, one line each, and write them out when asked to."""
     readout = _hit_readout(page)
+    tray = readout["tray"]
     lines = [
+        f"tray     top={tray['top']:.1f} bottom={tray['bottom']:.1f}",
+    ]
+    lines += [
         f"{item['kind']:<8} x={item['x']:.1f} y={item['y']:.1f} "
-        f"w={item['w']:.1f} h={item['h']:.1f} pill_h={item['pillH']:.1f} "
-        f"visible_w={item['visibleW']:.1f}  {item['label']}"
-        for item in readout
+        f"w={item['w']:.1f} h={item['h']:.1f} visible_w={item['visibleW']:.1f}  {item['label']}"
+        f" [group {item['groupL']:.1f}-{item['groupR']:.1f}"
+        f" chip {item['chipL']:.1f}-{item['chipR']:.1f}]"
+        for item in readout["targets"]
     ]
     print("\n".join(lines))
     if path := os.environ.get("AGENT_ACTIVITY_TRAY_HIT_READOUT"):
@@ -256,16 +326,24 @@ def _check_composer_clearance(page: Page, readout: list[dict[str, object]]) -> N
 
 
 def _check_touch_targets(page: Page) -> None:
-    """Every extended tap target is at least 44px each way and none overlaps its neighbours."""
+    """Every task chip's tap target is at least 44px tall and 44px visible, and lies in the tray.
+
+    The target must not cross the tray's top or bottom edge, so it never reaches the queued
+    messages, the other trays or the composer. No two targets overlap.
+    """
     readout = _write_readout(page)
-    assert readout, "no tap targets in the tray"
-    _check_composer_clearance(page, readout)
-    for item in readout:
+    targets = readout["targets"]
+    assert targets, "no tap targets in the tray"
+    tray = readout["tray"]
+    _check_composer_clearance(page, targets)
+    for item in targets:
         assert item["h"] >= _TOUCH_MIN_PX, item
-        assert item["w"] >= _TOUCH_MIN_PX, item
+        assert item["visibleW"] >= _TOUCH_MIN_PX, item
+        assert item["y"] >= tray["top"] - 0.5, (item, tray)
+        assert item["y"] + item["h"] <= tray["bottom"] + 0.5, (item, tray)
         assert item["hitTop"] and item["hitBottom"], item
-    for index, first in enumerate(readout):
-        for second in readout[index + 1 :]:
+    for index, first in enumerate(targets):
+        for second in targets[index + 1 :]:
             overlap = (
                 first["x"] < second["x"] + second["w"]
                 and second["x"] < first["x"] + first["w"]
@@ -275,17 +353,22 @@ def _check_touch_targets(page: Page) -> None:
             assert not overlap, (first, second)
 
 
-def _name_fits(chip_locator, name: str) -> bool:
-    """The chip's name is laid out whole, not truncated."""
+def _label_fits(chip_locator, label: str) -> bool:
+    """The chip's label span reads exactly ``label`` and is not cut off by its truncation."""
     return bool(
         chip_locator.evaluate(
-            """(el, name) => {
-              const span = [...el.querySelectorAll('span')].find((n) => n.textContent === name);
+            """(el, label) => {
+              const span = [...el.querySelectorAll('span')].find((n) => n.textContent === label);
               return span !== undefined && span.scrollWidth <= span.clientWidth;
             }""",
-            name,
+            label,
         )
     )
+
+
+# The accessible name of a watch chip: its full name, plus the age once it has been checked.
+def _watch_name(watch_name: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(watch_name)}(, checked .+ ago)?$")
 
 
 @_DESKTOP
@@ -302,11 +385,13 @@ def test_agent_chat_tray_shows_the_automation_watching_for_it(
     tray = page.get_by_test_id("agent-activity-tray")
     chip = tray.get_by_test_id("agent-activity-watch").filter(has_text="Gmail")
     expect(chip).to_be_visible(timeout=60_000)
-    # The source label leads the chip with its icon, an SVG with no text, and the full name is
-    # the chip's title and accessible name.
+    # The source label leads the chip with its icon, an SVG with no text. The chip's accessible
+    # name is the full automation name, with the age once it has been checked.
     expect(chip.locator("svg").first).to_be_visible()
     expect(chip).to_have_attribute("title", watch_name)
-    expect(chip).to_have_attribute("aria-label", watch_name)
+    expect(tray.get_by_role("img", name=_watch_name(watch_name))).to_have_attribute(
+        "data-testid", "agent-activity-watch"
+    )
     # The tray is its own row on the page, above the workspace bar and outside the composer card.
     expect(tray).to_have_class(re.compile(r"flex-nowrap"))
     expect(tray).to_have_class(re.compile(r"justify-between"))
@@ -328,7 +413,7 @@ def test_agent_chat_tray_shows_the_automation_watching_for_it(
     chip_box = chip.bounding_box()
     assert task_box and chip_box
     assert task_box["x"] + task_box["width"] <= chip_box["x"] + 1, (task_box, chip_box)
-    assert _name_fits(chip, "Gmail")
+    assert _label_fits(chip, "Gmail")
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-desktop.png"))
 
@@ -353,10 +438,8 @@ def test_phone_agent_chat_tray_fits_one_line(page: Page, tray_server: tuple[str,
     card_box = card.bounding_box()
     assert card_box is not None
     assert box["y"] + box["height"] <= card_box["y"] + 1, (box, card_box)
-    # One line: the row is no taller than a chip plus the tray's own padding, so nothing wraps.
-    chip_box = tray.get_by_test_id("agent-activity-watch").first.bounding_box()
-    assert chip_box is not None
-    assert box["height"] <= chip_box["height"] + 16, (box, chip_box)
+    # One line: the tray is a single row of one tap-target height, so nothing wraps.
+    assert box["height"] <= _TOUCH_MIN_PX + 1, box
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-phone.png"))
 
@@ -384,7 +467,7 @@ def test_phone_long_watch_name_shows_its_source_whole_and_tasks_stay_reachable(
         2, timeout=60_000
     )
     # The source label is whole and the chip sits inside the row.
-    assert _name_fits(chip, "PagerDuty")
+    assert _label_fits(chip, "PagerDuty")
     tray_box = tray.bounding_box()
     chip_box = chip.bounding_box()
     assert tray_box and chip_box
@@ -427,3 +510,46 @@ def test_phone_task_chips_are_touch_sized_and_do_not_overlap(
     _check_touch_targets(page)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-phone.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_running_task_keeps_room_beside_long_source_labels(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id, project_id, _watch_id = _seed_agent_with_watch(
+        base_url, f"Channel watch {uuid.uuid4().hex[:6]}", template=_SLACK_TEMPLATE
+    )
+    _add_watch(base_url, project_id, _LONG_WATCH_NAME, _PAGERDUTY_TEMPLATE)
+    _run_task(base_url, db_uri, project_id, "Triage the overnight alerts")
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    running = tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="running"]')
+    expect(running).to_be_visible(timeout=60_000)
+    expect(
+        tray.get_by_test_id("agent-activity-watch").filter(has_text="PagerDuty")
+    ).to_be_visible()
+    slack = tray.get_by_test_id("agent-activity-watch").filter(has_text="#release-notification-")
+    expect(slack).to_be_visible()
+
+    readout = _write_readout(page)
+    running_item = next(item for item in readout["targets"] if item["kind"] == "running")
+    # The chip, not its button, is what a person sees, so its visible width is the measure.
+    chip_visible_w = min(running_item["chipR"], running_item["groupR"]) - max(
+        running_item["chipL"], running_item["groupL"]
+    )
+    assert chip_visible_w >= _RUNNING_CHIP_MIN_PX, running_item
+    # The source chips stay inside the row's right edge rather than pushing the tasks away.
+    tray_box = tray.bounding_box()
+    assert tray_box
+    for watch in tray.get_by_test_id("agent-activity-watch").all():
+        box = watch.bounding_box()
+        assert box and box["x"] + box["width"] <= tray_box["x"] + tray_box["width"] + 0.5, (
+            box,
+            tray_box,
+        )
+    _check_touch_targets(page)
+    if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-chat-tray-phone-running.png"))

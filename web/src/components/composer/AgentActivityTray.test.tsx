@@ -319,9 +319,10 @@ describe("AgentActivityTray", () => {
     const watch = screen.getByTestId("agent-activity-watch");
     expect(within(watch).getByText("Gmail")).toBeInTheDocument();
     expect(within(watch).getByText("4m")).toBeInTheDocument();
-    // The full automation name is the chip's title and accessible name.
+    // The full automation name is the chip's title, and its accessible name also carries the
+    // visible age, so a screen reader hears what is shown.
     expect(watch).toHaveAttribute("title", "Gmail emails");
-    expect(watch).toHaveAttribute("aria-label", "Gmail emails");
+    expect(screen.getByRole("img", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
   });
 
@@ -375,6 +376,8 @@ describe("AgentActivityTray", () => {
     ).toBeVisible();
     expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
     expect(within(sources).queryByRole("button")).toBeNull();
+    // The task group comes before the source group in the DOM, which is the left-to-right order.
+    expect(tasks.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("does not mark a task a run only added to, or one filed on another board", async () => {
