@@ -5,9 +5,11 @@ A task is a ticket. Its state is read from the board it's on: Done in an end sta
 the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its sub-tasks
-(:mod:`omnigent.factory.sub_tasks`): they show in it rather than as tasks, its
-progress counts them, and a question on one the caller answers is the task's.
+limit is paused for the budget. An agent's unstarted tasks whose router has no session are
+stalled, asked about as recovery questions (:mod:`omnigent.factory.recovery_asks`). A task's
+child tickets are its sub-tasks (:mod:`omnigent.factory.sub_tasks`): they show in it rather
+than as tasks, its progress counts them, and a question on one the caller answers is the
+task's.
 Nothing new is stored.
 """
 
@@ -36,6 +38,7 @@ from omnigent.factory.assignees import (
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.sub_tasks import (
@@ -670,6 +673,8 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
+    # Read over every row, shown or not, so each answer covers what the viewer may act on.
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -720,8 +725,17 @@ def list_tasks(
     own_targets = {
         target for key, target in receiver_of.items() if key in emitted and own_state(built[key])
     }
+    # The agent's own ticket for a handed-off task is part of that task's row, the way a
+    # sub-task is, so the person sees one row per thing they asked for.
+    folded = {
+        target
+        for key, target in receiver_of.items()
+        if key in emitted and target in emitted and target not in receiver_of
+    }
     for ticket in tickets:
         key = (ticket.project_id, ticket.id)
+        if key in folded:
+            continue
         if key in children:
             parent = families[key].parent
             assert parent is not None
@@ -743,6 +757,7 @@ def list_tasks(
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
     # After every row is final, so a sub-task reads as it would listed on its own.
+    attached: set[tuple[str, str]] = set()
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
             sub_tasks.get((row["project_id"], row["id"]), []),
@@ -754,6 +769,13 @@ def list_tasks(
             stages,
             roles,
         )
+        target = receiver_of.get((row["project_id"], row["id"]))
+        if target is not None and target in folded and target not in attached:
+            attached.add(target)
+            receiver_row = {
+                key: value for key, value in built[target].items() if key != "sub_tasks"
+            }
+            row["sub_tasks"].append(copy.deepcopy(receiver_row))
     listed = [
         (project, level)
         for project, level in projects.values()
@@ -779,6 +801,7 @@ def list_tasks(
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": truncated,
+        "recovery_asks": recovery_asks,
     }
 
 

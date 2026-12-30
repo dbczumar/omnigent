@@ -1,4 +1,9 @@
-import type { GlobalTask, RecoveryAsk, RecoveryTaskRef } from "@/lib/globalTasksApi";
+import {
+  isNotStarted,
+  type GlobalTask,
+  type RecoveryAsk,
+  type RecoveryTaskRef,
+} from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
 import { ASSIGNEE_LABEL, labelText } from "@/projectHome/factoryTicketLabels";
 
@@ -17,12 +22,12 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
 
 /** Every filter, in the Filter menu's order. */
 export const FILTER_KEYS: FilterKey[] = [
+  "category",
+  "label",
   "project",
   "agent",
   "state",
   "requestedBy",
-  "category",
-  "label",
 ];
 
 /** The task's category label; the Category filter has it, so the Label filter leaves it out. */
@@ -88,7 +93,7 @@ function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "lab
     case "state":
       if (task.state === "done") return task.canceled ? CANCELED : "done";
       // A newer server's "needs_you" is open work too; Needs you is its own group.
-      return task.started === false ? NOT_STARTED : "in_progress";
+      return isNotStarted(task) ? NOT_STARTED : "in_progress";
     case "requestedBy":
       return task.requested_by ?? "";
   }
@@ -102,7 +107,7 @@ function filterLabel(task: GlobalTask, key: Exclude<FilterKey, "category" | "lab
       return task.agent ?? "Unassigned";
     case "state":
       if (task.state === "done") return task.canceled ? "Canceled" : "Done";
-      return task.started === false ? "Not started" : "In progress";
+      return isNotStarted(task) ? "To do" : "In progress";
     case "requestedBy":
       return task.requested_by ?? "Unknown";
   }
@@ -138,8 +143,11 @@ export function filterOptions(
     // "No project" and "No category" come last.
     const last = (option: FilterOption) =>
       Number(option.value === NO_PROJECT || option.value === NO_CATEGORY);
+    // Categories read as the kinds of work there are most of, so the biggest leads.
+    const byCount = (a: FilterOption, b: FilterOption) =>
+      key === "category" ? b.count - a.count : 0;
     result[key] = [...seen.values()].sort(
-      (a, b) => last(a) - last(b) || a.label.localeCompare(b.label),
+      (a, b) => last(a) - last(b) || byCount(a, b) || a.label.localeCompare(b.label),
     );
   }
   return result;
@@ -186,11 +194,19 @@ export function compareTasks(
   return a.created_at - b.created_at;
 }
 
+export interface ActiveTaskGroup {
+  key: string;
+  title: string;
+  state: "in-progress" | "to-do";
+  tasks: GlobalTask[];
+}
+
 export interface TaskGroups {
   /** The recovery ask each stalled task is answered through, by `recoveryKey`. */
   recoveries: ReadonlyMap<string, RecoveryAsk>;
   needsYou: GlobalTask[];
-  active: { key: string; title: string; tasks: GlobalTask[] }[];
+  /** Open groups; a To do group holds work nobody has picked up, the rest is in progress. */
+  active: ActiveTaskGroup[];
   done: GlobalTask[];
 }
 
@@ -286,17 +302,21 @@ export function groupTasks(
     .filter((task) => task.state !== "done")
     .sort((a, b) => compareTasks(a, b));
   if (groupBy === "state") {
-    // Queued work is open work too: one In progress group, ordered as the rest.
-    return {
-      recoveries,
-      needsYou,
-      active: inProgress.length
-        ? [{ key: "in-progress", title: "In progress", tasks: inProgress }]
-        : [],
-      done,
-    };
+    // Work nobody has picked up waits under To do, after what's being worked on.
+    const toDo = inProgress.filter(isNotStarted);
+    const started = inProgress.filter((task) => !isNotStarted(task));
+    const active: ActiveTaskGroup[] = [];
+    if (started.length)
+      active.push({
+        key: "in-progress",
+        title: "In progress",
+        state: "in-progress",
+        tasks: started,
+      });
+    if (toDo.length) active.push({ key: "to-do", title: "To do", state: "to-do", tasks: toDo });
+    return { recoveries, needsYou, active, done };
   }
-  const byKey = new Map<string, { key: string; title: string; tasks: GlobalTask[] }>();
+  const byKey = new Map<string, ActiveTaskGroup>();
   for (const task of inProgress) {
     const key = groupBy === "project" ? filterValue(task, "project") : filterValue(task, "agent");
     const title =
@@ -305,7 +325,7 @@ export function groupTasks(
         : key === NO_PROJECT
           ? NO_PROJECT_GROUP_TITLE
           : filterLabel(task, "project");
-    const group = byKey.get(key) ?? { key, title, tasks: [] };
+    const group = byKey.get(key) ?? { key, title, state: "in-progress" as const, tasks: [] };
     group.tasks.push(task);
     byKey.set(key, group);
   }

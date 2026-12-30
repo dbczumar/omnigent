@@ -99,11 +99,9 @@ def _answer_from_the_row(page: Page, base_url: str, button: str, shot: str) -> s
     expect(row.get_by_role("button", name="Review", exact=True)).to_be_visible()
     if page.viewport_size and page.viewport_size["width"] < 768:
         for name in ("Approve", "Deny"):
-            # Drawn at the desktop size, with a 44px hit area around it.
-            hit = row.get_by_role("button", name=name, exact=True).evaluate(
-                "el => parseFloat(getComputedStyle(el, '::before').height)"
-            )
-            assert hit >= 44, f"{name}'s hit area is {hit}px on a phone"
+            # A full 44px tap height on a phone.
+            box = row.get_by_role("button", name=name, exact=True).bounding_box()
+            assert box and box["height"] >= 44, f"{name} is too short on a phone: {box}"
     if shots := os.environ.get(_SCREENSHOT_DIR_ENV):
         page.screenshot(path=str(Path(shots) / shot))
 

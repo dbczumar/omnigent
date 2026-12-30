@@ -49,6 +49,16 @@ _MEASURE_CONTROLS = """root => [...root.querySelectorAll(
   })"""
 
 
+# How far each switch beside a setting's label sits from the middle of the label's line.
+_SWITCH_OFFSETS = """root => [
+    ...root.querySelectorAll('[data-slot="settings-label"] + [role="switch"]'),
+  ].map(el => {
+    const line = el.previousElementSibling.firstElementChild.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return Math.abs(box.top + box.height / 2 - (line.top + line.height / 2));
+  })"""
+
+
 @pytest.fixture(scope="module")
 def memory_server(
     built_spa: None,
@@ -110,6 +120,10 @@ def test_settings_controls_fit_a_thumb_on_a_phone(
         expect(page.get_by_test_id("settings-group-composer")).to_be_visible(timeout=30_000)
         general = _controls(page)
         assert any(c["role"] == "switch" for c in general), general
+        offsets = page.locator(".settings-touch").evaluate(_SWITCH_OFFSETS)
+        assert offsets, "no switch beside a setting's label"
+        if phone:
+            assert max(offsets) <= 1, offsets
         _screenshot(page, f"settings-general-{shot}")
 
         page.goto(f"{server.public_url}/settings/managed-memory")

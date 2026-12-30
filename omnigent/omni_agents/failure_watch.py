@@ -568,15 +568,22 @@ class FailureWatch:
             board = stages.stages
             rules = stall_rules(project.config, board)
             in_flight = [stage.id for stage in board[1:] if not stage.is_complete]
-            if not in_flight:
+            # An agent's router is what starts its new tasks, so tasks it hasn't started yet
+            # keep its roles up too; elsewhere the first stage is a backlog that waits.
+            role_stages = (
+                [stage.id for stage in board if not stage.is_complete]
+                if agent_block(project.config) is not None
+                else in_flight
+            )
+            if not role_stages:
                 return
             roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
             try:
-                roles = await self._keep_board_roles(workspace, project, roles, in_flight)
+                roles = await self._keep_board_roles(workspace, project, roles, role_stages)
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
-            if not rules.enabled:
+            if not rules.enabled or not in_flight:
                 return
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
