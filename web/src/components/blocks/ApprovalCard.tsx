@@ -322,7 +322,7 @@ function CommandPrefixButton({
           className={cn(
             "min-w-0 shrink-[1000] truncate rounded bg-muted px-1 font-mono",
             WRAP_IN_NARROW_LAYOUT_CLASS,
-            "mobile-app:break-all",
+            "mobile-app:wrap-anywhere",
           )}
         >
           {prefix}
@@ -393,7 +393,7 @@ function ShellCommandView({
           {subject.fields.map((field) => (
             <Fragment key={field.name}>
               <dt className="font-mono text-muted-foreground">{field.name}</dt>
-              <dd className="min-w-0 break-all">{field.value}</dd>
+              <dd className="min-w-0 wrap-anywhere">{field.value}</dd>
             </Fragment>
           ))}
         </dl>
@@ -447,7 +447,7 @@ function WorkingDirectory({ cwd }: { cwd: string }) {
   return (
     <span className="text-sm" data-testid="approval-card-cwd">
       <span className="text-muted-foreground">cwd: </span>
-      <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">{cwd}</code>
+      <code className="rounded bg-muted px-1 py-0.5 font-mono wrap-anywhere">{cwd}</code>
     </span>
   );
 }
@@ -774,7 +774,7 @@ export function ApprovalCard({
       <ul className="flex flex-col gap-1">
         {permissionDirectories!.map((directory) => (
           <li key={directory}>
-            <code className="font-mono whitespace-pre-wrap break-all">{directory}</code>
+            <code className="font-mono whitespace-pre-wrap wrap-anywhere">{directory}</code>
           </li>
         ))}
       </ul>
@@ -1194,7 +1194,7 @@ export function ApprovalCard({
                 {acceptedWithExecPolicy && execPolicyPrefix && (
                   <span>
                     Remembered command prefix:{" "}
-                    <code className="inline-block max-h-64 overflow-y-auto break-all rounded bg-muted px-1 align-top font-mono text-sm">
+                    <code className="inline-block max-h-64 overflow-y-auto wrap-anywhere rounded bg-muted px-1 align-top font-mono text-sm">
                       {execPolicyPrefix}
                     </code>
                   </span>
