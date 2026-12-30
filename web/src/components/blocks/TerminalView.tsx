@@ -395,8 +395,10 @@ export function TerminalView({
   onInputRef.current = onInput;
   const activeRef = useRef(active);
   activeRef.current = active;
-  const shownRef = useRef(shown);
-  shownRef.current = shown;
+  // A grid's unselected cell isn't shown but is on screen, taking drops, scrolls and clicks.
+  const onScreen = shown || takesDrops;
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
   const takesDropsRef = useRef(takesDrops);
   takesDropsRef.current = takesDrops;
   const focusOnConnectRef = useRef(focusOnConnect);
@@ -799,7 +801,7 @@ export function TerminalView({
         );
         sessionRef.current = terminalSession;
         terminalSession.setInputLabel(terminalInputLabel(terminalId));
-        terminalSession.setInputEnabled(shownRef.current);
+        terminalSession.setInputEnabled(onScreenRef.current);
         // Relay-connected with a direct URL on offer: negotiate the
         // loopback upgrade in the background. In Chrome this is what
         // raises the Local Network Access prompt; the probe socket
@@ -846,8 +848,8 @@ export function TerminalView({
   }, [readOnly, active]);
 
   useEffect(() => {
-    sessionRef.current?.setInputEnabled(shown);
-  }, [shown]);
+    sessionRef.current?.setInputEnabled(onScreen);
+  }, [onScreen]);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -1115,7 +1117,7 @@ export function TerminalView({
       data-terminal-theme={isDark ? "dark" : "light"}
       className="relative isolate flex min-h-0 flex-1 flex-col"
       // Hidden behind the chat, nothing in it may take focus or input.
-      inert={!shown}
+      inert={!onScreen}
     >
       {visibleClipboardPrompt !== null && (
         <TerminalClipboardPrompt

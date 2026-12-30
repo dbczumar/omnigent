@@ -786,6 +786,21 @@ describe("terminal clipboard", () => {
     expect(inst.setInputEnabled).toHaveBeenLastCalledWith(true);
   });
 
+  it("keeps a grid's unselected cell usable: on screen, though not shown", async () => {
+    render(
+      <TerminalView
+        sessionId="conv_abc"
+        terminalId="terminal_claude_main"
+        active={false}
+        shown={false}
+        takesDrops
+      />,
+    );
+    await waitFor(() => expect(terminalSessionMock.instances).toHaveLength(1));
+    expect(screen.getByTestId("terminal-view")).not.toHaveAttribute("inert");
+    expect(terminalSessionMock.instances[0].setInputEnabled).toHaveBeenLastCalledWith(true);
+  });
+
   it("does not copy selections from an inactive terminal", async () => {
     writeTerminalClipboardPreference("allow");
     render(<TerminalView sessionId="conv_abc" terminalId="terminal_bash_s1" active={false} />);

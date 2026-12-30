@@ -902,6 +902,27 @@ export class TerminalSession implements DraftTerminal {
       { capture: true, signal },
     );
 
+    // While hidden, typing, pasting and IME input stop before xterm's own listeners. The
+    // terminal's replies to queries (cursor position, device attributes) still go out, so a
+    // program starting behind the chat doesn't stall waiting for them.
+    const dropWhileHidden = (event: Event) => {
+      if (this.inputEnabled) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    };
+    for (const type of [
+      "keydown",
+      "keypress",
+      "beforeinput",
+      "input",
+      "paste",
+      "compositionstart",
+      "compositionupdate",
+      "compositionend",
+    ]) {
+      container.addEventListener(type, dropWhileHidden, { capture: true, signal });
+    }
+
     // Bracket xterm's own paste listeners, on its element and textarea, so a
     // one-character paste can't be taken for the letter of an armed Ctrl.
     const endPaste = () => {
@@ -1006,7 +1027,6 @@ export class TerminalSession implements DraftTerminal {
     });
 
     this.dataDispose = this.term.onData((typed) => {
-      if (!this.inputEnabled) return;
       const d = this.applyArmedCtrl(typed);
       onInput?.();
       // Stamp before the readyState guard so clipboard trust still reflects
@@ -1149,11 +1169,10 @@ export class TerminalSession implements DraftTerminal {
    * Take typed input only while the surface is on screen. A pre-warmed attach hidden behind
    * the chat keeps xterm's input textarea in the page, where automation or a stray focus
    * could type into the agent's live terminal, so while hidden it leaves the tab order and
-   * whatever reaches it is dropped.
+   * whatever is typed at it is dropped.
    */
   setInputEnabled(enabled: boolean): void {
     this.inputEnabled = enabled;
-    this.term.options.disableStdin = !enabled;
     const input = this.term.textarea;
     if (!input) return;
     input.tabIndex = enabled ? 0 : -1;
