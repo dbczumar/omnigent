@@ -40,6 +40,7 @@ from omnigent.runtime import get_caps, session_stream
 from omnigent.runtime.caps import RuntimeCaps
 from omnigent.runtime.policies.builder import PolicyBuild
 from omnigent.server.routes import sessions as sessions_routes
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from omnigent.spec.types import FunctionPolicySpec, FunctionRef
 from omnigent.stores.conversation_store.sqlalchemy_store import (
     SqlAlchemyConversationStore,
@@ -1562,7 +1563,8 @@ async def test_tool_call_ask_retry_joins_card_and_one_decline_settles_it(
 
     denied = (await asyncio.wait_for(retry, timeout=5.0)).json()
     assert denied["result"] == "POLICY_ACTION_DENY"
-    assert "Approve running Bash?" in denied["reason"]
+    # A tool call's Reject reads to the agent as the person's decision, not the ask text.
+    assert denied["reason"] == USER_DECLINED_TOOL_CALL_MESSAGE
     assert (await asyncio.wait_for(first, timeout=5.0)).json() == denied
     assert _posted_types(capturing, "interrupt") == 1
     assert _posted_types(capturing, "cost_approval_popup") == 1
