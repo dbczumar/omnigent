@@ -123,6 +123,7 @@ from omnigent.planes.project_records import (
 from omnigent.runner.launch_failure import classify_native_turn_error
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
     ConversationStore,
 )
@@ -1685,6 +1686,26 @@ class FailureWatch:
                 marker={"kind": "stuck", "cycle": cycle.key, "cause": cause},
             )
             return
+        if (
+            found.health == "dead"
+            and worker is not None
+            and _agent_state(worker, int(now)) == "unknown"
+            and not is_session_closed(worker.labels, worker.title, conversation_id=worker.id)
+        ):
+            # An "unknown" worker has no runner yet, or its runner's heartbeat is stale while it
+            # reconnects. Such a gap usually closes by itself, so neither a person nor a restart
+            # is due until it outlasts the start allowance. The heartbeat reads stale only
+            # RUNNER_LIVENESS_TTL_S after its last stamp, so the allowance starts there. A runner
+            # whose stamp was cleared on a graceful disconnect is measured from the worker's last
+            # write instead of its creation.
+            if worker.runner_last_seen is not None:
+                since = worker.runner_last_seen + RUNNER_LIVENESS_TTL_S
+            elif worker.runner_id is not None:
+                since = worker.updated_at
+            else:
+                since = worker.created_at
+            if now - since < STRANDED_AFTER_SECONDS:
+                return
         urgent = is_urgent_ticket(ticket.labels, ticket.priority)
         limit = _restart_limit(ticket)
         if urgent and not cycle.tries and not has_label(ticket, STUCK_LABEL):

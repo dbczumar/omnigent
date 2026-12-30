@@ -75,6 +75,7 @@ from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import (
     PENDING_INPUT_RESPONSE_ID,
     PROJECT_IDENTITY_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
@@ -587,6 +588,195 @@ async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
         clock[0] += RESTART_COOLDOWN_S + 1
         await watch.check_once()
         assert len(delivery.sent) == 2
+
+
+async def _ticket_with_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    *,
+    urgent: bool,
+) -> SimpleNamespace:
+    """A builder's ticket with its own worker session, as a ticket's start sets them up."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the signing key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT if urgent else PRIORITY_NONE,
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+    return SimpleNamespace(
+        factory=factory,
+        conversations=conversations,
+        tickets=tickets,
+        project_id=project_id,
+        ticket=ticket,
+        worker=worker,
+        lead_session=lead_session,
+    )
+
+
+def _ticket_texts(ctx: SimpleNamespace) -> list[str]:
+    return [
+        event.payload["text"]
+        for event in _watch_events(ctx.tickets, ctx.project_id, ctx.ticket.id)
+    ]
+
+
+def _ticket_flags(ctx: SimpleNamespace) -> set[str]:
+    stored = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+    assert stored is not None
+    return {label["key"] for label in stored.labels}
+
+
+#: Mid-turn with no runner heartbeat, which reads "unknown" and so reads dead.
+_UNKNOWN_REASON = "its runner stopped answering mid-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["stale_runner", "cleared_heartbeat", "no_runner"])
+async def test_an_urgent_worker_reading_unknown_is_asked_and_restarted_only_past_the_grace(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    start: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    now = time.time()
+    # The allowance starts when a stale heartbeat went stale, when a cleared heartbeat's worker
+    # last wrote, and when a worker with no runner was created; each is no later than now.
+    anchor = int(now) - 100 if start == "stale_runner" else int(now)
+    if start != "no_runner":
+        assert ctx.conversations.set_runner_id(ctx.worker, "runner-1")
+    if start == "stale_runner":
+        ctx.conversations.touch_runner_liveness(["runner-1"], anchor)
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    await watch.check_once()
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+    assert not {"needs-human", URGENT_ASK_LABEL, STUCK_LABEL} & _ticket_flags(ctx)
+
+    since = anchor + RUNNER_LIVENESS_TTL_S if start == "stale_runner" else anchor
+    clock[0] = since + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [ctx.lead_session]
+    texts = _ticket_texts(ctx)
+    assert texts[0] == f"Flagged Stuck: urgent, and {_UNKNOWN_REASON}."
+    assert texts[1].startswith(f"Restarting the worker because {_UNKNOWN_REASON}. Try 1 of")
+    assert {STUCK_LABEL, "needs-human", URGENT_ASK_LABEL} <= _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_comes_back_within_the_grace_is_never_asked_about(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    now = time.time()
+    anchor = int(now) - 100
+    assert ctx.conversations.set_runner_id(ctx.worker, "runner-1")
+    ctx.conversations.touch_runner_liveness(["runner-1"], anchor)
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+
+    # The runner reconnects and its heartbeat is fresh again, still inside the grace.
+    ctx.conversations.touch_runner_liveness(["runner-1"], int(now) + 5)
+    clock[0] = now + 10
+    await watch.check_once()
+    clock[0] = anchor + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+    assert not {"needs-human", URGENT_ASK_LABEL, STUCK_LABEL} & _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_routine_worker_reading_unknown_is_restarted_only_past_the_grace(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    now = time.time()
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    await watch.check_once()
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+
+    clock[0] = int(now) + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [ctx.lead_session]
+    assert _ticket_texts(ctx) == [
+        f"Restarting the worker because {_UNKNOWN_REASON}. Try 1 of {MAX_RESTARTS}."
+    ]
+    assert "needs-human" not in _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_worker_reading_unknown_keeps_its_restart_flag_as_before(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    conversations = ctx.conversations
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, conversations, delivery, clock=lambda: clock[0])
+    conversations.set_labels(ctx.worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    for _ in range(MAX_RESTARTS + 3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert STUCK_LABEL in _ticket_flags(ctx)
+    sent, texts = len(delivery.sent), _ticket_texts(ctx)
+
+    # The worker now reads unknown: the restart flag stays and nothing new is written.
+    assert conversations.replace_label_if(
+        ctx.worker, LATEST_ACTIVITY_ERROR_LABEL_KEY, expected="error", value=None
+    )
+    conversations.set_session_live_status(ctx.worker, "running")
+    clock[0] += STRANDED_AFTER_SECONDS + RESTART_COOLDOWN_S
+    await watch.check_once()
+    assert len(delivery.sent) == sent and _ticket_texts(ctx) == texts
+    assert STUCK_LABEL in _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_an_urgent_worker_whose_session_failed_is_asked_at_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    ctx.conversations.set_labels(ctx.worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: time.time())
+    await watch.check_once()
+    assert "Flagged Stuck: urgent, and its session failed." in _ticket_texts(ctx)
+    assert URGENT_ASK_LABEL in _ticket_flags(ctx)
 
 
 @pytest.mark.asyncio
