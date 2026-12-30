@@ -6,7 +6,8 @@ this server hasn't flushed yet:
 
 - **Near the limit (80%)**, the agent's board gets one "waiting on you" task for its
   owner and Managers: raise the limit, or let new work wait until next month. There is
-  one per month and limit, and it closes once it's answered or the limit changes. It's
+  one per month and limit, and it closes once it's answered or the limit changes. Once
+  spend reaches the limit it says so, and raising the limit is its only answer. It's
   a system item: no session is woken by it, and a person's answer to it doesn't wake the
   coordinator either; the budget watch closes it.
 - **At the limit**, the agent's own team (its role sessions and the helpers they start)
@@ -330,6 +331,11 @@ def _title(project: Project, budget: Budget) -> str:
     return _near_title(project)
 
 
+def _options(budget: Budget) -> list[str]:
+    # At the limit new work already waits, so waiting is no longer a choice to offer.
+    return [RAISE_OPTION] if budget.at_limit else [RAISE_OPTION, WAIT_OPTION]
+
+
 def _question(project: Project, budget: Budget) -> str:
     # Everyone the board is shared with reads its tickets, and spend is only for the owner
     # and Managers, so the amounts stay on the Settings page.
@@ -337,11 +343,11 @@ def _question(project: Project, budget: Budget) -> str:
     if budget.at_limit:
         return (
             f"{_named(project)} has reached its monthly spend limit, so its new work is "
-            "paused. Raise the limit, or let new work wait until next month?"
+            "paused until next month. Raise the limit to resume it?"
         )
     return (
-        f"{_named(project)} is near its monthly spend limit; its Settings page shows how "
-        "much is left. Raise the limit, or let new work wait until next month?"
+        f"{_named(project)} is near its monthly spend limit. Raise the limit, or let new "
+        "work wait until next month?"
     )
 
 
@@ -356,7 +362,7 @@ def _description(budget: Budget) -> str:
             "sessions start, and running ones stop after their current turn. Chat keeps "
             "answering.\n\n"
             "To resume the paused work, raise the limit on the agent's Settings page, or ask "
-            "the agent in chat to raise it. Or let new work wait until next month.\n\n"
+            "the agent in chat to raise it. Otherwise it resumes next month.\n\n"
             + _DESCRIPTION_TAIL
         )
     return (
@@ -417,7 +423,7 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
                         "reason": "question",
                         "responders": [user for user in responders if user],
                         "question": question,
-                        "options": [RAISE_OPTION, WAIT_OPTION],
+                        "options": _options(budget),
                     },
                 )
             ],
@@ -475,7 +481,15 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
                 labels=labels,
                 payload={"system_actor": "budget"},
                 events=[
-                    (ASK_EVENT, {**ask, "question": question, ASK_REWORDED_PAYLOAD_KEY: True})
+                    (
+                        ASK_EVENT,
+                        {
+                            **ask,
+                            "question": question,
+                            "options": _options(budget),
+                            ASK_REWORDED_PAYLOAD_KEY: True,
+                        },
+                    )
                 ],
             )
 
@@ -778,6 +792,13 @@ class BudgetWatch:
         if budget is None or budget.limit_micros is None:
             return False
         if budget.at_limit:
+            # Turn ends file and reword the heads-up, but the turn that crossed the limit can
+            # be counted only after it ended, and at the limit no team turn follows it.
+            try:
+                await asyncio.to_thread(ensure_item, factory, project, budget)
+                await asyncio.to_thread(mark_item_reached, factory, project, budget)
+            except Exception:
+                _logger.warning("Couldn't reword the budget heads-up", exc_info=True)
             return True
         marker = (_workspace(), project.id, budget.key)
         if marker in self._resumed:
