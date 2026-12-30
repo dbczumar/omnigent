@@ -480,6 +480,9 @@ const BRIEF_CLOSING = [
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage",
   "  <what needs doing and where it stands>",
   "The server files the task on your board for you; don't file it yourself.",
+  "- If you couldn't do the check at all (its service or tools were still unreachable after the wait), one line instead, and no task:",
+  "  NOT CHECKED: <which service, and what failed>",
+  "In journal notes and these lines, say what you did or found, not that a session started.",
   "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:",
   "  THREAD: <its id or link>",
   "A repeat of it is then added to the open task instead of making a new one. Without a THREAD line, a task with the same title as this automation's open one is added to that one.",
@@ -547,6 +550,15 @@ describe("stripAgentRunBrief", () => {
   it("hides a brief stored before same-titled tasks were added to the open one", () => {
     const older = agentRunBrief("Triage incidents").replace(/ Without a THREAD line[^\n]*/, "");
     expect(older).not.toContain("Without a THREAD line");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
+  });
+
+  it("hides a brief stored before it asked for a NOT CHECKED line", () => {
+    const older = agentRunBrief("Triage incidents").replace(
+      /- If you couldn't do the check[^]*?not that a session started\.\n/,
+      "",
+    );
+    expect(older).not.toContain("NOT CHECKED");
     expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
 

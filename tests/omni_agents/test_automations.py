@@ -479,8 +479,10 @@ class _BudgetTaskStore:
         error: str | None = None,
         error_code: str | None = None,
         from_status: str = "running",
-    ) -> None:
+    ) -> object | None:
         self.updates.append((run_id, status, error_code, from_status))
+        # The real store returns the flipped run; the flip's callers only test for one.
+        return object()
 
 
 def _say(db_uri: str, conversation_id: str, role: str, text: str) -> None:
@@ -697,6 +699,35 @@ def test_a_run_that_couldnt_reach_its_source_fails_and_its_owner_hears_once(
         "Check PagerDuty couldn't do its check: PagerDuty, its tool server timed out. "
         "Its run is marked failed; it tries again at its next run."
     ]
+
+
+class _AlreadyEndedTaskStore(_BudgetTaskStore):
+    """A store whose runs had already left ``succeeded``, so no flip applies."""
+
+    def update_run(self, run_id: str, **fields: Any) -> object | None:
+        super().update_run(run_id, **fields)
+        return None
+
+
+def test_a_run_that_already_ended_gets_no_unchecked_notice(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    thread_id = _owner_thread(db_uri, agent_project)
+    task = _task(user_id=ALICE, project_id=agent_project.id, name="Check PagerDuty")
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "NOT CHECKED: PagerDuty timed out")
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = _unchecked_hook(store, _AlreadyEndedTaskStore(), factory_app, task, {run.id: run})
+
+    hook(conversation_id)
+    _join_outcomes(run.id)
+
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"
+    }
+    assert _budget_notices(db_uri, thread_id) == []
 
 
 def test_a_run_whose_journal_ended_a_step_failed_fails_even_when_its_reply_reads_done(

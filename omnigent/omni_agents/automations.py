@@ -750,17 +750,22 @@ def _fail_unchecked_run(
 ) -> None:
     """Fail a run that couldn't do its check, and tell the agent's owner once a day.
 
-    Its status was ``succeeded`` once its turn ended, so the flip starts from there.
+    Its status was ``succeeded`` once its turn ended, so the flip starts from there. It
+    runs before the outcome label is set, so a flip that raises is retried; the owner
+    hears only of a run this call failed.
     """
-    if task_store is not None:
-        task_store.update_run(
-            run.id,
-            status="failed",
-            finished_at=int(time.time()),
-            error=reason[:_DESCRIPTION_MAX_CHARS],
-            error_code=error_code,
-            from_status="succeeded",
-        )
+    if task_store is None:
+        return
+    flipped = task_store.update_run(
+        run.id,
+        status="failed",
+        finished_at=int(time.time()),
+        error=reason[:_DESCRIPTION_MAX_CHARS],
+        error_code=error_code,
+        from_status="succeeded",
+    )
+    if flipped is None:
+        return
     from omnigent.omni_agents.notice import record_budget_stop_notice, unchecked_notice_text
     from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
 
@@ -873,7 +878,6 @@ def resolve_run_outcome(
             return True
         outcome = parse_outcome(reply)
         if outcome.unchecked is not None:
-            conversation_store.set_labels(conversation_id, {outcome_key: outcome.line})
             _fail_unchecked_run(
                 task=task,
                 run=run,
@@ -884,6 +888,7 @@ def resolve_run_outcome(
                 error_code=SOURCE_UNREACHABLE_ERROR_CODE,
                 reason=outcome.unchecked,
             )
+            conversation_store.set_labels(conversation_id, {outcome_key: outcome.line})
             return True
         failed_step = failed_journal_step(conversation_store, run)
         labels = {outcome_key: outcome.line}
@@ -918,7 +923,6 @@ def resolve_run_outcome(
                 )
                 # Named at once, so a retry after a failed write below doesn't file it again.
                 conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})
-        conversation_store.set_labels(conversation_id, labels)
         if failed_step is not None:
             _fail_unchecked_run(
                 task=task,
@@ -930,6 +934,7 @@ def resolve_run_outcome(
                 error_code=CHECK_STEP_FAILED_ERROR_CODE,
                 reason=failed_step,
             )
+        conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
         return True

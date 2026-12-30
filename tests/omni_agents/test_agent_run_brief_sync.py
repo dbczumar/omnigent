@@ -57,6 +57,11 @@ CLOSING = [
     "the level obvious, such as an outage\n",
     "  <what needs doing and where it stands>\n",
     "The server files the task on your board for you; don't file it yourself.\n",
+    "- If you couldn't do the check at all (its service or tools were still unreachable "
+    "after the wait), one line instead, and no task:\n",
+    "  NOT CHECKED: <which service, and what failed>\n",
+    "In journal notes and these lines, say what you did or found, not that a session "
+    "started.\n",
     "If what you handled belongs to something that can come up again (an incident, a "
     "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
     "line:\n",
