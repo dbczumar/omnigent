@@ -14419,6 +14419,8 @@ def _attachment_transcript_items_from_entry(
     if not isinstance(prompt, str) or not prompt:
         return current_response_id, []
     return_id = _subagent_handback_id(attachment.get("origin"))
+    if return_id is None and _is_background_shell_notification_text(prompt):
+        return current_response_id, []
     if return_id is not None or _is_task_completion_text(prompt):
         source_key = _transcript_source_key(entry, line_number, record_offset)
         return current_response_id, [
@@ -15219,6 +15221,27 @@ def _stop_hook_feedback_at(entry: _JsonObject) -> float | None:
     return _transcript_timestamp(entry.get("timestamp")) if is_feedback else None
 
 
+# Claude Code's summary for a finished background shell or monitor. Sub-agent results
+# open with ``Agent`` instead, and the server matches those by task id, so they stay.
+_BACKGROUND_SHELL_SUMMARY_RE = re.compile(r"<summary>\s*(?:Background command|Monitor event)\b")
+
+
+def _is_background_shell_notification_text(text: str) -> bool:
+    """Recognize the wake Claude Code injects when a background shell or monitor finishes.
+
+    The chat shows such a wake only as "Background task completed" bookkeeping. The
+    response split it causes is kept by the caller, so the answer before it stays a
+    separate bubble.
+
+    :param text: One user message text, with or without the ``is_meta`` flag.
+    :returns: ``True`` for a background shell or monitor notification.
+    """
+    return (
+        _is_trusted_agent_notification_text(text)
+        and _BACKGROUND_SHELL_SUMMARY_RE.search(text) is not None
+    )
+
+
 def _is_task_completion_text(text: str) -> bool:
     return (
         text.lstrip().startswith("<task-notification>")
@@ -15446,6 +15469,8 @@ def _user_transcript_items_from_entry(
     if isinstance(content, str):
         if not content:
             return current_response_id, []
+        if return_id is None and _is_background_shell_notification_text(content):
+            return None, []
         if entry.get("isMeta") is True or _is_trusted_agent_notification_text(
             content, origin=entry.get("origin")
         ):
@@ -15539,6 +15564,9 @@ def _user_transcript_items_from_entry(
         if block_type == "text":
             text = block.get("text")
             if not isinstance(text, str) or not text:
+                continue
+            if return_id is None and _is_background_shell_notification_text(text):
+                saw_user_text = True
                 continue
             if entry.get("isMeta") is True or _is_trusted_agent_notification_text(
                 text, origin=entry.get("origin")
