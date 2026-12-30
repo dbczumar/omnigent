@@ -862,7 +862,7 @@ class FactoryNotifications:
                 if not await asyncio.to_thread(self._runtime.project_active, project):
                     return
                 try:
-                    due: list[TicketEvent] = []
+                    waiting: list[TicketEvent] = []
                     for change in group:
                         for written in change.events:
                             try:
@@ -882,16 +882,17 @@ class FactoryNotifications:
                                     if state != NOTIFICATION_DIGEST_PENDING:
                                         continue
                                     event = replace(event, notification_state=state)
-                                if event.notification_state == NOTIFICATION_DIGEST_PENDING and (
-                                    self._digest_due(
-                                        event,
-                                        project,
-                                        urgent=await self._wakes_now(project, event),
-                                    )
-                                ):
-                                    due.append(event)
+                                if event.notification_state == NOTIFICATION_DIGEST_PENDING:
+                                    waiting.append(event)
                             except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
                                 _log_push_failure(change.ticket_id, error, event_id=written.id)
+                    # Judged together, so a write's other news rides with its urgent event.
+                    urgent = await self._urgent_ids(project, waiting)
+                    due = [
+                        event
+                        for event in waiting
+                        if self._digest_due(event, project, urgent=event.id in urgent)
+                    ]
                     if due:
                         await self._digest_events(project, due)
                     released = await self._release_waits(project, group)
@@ -1628,10 +1629,7 @@ class FactoryNotifications:
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        immediate = urgent or (
-            project is not None
-            and wakes_now(coordinator_wake(project, event, factory_settings(project.config)))
-        )
+        immediate = urgent or (project is not None and wakes_now(coordinator_wake(project, event)))
         return BACKGROUND_DIGEST_SECONDS, immediate
 
     def _digest_due(
@@ -1644,12 +1642,12 @@ class FactoryNotifications:
         window, immediate = self._digest_window(event, project, urgent=urgent)
         return immediate or self._clock() >= (event.created_at // window + 1) * window
 
-    async def _wakes_now(self, project: Project, event: TicketEvent) -> bool:
-        """Whether *event* wakes an agent board's coordinator at once."""
-        if not is_agent_board(project):
-            return False
+    async def _urgent_ids(self, project: Project, events: list[TicketEvent]) -> set[str]:
+        """The ids of *events* that wake an agent board's coordinator at once."""
+        if not events or not is_agent_board(project):
+            return set()
         roles = self._pass_roles_for(project)
-        return bool(await asyncio.to_thread(self._coordinator_urgent, project, [event], roles))
+        return await asyncio.to_thread(self._coordinator_urgent, project, events, roles)
 
     def _coordinator_urgent(
         self, project: Project, events: Sequence[TicketEvent], load_roles: _HopRoles
@@ -1661,7 +1659,6 @@ class FactoryNotifications:
         """
         if not is_agent_board(project):
             return set()
-        settings = factory_settings(project.config)
         tickets: dict[str, Ticket | None] = {}
         urgent: set[str] = set()
         for event in events:
@@ -1679,14 +1676,25 @@ class FactoryNotifications:
             wake = coordinator_wake(
                 project,
                 event,
-                settings,
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
             )
             if wakes_now(wake):
                 urgent.add(event.id)
-        return urgent
+        # A ticket's other pending news rides along with its urgent event, so a final
+        # update arrives with the move that came with it.
+        woken = {event.ticket_id for event in events if event.id in urgent}
+        return {
+            event.id
+            for event in events
+            if event.id in urgent
+            or (
+                event.ticket_id in woken
+                and event.notification_state == NOTIFICATION_DIGEST_PENDING
+                and not (event.actor.session_id is None and event.actor.agent_id is None)
+            )
+        }
 
     @contextlib.contextmanager
     def _planning_unit(self, project: Project) -> Iterator[list[bool]]:
