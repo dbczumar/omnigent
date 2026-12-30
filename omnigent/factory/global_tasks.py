@@ -755,8 +755,13 @@ def list_tasks(
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
     category: str | None = None,
+    own_board: bool = False,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
+
+    *own_board* reads only *project_id*'s own tickets, without the boards it carries or the
+    central Omni's, for a caller that needs one board's answer cheaply. The sub-tasks and
+    hand-offs of those tickets still count wherever they sit.
 
     *project_id* narrows it to one board, such as an agent's admin board in its chat;
     a board the caller can't see reads as empty. A project that realizes an agent's
@@ -803,7 +808,8 @@ def list_tasks(
         linked = _linked_task(factory, creator, visible) if agent_filter is None else None
         if linked is not None:
             projects.setdefault(linked[0].project_id, _visible_entry(visible, linked[0]))
-        for project, level in visible:
+        carried = [] if own_board else visible
+        for project, level in carried:
             block = agent_block(project.config)
             # A created agent always shares its creator's owner; anything else claiming
             # the creator in its config isn't one of its agents.
@@ -818,7 +824,9 @@ def list_tasks(
         # The caller's own Omni is the central list: the Tasks page's Mine across every
         # board they can see, each other board's rows marked via it.
         omni_mine = (
-            creator.user_id == user_id and _builtin(agent_block(creator.config)) == OMNI_BUILTIN
+            not own_board
+            and creator.user_id == user_id
+            and _builtin(agent_block(creator.config)) == OMNI_BUILTIN
         )
         if omni_mine:
             for project, level in visible:
@@ -858,6 +866,14 @@ def list_tasks(
     progress, sub_tasks, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
+    # A sub-task on another board is an agent's only if its role still is, so that board's
+    # roles are read too.
+    for subs in sub_tasks.values():
+        for sub in subs:
+            if sub.ticket is None or sub.project is None or sub.project.id in roles:
+                continue
+            if names_a_role(sub.ticket.labels):
+                roles[sub.project.id] = project_roles(factory.identities, sub.project)
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
     agents_by_name: dict[str, list[Project]] = {}

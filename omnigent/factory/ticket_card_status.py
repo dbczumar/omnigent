@@ -263,7 +263,7 @@ class TicketWorkers:
     running: bool
     #: What a running one reports doing in its own task list, the newest that says.
     step: str | None
-    #: Whether one of them is stopped on a prompt for the person, from the same session read.
+    #: Whether one of the board's top-level workers is stopped on a prompt for the person.
     prompted: bool = False
 
 
@@ -344,9 +344,12 @@ def boards_ticket_workers(
                 session_ids=shown,
                 running=bool(running),
                 step=next((step for session in running if (step := session_step(session))), None),
+                # Every top-level worker on the board, not only the ones the viewer can read: a
+                # prompt blocks the task for everyone who asked for it, and only a boolean shows.
                 prompted=any(
                     (sessions[session_id].pending_elicitation_count or 0) > 0
-                    for session_id in shown
+                    for session_id in session_ids
+                    if session_id in eligible[board]
                 ),
             )
     return found

@@ -12,21 +12,24 @@ import pytest
 
 from omnigent.factory.assignees import ASSIGNEE_LABEL, Roles, identity_assignee
 from omnigent.factory.global_tasks import list_tasks
+from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.task_spin import assigned_to_agent
 from omnigent.factory.ticket_store import EventActor, TicketRef
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
 from omnigent.omni_agents.working import clear_busy_cache
-from omnigent.server.auth import LEVEL_OWNER
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
     IDENTITY_AGENT_ID,
     client_for,  # noqa: F401 -- shared fixture
 )
+from tests.server.routes.test_factory_routes import BOB
 from tests.server.test_omni_hand_off_link import _boards, _stages
 
 #: The stage an open task sits in once work has begun; the first stage is not started.
@@ -38,13 +41,16 @@ def _fresh_busy_answers() -> None:
     clear_busy_cache()
 
 
-def _task(factory: Any, db_uri: str, project_id: str, stage: int, labels: Any = ()) -> Any:
+def _task(
+    factory: Any, db_uri: str, project_id: str, stage: int, labels: Any = (), user: str = ALICE
+) -> Any:
     stage_id = _stages(db_uri, project_id).stages[stage].id
     return factory.tickets.create_ticket(
         project_id,
         title="Task",
         description="",
-        actor=EventActor(user_id=ALICE),
+        actor=EventActor(user_id=user),
+        requested_by=user,
         stage_id=stage_id,
         labels=list(labels),
     )
@@ -271,3 +277,50 @@ def test_a_retired_role_assignee_is_not_an_agents_task() -> None:
 
     assert assigned_to_agent(labels, agent_board=True, roles=live) is True
     assert assigned_to_agent(labels, agent_board=True, roles=retired) is False
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_stops_the_task_spinning_for_the_person_who_asked_for_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Bob asked for the task and can't read the worker, yet the prompt blocks it for him too;
+    he sees only the answer, not the session."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(builder_id, user_id=ALICE)
+    SqlProjectShareProvider(db_uri).grant(project, BOB, LEVEL_EDIT, actor=ALICE)
+    task = _task(factory, db_uri, builder_id, _IN_PROGRESS, user=BOB)
+    _worker(db_uri, factory, builder_id, task.id, prompt=True)
+
+    mine = list_tasks(factory, BOB, show="mine", done_days=365)["data"]
+    (row,) = [r for r in mine if r["id"] == task.id]
+    assert row["spinning"] is False
+    assert row["worker_session_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_task_with_a_missing_role_on_another_board_does_not_spin_its_parent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    parent = _task(factory, db_uri, builder_id, 0)
+    child = _task(
+        factory,
+        db_uri,
+        omni_id,
+        _IN_PROGRESS,
+        [{"key": ASSIGNEE_LABEL, "value": identity_assignee(uuid.uuid4().hex)}],
+    )
+    factory.tickets.place_child(
+        TicketRef(builder_id, parent.id),
+        TicketRef(omni_id, child.id),
+        position=None,
+        actor=EventActor(),
+    )
+
+    assert _row(factory, parent.id)["spinning"] is False

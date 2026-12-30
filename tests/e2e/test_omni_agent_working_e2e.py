@@ -9,7 +9,6 @@ permission prompt, or its turn ends, nobody does.
 
 from __future__ import annotations
 
-import asyncio
 import time
 from typing import Any
 
@@ -17,7 +16,6 @@ import httpx
 
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
-from omnigent.omni_agents.working import BUSY_CACHE_SECONDS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import LEVEL_EDIT
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -50,11 +48,6 @@ async def _listed_spins(client: httpx.AsyncClient, board: str, ticket_id: str) -
     return any(row["id"] == ticket_id and row["spinning"] for row in listed.json()["data"])
 
 
-async def _settle() -> None:
-    """The server shares each board's busy answer for a few seconds, so wait it out."""
-    await asyncio.sleep(BUSY_CACHE_SECONDS + 0.5)
-
-
 async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
@@ -84,7 +77,6 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     )
     assert linked.status_code == 200, linked.text
     # Linked, the task is in progress on an agent's board, so it spins with no worker running.
-    await _settle()
     for headers in (AS_ALICE, AS_BOB):
         assert (await _working(client, headers))["agents"] == [authoring], headers
     assert (await _working(client, AS_CAROL))["agents"] == []
@@ -98,14 +90,15 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     # Carol edits the agent too, but neither the owner's work nor Bob's task is hers.
     assert (await _working(client, AS_CAROL))["agents"] == []
 
-    # A worker stopped on a prompt is waiting on a person, so its task stops spinning. Only
-    # the worker's owner can read the session, so the prompt shows in the owner's view alone.
+    # A worker stopped on a prompt is waiting on a person, so its task stops spinning for
+    # everyone who watches it, including Bob, who asked for it and can't read the worker.
     store.set_pending_elicitation_count(worker, 1)
-    await _settle()
-    assert (await _working(client, AS_ALICE))["agents"] == []
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [], headers
+    assert await _listed_spins(client, authoring, ticket_id) is False
     store.set_pending_elicitation_count(worker, 0)
-    await _settle()
-    assert (await _working(client, AS_ALICE))["agents"] == [authoring]
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [authoring], headers
 
     # The turn ends, but the task is still in progress on the agent's board, so it keeps spinning.
     store.set_session_live_status(worker, "idle")
@@ -115,13 +108,13 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     # A parent with no worker of its own spins only through its sub-task. The first task's
     # prompt stays up, so it can't be what keeps the agent busy.
     store.set_pending_elicitation_count(worker, 1)
-    await _settle()
     failed, parent = await _call(
         client, _session(db_uri, authoring, BOB), "omni_task_record", title="Ship the export"
     )
     assert not failed, parent
     assert not await _listed_spins(client, authoring, parent["id"])
-    assert (await _working(client, AS_ALICE))["agents"] == []
+    for headers in (AS_ALICE, AS_BOB):
+        assert (await _working(client, headers))["agents"] == [], headers
     office = _session(db_uri, authoring, ALICE, role=True)
     failed, sub_task = await _call(client, office, "ticket_create", title="Find the flake")
     assert not failed, sub_task
@@ -144,7 +137,6 @@ async def test_an_agents_task_in_progress_spins_it_for_who_watches_it(
     assert helper_session is not None and helper_session.runner_id is not None
     store.touch_runner_liveness([helper_session.runner_id], int(time.time()))
     store.set_session_live_status(helper, "running")
-    await _settle()
     assert await _listed_spins(client, authoring, parent["id"]) is True
     for headers in (AS_ALICE, AS_BOB):
         assert (await _working(client, headers))["agents"] == [authoring], headers

@@ -9,6 +9,7 @@ page reads, so the two can't disagree.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterable
@@ -28,7 +29,10 @@ _logger = logging.getLogger(__name__)
 RUNNING_SESSIONS_MAX = 200
 #: A board's busy answer is shared by a person's open tabs for this long, so each poll
 #: doesn't scan the board again.
-BUSY_CACHE_SECONDS = 10.0
+#: Set to 0 by the end-to-end harness, which reads each answer as the server settles it.
+BUSY_CACHE_SECONDS = float(os.environ.get("OMNIGENT_BUSY_CACHE_SECONDS", "10"))
+#: Most (board, caller) answers held at once; the ones stale for longest go first.
+BUSY_CACHE_MAX = 512
 
 _busy_lock = threading.Lock()
 #: Each (board, caller)'s busy answer, with the monotonic time it goes stale.
@@ -104,7 +108,12 @@ def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str |
         return cached[1]
     try:
         rows = list_tasks(
-            factory, user_id, project_id=agent.project.id, agent_filter="all", done_days=0
+            factory,
+            user_id,
+            project_id=agent.project.id,
+            agent_filter="all",
+            done_days=0,
+            own_board=True,
         )["data"]
     except Exception as exc:  # noqa: BLE001 -- one board's read must not blank the others.
         _logger.warning("Couldn't read which tasks are in hand (%s)", type(exc).__name__)
@@ -118,5 +127,9 @@ def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str |
         for row in rows
     )
     with _busy_lock:
+        for stale in [k for k, (until, _) in _busy.items() if until <= current]:
+            del _busy[stale]
         _busy[key] = (current + BUSY_CACHE_SECONDS, busy)
+        while len(_busy) > BUSY_CACHE_MAX:
+            del _busy[next(iter(_busy))]
     return busy
