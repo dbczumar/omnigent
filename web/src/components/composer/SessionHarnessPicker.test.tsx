@@ -15,6 +15,10 @@ import {
 } from "@/test/paletteCommands";
 import type * as SectionSettingsModule from "./composerSectionSettings";
 import { SessionHarnessPicker } from "./SessionHarnessPicker";
+import {
+  MobileHeaderControlsProvider,
+  useHeaderHarnessEntry,
+} from "@/shell/MobileHeaderControlsSlot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
@@ -1204,4 +1208,51 @@ it.each([
   } finally {
     labelHook.mockImplementation(actual);
   }
+});
+
+function HeaderEntryLabel() {
+  return <output data-testid="header-entry-label">{useHeaderHarnessEntry("active")?.label}</output>;
+}
+
+it.each([
+  { model: "Claude Opus 5.5", entry: "Claude Code · Claude Opus 5.5" },
+  // With no model resolved, the label falls back to the harness, which isn't repeated.
+  { model: "Claude Code", entry: "Claude Code" },
+])("names the harness and model $model once in the header's ⋯ entry", async ({ model, entry }) => {
+  vi.mocked(useSessionModelLabel).mockReturnValue({
+    label: model,
+    loading: false,
+    unavailable: false,
+  });
+  useChatStore.setState({ conversationId: "active" });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <MobileHeaderControlsProvider>
+          <SessionHarnessPicker
+            busy={false}
+            busyRef={{ current: false }}
+            setBusy={() => {}}
+            agentName={null}
+            harnessLabel="Claude Code"
+            showModels
+            showEffort
+            effortLevels={["low", "high"]}
+            modelPickerKind="claude"
+            supportsModelReset={false}
+            codexModelOptions={OPTIONS}
+            modelLabelOptions={OPTIONS}
+            modelLabelHostId={null}
+            costRoutingEligible={false}
+            modelPickWakesSession={false}
+            disabled={false}
+            offerHeaderEntry
+          />
+          <HeaderEntryLabel />
+        </MobileHeaderControlsProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("header-entry-label")).toHaveTextContent(entry));
+  expect(screen.getByTestId("header-entry-label").textContent).toBe(entry);
 });
