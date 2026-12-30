@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from omnigent.entities.conversation import USER_SESSION_TITLE_MAX_CHARS
+from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER, PROJECT_MOVE_TARGET_HEADER
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.session_host import normalize_session_id
@@ -69,7 +70,7 @@ async def resolve_project_id(
         raise ValueError("project_name must not be empty")
 
     async def find() -> str | None:
-        match = await _find_project(client, trimmed)
+        match = await _find_project(client, trimmed, by_id=True)
         return str(match["id"]) if match is not None else None
 
     existing = await find()
@@ -89,12 +90,15 @@ async def resolve_project_id(
     raise ValueError(f"could not create project {trimmed!r}: {created.text[:200]}")
 
 
-async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] | None:
+async def _find_project(
+    client: httpx.AsyncClient, name: str, *, by_id: bool = False
+) -> dict[str, Any] | None:
     """Return the caller's project named exactly *name*, or ``None``, reading bounded pages.
 
-    A name match wins; otherwise a project whose id is *name* is returned. Agents pass
-    an agent's id where a name belongs, and creating a project named after that id would
-    put a stray hex-named folder in the sidebar.
+    With *by_id*, a project whose id is *name* is the fallback when no name matches:
+    agents pass an agent's id where a name belongs, and creating a project named after
+    that id puts a stray hex-named folder in the sidebar. A deleted agent's project is
+    skipped, since sessions filed there would be hidden until it's restored.
     """
     after: str | None = None
     id_match: dict[str, Any] | None = None
@@ -110,12 +114,20 @@ async def _find_project(client: httpx.AsyncClient, name: str) -> dict[str, Any] 
         match = next((p for p in rows if p.get("name") == name and p.get("id")), None)
         if match is not None:
             return match
-        if id_match is None:
-            id_match = next((p for p in rows if p.get("id") == name), None)
+        if by_id and id_match is None:
+            id_match = next(
+                (p for p in rows if p.get("id") == name and not _is_deleted_agent(p)), None
+            )
         after = page.get("last_id")
         if not page.get("has_more") or not after:
             return id_match
     raise ValueError("could not list projects: too many to search")
+
+
+def _is_deleted_agent(project: dict[str, Any]) -> bool:
+    config = project.get("config")
+    block = config.get(OMNI_AGENT_CONFIG_KEY) if isinstance(config, dict) else None
+    return isinstance(block, dict) and isinstance(block.get("deleted"), dict)
 
 
 def _same_session(left: str | None, right: str | None) -> bool:

@@ -784,6 +784,25 @@ async def test_resolve_project_id_prefers_a_name_match_over_an_id_match():
         assert await resolve_project_id(client, PROJECT_ID) == ("1" * 32, False)
 
 
+async def test_resolve_project_id_creates_rather_than_reuse_a_deleted_agents_project():
+    requests: list[httpx.Request] = []
+    deleted = {
+        "id": PROJECT_ID,
+        "name": "Builder A (deleted)",
+        "config": {"omni_agent": {"deleted": {"at": 1}}},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, json={"id": "2" * 32, "name": PROJECT_ID})
+        return httpx.Response(200, json={"data": [deleted], "has_more": False})
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == ("2" * 32, True)
+    assert [r.method for r in requests] == ["GET", "POST"]
+
+
 async def test_resolve_project_id_stops_at_the_page_cap_without_creating():
     requests: list[httpx.Request] = []
 
