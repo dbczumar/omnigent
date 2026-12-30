@@ -21,6 +21,7 @@ from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
+from tests._helpers.host import isolated_host
 from tests._helpers.live_server import isolated_local_server
 from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT
 
@@ -125,10 +126,21 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
 @_PHONE
 @pytest.mark.timeout(300)
 def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
-    page: Page, board_server: tuple[str, str]
+    page: Page, board_server: tuple[str, str], tmp_path: Path
 ) -> None:
     base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
+    # Sending from the agent's composer needs a host to run it; the landing shows
+    # "Connect a host to start" until one is online.
+    with (
+        httpx.Client(base_url=base_url) as client,
+        isolated_host(tmp_path / "host", base_url) as host,
+    ):
+        host.wait_online(client, timeout=60)
+        _open_task_and_send(page, base_url, db_uri, suffix)
+
+
+def _open_task_and_send(page: Page, base_url: str, db_uri: str, suffix: str) -> None:
     agent = _post(base_url, "/v1/omni-agents", {"name": f"Helper {suffix}", "description": "x"})
     # Reading the thread first sets the agent's board up, as opening its chat does.
     httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}/thread", timeout=20.0).raise_for_status()
@@ -166,12 +178,14 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     # A phone's composer drops the agent's name from its hint; the header names the agent.
     page.get_by_placeholder("Ask anything…").fill("Start on this.")
-    page.get_by_role("button", name="Send", exact=True).click()
+    page.get_by_role("button", name="Start session", exact=True).click()
     expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
     expect(page.get_by_test_id("composer-task-tray")).to_have_text(
         re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
     )
-    expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
+    expect(page.get_by_role("dialog", name=title).get_by_test_id("task-detail")).to_be_visible(
+        timeout=60_000
+    )
 
 
 @_DESKTOP
