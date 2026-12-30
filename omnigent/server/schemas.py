@@ -6914,6 +6914,29 @@ class SessionProjectSummary(BaseModel):
     omni_agent_id: str | None = None
 
 
+_BARE_ID_NAME = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def _checked_project_name(value: str) -> str:
+    """Trim and bound a project name, refusing a bare id.
+
+    An id where a name belongs (an agent passing a project's id) would list as a
+    hex-named folder in the sidebar.
+
+    :param value: The raw name, e.g. ``"nightly triage"``.
+    :returns: The trimmed name.
+    :raises ValueError: If empty, over 100 characters, or an id.
+    """
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError("name must not be empty")
+    if len(trimmed) > 100:
+        raise ValueError("name must be at most 100 characters")
+    if _BARE_ID_NAME.fullmatch(trimmed):
+        raise ValueError("name must be words, not an id")
+    return trimmed
+
+
 class CreateProjectRequest(BaseModel):
     """
     Request body for ``POST /v1/projects``.
@@ -6942,12 +6965,7 @@ class CreateProjectRequest(BaseModel):
         :returns: The trimmed name.
         :raises ValueError: If empty/whitespace-only or over 100 chars.
         """
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("name must not be empty")
-        if len(trimmed) > 100:
-            raise ValueError("name must be at most 100 characters")
-        return trimmed
+        return _checked_project_name(value)
 
 
 class UpdateProjectRequest(BaseModel):
@@ -6978,9 +6996,4 @@ class UpdateProjectRequest(BaseModel):
         """
         if value is None:
             return None
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("name must not be empty")
-        if len(trimmed) > 100:
-            raise ValueError("name must be at most 100 characters")
-        return trimmed
+        return _checked_project_name(value)
