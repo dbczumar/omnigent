@@ -1,0 +1,197 @@
+"""Tests for where a task's first worker starts when no chat or Lead saves a host."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import omnigent.stores.host_store as host_store_module
+from omnigent.factory import ticket_workers
+from omnigent.harness_plugins import CODEX_NATIVE_CODING_AGENT
+from omnigent.host.frames import HostHelloFrame
+from omnigent.host.host_load import HostLoad
+from omnigent.server.host_registry import HostRegistry
+
+OWNER = "owner-1"
+CODEX = CODEX_NATIVE_CODING_AGENT.harness
+
+
+@dataclass
+class _Socket:
+    sent: list[str] = field(default_factory=list)
+
+    async def send_text(self, data: str) -> None:
+        self.sent.append(data)
+
+    async def receive_text(self) -> str:
+        await asyncio.sleep(3600)
+        return ""
+
+
+class _Hosts:
+    """The host store: the owner's hosts, most recently active first."""
+
+    def __init__(self, hosts: list[SimpleNamespace]) -> None:
+        self._hosts = hosts
+
+    def list_hosts(self, user_id: str) -> list[SimpleNamespace]:
+        return list(self._hosts)
+
+    def is_online(self, host_id: str) -> bool:
+        return any(host.host_id == host_id for host in self._hosts)
+
+
+class _Counts:
+    def __init__(self, counts: dict[str, int] | None = None) -> None:
+        self.counts = counts or {}
+
+    def count_active_sessions_by_host(self, host_ids: Any) -> dict[str, int]:
+        return {host_id: self.counts.get(host_id, 0) for host_id in host_ids}
+
+
+class _Placements:
+    """Stands in for TicketWorkers' record of workers it just placed."""
+
+    def __init__(self) -> None:
+        self.placed: list[str] = []
+
+    def pending_placements(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for host in self.placed:
+            counts[host] = counts.get(host, 0) + 1
+        return counts
+
+    def record_placement(self, host_id: str) -> None:
+        self.placed.append(host_id)
+
+
+def _row(host_id: str, harnesses: dict | None = None, *, sandbox: str | None = None) -> Any:
+    return SimpleNamespace(
+        host_id=host_id, name=host_id, sandbox_provider=sandbox, configured_harnesses=harnesses
+    )
+
+
+def _connect(
+    registry: HostRegistry, host_id: str, *, load1: float, harnesses: dict | None = None
+) -> None:
+    hello = HostHelloFrame(
+        version="0.1.0", frame_protocol_version=1, name=host_id, configured_harnesses=harnesses
+    )
+    conn = registry.register(host_id, _Socket(), hello, owner=OWNER)
+    conn.host_load = HostLoad(load1=load1, cpu_count=8)
+    conn.host_load_at = time.time()
+
+
+def _app(
+    rows: list[Any], registry: HostRegistry | None = None, placements: _Placements | None = None
+) -> Any:
+    state = SimpleNamespace(host_store=_Hosts(rows))
+    if registry is not None:
+        state.host_registry = registry
+    if placements is not None:
+        state.ticket_workers = placements
+    return SimpleNamespace(state=state)
+
+
+def _factory(counts: dict[str, int] | None = None) -> Any:
+    return SimpleNamespace(
+        identities=SimpleNamespace(
+            list_identities=lambda project_id, limit=None: SimpleNamespace(items=[])
+        ),
+        _sessions=_Counts(counts),
+    )
+
+
+def _project() -> Any:
+    return SimpleNamespace(id="project-1", user_id=OWNER, name="Agent", config={"omni_agent": {}})
+
+
+@pytest.fixture(autouse=True)
+def _every_host_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_store_module, "host_is_live", lambda host, *a, **k: True)
+
+
+def test_the_least_busy_host_takes_the_task_not_the_most_recent() -> None:
+    registry = HostRegistry()
+    _connect(registry, "busy", load1=6.5)
+    _connect(registry, "idle", load1=2.2)
+    rows = [_row("busy"), _row("idle")]
+
+    placement = ticket_workers._task_placement(
+        _app(rows, registry), _factory({"busy": 9, "idle": 5}), _project(), None
+    )
+
+    assert placement is not None and placement[0] == "idle"
+
+
+def test_a_lighter_host_that_needs_sign_in_loses_to_a_ready_one() -> None:
+    registry = HostRegistry()
+    _connect(registry, "needs_auth", load1=0.5, harnesses={CODEX: "needs-auth"})
+    _connect(registry, "ready", load1=5.0, harnesses={CODEX: True})
+    rows = [_row("needs_auth", {CODEX: "needs-auth"}), _row("ready", {CODEX: True})]
+
+    placement = ticket_workers._task_placement(
+        _app(rows, registry), _factory(), _project(), None, CODEX
+    )
+
+    assert placement is not None and placement[0] == "ready"
+
+
+def test_a_sandbox_host_is_never_picked_even_when_idle() -> None:
+    registry = HostRegistry()
+    _connect(registry, "sandbox", load1=0.0)
+    _connect(registry, "owned", load1=4.0)
+    rows = [_row("sandbox", sandbox="islo"), _row("owned")]
+
+    placement = ticket_workers._task_placement(_app(rows, registry), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "owned"
+
+
+def test_a_burst_of_tasks_spreads_over_equally_idle_hosts() -> None:
+    registry = HostRegistry()
+    _connect(registry, "a", load1=1.0)
+    _connect(registry, "b", load1=1.0)
+    app = _app([_row("a"), _row("b")], registry, _Placements())
+
+    first = ticket_workers._task_placement(app, _factory(), _project(), None)
+    second = ticket_workers._task_placement(app, _factory(), _project(), None)
+
+    assert first is not None and second is not None
+    assert {first[0], second[0]} == {"a", "b"}
+
+
+def test_with_no_host_connected_here_the_most_recent_live_host_takes_it() -> None:
+    """Another replica may hold the connections; the store's recency order still works."""
+    placement = ticket_workers._task_placement(
+        _app([_row("recent"), _row("older")], HostRegistry()), _factory(), _project(), None
+    )
+
+    assert placement is not None and placement[0] == "recent"
+
+
+def test_without_a_registry_the_recency_pick_skips_a_host_needing_sign_in() -> None:
+    rows = [_row("stale", {CODEX: "needs-auth"}), _row("ready", {CODEX: True})]
+
+    placement = ticket_workers._task_placement(_app(rows), _factory(), _project(), None, CODEX)
+
+    assert placement is not None and placement[0] == "ready"
+
+
+def test_with_no_harness_known_any_live_host_still_takes_the_task() -> None:
+    rows = [_row("first", {CODEX: "needs-auth"}), _row("second")]
+
+    placement = ticket_workers._task_placement(_app(rows), _factory(), _project(), None)
+
+    assert placement is not None and placement[0] == "first"
+
+
+def test_no_owned_host_that_can_run_the_harness_leaves_the_task_unplaced() -> None:
+    rows = [_row("missing", {CODEX: False}), _row("auth", {CODEX: "needs-auth"})]
+
+    assert ticket_workers._task_placement(_app(rows), _factory(), _project(), None, CODEX) is None

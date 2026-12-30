@@ -301,3 +301,25 @@ def _now() -> float:
     import time
 
     return time.time()
+
+
+def test_an_unattended_session_skips_a_host_that_needs_sign_in() -> None:
+    registry = HostRegistry()
+    _register(registry, "host_auth", configured={"claude-native": "needs-auth"})
+    _register(registry, "host_ready", configured={"claude-native": True})
+    attended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="claude-native",
+    )
+    unattended = pick_placement_host(
+        registry=registry,
+        conversations=_Counts({"host_ready": 3}),
+        owner="alice",
+        harness="claude-native",
+        unattended=True,
+    )
+    # A person can sign in on the idle host; a worker can't, so it takes the busier one.
+    assert attended == "host_auth"
+    assert unattended == "host_ready"

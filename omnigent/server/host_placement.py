@@ -13,7 +13,10 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from omnigent.harness_availability import harness_launch_availability
+from omnigent.harness_availability import (
+    harness_launch_availability,
+    reported_harness_availability,
+)
 from omnigent.host.host_load import HostLoad
 
 if TYPE_CHECKING:
@@ -84,7 +87,10 @@ def rank_placement_hosts(candidates: Iterable[PlacementCandidate]) -> list[str]:
 
 
 def host_runs_harness(
-    configured_harnesses: Mapping[str, object] | None, harness: str | None
+    configured_harnesses: Mapping[str, object] | None,
+    harness: str | None,
+    *,
+    unattended: bool = False,
 ) -> bool:
     """Whether a host can take a session on *harness*.
 
@@ -94,11 +100,15 @@ def host_runs_harness(
     :param configured_harnesses: The host's readiness map, or ``None`` when unreported.
     :param harness: The harness a session needs, e.g. ``"claude-native"``; ``None`` or
         ``"auto"`` means any host will do.
+    :param unattended: ``True`` for a session no person watches, e.g. a ticket worker: a
+        host whose harness needs sign-in or has an unresponsive CLI is out too.
     :returns: ``True`` when the host can run the harness.
     """
     if not harness or harness == "auto":
         return True
-    available, _ = harness_launch_availability(harness, configured_harnesses)
+    # Nobody is there to sign in for an unattended worker, so a host that needs it is out.
+    availability = reported_harness_availability if unattended else harness_launch_availability
+    available, _ = availability(harness, configured_harnesses)
     return available is not False
 
 
@@ -138,6 +148,7 @@ def placement_candidates(
     harness: str | None = None,
     exclude: Collection[str] = (),
     pending: Mapping[str, int] | None = None,
+    unattended: bool = False,
 ) -> list[PlacementCandidate]:
     """Filter live connections down to the hosts that can take the session, with counts.
 
@@ -146,6 +157,7 @@ def placement_candidates(
     :param harness: The harness the session needs, or ``None`` for any.
     :param exclude: Host ids that must not be chosen, e.g. the host a worker just died on.
     :param pending: Sessions just placed per host that the count doesn't show yet.
+    :param unattended: Whether no person watches the session; see :func:`host_runs_harness`.
     :returns: One candidate per eligible host.
     """
     needs_harness = bool(harness) and harness != "auto"
@@ -154,7 +166,10 @@ def placement_candidates(
         for host_id, conn in connections
         if host_id not in exclude
         and not conn.registered_with_managed_token
-        and (not needs_harness or host_runs_harness(conn.hello.configured_harnesses, harness))
+        and (
+            not needs_harness
+            or host_runs_harness(conn.hello.configured_harnesses, harness, unattended=unattended)
+        )
     ]
     if not eligible:
         return []
@@ -191,6 +206,7 @@ def pick_placement_host(
     harness: str | None = None,
     exclude: Collection[str] = (),
     pending: Mapping[str, int] | None = None,
+    unattended: bool = False,
 ) -> str | None:
     """The least-busy live host the owner can use for a session, or ``None``.
 
@@ -201,6 +217,7 @@ def pick_placement_host(
     :param harness: The harness the session needs, or ``None`` for any.
     :param exclude: Host ids that must not be chosen.
     :param pending: Sessions just placed per host that the count doesn't show yet.
+    :param unattended: Whether no person watches the session; see :func:`host_runs_harness`.
     :returns: The chosen host id, or ``None`` when no host fits.
     """
     connections = [
@@ -219,6 +236,7 @@ def pick_placement_host(
             harness=harness,
             exclude=exclude,
             pending=pending,
+            unattended=unattended,
         )
     )
     return ranked[0] if ranked else None
