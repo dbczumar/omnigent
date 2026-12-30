@@ -81,12 +81,12 @@ it("abandons a pending Lead open after leaving and returning to its project", as
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Open Lead Alpha chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat" }));
   expect(mocks.refetchAlpha).toHaveBeenCalledOnce();
 
   fireEvent.click(screen.getByRole("link", { name: "Beta" }));
   fireEvent.click(screen.getByRole("link", { name: "Alpha" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open Lead Alpha chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat" }));
   expect(mocks.refetchAlpha).toHaveBeenCalledTimes(2);
 
   await act(async () => {
@@ -94,7 +94,7 @@ it("abandons a pending Lead open after leaving and returning to its project", as
   });
   expect(screen.getByTestId("location")).not.toHaveTextContent("session=");
 
-  fireEvent.click(screen.getByRole("button", { name: "Open Lead Alpha chat" }));
+  fireEvent.click(screen.getByRole("button", { name: "Chat" }));
   expect(mocks.refetchAlpha).toHaveBeenCalledTimes(2);
 
   await act(async () => {

@@ -36,7 +36,8 @@ const STATUS_TEXT: Record<SubtaskStatus, string> = {
   // A stall is raised as a question to the requester, not shown as a state of its own.
   stuck: "In progress",
   done: "Done",
-  dropped: "Dropped",
+  // The task's lane, header and cancel dialog all say Canceled.
+  dropped: "Canceled",
 };
 
 const STATUS_TONE: Record<SubtaskStatus, string> = {

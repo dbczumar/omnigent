@@ -379,6 +379,8 @@ class RoleSessionRequest(BaseModel):
     starter_authority: RoleSessionAuthority | None = None
     #: Set for one ticket's own session, which is labeled with it and not bound as the role's.
     ticket_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    #: The mode of the session that asked for a ticket's work; its worker runs no looser.
+    permission_ceiling: str | None = Field(default=None, max_length=64)
 
 
 class RoleSessionReply(BaseModel):

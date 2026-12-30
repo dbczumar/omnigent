@@ -219,19 +219,23 @@ describe("eventSummary", () => {
     expect(namedChildTicket(child("added"))).toBeNull();
   });
 
-  it("names the sub-tasks cancelled with their task", () => {
+  it("names the sub-tasks canceled with their task", () => {
     const cancelled = (references: unknown) =>
       event(1, "updated", { changes: { sub_task: { action: "cancelled", references } } });
     expect(eventSummary(cancelled(["T-3", "T-6"]))).toBe(
-      "cancelled its sub-tasks with it: T-3, T-6",
+      "canceled its sub-tasks with it: T-3, T-6",
     );
     // Events stored before the rename still read the same.
     const stored = event(1, "updated", {
       changes: { milestone: { action: "cancelled", references: ["T-3"] } },
     });
-    expect(eventSummary(stored)).toBe("cancelled its sub-task with it: T-3");
-    expect(eventSummary(cancelled(["T-3"]))).toBe("cancelled its sub-task with it: T-3");
-    expect(eventSummary(cancelled(undefined))).toBe("cancelled its open sub-tasks with it");
+    expect(eventSummary(stored)).toBe("canceled its sub-task with it: T-3");
+    expect(eventSummary(cancelled(["T-3"]))).toBe("canceled its sub-task with it: T-3");
+    expect(eventSummary(cancelled(undefined))).toBe("canceled its open sub-tasks with it");
+    const dropped = event(1, "updated", {
+      changes: { sub_task: { action: "dropped", reason: "Shipped elsewhere" } },
+    });
+    expect(eventSummary(dropped)).toBe("canceled a sub-task: Shipped elsewhere");
   });
 
   it("says when a child gains or loses its parent", () => {

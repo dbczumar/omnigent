@@ -4994,6 +4994,7 @@ def create_app(
                 get_task=scheduled_task_store.get,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         session_live_state.add_turn_ended_hook(
@@ -5002,6 +5003,7 @@ def create_app(
                 get_run=scheduled_task_store.get_run,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         from omnigent.omni_agents.launch_defaults import (
@@ -5012,7 +5014,12 @@ def create_app(
         reset_answered_models()
         # An agent's new sessions start on the model its sessions are answering on.
         session_live_state.add_turn_ended_hook(
-            lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
+            # Only an answered turn says which model the agent's sessions answer on.
+            lambda conversation_id, run_status, _error_code: (
+                note_answered_turn(conversation_store, conversation_id)
+                if run_status == "succeeded"
+                else None
+            )
         )
 
         def _note_run_answered(run: Any) -> None:
@@ -7954,13 +7961,11 @@ def create_app(
                 move_host_sessions_off_budget_exhausted_models,
             )
 
-            # Off the connect path: it lists every session on the host's owner's hosts.
+            # Off the connect path: it lists every session on the host.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
                     host_id,
-                    owner,
                     conversation_store,
-                    host_store,
                     host_registry,
                     agent_store=app.state.agent_store,
                 ),

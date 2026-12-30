@@ -191,6 +191,9 @@ class TicketWorker:
     #: server has nowhere to run the worker.
     chat_host_id: str | None = None
     chat_workspace: str | None = None
+    #: The mode of the session that asked for the work, which the worker never exceeds:
+    #: a chat that asks before changes doesn't hand them to a worker that doesn't.
+    permission_ceiling: str | None = None
 
 
 #: How long a worker's start waits to learn whether its host folder is a git repo.
@@ -1504,7 +1507,11 @@ async def _start_identity_session(
                     **fields,
                     "agent_revision": (agent.bundle_location, agent.version) if agent else None,
                     **(
-                        {"ticket_worker": ticket.ticket_id, "ticket_review": ticket.review}
+                        {
+                            "ticket_worker": ticket.ticket_id,
+                            "ticket_review": ticket.review,
+                            "permission_ceiling": ticket.permission_ceiling,
+                        }
                         if ticket is not None
                         else {}
                     ),
@@ -1515,6 +1522,7 @@ async def _start_identity_session(
             title=identity.name if ticket is None else f"{identity.name} · {ticket.title}",
             fields=fields,
             ticket_id=ticket.ticket_id if ticket is not None else None,
+            permission_ceiling=ticket.permission_ceiling if ticket is not None else None,
             identity_source=caller.source_session_id,
             stopped_session_id=expected
             if fields.get("host_type") == "managed"
