@@ -547,6 +547,7 @@ _SCHEDULED_TASK_TOOLS = frozenset(
         "sys_scheduled_task_list",
         "sys_scheduled_task_update",
         "sys_scheduled_task_delete",
+        "sys_scheduled_task_run",
         "sys_reminder_set",
         "sys_trigger_subscription_update",
     }
@@ -6561,6 +6562,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6682,6 +6684,20 @@ async def _execute_scheduled_task_tool(
                 headers=mutation_headers,
                 timeout=30.0,
             )
+        elif tool_name == "sys_scheduled_task_run":
+            task_id = args.get("scheduled_task_id")
+            task_url = _scheduled_task_url(task_id) if task_id else None
+            if task_url is None:
+                return json.dumps(
+                    {
+                        "error": f"{tool_name} requires a scheduled_task_id "
+                        "from sys_scheduled_task_list"
+                    }
+                )
+            run_url = task_url
+            resp = await server_client.post(
+                f"{task_url}/run", headers=mutation_headers, timeout=30.0
+            )
         elif tool_name in ("sys_scheduled_task_update", "sys_scheduled_task_delete"):
             task_id = args.get("scheduled_task_id")
             if not task_id:
@@ -6726,12 +6742,56 @@ async def _execute_scheduled_task_tool(
         return json.dumps({"error": f"{tool_name} failed: {exc}"})
 
     if resp.status_code >= 400:
+        if tool_name == "sys_scheduled_task_run":
+            message = _server_error_message(resp)
+            if message:
+                return json.dumps({"error": message})
         return json.dumps(
             {"error": f"server returned {resp.status_code}", "details": resp.text[:1000]}
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
+        try:
+            started = resp.json()
+        except ValueError:
+            return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
+        return json.dumps(await _run_started_result(server_client, run_url, started))
     return json.dumps(resp.json())
+
+
+def _server_error_message(resp: httpx.Response) -> str | None:
+    """The ``error.message`` of an OmnigentError reply, or ``None`` when it has none."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) and message else None
+
+
+async def _run_started_result(
+    server_client: httpx.AsyncClient, task_url: str, started: object
+) -> dict[str, object]:
+    """Name the automation and its new run, so the agent can say what it started.
+
+    A 2xx reply means the run was started, so ``started`` is true whatever the body holds.
+    """
+    body = started if isinstance(started, dict) else {}
+    name: str | None = None
+    try:
+        task = await server_client.get(task_url, timeout=30.0)
+        if task.status_code < 400 and isinstance(task.json(), dict):
+            name = task.json().get("name")
+    except (httpx.HTTPError, ValueError):
+        name = None
+    return {
+        "started": True,
+        "scheduled_task_id": body.get("id"),
+        "automation": name,
+        "run_id": body.get("run_id"),
+    }
 
 
 def _with_prompt_previews(listing: object) -> object:
@@ -7474,6 +7534,72 @@ def _session_usage_projection(snap: _JsonObject) -> _JsonObject | None:
     }
 
 
+def _session_lifecycle_projection(
+    snap: _JsonObject,
+    pending: list[object],
+    runner_online: bool | None,
+) -> _JsonObject:
+    """
+    Project a session snapshot into ``sys_session_get_info``'s ``lifecycle``.
+
+    An orchestrator can branch on two coarse states instead of deriving them
+    from ``status``, ``waiting`` and the outstanding prompts:
+
+    - ``turn_state``: ``idle`` (no turn), ``running`` (a turn is executing),
+      ``waiting_on_input`` (a prompt is unanswered), ``waiting_on_background``
+      (the turn ended, but sub-agents or workers it started are still running),
+      ``failed`` (the last turn failed), or ``unknown`` (no recognizable
+      status, which is never read as ``idle``). ``failed`` outranks an
+      unanswered prompt, which outranks background work.
+    - ``runner_state``: ``connected``, ``disconnected``, ``unbound`` (no runner
+      is bound), or ``unknown`` (the connectivity lookup was inconclusive).
+
+    Queued inputs don't change ``turn_state``: they are messages to the
+    session, not questions from it, and ``pending_input_ids`` lists them.
+
+    This is a point-in-time observation, not a lease: another orchestrator can
+    act on the session at the same moment, and ``runner_state`` can lag a
+    cross-replica disconnect by up to the runner heartbeat TTL.
+
+    :param snap: ``GET /v1/sessions/{id}`` snapshot body.
+    :param pending: The snapshot's ``pending_elicitations``.
+    :param runner_online: The resolved runner connectivity.
+    :returns: ``{"turn_state", "runner_state", "observed_at"}``.
+    """
+    if not _optional_string(snap.get("runner_id")):
+        # An empty id can't be looked up, so it counts as unbound too.
+        runner_state = "unbound"
+    elif runner_online is True:
+        runner_state = "connected"
+    elif runner_online is False:
+        runner_state = "disconnected"
+    else:
+        runner_state = "unknown"
+    status = snap.get("status")
+    if status == "failed":
+        turn_state = "failed"
+    elif status == "running":
+        if pending:
+            turn_state = "waiting_on_input"
+        elif snap.get("waiting") is True:
+            turn_state = "waiting_on_background"
+        else:
+            turn_state = "running"
+    elif status == "waiting":
+        # A server may forward the raw status instead of collapsing it to
+        # ``running`` plus the ``waiting`` flag.
+        turn_state = "waiting_on_input" if pending else "waiting_on_background"
+    elif status == "idle":
+        turn_state = "waiting_on_input" if pending else "idle"
+    else:
+        turn_state = "unknown"
+    return {
+        "turn_state": turn_state,
+        "runner_state": runner_state,
+        "observed_at": int(time.time()),
+    }
+
+
 def _session_input_ids(value: object) -> tuple[list[str] | None, bool]:
     """Project receipt IDs without content; missing or malformed evidence stays unknown."""
     if not isinstance(value, list):
@@ -7518,6 +7644,9 @@ async def _session_get_info_via_rest(
     With ``include_usage`` the snapshot also carries the spawn-tree usage
     aggregate, projected as ``usage``; it is opt-in because the aggregate
     reads every descendant session.
+
+    ``lifecycle`` sums up the turn and runner state for orchestrators; see
+    :func:`_session_lifecycle_projection`.
 
     :param args: Parsed tool arguments; optional ``session_id`` and
         ``include_usage``.
@@ -7615,6 +7744,7 @@ async def _session_get_info_via_rest(
             # waiting on.
             "pending_elicitations": pending,
             "pending_elicitation_count": len(pending),
+            "lifecycle": _session_lifecycle_projection(snap, pending, runner_online),
             **usage,
         }
     )
@@ -11721,6 +11851,9 @@ async def _cleanup_drained_subagent_work(
         return
     from omnigent.runner import subagent_work as _subagent_work
 
+    # A refused turn's retry was never the child's dispatch: its receipt would erase one.
+    if _subagent_work.forget_refused_retry(work_id, payload.get("status")):
+        return
     entry = _subagent_work.get_subagent_work(child_id)
     if entry is not None and entry.work_id == work_id and entry.launch_timed_out:
         return

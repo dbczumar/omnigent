@@ -188,9 +188,9 @@ describe("AgentActivityTray", () => {
     expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
   });
 
-  it("does not show a done task or a task without a running flag", () => {
+  it("does not show a done task or a task that does not spin", () => {
     mockAgentTasks([
-      task({ id: "d", title: "Finished", state: "done", running: true }),
+      task({ id: "d", title: "Finished", state: "done", running: true, spinning: true }),
       task({ id: "q", title: "Queued" }),
     ]);
     renderTray();
@@ -199,8 +199,14 @@ describe("AgentActivityTray", () => {
 
   it("shows one chip per running task, with the spinner and a truncating title", () => {
     mockAgentTasks([
-      task({ id: "r1", title: "Find why the stall happens", running: true, step: "Reading logs" }),
-      task({ id: "r2", title: "Drop the card", running: true }),
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        spinning: true,
+        step: "Reading logs",
+      }),
+      task({ id: "r2", title: "Drop the card", running: true, spinning: true }),
     ]);
     renderTray();
     const tray = screen.getByTestId("agent-activity-tray");
@@ -217,11 +223,12 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         step: "Reading the coordinator logs",
         worker_session_ids: ["w1"],
         sub_tasks: [
           task({ id: "s1", title: "Reproduce the stall", state: "done" }),
-          task({ id: "s2", title: "Find the drop point", running: true }),
+          task({ id: "s2", title: "Find the drop point", running: true, spinning: true }),
           task({ id: "s3", title: "Add a regression test" }),
         ],
       }),
@@ -241,7 +248,12 @@ describe("AgentActivityTray", () => {
   });
 
   it("Open task opens the task the way the Tasks page row does", async () => {
-    const row = task({ id: "r1", title: "Find why the stall happens", running: true });
+    const row = task({
+      id: "r1",
+      title: "Find why the stall happens",
+      running: true,
+      spinning: true,
+    });
     mockAgentTasks([row]);
     renderTray();
     await hoverChip("Find why the stall happens");
@@ -255,6 +267,7 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         worker_session_ids: ["w1", "w2", "w3"],
       }),
     ]);
@@ -277,6 +290,7 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         worker_session_ids: ["current", "w1"],
       }),
     ]);
@@ -293,11 +307,13 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
+        spinning: true,
         sub_tasks: [
           task({
             id: "sub",
             title: "Write the export code",
             running: true,
+            spinning: true,
             worker_session_ids: ["sw1"],
           }),
         ],
@@ -319,12 +335,14 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
+        spinning: true,
         worker_session_ids: ["pw"],
         sub_tasks: [
           task({
             id: "sub",
             title: "Write the export code",
             running: true,
+            spinning: true,
             worker_session_ids: ["sw1"],
           }),
         ],
@@ -345,12 +363,14 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
+        spinning: true,
         worker_session_ids: ["pw", "current"],
         sub_tasks: [
           task({
             id: "sub",
             title: "Write the export code",
             running: true,
+            spinning: true,
             worker_session_ids: ["sw1", "sw2", "chat"],
           }),
         ],
@@ -380,11 +400,13 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
+        spinning: true,
         sub_tasks: [
           task({
             id: "sub",
             title: "Write the export code",
             running: true,
+            spinning: true,
             worker_session_ids: ["sw1", "chat"],
           }),
         ],
@@ -406,11 +428,21 @@ describe("AgentActivityTray", () => {
       id: "sub",
       title: "Write the export code",
       running: true,
+      spinning: true,
       worker_session_ids: ["sw1"],
     });
-    const parent = task({ id: "parent", title: "Ship the export", sub_tasks: [sub] });
+    const parent = task({
+      id: "parent",
+      title: "Ship the export",
+      spinning: true,
+      sub_tasks: [sub],
+    });
     // Read now, the sub-task isn't running any more; its worker reads idle either way.
-    const stopped = { ...parent, sub_tasks: [{ ...sub, running: false }] };
+    const stopped = {
+      ...parent,
+      spinning: false,
+      sub_tasks: [{ ...sub, running: false, spinning: false }],
+    };
     mockAgentTasks([parent], [stopped]);
     vi.mocked(getSession).mockImplementation(async () => worker("sw1", "sub", "idle"));
     renderTray();
@@ -429,11 +461,13 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
+        spinning: true,
         sub_tasks: [
           task({
             id: "sub",
             title: "Write the export code",
             running: true,
+            spinning: true,
             worker_session_ids: ["idle", "bg"],
           }),
         ],
@@ -458,6 +492,7 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         worker_session_ids: ["w1"],
       }),
     ]);
@@ -484,6 +519,7 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         worker_session_ids: ["chat"],
       }),
     ]);
@@ -506,6 +542,7 @@ describe("AgentActivityTray", () => {
         id: "r1",
         title: "Find why the stall happens",
         running: true,
+        spinning: true,
         worker_session_ids: ["w1"],
       }),
     ]);
@@ -535,7 +572,10 @@ describe("AgentActivityTray", () => {
       task({
         id: "parent",
         title: "Ship the export",
-        sub_tasks: [task({ id: "sub", title: "Write the export code", running: true })],
+        spinning: true,
+        sub_tasks: [
+          task({ id: "sub", title: "Write the export code", running: true, spinning: true }),
+        ],
       }),
     ]);
     renderTray();
@@ -546,7 +586,12 @@ describe("AgentActivityTray", () => {
   });
 
   it("opens a task from the chat it sits in, as the Tasks panel does", async () => {
-    const row = task({ id: "r1", title: "Find why the stall happens", running: true });
+    const row = task({
+      id: "r1",
+      title: "Find why the stall happens",
+      running: true,
+      spinning: true,
+    });
     mockAgentTasks([row]);
     renderTray("chat-1");
     fireEvent.click(screen.getByRole("button", { name: "Find why the stall happens" }));
@@ -555,12 +600,15 @@ describe("AgentActivityTray", () => {
 
   it("shows every chip while the row has not been laid out", () => {
     mockAgentTasks(
-      [1, 2, 3, 4, 5].map((n) => task({ id: `r${n}`, title: `Running ${n}`, running: true })),
+      [1, 2, 3, 4, 5].map((n) =>
+        task({ id: `r${n}`, title: `Running ${n}`, running: true, spinning: true }),
+      ),
     );
     mockAutomations([automation({ id: "g1", name: "Gmail emails" })]);
     renderTray();
     const tray = screen.getByTestId("agent-activity-tray");
-    expect(within(tray).getAllByRole("button")).toHaveLength(5);
+    // Five task chips and the source chip, which opens its automation.
+    expect(within(tray).getAllByRole("button")).toHaveLength(6);
     expect(within(tray).getByTestId("agent-activity-watch")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-more")).toBeNull();
   });
@@ -570,7 +618,7 @@ describe("AgentActivityTray", () => {
 
     it("leaves the row as it is when everything fits", () => {
       layOutTray(1000);
-      mockAgentTasks([task({ id: "r1", title: "Running 1", running: true })]);
+      mockAgentTasks([task({ id: "r1", title: "Running 1", running: true, spinning: true })]);
       mockAutomations([automation({ id: "g1" }), automation({ id: "g2", name: "More mail" })]);
       renderTray();
       expect(screen.getAllByTestId("agent-activity-watch")).toHaveLength(2);
@@ -580,7 +628,9 @@ describe("AgentActivityTray", () => {
 
     it("merges the sources first, then puts the tasks that don't fit into +N more", () => {
       mockAgentTasks(
-        [1, 2, 3].map((n) => task({ id: `r${n}`, title: `Running ${n}`, running: true })),
+        [1, 2, 3].map((n) =>
+          task({ id: `r${n}`, title: `Running ${n}`, running: true, spinning: true }),
+        ),
       );
       mockAutomations([
         automation({ id: "g1" }),
@@ -609,8 +659,20 @@ describe("AgentActivityTray", () => {
     it("shows the newest-started task first and hides the oldest", () => {
       layOutTray(200);
       mockAgentTasks([
-        task({ id: "old", title: "Oldest", running: true, last_moved_at: NOW_S - 600 }),
-        task({ id: "new", title: "Newest", running: true, last_moved_at: NOW_S - 60 }),
+        task({
+          id: "old",
+          title: "Oldest",
+          running: true,
+          spinning: true,
+          last_moved_at: NOW_S - 600,
+        }),
+        task({
+          id: "new",
+          title: "Newest",
+          running: true,
+          spinning: true,
+          last_moved_at: NOW_S - 60,
+        }),
       ]);
       renderTray();
       expect(screen.getByRole("button", { name: "Newest" })).toBeInTheDocument();
@@ -621,7 +683,7 @@ describe("AgentActivityTray", () => {
       mockAutomations([automation({ id: "g1" })]);
       vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "f1", added: false })]);
       mockAgentTasks([
-        task({ id: "r1", title: "Running 1", running: true }),
+        task({ id: "r1", title: "Running 1", running: true, spinning: true }),
         task({ id: "f1", title: "Filed one" }),
       ]);
       // One task, "+1 more" and the Gmail chip: 120 + 70 + 80.
@@ -636,7 +698,13 @@ describe("AgentActivityTray", () => {
 
     it("lists every running task with its step in the Working on menu, and opens one", async () => {
       const rows = [1, 2, 3].map((n) =>
-        task({ id: `r${n}`, title: `Running ${n}`, running: true, step: `Step ${n}` }),
+        task({
+          id: `r${n}`,
+          title: `Running ${n}`,
+          running: true,
+          spinning: true,
+          step: `Step ${n}`,
+        }),
       );
       mockAgentTasks(rows);
       layOutTray(250);
@@ -695,7 +763,7 @@ describe("AgentActivityTray", () => {
         run({ id: "f2", added: false }),
       ]);
       mockAgentTasks([
-        task({ id: "r1", title: "Running 1", running: true }),
+        task({ id: "r1", title: "Running 1", running: true, spinning: true }),
         task({ id: "f1", title: "Filed one" }),
         task({ id: "f2", title: "Filed two" }),
       ]);
@@ -726,7 +794,7 @@ describe("AgentActivityTray", () => {
 
     it("keeps the fit while a merged chip's menu is open, and fits again once it closes", async () => {
       const rows = [1, 2, 3].map((n) =>
-        task({ id: `r${n}`, title: `Running ${n}`, running: true }),
+        task({ id: `r${n}`, title: `Running ${n}`, running: true, spinning: true }),
       );
       mockAgentTasks(rows);
       layOutTray(250);
@@ -760,7 +828,9 @@ describe("AgentActivityTray", () => {
     it("on a phone shows just N running and Watching N", async () => {
       vi.mocked(useIsMobileViewport).mockReturnValue(true);
       mockAgentTasks(
-        [1, 2, 3].map((n) => task({ id: `r${n}`, title: `Running ${n}`, running: true })),
+        [1, 2, 3].map((n) =>
+          task({ id: `r${n}`, title: `Running ${n}`, running: true, spinning: true }),
+        ),
       );
       mockAutomations([automation({ id: "g1" }), automation({ id: "g2", name: "More mail" })]);
       // Room for "+N more" beside two tasks, which a phone doesn't use.
@@ -799,8 +869,15 @@ describe("AgentActivityTray", () => {
     // The full automation name is the chip's title, and its accessible name also carries the
     // visible age, so a screen reader hears what is shown.
     expect(watch).toHaveAttribute("title", "Gmail emails");
-    expect(screen.getByRole("img", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
+    expect(screen.getByRole("button", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("opens the watch's automation, with its runs, from its chip", async () => {
+    mockAutomations([automation({ id: "g 1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
+    renderTray();
+    await userEvent.click(screen.getByRole("button", { name: "Gmail emails, checked 4m ago" }));
+    expect(navigate).toHaveBeenCalledWith("/automations/g%201");
   });
 
   it("shows the spinner in place of the icon and no age while a check runs", () => {
@@ -809,7 +886,7 @@ describe("AgentActivityTray", () => {
     const watch = screen.getByTestId("agent-activity-watch");
     expect(within(watch).getByTestId("running-dot")).toBeInTheDocument();
     expect(within(watch).queryByText("4m")).toBeNull();
-    expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
+    expect(screen.getByRole("button", { name: "Gmail emails, checking" })).toBe(watch);
   });
 
   it("shows a scheduled watch of a source beside an event watch", () => {
@@ -829,7 +906,7 @@ describe("AgentActivityTray", () => {
     renderTray();
     const watches = screen.getAllByTestId("agent-activity-watch");
     expect(watches.map((watch) => watch.textContent)).toEqual(["Gmail4m", "Slack2m"]);
-    expect(screen.getByRole("img", { name: "Weekday Slack watch, checked 2m ago" })).toBe(
+    expect(screen.getByRole("button", { name: "Weekday Slack watch, checked 2m ago" })).toBe(
       watches[1],
     );
   });
@@ -879,12 +956,12 @@ describe("AgentActivityTray", () => {
     );
   });
 
-  it("puts task chips left of source chips, and a source chip is not a button", async () => {
+  it("puts task chips left of source chips", async () => {
     mockAutomations([automation({ id: "g1", name: "Omnigent PagerDuty on-call investigator" })]);
     vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "t9", added: false })]);
     mockAgentTasks([
       task({ id: "t9", title: "Fix the composer draft" }),
-      task({ id: "r1", title: "Find why the stall happens", running: true }),
+      task({ id: "r1", title: "Find why the stall happens", running: true, spinning: true }),
     ]);
     renderTray();
     const tasks = await screen.findByTestId("agent-activity-tasks");
@@ -895,7 +972,9 @@ describe("AgentActivityTray", () => {
       await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
     ).toBeVisible();
     expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
-    expect(within(sources).queryByRole("button")).toBeNull();
+    expect(within(sources).getAllByRole("button")).toEqual([
+      within(sources).getByTestId("agent-activity-watch"),
+    ]);
     // The task group comes before the source group in the DOM, which is the left-to-right order.
     expect(tasks.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -907,7 +986,7 @@ describe("AgentActivityTray", () => {
       run({ id: "elsewhere", added: false, projectId: OTHER_BOARD }),
     ]);
     mockAgentTasks([
-      task({ id: "added", title: "Already open", running: true }),
+      task({ id: "added", title: "Already open", running: true, spinning: true }),
       task({ id: "elsewhere", title: "Other board" }),
     ]);
     renderTray();

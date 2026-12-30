@@ -308,9 +308,18 @@ electron-mdm cmd="show" *args:
 
 # --- Lint ---
 
+# With a base ref (`just lint origin/omni-agents`), runs the hooks over the branch's
+# changes since it, so committed work is checked even where hooks don't run on commit.
 [group('lint')]
-lint: _ensure-uv
-    uv run --no-sync pre-commit run
+lint base="": _ensure-uv
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "{{base}}" ]; then
+        from=$(git merge-base "{{base}}" HEAD)
+        uv run --no-sync pre-commit run --from-ref "$from" --to-ref HEAD
+    else
+        uv run --no-sync pre-commit run
+    fi
 
 [group('lint')]
 lint-all: _ensure-uv

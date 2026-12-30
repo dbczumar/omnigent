@@ -139,3 +139,51 @@ async def test_an_agents_chat_reads_and_writes_only_its_own_subtree(
     for path in ("/user/preferences", preferences_path(project_id)):
         read = await client.get(entry, headers=_PERSON, params={"path": path})
         assert read.status_code == 200, read.text
+
+
+async def test_a_runner_call_naming_no_session_reaches_none_of_the_persons_memory(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    client, db_uri = factory_server
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=_PERSON)
+    assert activated.status_code == 200, activated.text
+    entry = "/v1/memory/entry"
+    saved = await client.put(
+        entry, headers=_PERSON, json={"path": "/user/preferences", "content": "Short answers."}
+    )
+    assert saved.status_code == 200, saved.text
+    before = saved.json()
+
+    # The agent chat's runner, calling with its token but without naming a session.
+    chat = _session(db_uri, project_id, ALICE)
+    token_only = {
+        "X-Forwarded-Email": ALICE,
+        RUNNER_TUNNEL_TOKEN_HEADER: chat[RUNNER_TUNNEL_TOKEN_HEADER],
+    }
+    for blank in ({}, {ORCHESTRATION_SOURCE_HEADER: ""}):
+        headers = {**token_only, **blank}
+        written = await client.put(
+            entry, headers=headers, json={"path": "/user/preferences", "content": "Lists."}
+        )
+        assert written.status_code == 403, written.text
+        for call in (client.get, client.delete):
+            response = await call(entry, headers=headers, params={"path": "/user/preferences"})
+            assert response.status_code == 403, response.text
+        listed = await client.get("/v1/memory/entries", headers=headers)
+        assert listed.status_code == 403, listed.text
+        searched = await client.post(
+            "/v1/memory/search", headers=headers, json={"query": "answers"}
+        )
+        assert searched.status_code == 403, searched.text
+        batch = await client.post(
+            "/v1/memory/entries:batchDelete",
+            headers=headers,
+            json={"paths": ["/user/preferences"]},
+        )
+        assert batch.status_code == 403, batch.text
+
+    kept = await client.get(entry, headers=_PERSON, params={"path": "/user/preferences"})
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["content"] == "Short answers."
+    assert kept.json()["updated_at"] == before["updated_at"]

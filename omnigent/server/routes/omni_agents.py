@@ -338,9 +338,9 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/working")
     async def list_working_omni_agents(request: Request) -> dict[str, Any]:
-        """The caller's agents with a turn running, and the tasks their workers run.
+        """The caller's agents with a turn running or a task in hand on their own board.
 
-        Polled every few seconds for the spinners on agent rows and task rows.
+        Polled every few seconds for the spinners on agent rows.
         """
         from omnigent.omni_agents.working import working
 
@@ -1271,7 +1271,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> tuple[list[Any], list[dict[str, Any]]]:
+        def read() -> list[Any]:
             agent = require_agent(request, user_id, agent_id)
             if owner == "all":
                 if (agent_level(factory, agent.project, user_id) or 0) < LEVEL_MANAGE:
@@ -1321,7 +1321,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> tuple[list[Any], list[dict[str, Any]]]:
+        def read() -> list[Any]:
             if not user_id:
                 return []
             return [

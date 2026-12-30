@@ -1,23 +1,31 @@
-"""E2E: the real Codex CLI honors standing approvals written into its home's rules.
+"""E2E: the real Codex app-server honors standing approvals written into its home's rules.
 
 A standing approval reaches a Codex worker as an execpolicy ``prefix_rule`` that
-:func:`write_codex_standing_rules` puts in the worker's private ``CODEX_HOME`` before
-Codex starts. This runs ``codex exec`` against the mock LLM, which asks for one
-escalated command, twice: in a home without the rule Codex can't run it unasked, and in
-one with it Codex runs it.
+:func:`write_codex_standing_rules` puts in the worker's private ``CODEX_HOME`` when the
+app-server starts. This starts that same app-server, with the ``on-request`` approval
+policy the product runs, against the mock LLM, which asks for one escalated command,
+twice: without the rule the command must not run unasked, and with it Codex runs it.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
 import shutil
-import subprocess
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from omnigent.harnesses.codex_native.app_server import write_codex_standing_rules
+from omnigent.harnesses.codex_native.app_server import (
+    CodexAppServerClient,
+    CodexNativeAppServer,
+)
+from tests.e2e._codex_loopback_resume import clean_codex_env, loopback_provider_overrides
 from tests.e2e.conftest import configure_mock_llm
 
 pytestmark = [
@@ -34,33 +42,36 @@ pytestmark = [
 _MODEL = "gpt-5.4-mini"
 
 
-def _run_escalated_touch(
-    tmp_path: Path, mock_llm_server_url: str, name: str, prefixes: tuple[tuple[str, ...], ...]
-) -> tuple[bool, str]:
-    """Whether Codex ran ``touch`` unasked, and its output."""
-    source, home, workspace = (
+@pytest.fixture
+def short_socket_dir() -> Iterator[Path]:
+    """A short directory under /tmp: a Unix socket path must stay under ~104 characters."""
+    parent = Path("/tmp") / f"omni-cs-{uuid.uuid4().hex[:8]}"
+    parent.mkdir(mode=0o700)
+    try:
+        yield parent
+    finally:
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+async def _run_escalated_touch(
+    tmp_path: Path,
+    socket_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_llm_server_url: str,
+    name: str,
+    prefixes: tuple[tuple[str, ...], ...],
+) -> tuple[bool, list[str], str]:
+    """Whether the app-server's Codex ran ``touch`` unasked, its approval asks, and a report."""
+    source, home, bridge, workspace = (
         tmp_path / f"{name}-source",
         tmp_path / f"{name}-home",
+        socket_dir / name,
         tmp_path / name,
     )
-    for folder in (source / "rules", home, workspace):
+    for folder in (source / "rules", home, bridge, workspace):
         folder.mkdir(parents=True)
-    (home / "config.toml").write_text(
-        f'model = "{_MODEL}"\n'
-        'model_provider = "mock"\n'
-        'approval_policy = "on-request"\n'
-        'sandbox_mode = "workspace-write"\n'
-        "check_for_update_on_startup = false\n"
-        "[model_providers.mock]\n"
-        'name = "Mock"\n'
-        f'base_url = "{mock_llm_server_url}/v1"\n'
-        'wire_api = "responses"\n'
-        "requires_openai_auth = false\n"
-        "supports_websockets = false\n"
-    )
-    # As a launch leaves it: rules/ linked to the person's own, then ours written beside.
-    (home / "rules").symlink_to(source / "rules", target_is_directory=True)
-    write_codex_standing_rules(home, source, prefixes)
+    # The server copies the person's home from CODEX_HOME; keep the developer's own out.
+    monkeypatch.setenv("CODEX_HOME", str(source))
 
     marker = f"STANDING_{name.upper()}_{os.getpid()}"
     target = workspace.parent / f"{marker}.txt"  # outside the workspace: needs escalation
@@ -87,36 +98,77 @@ def _run_escalated_touch(
         ],
         match=marker,
     )
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key in {"PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
-    }
-    env.update(HOME=str(tmp_path), CODEX_HOME=str(home), TMPDIR=str(tmp_path))
-    done = subprocess.run(
-        [
-            "codex",
-            "exec",
-            "--json",
-            "--skip-git-repo-check",
-            "-C",
-            str(workspace),
-            f"run {marker}",
+    app_server = CodexNativeAppServer(
+        codex_path=shutil.which("codex") or "codex",
+        socket_path=bridge / "app-server.sock",
+        codex_home=home,
+        env=clean_codex_env(tmp_path),
+        config_overrides=[
+            *loopback_provider_overrides(f"{mock_llm_server_url}/v1"),
+            'approval_policy="on-request"',
+            'sandbox_mode="workspace-write"',
         ],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        stdin=subprocess.DEVNULL,
+        cwd=workspace,
+        bridge_dir=bridge,
+        pinned_model=_MODEL,
+        reconcile_process_registry=False,
+        session_id=f"conv_{name}",
+        standing_prefix_rules=prefixes,
     )
-    return target.exists(), f"exit {done.returncode}\n{done.stdout}\n{done.stderr}"
+    client: CodexAppServerClient | None = None
+    approvals: list[str] = []
+    terminal: dict[str, Any] = {}
+    try:
+        await app_server.start()
+        client = CodexAppServerClient(app_server.socket_path, client_name="omnigent-e2e")
+        await client.connect()
+        started = await client.request("thread/start", {"model": _MODEL, "cwd": str(workspace)})
+        thread_id = started["result"]["thread"]["id"]
+        await client.request(
+            "turn/start",
+            {"threadId": thread_id, "input": [{"type": "text", "text": f"run {marker}"}]},
+        )
+        async with asyncio.timeout(150):
+            async for event in client.iter_events():
+                method = event.get("method")
+                if method == "item/commandExecution/requestApproval":
+                    # Declining is what an unanswered prompt amounts to: it must not run.
+                    approvals.append(str(event.get("params")))
+                    await client.respond(event["id"], {"decision": "decline"})
+                elif method in {"turn/completed", "turn/failed"}:
+                    terminal = event
+                    break
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.close()
+        await app_server.close()
+    return (
+        target.exists(),
+        approvals,
+        (f"terminal={terminal}\napprovals={approvals}\nstderr={app_server.recent_stderr}"),
+    )
 
 
 @pytest.mark.timeout(400)
-def test_codex_runs_a_standing_approvals_command_without_asking(
-    tmp_path: Path, mock_llm_server_url: str
+async def test_codex_runs_a_standing_approvals_command_without_asking(
+    tmp_path: Path,
+    short_socket_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_llm_server_url: str,
 ) -> None:
-    ran, output = _run_escalated_touch(tmp_path, mock_llm_server_url, "control", ())
+    ran, asked, output = await _run_escalated_touch(
+        tmp_path, short_socket_dir, monkeypatch, mock_llm_server_url, "control", ()
+    )
     assert not ran, f"without the rule Codex ran the escalated command unasked:\n{output}"
-    ran, output = _run_escalated_touch(tmp_path, mock_llm_server_url, "standing", (("touch",),))
+    # Proves the control reached the command, so "not ran" isn't a turn that broke early.
+    assert asked, f"without the rule Codex never asked to run the command:\n{output}"
+    ran, _, output = await _run_escalated_touch(
+        tmp_path,
+        short_socket_dir,
+        monkeypatch,
+        mock_llm_server_url,
+        "standing",
+        (("touch",),),
+    )
     assert ran, f"Codex didn't honor the standing approval in its home's rules:\n{output}"

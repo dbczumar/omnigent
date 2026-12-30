@@ -30,9 +30,26 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import {
+  QueryClient,
+  QueryClientContext,
+  skipToken,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { ComponentProps, ReactNode } from "react";
+import type { Element, ElementContent, Root } from "hast";
+import { getTicketByNumber, type TicketAttachment } from "@/lib/factoryApi";
 import { CodeBlock, CodeBlockHeader, CodeBlockTitle } from "@/components/ai-elements/code-block";
 import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
 import { DatabricksIcon } from "@/components/icons/DatabricksIcon";
@@ -60,9 +77,20 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
-import { FilePathAwareMessageResponse } from "./ChatMarkdown";
+import {
+  FilePathAwareMessageResponse,
+  InsideMarkdownLinkContext,
+  MarkdownLink,
+  STREAMDOWN_LINK_CLASS,
+} from "./ChatMarkdown";
+import { ProjectFileLink } from "./ProjectFileLink";
+import { ProjectFileViewer } from "@/projectHome/ProjectFileViewer";
+import { TicketFileLevel } from "@/projectHome/FactoryTicketFileLink";
+import { isViewerLinkActivation } from "@/projectHome/projectFileViewerScope";
+import { useProjectFileOpener } from "@/shell/FileViewerContext";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
+import { factoryTicketAttachmentsOptions } from "@/projectHome/FactoryTicketAttachments";
 
 interface ErrorBannerProps {
   itemId?: string | null;
@@ -1179,6 +1207,224 @@ function withoutDonePreview(text: string): string {
   return text.slice(0, at + " is done".length);
 }
 
+// The project-file content URL a ticket's attached file is linked at, as ticket Markdown links it.
+const ATTACHED_FILE_HREF = /^\/v1\/projects\/([0-9a-f]{32})\/files\/([0-9a-f]{32})\/content$/;
+const ATTACHED_FILE_NAME_PATTERN_ESCAPE = /[.*+?^${}()|[\]\\]/g;
+// Pre-formatted text keeps its names; links already do, and inline code links only as a whole.
+const UNLINKED_HAST_TAGS = new Set(["a", "pre"]);
+// Attachments are listed newest first; a deliverable behind later outputs needs a few pages.
+const ATTACHMENT_PAGE_LIMIT = 3;
+
+/** The hrefs of a task's attached files; a result links only these. */
+const AttachedFileHrefs = createContext<ReadonlySet<string>>(new Set());
+
+/** Opens an attached file in the project file dialog, where no workspace panel hosts it. */
+const AttachedFileDialog = createContext<(projectId: string, fileId: string) => void>(() => {});
+
+/**
+ * Each attached file's href by its exact file name. The list is newest first, so a name
+ * that was attached again links its newest file.
+ */
+function attachedFileHrefsByName(
+  entries: readonly TicketAttachment[],
+  projectId: string,
+): Map<string, string> {
+  const hrefs = new Map<string, string>();
+  for (const { file } of entries) {
+    if (!file || file.type === "link" || !file.filename || hrefs.has(file.filename)) continue;
+    if (!/^[0-9a-f]{32}$/.test(file.id)) continue;
+    hrefs.set(file.filename, `/v1/projects/${projectId}/files/${file.id}/content`);
+  }
+  return hrefs;
+}
+
+/**
+ * Splits the result's text runs at each attached file name, which becomes a link. Code and
+ * existing links keep their text, and a name counts only as a whole word, not inside another.
+ */
+function rehypeAttachedFileNames(hrefByName: ReadonlyMap<string, string>) {
+  const alternatives = [...hrefByName.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(ATTACHED_FILE_NAME_PATTERN_ESCAPE, "\\$&"));
+  const pattern = new RegExp(`(?<![\\w.-])(${alternatives.join("|")})(?![\\w-]|\\.\\w)`);
+  const visit = (parent: Root | Element) => {
+    const children = parent.children as ElementContent[];
+    parent.children = children.flatMap((child): ElementContent[] => {
+      if (child.type === "element") {
+        if (child.tagName === "code") {
+          // Inline code that is exactly a file's name links, as the name's text does.
+          const only = child.children.length === 1 ? child.children[0] : undefined;
+          const href = only?.type === "text" ? hrefByName.get(only.value) : undefined;
+          return href
+            ? [{ type: "element", tagName: "a", properties: { href }, children: [child] }]
+            : [child];
+        }
+        if (!UNLINKED_HAST_TAGS.has(child.tagName)) visit(child);
+        return [child];
+      }
+      if (child.type !== "text") return [child];
+      return child.value.split(pattern).flatMap((part, index): ElementContent[] => {
+        if (index % 2 === 0) return part ? [{ type: "text", value: part }] : [];
+        return [
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: hrefByName.get(part) ?? "" },
+            children: [{ type: "text", value: part }],
+          },
+        ];
+      });
+    });
+  };
+  return () => (tree: Root) => visit(tree);
+}
+
+/** A link to an attached file opens it in the file viewer, the way a ticket's file link does. */
+function TaskNoticeLink(props: ComponentProps<"a"> & { node?: unknown }) {
+  const attached = useContext(AttachedFileHrefs);
+  const match = props.href && attached.has(props.href) ? ATTACHED_FILE_HREF.exec(props.href) : null;
+  if (!match) return <MarkdownLink {...props} />;
+  const [, projectId = "", fileId = ""] = match;
+  const { node: _node, ...anchor } = props;
+  return (
+    <TaskNoticeFileLink
+      projectId={projectId}
+      fileId={fileId}
+      anchor={{ ...anchor, className: cn(STREAMDOWN_LINK_CLASS, anchor.className) }}
+    />
+  );
+}
+
+/**
+ * An attached file opens in the chat's workspace panel. Where no panel hosts it, the project
+ * file dialog opens instead.
+ */
+function TaskNoticeFileLink({
+  projectId,
+  fileId,
+  anchor,
+}: {
+  projectId: string;
+  fileId: string;
+  anchor: ComponentProps<"a">;
+}) {
+  const openInPanel = useProjectFileOpener();
+  const openDialog = useContext(AttachedFileDialog);
+  // Inline code inside the link is link text, so it must not become a button of its own.
+  return (
+    <InsideMarkdownLinkContext.Provider value={true}>
+      {openInPanel ? (
+        <ProjectFileLink projectId={projectId} fileId={fileId} anchor={anchor} />
+      ) : (
+        <a
+          {...anchor}
+          onClick={(event) => {
+            anchor.onClick?.(event);
+            if (event.defaultPrevented || !isViewerLinkActivation(event, event.currentTarget))
+              return;
+            event.preventDefault();
+            openDialog(projectId, fileId);
+          }}
+        />
+      )}
+    </InsideMarkdownLinkContext.Provider>
+  );
+}
+
+const TASK_NOTICE_LINK_COMPONENTS = { a: TaskNoticeLink };
+
+/**
+ * A task's result as Markdown. Its file names link to the files the task attached: the
+ * chat's workspace does not hold them, the ticket does.
+ */
+function TaskNoticeResult({
+  text,
+  detail,
+  projectId,
+  ticketId,
+  queryClient,
+}: {
+  text: string;
+  detail: string;
+  projectId: string | null;
+  /** The task's ticket, when its notice names it; otherwise found by the task's reference. */
+  ticketId?: string;
+  queryClient: QueryClient;
+}) {
+  const reference = ticketId
+    ? null
+    : (splitTaskReferences(text).find(
+        (part): part is { reference: string; at: number } => typeof part !== "string",
+      )?.reference ?? null);
+  const ticket = useQuery(
+    {
+      queryKey: ["task-notice-ticket", projectId, reference],
+      queryFn: projectId && reference ? () => getTicketByNumber(projectId, reference) : skipToken,
+      retry: false,
+    },
+    queryClient,
+  );
+  const attachedTicketId = ticketId ?? ticket.data?.id ?? "";
+  const attachments = useInfiniteQuery(
+    {
+      ...factoryTicketAttachmentsOptions(projectId ?? "", attachedTicketId),
+      enabled: Boolean(projectId && attachedTicketId),
+    },
+    queryClient,
+  );
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = attachments;
+  const loadedPages = attachments.data?.pages.length ?? 0;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && loadedPages < ATTACHMENT_PAGE_LIMIT)
+      void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, loadedPages]);
+  const hrefByName = useMemo(
+    () =>
+      attachedFileHrefsByName(
+        attachments.data?.pages.flatMap((page) => page.data) ?? [],
+        projectId ?? "",
+      ),
+    [attachments.data, projectId],
+  );
+  const allowedHrefs = useMemo(() => new Set(hrefByName.values()), [hrefByName]);
+  const plugins = useMemo(
+    () => (hrefByName.size > 0 ? [rehypeAttachedFileNames(hrefByName)] : []),
+    [hrefByName],
+  );
+  // The dialog sits outside the keyed Markdown below, so a refetch that remounts it keeps it open.
+  const [dialogFile, setDialogFile] = useState<{ projectId: string; fileId: string } | null>(null);
+  const openDialog = useCallback(
+    (fileProjectId: string, fileId: string) => setDialogFile({ projectId: fileProjectId, fileId }),
+    [],
+  );
+  const level = useContext(TicketFileLevel);
+  return (
+    <AttachedFileHrefs.Provider value={allowedHrefs}>
+      <AttachedFileDialog.Provider value={openDialog}>
+        <FilePathAwareMessageResponse
+          // Streamdown memoizes its plugins, so a change to the task's files must remount it.
+          key={[...hrefByName].join("|")}
+          mode="static"
+          components={TASK_NOTICE_LINK_COMPONENTS}
+          rehypePluginsAfterSanitizing={plugins}
+        >
+          {detail}
+        </FilePathAwareMessageResponse>
+      </AttachedFileDialog.Provider>
+      {dialogFile && (
+        <ProjectFileViewer
+          projectId={dialogFile.projectId}
+          fileId={dialogFile.fileId}
+          initialAction="view"
+          level={level}
+          onClose={() => setDialogFile(null)}
+          onDeleted={() => setDialogFile(null)}
+        />
+      )}
+    </AttachedFileHrefs.Provider>
+  );
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
@@ -1187,10 +1433,13 @@ export function TaskNotice({
   text,
   detail,
   resolved,
+  ticketId,
 }: {
   text: string;
   detail?: string;
   resolved?: string;
+  /** The task's ticket, from its outcome line, when the line names one. */
+  ticketId?: string;
 }) {
   const [showDetail, setShowDetail] = useState(false);
   const detailId = useId();
@@ -1204,6 +1453,8 @@ export function TaskNotice({
   const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
     ? (session.data.projectId ?? null)
     : null;
+  // A result's files link in any chat of the project, agent or not: its outcome line is written there too.
+  const resultProjectId = session.data?.projectId ?? scope?.projectId ?? null;
   const link = (reference: string, at: number) => {
     if (scope?.agentSessionId || !conversationId || !projectId)
       return <FactoryTicketLink key={at} reference={reference} />;
@@ -1257,7 +1508,13 @@ export function TaskNotice({
                 className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
                 data-testid="task-notice-detail"
               >
-                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+                <TaskNoticeResult
+                  text={text}
+                  detail={detail}
+                  projectId={resultProjectId}
+                  ticketId={ticketId}
+                  queryClient={queryClient}
+                />
               </div>
             )}
           </>

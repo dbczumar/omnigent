@@ -11,12 +11,15 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as FactoryApiModule from "@/lib/factoryApi";
+import { getTicketByNumber, listTicketAttachments } from "@/lib/factoryApi";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
 import { useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
+import { FileViewerContext } from "@/shell/FileViewerContext";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
 import { buildBubbles, type Bubble } from "@/lib/renderItems";
@@ -33,6 +36,17 @@ import {
 } from "./StatusBlocks";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn(() => Promise.resolve()) }));
+vi.mock("@/lib/factoryApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof FactoryApiModule>()),
+  getTicketByNumber: vi.fn(),
+  listTicketAttachments: vi.fn(),
+}));
+// The viewer is stubbed: these tests check which file opens, not how the viewer loads it.
+vi.mock("@/projectHome/ProjectFileViewer", () => ({
+  ProjectFileViewer: ({ projectId, fileId }: { projectId: string; fileId: string }) => (
+    <span data-testid="project-file-viewer" data-project-id={projectId} data-file-id={fileId} />
+  ),
+}));
 vi.mock("@/lib/sessionsApi", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionsApiModule>()),
   getSessionSignInLink: vi.fn(),
@@ -1995,5 +2009,227 @@ describe("TaskNotice", () => {
 
     expect(screen.getByRole("button", { name: "T-3" })).toBeVisible();
     expect(screen.getByRole("note").textContent).toBe("T-3 is done: shipped the export fix.");
+  });
+});
+
+describe("TaskNotice result files", () => {
+  const PROJECT_ID = "b".repeat(32);
+  const FILE_ID = "a".repeat(32);
+
+  function attachment(filename: string, fileId: string) {
+    return {
+      event_id: `event-${fileId}`,
+      position: 0,
+      user_id: null,
+      session_id: null,
+      created_at: 0,
+      output: { file_id: fileId, filename },
+      file: { id: fileId, filename, type: "file", kind: "artifact" },
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(getTicketByNumber).mockClear();
+    vi.mocked(listTicketAttachments).mockClear();
+    vi.mocked(getTicketByNumber).mockResolvedValue({
+      id: "ticket-1",
+      project_id: PROJECT_ID,
+      number: 1,
+    });
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+  });
+
+  function panelViewer(openProjectFile: () => void) {
+    return { openFile: () => undefined, openProjectFile, openGithubTab: () => undefined } as never;
+  }
+
+  function renderDoneLine(
+    detail: string,
+    options: { openProjectFile?: () => void; agentChat?: boolean; ticketId?: string } = {},
+  ) {
+    const viewer = options.openProjectFile ? panelViewer(options.openProjectFile) : null;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["session", "chat-1"], {
+      id: "chat-1",
+      projectId: PROJECT_ID,
+      labels: options.agentChat === false ? {} : { omni_agent_thread: "agent-1" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <FileViewerContext.Provider value={viewer}>
+              <TaskNotice
+                text="T-1 is done: shipped the report."
+                detail={detail}
+                ticketId={options.ticketId}
+              />
+            </FileViewerContext.Provider>
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+  }
+
+  it("links a file the task attached, and opening it shows that file", async () => {
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).toHaveBeenCalledWith(PROJECT_ID, "T-1");
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
+
+    fireEvent.click(link);
+
+    const viewer = await screen.findByTestId("project-file-viewer");
+    expect(viewer).toHaveAttribute("data-project-id", PROJECT_ID);
+    expect(viewer).toHaveAttribute("data-file-id", FILE_ID);
+  });
+
+  it("opens an attached file in the workspace panel when one hosts it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine("The final report is attached and ready for you to read: final-report.md.", {
+      openProjectFile,
+    });
+
+    fireEvent.click(await screen.findByRole("link", { name: "final-report.md" }));
+
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+    expect(screen.queryByTestId("project-file-viewer")).toBeNull();
+  });
+
+  it("keeps a name that matches no attached file as plain text", async () => {
+    renderDoneLine(
+      "The final report is attached as final-report.md; other-report.md is not attached.",
+    );
+
+    // Wait for the attachments so the plain name is judged against the task's real files.
+    await screen.findByRole("link", { name: "final-report.md" });
+    const detail = screen.getByTestId("task-notice-detail");
+    expect(detail).toHaveTextContent("other-report.md is not attached.");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "other-report.md" })).toBeNull();
+  });
+
+  it("does not load the task's attachments before the result is shown", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-1 is done: shipped the report." detail="final-report.md" />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).not.toHaveBeenCalled();
+  });
+
+  it("links a result's file in a chat that has no agent label", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { agentChat: false });
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
+  });
+
+  it("uses the ticket the notice names instead of looking it up", async () => {
+    renderDoneLine("The final report is attached as final-report.md.", { ticketId: "ticket-9" });
+
+    await screen.findByRole("link", { name: "final-report.md" });
+    expect(getTicketByNumber).not.toHaveBeenCalled();
+    expect(listTicketAttachments).toHaveBeenCalledWith(PROJECT_ID, "ticket-9", null);
+  });
+
+  it("links names with regex characters and overlapping names to their own files", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [
+        attachment("final-report.md", "c".repeat(32)),
+        attachment("report (v2).md", "d".repeat(32)),
+        attachment("report.md", "e".repeat(32)),
+      ],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("Done: report.md, final-report.md and report (v2).md are all attached.");
+
+    expect(await screen.findByRole("link", { name: "report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"e".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+    expect(screen.getByRole("link", { name: "report (v2).md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"d".repeat(32)}/content`,
+    );
+  });
+
+  it("links a name that was attached again to its newest file", async () => {
+    vi.mocked(listTicketAttachments).mockResolvedValue({
+      data: [attachment("final-report.md", "c".repeat(32)), attachment("final-report.md", FILE_ID)],
+      next_cursor: null,
+    } as unknown as Awaited<ReturnType<typeof listTicketAttachments>>);
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${"c".repeat(32)}/content`,
+    );
+  });
+
+  it("leaves names inside fenced code and existing links untouched", async () => {
+    renderDoneLine(
+      "```\nfinal-report.md\n```\n\nSee [final-report.md](https://example.com/report) for more.",
+    );
+
+    const detail = await screen.findByTestId("task-notice-detail");
+    const links = screen.getAllByRole("link", { name: "final-report.md" });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "https://example.com/report");
+    expect(detail.querySelector("pre")).toHaveTextContent("final-report.md");
+  });
+
+  it("links inline code that is exactly an attached file's name", async () => {
+    renderDoneLine("The file is `final-report.md`.");
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(link).toHaveAttribute("href", `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`);
+    expect(link.querySelector("code")).not.toBeNull();
+  });
+
+  it("opens an inline-code file name's link once, with no button nested in it", async () => {
+    const openProjectFile = vi.fn();
+    renderDoneLine("The file is `final-report.md`.", { openProjectFile });
+
+    const link = await screen.findByRole("link", { name: "final-report.md" });
+    expect(within(link).queryByRole("button")).toBeNull();
+    fireEvent.click(link);
+    expect(openProjectFile).toHaveBeenCalledTimes(1);
+    expect(openProjectFile).toHaveBeenCalledWith(PROJECT_ID, FILE_ID);
+  });
+
+  it("finds an attachment on a later page of the task's attachments", async () => {
+    vi.mocked(listTicketAttachments).mockImplementation(
+      async (_projectId, _ticketId, cursor) =>
+        (cursor
+          ? { data: [attachment("final-report.md", FILE_ID)], next_cursor: null }
+          : {
+              data: [attachment("other-output.md", "f".repeat(32))],
+              next_cursor: "page-2",
+            }) as unknown as Awaited<ReturnType<typeof listTicketAttachments>>,
+    );
+    renderDoneLine("The final report is attached as final-report.md.");
+
+    expect(await screen.findByRole("link", { name: "final-report.md" })).toHaveAttribute(
+      "href",
+      `/v1/projects/${PROJECT_ID}/files/${FILE_ID}/content`,
+    );
   });
 });

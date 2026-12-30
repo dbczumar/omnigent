@@ -482,7 +482,7 @@ describe("WorkspacePanel render failures", () => {
     ["search", { selectedFilePath: "results.csv", showContentSearch: true }],
   ] satisfies [string, Parameters<typeof renderWorkspace>[0]][])(
     "contains a %s failure while keeping pane navigation available (%j)",
-    (pane, overrides) => {
+    async (pane, overrides) => {
       const error = new Error("Workspace content failed");
       const suppressExpectedError = (event: ErrorEvent) => {
         if (event.error === error) event.preventDefault();
@@ -494,7 +494,7 @@ describe("WorkspacePanel render failures", () => {
       });
       try {
         const { rerender, onRightRailTabChange } = renderWorkspace(overrides);
-        expect(screen.getByRole("alert")).toHaveTextContent(
+        expect(await screen.findByRole("alert")).toHaveTextContent(
           "Unable to display this workspace pane.",
         );
         if (pane !== "file" && "selectedFilePath" in overrides) {
@@ -631,6 +631,42 @@ describe("WorkspacePanel surface presentation", () => {
     expect(screen.getByRole("tab", { name: "Files" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Tasks" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  });
+
+  it("names an open project file's tab by its title, not its path token", async () => {
+    const fileId = "a".repeat(32);
+    const token = `temp:project-file:${"b".repeat(32)}:${fileId}`;
+    const projectFile = {
+      id: fileId,
+      revision: "r",
+      filename: "final-report.md",
+      title: "Final report",
+      description: "",
+      kind: "upload",
+      content_type: "text/markdown",
+      bytes: 4,
+      folder: "",
+      ticket_id: null,
+      session_id: null,
+      user_id: null,
+      created_at: 0,
+      url: "",
+    };
+    vi.spyOn(identity, "authenticatedFetch").mockImplementation(
+      async (input) =>
+        new Response(
+          JSON.stringify(
+            String(input).includes("/files/")
+              ? projectFile
+              : { data: [], projects: [], truncated: false },
+          ),
+          { status: 200 },
+        ),
+    );
+    renderWorkspace({ rightRailTab: "files", openFiles: [token], selectedFilePath: token });
+
+    expect(await screen.findByRole("button", { name: "Final report" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: token })).toBeNull();
   });
 
   it("gives an agent chat with a plan a Plan tab beside its Tasks, showing the chat's steps", () => {
@@ -1682,7 +1718,7 @@ describe('WorkspacePanel "+" new-tab menu', () => {
     expect(screen.queryByTestId("chrome-browser-pane-stub")).toBeNull();
 
     await openNewChromeBrowser();
-    expect(chromePane.props?.focusAddress).toBe(true);
+    await waitFor(() => expect(chromePane.props?.focusAddress).toBe(true));
 
     act(() => chromePane.props?.onFocused?.());
     expect(chromePane.props?.focusAddress).toBe(false);

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -7,7 +7,7 @@ import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
+import { useTaskFiledUpdates } from "@/hooks/useTaskFiledUpdates";
 import { useTaskTicketUpdates } from "@/hooks/useTaskTicketUpdates";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
@@ -32,6 +32,7 @@ import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
+import { taskSource } from "@/pages/globalTasks/taskSource";
 import {
   type GroupBy,
   hasProject,
@@ -56,6 +57,7 @@ const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {
+  const queryClient = useQueryClient();
   const queryKey = globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" });
   const query = useQuery({
     queryKey,
@@ -65,6 +67,10 @@ export function useTaskList(scope: TaskListScope | null) {
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
   useTaskTicketUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  // A task filed or moved on this board shows now; the poll stays as the fallback.
+  useTaskFiledUpdates(() => {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+  });
   return query;
 }
 
@@ -75,8 +81,6 @@ export interface TaskRowContext {
   requesterOf?: (task: GlobalTask) => string | null;
   /** More about the task for the row's hover, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => string | null;
-  /** Whether a worker on the task has a turn running; the list reads it for its rows. */
-  workingOf?: (task: GlobalTask) => boolean;
   /** The question a stalled task is answered through; the list reads it for its rows. */
   recoveryOf?: (task: GlobalTask) => RecoveryAsk | null;
 }
@@ -179,14 +183,12 @@ export function TaskList({
   /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
   doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const taskWorking = useWorkingTasks();
   const context = useMemo(
     () => ({
       ...hostContext,
-      workingOf: (task: GlobalTask) => taskWorking(task.project_id, task.id),
       recoveryOf: (task: GlobalTask) => groups.recoveries.get(recoveryKey(task)) ?? null,
     }),
-    [hostContext, taskWorking, groups.recoveries],
+    [hostContext, groups.recoveries],
   );
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
@@ -614,17 +616,16 @@ export function TaskRow({
   /** How many levels down a sub-task row is; each indents it, the right columns stay put. */
   depth?: number;
 }) {
-  const { viewerId = null, requesterOf, extraOf, workingOf, recoveryOf } = context;
+  const { viewerId = null, requesterOf, extraOf, recoveryOf } = context;
   // A stall waits on the requester: its question, and its answers, are the row's.
   const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
   // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
   const needsYou = recovery != null || asks.length > 0;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  // A worker's running turn, from the row's own field or the live working set the list reads.
-  const working =
-    task.state !== "done" && !needsYou && (task.running === true || (workingOf?.(task) ?? false));
-  // The step is the running session's; a row the live set alone marks has none to show.
+  // The server settles whether a task spins: a task waiting on a person or stuck doesn't.
+  const working = task.spinning === true;
+  // The step is the live worker's; a task that spins without one has none to show.
   const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
@@ -644,6 +645,7 @@ export function TaskRow({
   const agent = currentAgentOf(task);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
+  const source = taskSource(task);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     // A click anywhere on the row opens the task; for the keyboard and screen readers the title
@@ -822,6 +824,31 @@ export function TaskRow({
           >
             Reply
           </Button>
+        </div>
+      )}
+      {source != null && (
+        <div
+          className="ml-[25px] flex min-w-0 items-baseline gap-2 text-sm text-muted-foreground"
+          data-testid={`task-row-source-${task.id}`}
+        >
+          {source.trigger && (
+            <span className="min-w-0 truncate" data-testid={`task-row-trigger-${task.id}`}>
+              {source.trigger}
+            </span>
+          )}
+          {source.url && (
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={stop}
+              onKeyDown={stop}
+              className="shrink-0 text-link underline-offset-2 hover:underline"
+              data-testid={`task-row-source-link-${task.id}`}
+            >
+              Source
+            </a>
+          )}
         </div>
       )}
       {replyOpen && (

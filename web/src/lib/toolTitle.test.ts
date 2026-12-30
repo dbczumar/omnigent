@@ -346,6 +346,15 @@ describe("formatToolRunLabel", () => {
     expect(formatToolRunLabel([call("Grep"), call("Glob")])).toBe("Ran 2 searches");
   });
 
+  it("names the active work before the first result arrives", () => {
+    expect(formatToolRunLabel([call("shell"), call("Bash")], "running")).toBe("Running 2 commands");
+    expect(formatToolRunLabel([call("Bash"), call("Read")], "running")).toBe(
+      "Running 1 command, reading 1 file",
+    );
+    expect(formatToolRunLabel([call("mcp__tracker__get_issue")], "running")).toBe("Get issue");
+    expect(formatToolRunLabel([call("")], "running")).toBe("Working");
+  });
+
   it("recategorizes ls / cat shell commands like the native TUIs", () => {
     expect(formatToolRunLabel([call("Bash", { command: "ls docs" })])).toBe("Listed 1 directory");
     expect(
@@ -555,6 +564,13 @@ describe("automation titles", () => {
   it("keeps a delete's internal id out of the row", () => {
     expect(formatToolTitle("sys_scheduled_task_delete", { scheduled_task_id: "abc" })).toEqual({
       verb: "Delete automation",
+      body: "",
+    });
+  });
+
+  it("names a run now and keeps its internal id out of the row", () => {
+    expect(formatToolTitle("sys_scheduled_task_run", { scheduled_task_id: "abc" })).toEqual({
+      verb: "Run automation",
       body: "",
     });
   });

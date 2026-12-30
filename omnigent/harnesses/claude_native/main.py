@@ -127,6 +127,7 @@ from omnigent.harnesses.claude_native.bridge import (
     validate_claude_hook_interpreter_compatibility,
 )
 from omnigent.harnesses.claude_native.forwarder import (
+    ClaudeModelAnswer,
     ServedClaudeModels,
     reset_transcript_forward_state,
     supervise_forwarder,
@@ -1563,22 +1564,51 @@ def claude_model_answer_args(model: str) -> tuple[str, ...]:
     return ("--model", model, "--max-turns", "1")
 
 
-async def claude_model_answers(
+def claude_model_answer_from_output(stdout: str) -> ClaudeModelAnswer:
+    """
+    Read a headless probe's stream-json output as a :data:`ClaudeModelAnswer`.
+
+    Only a model-not-found refusal reads as ``"unserved"``, so a rate limit or an
+    overload never names a model as gone.
+
+    :param stdout: The probe's stream-json stdout.
+    :returns: The probe's verdict on the model.
+    """
+    from omnigent.runner.launch_failure import diagnose_model_unavailable
+
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "result":
+            continue
+        if event.get("is_error") is False and event.get("subtype") == "success":
+            return "answered"
+        result = event.get("result")
+        if isinstance(result, str) and diagnose_model_unavailable(result) is not None:
+            return "unserved"
+        return "unknown"
+    return "unknown"
+
+
+async def claude_model_answer(
     invocation: tuple[str, list[str], dict[str, str]],
     *,
     timeout_s: float = _CLAUDE_MODEL_ANSWER_TIMEOUT_S,
-) -> bool:
+) -> ClaudeModelAnswer:
     """
     Whether a model answers one headless prompt in time, through the terminal's auth.
 
     The probe runs in an empty scratch directory without session persistence or
-    hooks, so it leaves no session, transcript or project memory behind. A refusal,
-    an error reply, a crash or a reply slower than *timeout_s* all read as no answer.
+    hooks, so it leaves no session, transcript or project memory behind. A reply
+    slower than *timeout_s*, a crash or an error other than model-not-found is
+    ``"unknown"``.
 
     :param invocation: ``(command, args, env)`` from :data:`claude_model_probe_invocation`
         with :data:`CLAUDE_MODEL_ANSWER_PROMPT` and :func:`claude_model_answer_args`.
     :param timeout_s: Seconds to wait for the reply.
-    :returns: ``True`` only for a successful reply.
+    :returns: The probe's verdict on the model.
     """
     command, launch_args, env = invocation
     with tempfile.TemporaryDirectory(prefix="omnigent-claude-answer-") as scratch:
@@ -1594,7 +1624,7 @@ async def claude_model_answers(
             )
         except OSError:
             _logger.warning("Claude model answer probe could not launch the claude CLI")
-            return False
+            return "unknown"
         _proc.remember_process_group(process)
         try:
             async with asyncio.timeout(timeout_s):
@@ -1605,17 +1635,10 @@ async def claude_model_answers(
                 await asyncio.wait_for(process.wait(), timeout=1.0)
             if isinstance(exc, asyncio.CancelledError):
                 raise
-            return False
+            return "unknown"
         finally:
             close_subprocess_transport(process)
-    for line in stdout.decode(errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get("type") == "result":
-            return event.get("is_error") is False and event.get("subtype") == "success"
-    return False
+    return claude_model_answer_from_output(stdout.decode(errors="replace"))
 
 
 def _parse_claude_legacy_models(stdout: str) -> list[dict[str, Any]]:

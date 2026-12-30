@@ -384,6 +384,7 @@ from omnigent.server.session_sharing import (
     factory_session_policy_enabled,
     factory_session_policy_enabled_for,
     project_policy_read_scope,
+    project_uses_factory,
 )
 from omnigent.stores import AgentStore, ConversationStore
 from omnigent.stores.artifact_store import ArtifactStore
@@ -3985,6 +3986,7 @@ def register_core_routes(
                             muted=proj.config.get("muted") is True,
                             factory_enabled=factory_config_enabled(proj.config),
                             omni_agent_id=proj.id if is_agent_project(proj.config) else None,
+                            sessions_follow_project_acl=project_uses_factory(proj),
                         )
                     )
             from omnigent.stores.project_store import apply_project_order
@@ -5623,6 +5625,27 @@ def register_core_routes(
                         except Exception:
                             _logger.warning(
                                 "projects-changed push failed; client converges on next load",
+                                exc_info=True,
+                            )
+                elif evt_type == "tasks_changed":
+                    # Ids only: the reader's own board read supplies the task's content.
+                    project_id, ticket_id = evt.get("project_id"), evt.get("ticket_id")
+                    if not isinstance(project_id, str) or not isinstance(ticket_id, str):
+                        continue
+                    async with emit_lock:
+                        try:
+                            await _send(
+                                {
+                                    "type": "tasks_changed",
+                                    "project_id": project_id,
+                                    "ticket_id": ticket_id,
+                                }
+                            )
+                        except WebSocketDisconnect:
+                            raise
+                        except Exception:
+                            _logger.warning(
+                                "tasks-changed push failed; client will rely on fallback poll",
                                 exc_info=True,
                             )
 
