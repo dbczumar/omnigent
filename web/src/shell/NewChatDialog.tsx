@@ -558,6 +558,7 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
 /** Start's reason while the draft is empty, which needs no note below the composer. */
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
+export const SLOW_START_REASON_MS = 10_000;
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -7188,7 +7189,18 @@ function NewChatLandingContent({
         };
       }
     }
-    if (selectedAgent == null || creating) return { field: "other", message: null };
+    if (creating) return { field: "other", message: null };
+    if (selectedAgent == null) {
+      return {
+        field: "other",
+        message:
+          agentsLoading || agentsArePlaceholder
+            ? "Loading agents…"
+            : agentsError
+              ? "Agents could not be loaded. Check your connection and try again."
+              : "Choose an agent to start.",
+      };
+    }
     return null;
   })();
   const canSubmit = submitBlocker === null;
@@ -7205,15 +7217,41 @@ function NewChatLandingContent({
       ? null
       : (homeProject.error?.message ?? projectProfileIssue ?? projectLeadIssue),
   ];
-  const submitReasonNotice =
+  // A load usually clears on its own, so it stays in the tooltip, but one that doesn't
+  // would leave Start disabled with nothing said.
+  // Sign-in and connecting wait on the user, so reloading would only interrupt them.
+  const loadingReason =
     submitDisabledReason !== null &&
     !creating &&
-    submitBlocker?.field !== "sandboxRepo" &&
-    submitDisabledReason !== EMPTY_DRAFT_REASON &&
-    !submitDisabledReason.endsWith("…") &&
-    !reasonsShownNearby.includes(submitDisabledReason)
+    !mcpAuthorizing &&
+    !connectingThisMachine &&
+    submitDisabledReason.endsWith("…")
       ? submitDisabledReason
       : null;
+  const [slowLoadingReason, setSlowLoadingReason] = useState<string | null>(null);
+  useEffect(() => {
+    if (loadingReason === null) return;
+    const timer = window.setTimeout(
+      () => setSlowLoadingReason(loadingReason),
+      SLOW_START_REASON_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      setSlowLoadingReason(null);
+    };
+  }, [loadingReason]);
+  const submitReasonNotice =
+    loadingReason !== null
+      ? slowLoadingReason === loadingReason
+        ? `${loadingReason.slice(0, -1)}. This is taking longer than usual; reload the page if Start stays off.`
+        : null
+      : submitDisabledReason !== null &&
+          !creating &&
+          submitBlocker?.field !== "sandboxRepo" &&
+          submitDisabledReason !== EMPTY_DRAFT_REASON &&
+          !reasonsShownNearby.includes(submitDisabledReason)
+        ? submitDisabledReason
+        : null;
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7832,6 +7870,7 @@ function NewChatLandingContent({
       void homeProject.submit(homeProjectRequest());
       return;
     }
+    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     if (createAttemptRef.current !== null) return;
     const createAttempt = Symbol();
     createAttemptRef.current = createAttempt;
@@ -7840,7 +7879,6 @@ function NewChatLandingContent({
     // after the user has navigated elsewhere while this component is still
     // mounted in the outgoing transition tree.
     const createLocation = window.location.href;
-    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     const returnToCanvas = searchParams.has(CANVAS_QUERY_PARAM) && isFeatureEnabled(info, "canvas");
     let createdCanvasId = selectedProject ? (configProjectId ?? MAIN_CANVAS_ID) : MAIN_CANVAS_ID;
     const sessionLocation = (sessionId: string) =>
