@@ -222,6 +222,32 @@ async def test_an_acknowledged_receiver_is_linked_and_the_task_reads_its_number(
 
 
 @pytest.mark.asyncio
+async def test_a_handed_off_row_carries_the_receiving_agents_avatar(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    builder_row = next(
+        entry
+        for entry in list_tasks(factory, ALICE, project_id=builder_id)["data"]
+        if entry["id"] == hand.receiver.id
+    )
+
+    # Before the watch links the receiver, the thread names its board; after, the link does.
+    for linked in (False, True):
+        if linked:
+            await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+        listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+        row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+        assert row["hand_off"]["agent_icon"] == builder_row["agent_icon"] is not None
+        assert row["hand_off"]["agent_builtin"] is None
+        assert row["agent_icon"] != builder_row["agent_icon"]
+
+
+@pytest.mark.asyncio
 async def test_the_receiver_starting_leaves_the_chats_ticket_where_it_is_on_its_event_path(
     client_for: Any,  # noqa: F811
     db_uri: str,

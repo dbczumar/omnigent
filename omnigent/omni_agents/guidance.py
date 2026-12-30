@@ -52,6 +52,8 @@ BUDGET_TOOL_NAME = "omni_agent_budget"
 SCALE_UP_TOOL_NAME = "omni_task_scale_up"
 #: The tool that checks the owner's connected work sources: pull requests, chat, calendar.
 SOURCES_TOOL_NAME = "omni_sources_check"
+#: The tool that records which of another agent's tasks a handed-off task became.
+HAND_OFF_LINK_TOOL_NAME = "omni_hand_off_link"
 #: The tool a new agent names itself with in its first turn.
 INTRODUCE_TOOL_NAME = "omni_agent_introduce"
 #: The tool ``_meta`` flag that keeps a tool out of Claude Code's tool search, so the tool is

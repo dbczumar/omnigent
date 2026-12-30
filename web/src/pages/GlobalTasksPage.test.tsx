@@ -762,8 +762,8 @@ describe("GlobalTasksPage", () => {
     expect(row).not.toHaveTextContent("mcp__");
     await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     for (const name of ["Approve", "Deny"]) {
-      // Drawn small, with a 44px hit area on a phone.
-      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-hit-area");
+      // Drawn at the 44px tap height on a phone.
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-touch-target");
     }
   });
 
@@ -1287,7 +1287,7 @@ describe("GlobalTasksPage", () => {
             question: "Scout isn't running, so 1 task can't start.",
             options: [
               { id: "start", label: "Start it now" },
-              { id: "cancel", label: "Cancel" },
+              { id: "cancel", label: "Cancel the task" },
             ],
             ticket_ids: [{ project_id: "p-omni", ticket_id: "t-idle" }],
             raised_at: now - 100,
@@ -1305,7 +1305,7 @@ describe("GlobalTasksPage", () => {
     );
     await userEvent.click(within(row).getByTestId("task-row-reply-t-idle"));
     expect(within(row).getByRole("button", { name: "Start it now" })).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Cancel the task" })).toBeInTheDocument();
   });
 
   it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
