@@ -125,6 +125,7 @@ from omnigent.factory.responder import (
 )
 from omnigent.factory.signoffs import APPROVED_LABEL, label_values
 from omnigent.factory.stages import project_stages, review_stage
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.factory.ticket_store import (
     AGENT_MENTIONS_KEY,
     BATCH_PAYLOAD_KEY,
@@ -2831,6 +2832,11 @@ class FactoryNotifications:
     ) -> _Plan | int:
         decision = decision or Decision()
         if event.kind == "output" and _agent_authored(event):
+            decision.reason = "routine"
+            return NOTIFICATION_SKIPPED
+        # The spend limit's notices are system items for the owner and Managers, read on the
+        # board; no router or worker is woken over them, now or in a digest.
+        if event.actor.agent_id == BUDGET_AGENT_ID:
             decision.reason = "routine"
             return NOTIFICATION_SKIPPED
         if event.kind not in ("comment", "updated"):

@@ -6,7 +6,8 @@ this server hasn't flushed yet:
 
 - **Near the limit (80%)**, the agent's board gets one "waiting on you" task for its
   owner and Managers: raise the limit, or let new work wait until next month. There is
-  one per month and limit, and it closes once it's answered or the limit changes.
+  one per month and limit, and it closes once it's answered or the limit changes. It's
+  a system item: nothing on the board starts a turn over it.
 - **At the limit**, the agent's own team (its role sessions and the helpers they start)
   stops taking work:
 
@@ -22,7 +23,7 @@ this server hasn't flushed yet:
 - **When budget frees up** (a raised or removed limit, or a new month), paused work
   resumes in :func:`resume_order`: by priority, then earliest target date, then oldest,
   taking turns between requesters at each priority. Each ticket's worker is brought
-  back and told to carry on, and the coordinator is told the order. Resuming is
+  back and told to carry on. The coordinator isn't woken for it. Resuming is
   idempotent: every message has a stable id for the month and limit.
 
 Nothing new is stored: whether an agent is paused is read from its spend and limit.
@@ -41,9 +42,8 @@ import hashlib
 import logging
 import threading
 import time
-import uuid
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +53,7 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
@@ -69,8 +70,6 @@ _logger = logging.getLogger(__name__)
 
 #: The label on the "near the limit" task, valued ``YYYY-MM:<limit micros>``.
 BUDGET_LABEL = "omni-budget"
-#: Who the budget's own ticket writes are by: the agent's system, not a person.
-BUDGET_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:budget").hex
 #: How much of the limit has to be spent for the heads-up, in percent.
 NEAR_LIMIT_PERCENT = 80
 #: What a paused task's row says it waits on.
@@ -531,15 +530,6 @@ def resume_text(ticket: Ticket) -> str:
     )
 
 
-def coordinator_resume_text(order: Sequence[Ticket], reason: str) -> str:
-    listed = ", ".join(_reference(ticket) for ticket in order[:50]) or "none"
-    return (
-        f"The agent's monthly budget has room again ({reason}), so paused work resumes. "
-        f"Open tickets, in the order they resume: {listed}. Their workers have been told "
-        "to carry on; triage any that has no one assigned yet, in that order."
-    )
-
-
 class BudgetGatedDelivery:
     """Holds Factory turns for an agent's team while the agent is at its limit.
 
@@ -782,14 +772,6 @@ class BudgetWatch:
                     resume_text(ticket),
                     _stable_id(session_id, f"resume:{ticket.id}", budget.key),
                 )
-        coordinator = await asyncio.to_thread(_coordinator_session, factory, project)
-        if coordinator is not None:
-            await self._deliver(
-                project,
-                coordinator,
-                coordinator_resume_text(order, reason),
-                _stable_id(coordinator, "coordinator", budget.key),
-            )
         _logger.info("Resumed %d tickets for agent %s (%s)", len(order), project.id, reason)
         return [ticket.id for ticket in order]
 
@@ -815,19 +797,6 @@ class BudgetWatch:
             raise
         except Exception:
             _logger.warning("Couldn't tell %s to resume", session_id, exc_info=True)
-
-
-def _coordinator_session(factory: FactoryRuntime, project: Project) -> str | None:
-    from omnigent.factory.identities import router_identity
-
-    router_id = router_identity(factory, project)
-    identity = (
-        factory.identities.get_identity(project.id, router_id) if router_id is not None else None
-    )
-    if identity is None:
-        return None
-    live = factory.live_identity_session(project, identity, read_only=True)
-    return live.id if live is not None else None
 
 
 _watch: BudgetWatch | None = None

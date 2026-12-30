@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 
 from omnigent.factory.runtime import SessionTurnEnd
-from omnigent.factory.ticket_store import Ticket
+from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED, Ticket
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
@@ -595,3 +595,55 @@ async def test_a_raised_limit_brings_back_a_stopped_worker(agent: Any) -> None:
     assert order == again == [running]
     assert len(sent) == 2 and sent[0][:2] == sent[1][:2]
     assert sent[0][0] == worker and "carry on" in sent[0][2]
+
+
+@pytest.mark.asyncio
+async def test_setting_and_removing_a_limit_on_an_idle_agent_starts_no_turn(agent: Any) -> None:
+    """Guards that the spend limit's notices are system items: a limit set just above an idle
+    agent's spend files the heads-up for its Managers, and removing it closes that. Neither
+    wakes a session on the agent's board, and neither changes spend."""
+    factory = agent.factory
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    project = factory.project(agent.id, refresh_gate=False)
+    spent_before = omni_budget.read_budget(factory, project, fresh=True).spent_micros
+
+    turns: list[str] = []
+    push = agent.app.state.factory_push
+    real_deliver = push._deliver
+
+    async def record(session_id: str, request: TurnDeliveryRequest) -> bool | None:
+        turns.append(session_id)
+        return await real_deliver(session_id, request)
+
+    push._deliver = record
+    try:
+        set_low = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 900_000}, headers=HEADERS
+        )
+        assert set_low.status_code == 200, set_low.text
+        await _settle(agent)
+        await push.run_pass()
+        (item,) = _items(agent)
+        row = (await _tasks(agent))[item.id]
+        assert row["needs_you"] is True
+        assert set(row["ask"]["responders"]) == {ALICE, BOB}
+        # Nothing routes the heads-up to a router or worker: its events are settled as skipped.
+        listed = agent.factory.tickets.list_events(agent.id, item.id, limit=20).items
+        assert listed and {event.notification_state for event in listed} == {NOTIFICATION_SKIPPED}
+
+        removed = await agent.client.patch(
+            f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": None}, headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _settle(agent)
+        await push.run_pass()
+        assert omni_budget._budget_items(factory, project, every_stage=False) == []
+        closing = agent.factory.tickets.list_events(agent.id, item.id, limit=20).items
+        assert {event.notification_state for event in closing} == {NOTIFICATION_SKIPPED}
+    finally:
+        push._deliver = real_deliver
+
+    assert turns == []
+    spent_after = omni_budget.read_budget(factory, project, fresh=True).spent_micros
+    assert spent_after == spent_before
