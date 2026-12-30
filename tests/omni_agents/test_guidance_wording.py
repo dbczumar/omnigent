@@ -422,6 +422,22 @@ def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
     assert "Another agent's own chat\" says" not in skill_text("omni-hand-off")
 
 
+def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> None:
+    # The hand-off follow-ups check the task's stage before anything reaches its thread.
+    modes = flat(
+        OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
+    )
+    hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
+    assert "a change to work you handed off to any agent: load the" in hand_off
+    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "A change to a task you already handed to that agent is neither a new job nor feedback",
+        "load the `omni-hand-off` skill and follow its Follow-ups, which read the task's stage",
+    )
+    assert_lives_in("skill:omni-hand-off", "it's finished once its stage is an end stage")
+
+
 def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:
     assert BUDGET_PAUSED_NOTE.startswith(BUDGET_PAUSED_RULE)
     assert (
