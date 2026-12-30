@@ -1994,6 +1994,78 @@ async def test_native_relay_discovers_session_mcp_tools_through_gateway(
 
 
 @pytest.mark.asyncio
+async def test_native_relay_publishes_registry_tools_before_a_slow_session_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow session route can't hold back the Factory tools a new agent needs first."""
+    session_route_answers = asyncio.Event()
+    notified: list[str] = []
+
+    class GatewayClient(_SwitchableServerClient):
+        """Answer the registry route at once and the session route only when released."""
+
+        async def post(self, url: str, **kwargs: Any) -> _SwitchableServerClient._Response:
+            """List one tool per route; the session route waits for the test."""
+            if kwargs.get("json", {}).get("method") != "tools/list":
+                return self._Response({})
+            if url.startswith("/v1/sessions/"):
+                await session_route_answers.wait()
+                tool = {"name": "docs__search", "inputSchema": {"type": "object"}}
+            else:
+                tool = {"name": "omni_agent_introduce", "inputSchema": {"type": "object"}}
+            return self._Response({"result": {"tools": [tool]}})
+
+    monkeypatch.setattr(bridge, "post_tools_changed", lambda *args, **kwargs: notified.append(""))
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+        mcp_servers=[
+            MCPServerConfig(name="_omnigent_factory", transport="registry"),
+            MCPServerConfig(name="docs", transport="http", url="https://mcp.example.com"),
+        ],
+    )
+    app = _switch_app(
+        tmp_path,
+        GatewayClient("with-mcp"),
+        {"with-mcp": ResolvedSpec(spec=spec, workdir=tmp_path)},
+    )
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(session_id, workspace=tmp_path)
+    relay_file = bridge_dir / _TOOL_RELAY_FILE
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await asyncio.wait_for(_launch_bridged(client, session_id), timeout=10.0)
+                names = _relay_tool_names(relay_file)
+                assert "_omnigent_factory__omni_agent_introduce" in names
+                assert "docs__search" not in names
+                first_notices = len(notified)
+
+                session_route_answers.set()
+                for _ in range(200):
+                    if "docs__search" in _relay_tool_names(relay_file):
+                        break
+                    await asyncio.sleep(0.05)
+                assert {
+                    "_omnigent_factory__omni_agent_introduce",
+                    "docs__search",
+                } <= _relay_tool_names(relay_file)
+                for _ in range(200):
+                    if len(notified) > first_notices:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(notified) > first_notices
+            finally:
+                session_route_answers.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "harness_name",
     [

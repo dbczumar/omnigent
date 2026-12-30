@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.bridge import CodexNativeBridgeState
     from omnigent.inner.claude_model_access import ClaudeModelAccess
-    from omnigent.runner.mcp_manager import RunnerMcpManager
+    from omnigent.runner.mcp_manager import McpSchemasResult, RunnerMcpManager
     from omnigent.runner.tool_dispatch import UnknownSessionWorkspace
     from omnigent.terminals.registry import TerminalRegistry
 
@@ -7499,12 +7499,12 @@ def create_runner_app(
             host_chrome_tools=HOST_CHROME_BROWSER_TOOLS if host_chrome else None,
         )
         # Only the runner's built-ins can receive native memory permissions.
-        managed_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
-        if relay_spec is not None and relay_spec.mcp_servers:
-            # Native terminals consume the persistent relay, not per-turn schemas.
-            mcp = await ProxyMcpManager(session_id, server_client).schemas_for(relay_spec)
-            managed_memory_tools = managed_memory_tools.difference(mcp.tool_names)
-            relay_schemas.extend(mcp.schemas)
+        builtin_memory_tools = MEMORY_TOOL_NAMES.intersection(s["name"] for s in relay_schemas)
+        builtin_schemas = list(relay_schemas)
+        managed_memory_tools = frozenset(builtin_memory_tools)
+        remaining_mcp: asyncio.Future[McpSchemasResult] | None = None
+
+        def _with_mcp(mcp: McpSchemasResult) -> tuple[list[_JsonObject], frozenset[str]]:
             for service, error in mcp.failures.items():
                 _logger.warning(
                     "Native relay MCP %r unavailable: %s",
@@ -7512,6 +7512,19 @@ def create_runner_app(
                     error,
                     extra={"session_id": session_id},
                 )
+            return (
+                [*builtin_schemas, *mcp.schemas],
+                frozenset(builtin_memory_tools.difference(mcp.tool_names)),
+            )
+
+        if relay_spec is not None and relay_spec.mcp_servers:
+            # Native terminals consume the persistent relay, not per-turn schemas. The
+            # relay goes up with the Factory tools as soon as they answer; a slow session
+            # route is re-advertised once it lists.
+            mcp, remaining_mcp = await ProxyMcpManager(session_id, server_client).schemas_staged(
+                relay_spec
+            )
+            relay_schemas, managed_memory_tools = _with_mcp(mcp)
             current = _session_comment_relays.get(session_id)
             if (
                 current is not None
@@ -7523,6 +7536,8 @@ def create_runner_app(
                 and current.memory_suppressed == memory_suppressed
                 and current.bridge_dir == bridge_dir
             ):
+                if remaining_mcp is not None:
+                    remaining_mcp.cancel()
                 return
 
         _captured_session_id = session_id
@@ -7662,6 +7677,8 @@ def create_runner_app(
                 session_id,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
 
         try:
@@ -7692,9 +7709,11 @@ def create_runner_app(
                 exc_info=True,
                 extra={"session_id": session_id},
             )
+            if remaining_mcp is not None:
+                remaining_mcp.cancel()
             return
         superseded = _session_comment_relays.get(session_id)
-        _session_comment_relays[session_id] = _CommentRelayBinding(
+        published = _session_comment_relays[session_id] = _CommentRelayBinding(
             relay=relay,
             spec_entry=spec_entry,
             bridge_dir=bridge_dir,
@@ -7753,6 +7772,30 @@ def create_runner_app(
                 )
             _background_tasks.add(_notify_task)
             _notify_task.add_done_callback(_background_tasks.discard)
+
+        if remaining_mcp is not None:
+            pending_mcp = remaining_mcp
+
+            async def _advertise_remaining_mcp() -> None:
+                try:
+                    full = await pending_mcp
+                except asyncio.CancelledError:
+                    if pending_mcp.cancelled():
+                        return
+                    raise
+                # A newer publication owns the relay now and lists its own tools.
+                if _session_comment_relays.get(session_id) is not published:
+                    return
+                tools, memory_tools = _with_mcp(full)
+                relay.update_tools(tools, _relay_tool_executor, managed_memory_tools=memory_tools)
+                await _notify_tools_changed()
+
+            with scheduled_run_scope(None, session_id=session_id):
+                _remaining_task = asyncio.create_task(
+                    _advertise_remaining_mcp(), name=f"relay-remaining-mcp:{session_id}"
+                )
+            _background_tasks.add(_remaining_task)
+            _remaining_task.add_done_callback(_background_tasks.discard)
 
     async def _run_turn_bg(
         msg_body: _JsonObject,
