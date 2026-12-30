@@ -5756,14 +5756,6 @@ def register_events_routes(
                 factory_connection_delivery=connection_delivery,
             )
             await startup.deliver_pending(request.app, session_id, conv)
-            if user_authored:
-                schedule_naming_at_send(
-                    factory=getattr(request.app.state, "factory", None),
-                    runner_router=runner_router,
-                    conversation=conv,
-                    event=body,
-                    sender_user_id=user_id,
-                )
             return {
                 "queued": True,
                 "pending_id": pending_inputs.make_pending_id(session_id, saved.id),
@@ -5783,6 +5775,16 @@ def register_events_routes(
             from omnigent.server.child_questions import require_child_question_wake
 
             require_child_question_wake(session_id, body.question_wake)
+        if user_authored:
+            # Before the dispatch, which can wait on a starting runner: the naming waits
+            # for one itself, and the header shouldn't wait on the message's delivery.
+            schedule_naming_at_send(
+                factory=factory,
+                runner_router=runner_router,
+                conversation=conv,
+                event=body,
+                sender_user_id=user_id,
+            )
         dispatch = await _dispatch_session_event_to_runner(
             session_id,
             conv,
@@ -5820,14 +5822,6 @@ def register_events_routes(
         )
         if pending_background_title is not None:
             pending_background_title.schedule(expected_seed_title=conv.title)
-        if user_authored and dispatch.accepted and dispatch.rejected is None:
-            schedule_naming_at_send(
-                factory=factory,
-                runner_router=runner_router,
-                conversation=conv,
-                event=body,
-                sender_user_id=user_id,
-            )
         response: dict[str, Any] = {"queued": True}
         if dispatch.item_id is not None:
             response["item_id"] = dispatch.item_id
