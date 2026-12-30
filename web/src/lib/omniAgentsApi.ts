@@ -433,6 +433,8 @@ export interface OmniSkillSave {
   instructions: string | null;
   files: string[];
   removed_files: string[];
+  /** How the person answered it; absent while it waits. */
+  status?: "saved" | "deleted" | "discarded";
 }
 
 export type OmniSkillSaveChoice = "everyone" | "discard";
@@ -441,7 +443,7 @@ function skillSaveUrl(agentId: string, saveId: string): string {
   return `${BASE}/${encodeURIComponent(agentId)}/skill-saves/${encodeURIComponent(saveId)}`;
 }
 
-/** The pending skill save, for the person it waits on; anyone else, or once answered, gets a 404. */
+/** The skill save and any answer, for the person it waits on; anyone else gets a 404. */
 export async function getOmniSkillSave(agentId: string, saveId: string): Promise<OmniSkillSave> {
   return json(await authenticatedFetch(skillSaveUrl(agentId, saveId)));
 }
