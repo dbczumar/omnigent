@@ -117,9 +117,11 @@ a question.
   with the same key, and `remove_labels` removes labels by key, so the others stay.
 - A `waiting` label names what the ticket waits on, and is refused otherwise: an ISO time
   with a timezone (optionally followed by a note), `question` or `budget`, or `on T-12` for
-  another ticket in this project, which ends by itself once that ticket is done. A timed
+  another ticket in this project, which ends by itself once that ticket is done. A wait
+  `on owner/repo@branch past <sha>` ends once that branch's head moves past the commit. A timed
   wait is reminded to whoever set it when its time passes; a question or budget wait ends
-  when its condition does.
+  when its condition does. If a break on a branch you don't fix blocks you, wait on the
+  branch rather than on the ticket fixing it, so any fix that lands wakes you to re-check.
 - Start each comment with the outcome or the current blocker. Don't post heartbeats or a
   log of your tool calls.
 - Attach screenshots and evidence with `sys_files_upload`, passing `factory_project_id`

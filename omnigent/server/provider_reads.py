@@ -45,9 +45,13 @@ _rate_limited_until: WorkspaceScopedCache[str, float] = WorkspaceScopedCache(
 class ProviderReadError(Exception):
     """The provider didn't answer a request."""
 
-    def __init__(self, path: str, *, reason: str = "provider_error") -> None:
+    def __init__(
+        self, path: str, *, reason: str = "provider_error", not_found: bool = False
+    ) -> None:
         super().__init__(path)
         self.reason = reason
+        #: The provider said the path doesn't exist, as opposed to refusing to show it.
+        self.not_found = not_found
 
 
 @dataclass(frozen=True)

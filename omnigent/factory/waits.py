@@ -1,5 +1,8 @@
 """A ``waiting`` label on another ticket ends by itself when that ticket finishes.
 
+A wait on a GitHub branch's head ends once the board scan reads the branch at another
+commit, so a worker blocked by a broken branch wakes for any fix that lands there.
+
 The notification path clears these waits the moment the blocker reaches a complete stage,
 and the board scan's timer clears them on every board. Both go through
 :func:`clear_wait_if_ended`, whose write is under the ticket's lock, so a wait clears once
@@ -9,13 +12,16 @@ its setter when it is due, and the setter replaces the label.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.stages import CANCELLED, Stages
-from omnigent.factory.stall import WAITING_LABEL, wait_ticket_number
+from omnigent.factory.stall import WAITING_LABEL, BranchWait, wait_branch, wait_ticket_number
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
+from omnigent.server.github_pr_status import BRANCH_DELETED, BranchHead
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -23,6 +29,7 @@ if TYPE_CHECKING:
 
 #: The payload key whose value is why the wait ended; a worker is woken on it.
 WAIT_CLEARED_KEY = "wait_cleared"
+_logger = logging.getLogger(__name__)
 WAIT_ACTOR_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:factory-waits").hex
 _SYSTEM_ACTOR_NAME = "factory-waits"
 #: Pages of a project's open tickets read for waits that a finished ticket may end.
@@ -70,6 +77,12 @@ def clear_wait_if_ended(
     reason = wait_cleared_reason(factory, project.id, ticket, stages)
     if reason is None:
         return None
+    return _clear_wait(factory, project, ticket, reason)
+
+
+def _clear_wait(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, reason: str
+) -> tuple[Ticket, list[TicketEvent]] | None:
     raw = _waiting_value(ticket.labels)
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
@@ -96,9 +109,16 @@ def clear_wait_if_ended(
 
 
 def release_waits(
-    factory: FactoryRuntime, project: Project, stages: Stages
+    factory: FactoryRuntime,
+    project: Project,
+    stages: Stages,
+    branch_waits: list[tuple[Ticket, BranchWait]] | None = None,
 ) -> list[tuple[Ticket, list[TicketEvent]]]:
-    """End every wait in *project* that has ended, with the writes that ended them."""
+    """End every wait in *project* that has ended, with the writes that ended them.
+
+    Waits on a branch's head are appended to *branch_waits* when given, so the board scan
+    finds them in this same read and ends them once it has read the branches.
+    """
     open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
     if not open_ids:
         return []
@@ -107,7 +127,11 @@ def release_waits(
     for _ in range(_PAGES_PER_RELEASE):
         page = factory.tickets.scan_ticket_page(project.id, open_ids, after=after)
         for ticket in page.items:
-            if _waiting_value(ticket.labels) is None:
+            raw = _waiting_value(ticket.labels)
+            if raw is None:
+                continue
+            if branch_waits is not None and (wait := wait_branch(raw)) is not None:
+                branch_waits.append((ticket, wait))
                 continue
             written = clear_wait_if_ended(factory, project, ticket, stages)
             if written is not None:
@@ -115,4 +139,55 @@ def release_waits(
         after = page.next_cursor
         if after is None:
             break
+    return cleared
+
+
+#: Reads each distinct ``(owner, repo, branch)`` key's head once; see ``branch_heads``.
+#: ``fresh`` skips any reused earlier read.
+ReadBranchHeads = Callable[
+    [Sequence[tuple[str, str, str]], bool],
+    Awaitable[Mapping[tuple[str, str, str], BranchHead]],
+]
+
+
+def branch_wait_reason(wait: BranchWait, head: BranchHead) -> str | None:
+    """Why a wait on *wait*'s branch is over given its *head* read, or ``None`` while it holds.
+
+    An unreadable branch keeps the wait, so a failed read never ends one.
+    """
+    if head is None or (head != BRANCH_DELETED and wait.is_head(head)):
+        return None
+    name = f"{wait.owner}/{wait.repo}@{wait.branch}"
+    if head == BRANCH_DELETED:
+        return f"{name} was deleted"
+    return f"{name} moved to {head[:12]}"
+
+
+async def release_branch_waits(
+    factory: FactoryRuntime,
+    project: Project,
+    waits: Sequence[tuple[Ticket, BranchWait]],
+    read_heads: ReadBranchHeads,
+) -> list[tuple[Ticket, list[TicketEvent]]]:
+    """End each of *waits* whose branch's head has moved, reading each branch once."""
+    if not waits:
+        return []
+    heads = dict(await read_heads(list(dict.fromkeys(wait.key for _, wait in waits)), False))
+    # A reused read may predate the wait, so a wait set on a newer head would end at once.
+    # Only a fresh read ends one.
+    moved = [wait.key for _, wait in waits if branch_wait_reason(wait, heads.get(wait.key))]
+    if moved:
+        heads.update(await read_heads(list(dict.fromkeys(moved)), True))
+    cleared: list[tuple[Ticket, list[TicketEvent]]] = []
+    for ticket, wait in waits:
+        head = heads.get(wait.key)
+        if head is None:
+            _logger.info("Kept T-%s's wait: %s couldn't be read", ticket.number, wait.key)
+            continue
+        reason = branch_wait_reason(wait, head)
+        if reason is None:
+            continue
+        written = await asyncio.to_thread(_clear_wait, factory, project, ticket, reason)
+        if written is not None:
+            cleared.append(written)
     return cleared
