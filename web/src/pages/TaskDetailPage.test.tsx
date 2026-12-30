@@ -1407,6 +1407,51 @@ describe("run history", () => {
     expect(screen.queryByText(/Runs sharing a session/)).toBeNull();
   });
 
+  it("titles a trigger automation's run group with the automation's name, not the session's marker", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+      sessionId ? { title: "[automation job] Nightly triage" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    const header = screen.getByTestId("run-session-group-open");
+    expect(header).toHaveTextContent("Nightly triage");
+    expect(header).not.toHaveTextContent("[automation job]");
+    expect(screen.getByRole("list", { name: "Runs in Nightly triage" })).toBeInTheDocument();
+  });
+
+  it("names a renamed trigger automation's run group with its current name", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+      sessionId ? { title: "[automation job] Old name" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("Nightly triage");
+  });
+
+  it("keeps a run group's session title that someone gave it", () => {
+    sessionSnapshot.mockImplementation((sessionId: string | null) =>
+      sessionId ? { title: "My triage thread" } : null,
+    );
+    setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
+    setRuns([
+      run({ id: "run_2", conversationId: "c_1" }),
+      run({ id: "run_1", conversationId: "c_1" }),
+    ]);
+    renderPage();
+
+    expect(screen.getByTestId("run-session-group-open")).toHaveTextContent("My triage thread");
+  });
+
   it("keeps a session's runs usable when its snapshot and cost are unavailable", () => {
     sessionSnapshot.mockReturnValue(null);
     setTask(task({ sessionMode: "continue", sessionId: "c_1" }));
@@ -2879,6 +2924,23 @@ describe("aimed at an agent", () => {
         "/projects/proj_omni/T-7",
       );
     }
+  });
+
+  it("says a budget stop once, in its error line", () => {
+    setTask(task({ omniAgentId: omni.id, omniAgent: omni }));
+    setRuns([
+      run({
+        id: "run_budget",
+        status: "failed",
+        errorCode: "budget_exhausted",
+        errorDetail: "This model's budget is used up. Pick another model to keep going.",
+        agentOutcome: "Stopped: this model's budget is used up.",
+      }),
+    ]);
+    renderPage();
+
+    expect(screen.getByText(/Pick another model to keep going/)).toBeInTheDocument();
+    expect(screen.queryByTestId("run-agent-outcome")).toBeNull();
   });
 
   it("disables the controls that change it for a viewer who doesn't manage the agent", () => {

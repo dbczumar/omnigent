@@ -1,0 +1,631 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { globalTaskKeys, type GlobalTask } from "@/lib/globalTasksApi";
+import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
+import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
+import { resetOpenedTasksForTesting, markTaskOpened } from "@/store/taskOpened";
+import { useFiledAutomations } from "@/projectHome/FactoryProjectAutomations";
+import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
+import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
+import { listScheduledTaskRuns } from "@/lib/scheduledTasksApi";
+import { getSession, stopSession } from "@/lib/sessionsApi";
+import { toast } from "sonner";
+import { AgentActivityTray } from "./AgentActivityTray";
+
+vi.mock("@/shell/agentTasks/AgentTasksPanel", () => ({ useAgentTasks: vi.fn() }));
+vi.mock("@/shell/agentTasks/useBoardAgent", () => ({ useBoardAgent: vi.fn() }));
+vi.mock("@/projectHome/FactoryProjectAutomations", () => ({ useFiledAutomations: vi.fn() }));
+vi.mock("@/lib/scheduledTasksApi", async () => ({
+  ...(await vi.importActual<Record<string, unknown>>("@/lib/scheduledTasksApi")),
+  listScheduledTaskRuns: vi.fn(),
+}));
+vi.mock("@/lib/sessionsApi", () => ({ getSession: vi.fn(), stopSession: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("@/pages/globalTasks/openGlobalTask", () => ({ openGlobalTask: vi.fn() }));
+vi.mock("@/lib/routing", () => ({ useNavigate: () => vi.fn() }));
+
+const BOARD = "agent-board";
+const OTHER_BOARD = "other-board";
+const NOW_S = Math.floor(Date.now() / 1000);
+
+const GMAIL_PROMPT =
+  "This automation watches Gmail and starts one Omnigent session for each new email.";
+
+function task(overrides: Partial<GlobalTask> & { id: string; title: string }): GlobalTask {
+  return {
+    number: null,
+    project_id: BOARD,
+    project_name: "Agent",
+    latest_update: "",
+    stage: { id: "s", name: "In progress", is_complete: false, outcome: null },
+    state: "in_progress",
+    canceled: false,
+    requested_by: null,
+    owner_id: null,
+    agent: null,
+    target_date: null,
+    created_at: NOW_S,
+    updated_at: NOW_S,
+    ask: null,
+    needs_you: false,
+    needs_human: null,
+    mine: true,
+    ...overrides,
+  } as GlobalTask;
+}
+
+function automation(overrides: Partial<ScheduledTask> & { id: string }): ScheduledTask {
+  return {
+    name: "Gmail emails",
+    prompt: GMAIL_PROMPT,
+    sessionMode: "continue",
+    omniAgentId: BOARD,
+    lastCheckedAt: NOW_S - 240,
+    checking: false,
+    ...overrides,
+  } as ScheduledTask;
+}
+
+function run(ticket: {
+  id: string;
+  added: boolean;
+  projectId?: string;
+  /** Seconds before now the run was scheduled; a minute by default. */
+  agoS?: number;
+}): ScheduledTaskRun {
+  return {
+    scheduledAt: NOW_S - (ticket.agoS ?? 60),
+    agentTicket: {
+      id: ticket.id,
+      number: 1,
+      title: "Filed",
+      added: ticket.added,
+      projectId: ticket.projectId ?? BOARD,
+    },
+  } as unknown as ScheduledTaskRun;
+}
+
+/** The agent's task list; a refetch reads *fresh*, the same rows unless given. */
+function mockAgentTasks(rows: GlobalTask[], fresh: GlobalTask[] | Error = rows) {
+  const refetch = vi.fn(async () =>
+    fresh instanceof Error
+      ? { isError: true, error: fresh, data: { data: rows } }
+      : { isError: false, data: { data: fresh } },
+  );
+  vi.mocked(useAgentTasks).mockReturnValue({ data: { data: rows }, refetch } as never);
+}
+
+function mockAutomations(tasks: ScheduledTask[]) {
+  vi.mocked(useFiledAutomations).mockReturnValue({ tasks } as never);
+}
+
+function renderTray(conversationId: string | null = null) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const result = render(
+    <QueryClientProvider client={client}>
+      <AgentActivityTray boardId={BOARD} conversationId={conversationId} />
+    </QueryClientProvider>,
+  );
+  return { ...result, client };
+}
+
+/** A worker session as the server labels it for the task it works. */
+function worker(
+  id: string,
+  ticketId: string,
+  status: "running" | "idle" = "running",
+  extra: { backgroundWorkRunning?: boolean; createdAt?: number } = {},
+) {
+  return {
+    id,
+    status,
+    createdAt: NOW_S - 12 * 60,
+    labels: { "omnigent.factory_ticket_worker": ticketId },
+    ...extra,
+  } as never;
+}
+
+async function hoverChip(name: string) {
+  const trigger = screen.getByRole("button", { name });
+  fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+  fireEvent.focus(trigger);
+  return trigger;
+}
+
+beforeEach(() => {
+  vi.mocked(useBoardAgent).mockReturnValue({ id: "a", project_id: BOARD, builtin: null } as never);
+  mockAgentTasks([]);
+  mockAutomations([]);
+  vi.mocked(listScheduledTaskRuns).mockResolvedValue([]);
+  vi.mocked(getSession).mockResolvedValue({
+    id: "w1",
+    status: "running",
+    createdAt: NOW_S - 12 * 60,
+  } as never);
+  vi.mocked(stopSession).mockResolvedValue({} as never);
+  resetOpenedTasksForTesting();
+});
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("AgentActivityTray", () => {
+  it("renders nothing when nothing is running and nothing is watched", () => {
+    renderTray();
+    expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
+  });
+
+  it("does not show a done task or a task without a running flag", () => {
+    mockAgentTasks([
+      task({ id: "d", title: "Finished", state: "done", running: true }),
+      task({ id: "q", title: "Queued" }),
+    ]);
+    renderTray();
+    expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
+  });
+
+  it("shows one chip per running task, with the spinner and a truncating title", () => {
+    mockAgentTasks([
+      task({ id: "r1", title: "Find why the stall happens", running: true, step: "Reading logs" }),
+      task({ id: "r2", title: "Drop the card", running: true }),
+    ]);
+    renderTray();
+    const tray = screen.getByTestId("agent-activity-tray");
+    expect(tray.className).toContain("flex-nowrap");
+    const first = screen.getByRole("button", { name: "Find why the stall happens" });
+    expect(within(first).getByTestId("running-dot")).toBeInTheDocument();
+    expect(within(first).getByText("Find why the stall happens")).toHaveClass("truncate");
+    expect(screen.getByRole("button", { name: "Drop the card" })).toBeInTheDocument();
+  });
+
+  it("opens a HoverCard with the step, start time, sub-tasks and actions", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        step: "Reading the coordinator logs",
+        worker_session_ids: ["w1"],
+        sub_tasks: [
+          task({ id: "s1", title: "Reproduce the stall", state: "done" }),
+          task({ id: "s2", title: "Find the drop point", running: true }),
+          task({ id: "s3", title: "Add a regression test" }),
+        ],
+      }),
+    ]);
+    renderTray();
+    await hoverChip("Find why the stall happens");
+    expect(await screen.findByText("Reading the coordinator logs")).toBeInTheDocument();
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+    const subtasks = screen.getByRole("list", { name: "Sub-tasks" });
+    const states = within(subtasks)
+      .getAllByTestId("agent-activity-subtask")
+      .map((item) => item.getAttribute("data-state"));
+    expect(states).toEqual(["done", "running", "not-started"]);
+    expect(screen.getByText("Reproduce the stall")).toHaveClass("line-through");
+    expect(screen.getByRole("button", { name: "Open task" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+
+  it("Open task opens the task the way the Tasks page row does", async () => {
+    const row = task({ id: "r1", title: "Find why the stall happens", running: true });
+    mockAgentTasks([row]);
+    renderTray();
+    await hoverChip("Find why the stall happens");
+    fireEvent.click(await screen.findByRole("button", { name: "Open task" }));
+    expect(openGlobalTask).toHaveBeenCalledWith(row, expect.any(Function), null);
+  });
+
+  it("Stop asks only this task's running workers to stop", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["w1", "w2", "w3"],
+      }),
+    ]);
+    // w2 is idle; w3 runs but is a linked chat, labeled as another task's worker.
+    vi.mocked(getSession).mockImplementation(async (id: string) => {
+      if (id === "w1") return worker("w1", "r1");
+      if (id === "w2") return worker("w2", "r1", "idle");
+      return worker("w3", "other-task");
+    });
+    renderTray();
+    await hoverChip("Find why the stall happens");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("w1"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("Stop never stops the chat it is opened from", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["current", "w1"],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) => worker(id, "r1"));
+    renderTray("current");
+    await hoverChip("Find why the stall happens");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("w1"));
+    expect(stopSession).not.toHaveBeenCalledWith("current");
+  });
+
+  it("Stop also stops a running sub-task's workers and refreshes the task list", async () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1"],
+          }),
+        ],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) => worker(id, "sub"));
+    const { client } = renderTray();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: globalTaskKeys.all }));
+  });
+
+  it("shows when a sub-task's work started while its worker's turn is idle", async () => {
+    // The worker runs a long shell in the background: the list reports the sub-task running,
+    // while the session's status is idle.
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        worker_session_ids: ["pw"],
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1"],
+          }),
+        ],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "pw"
+        ? worker("pw", "parent", "idle", { createdAt: NOW_S - 3 * 3600 })
+        : worker("sw1", "sub", "idle", { backgroundWorkRunning: true }),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+  });
+
+  it("Stop stops a running sub-task's worker whose turn is idle while its background work runs", async () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        worker_session_ids: ["pw", "current"],
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1", "sw2", "chat"],
+          }),
+        ],
+      }),
+    ]);
+    // sw1 runs a shell in the background; sw2 is idle with nothing running; chat works but is
+    // not labelled as the sub-task's worker; pw is the parent's idle coordinator; current is the
+    // chat the tray sits in.
+    vi.mocked(getSession).mockImplementation(async (id: string) => {
+      if (id === "sw1") return worker("sw1", "sub", "idle", { backgroundWorkRunning: true });
+      if (id === "sw2") return worker("sw2", "sub", "idle");
+      if (id === "chat")
+        return worker("chat", "other-task", "idle", { backgroundWorkRunning: true });
+      if (id === "current") return worker("current", "parent", "running");
+      return worker("pw", "parent", "idle");
+    });
+    renderTray("current");
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("Stop stops a running sub-task's idle-status workers when none reads as working", async () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["sw1", "chat"],
+          }),
+        ],
+      }),
+    ]);
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "sw1" ? worker("sw1", "sub", "idle") : worker("chat", "other-task", "idle"),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("Stop re-reads the list and leaves an idle worker of a task that has since stopped", async () => {
+    const sub = task({
+      id: "sub",
+      title: "Write the export code",
+      running: true,
+      worker_session_ids: ["sw1"],
+    });
+    const parent = task({ id: "parent", title: "Ship the export", sub_tasks: [sub] });
+    // Read now, the sub-task isn't running any more; its worker reads idle either way.
+    const stopped = { ...parent, sub_tasks: [{ ...sub, running: false }] };
+    mockAgentTasks([parent], [stopped]);
+    vi.mocked(getSession).mockImplementation(async () => worker("sw1", "sub", "idle"));
+    renderTray();
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Nothing to stop: this task's work isn't running in a worker.",
+      ),
+    );
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it("Stop takes no idle worker when the list can't be re-read, but stops working ones", async () => {
+    const rows = [
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["idle", "bg"],
+          }),
+        ],
+      }),
+    ];
+    mockAgentTasks(rows, new Error("offline"));
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "bg"
+        ? worker("bg", "sub", "idle", { backgroundWorkRunning: true })
+        : worker("idle", "sub", "idle"),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("bg"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not bring back an earlier start when the read on open fails", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["w1"],
+      }),
+    ]);
+    vi.mocked(getSession).mockRejectedValue(new Error("offline"));
+    const { client } = renderTray();
+    client.setQueryData(
+      ["agent-activity-session", "w1"],
+      worker("w1", "r1", "running", { createdAt: NOW_S - 3 * 3600 }),
+    );
+    await hoverChip("Find why the stall happens");
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+    await waitFor(() => expect(getSession).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+    });
+    expect(screen.queryByText(/^Started /)).not.toBeInTheDocument();
+  });
+
+  it("says so when Stop finds no worker doing the task's running work", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["chat"],
+      }),
+    ]);
+    // The task runs through a linked chat that isn't its worker, so there is no worker to stop.
+    vi.mocked(getSession).mockImplementation(async () => worker("chat", "other-task"));
+    renderTray();
+    await hoverChip("Find why the stall happens");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Nothing to stop: this task's work isn't running in a worker.",
+      ),
+    );
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it("reads the start anew when the card opens rather than from an earlier read", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["w1"],
+      }),
+    ]);
+    let release: () => void = () => {};
+    const fresh = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(getSession).mockImplementation(async (id: string) => {
+      await fresh;
+      return worker(id, "r1");
+    });
+    const { client } = renderTray();
+    client.setQueryData(
+      ["agent-activity-session", "w1"],
+      worker("w1", "r1", "running", { createdAt: NOW_S - 3 * 3600 }),
+    );
+    await hoverChip("Find why the stall happens");
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Started /)).not.toBeInTheDocument();
+    act(() => release());
+    expect(await screen.findByText("Started 12 min ago")).toBeInTheDocument();
+    expect(screen.queryByText("Started 3 h ago")).not.toBeInTheDocument();
+  });
+
+  it("shows a parent with a running sub-task as running", () => {
+    mockAgentTasks([
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [task({ id: "sub", title: "Write the export code", running: true })],
+      }),
+    ]);
+    renderTray();
+    expect(screen.getByRole("button", { name: "Ship the export" })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("button", { name: "Ship the export" })).getByTestId("running-dot"),
+    ).toBeInTheDocument();
+  });
+
+  it("opens a task from the chat it sits in, as the Tasks panel does", async () => {
+    const row = task({ id: "r1", title: "Find why the stall happens", running: true });
+    mockAgentTasks([row]);
+    renderTray("chat-1");
+    fireEvent.click(screen.getByRole("button", { name: "Find why the stall happens" }));
+    expect(openGlobalTask).toHaveBeenCalledWith(row, expect.any(Function), "chat-1");
+  });
+
+  it("shows at most four chips, running tasks first, then watches, then filed tasks", () => {
+    mockAgentTasks(
+      [1, 2, 3, 4, 5].map((n) => task({ id: `r${n}`, title: `Running ${n}`, running: true })),
+    );
+    mockAutomations([automation({ id: "g1", name: "Gmail emails" })]);
+    renderTray();
+    const tray = screen.getByTestId("agent-activity-tray");
+    expect(within(tray).getAllByRole("button")).toHaveLength(4);
+    expect(within(tray).queryByTestId("agent-activity-watch")).toBeNull();
+  });
+
+  it("does not count a task an automation filed more than a day ago as just filed", async () => {
+    mockAutomations([automation({ id: "g1" })]);
+    vi.mocked(listScheduledTaskRuns).mockResolvedValue([
+      run({ id: "old", added: false, agoS: 25 * 60 * 60 }),
+    ]);
+    mockAgentTasks([task({ id: "old", title: "Filed long ago" })]);
+    renderTray();
+    await waitFor(() => expect(listScheduledTaskRuns).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Filed long ago" })).toBeNull();
+    expect(screen.queryByTestId("agent-activity-new")).toBeNull();
+  });
+
+  it("shows a watch with its source icon, name and age", () => {
+    mockAutomations([automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
+    renderTray();
+    const watch = screen.getByTestId("agent-activity-watch");
+    expect(within(watch).getByText("Gmail")).toBeInTheDocument();
+    expect(within(watch).getByText("4m")).toBeInTheDocument();
+    // The full automation name is the chip's title, and its accessible name also carries the
+    // visible age, so a screen reader hears what is shown.
+    expect(watch).toHaveAttribute("title", "Gmail emails");
+    expect(screen.getByRole("img", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
+    expect(within(watch).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("shows the spinner in place of the icon and no age while a check runs", () => {
+    mockAutomations([automation({ id: "g1", checking: true, lastCheckedAt: NOW_S - 240 })]);
+    renderTray();
+    const watch = screen.getByTestId("agent-activity-watch");
+    expect(within(watch).getByTestId("running-dot")).toBeInTheDocument();
+    expect(within(watch).queryByText("4m")).toBeNull();
+    expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
+  });
+
+  it("leaves out watches of other agents and automations that aren't triggers", () => {
+    mockAutomations([
+      automation({ id: "other", name: "Elsewhere", omniAgentId: OTHER_BOARD }),
+      automation({ id: "plain", name: "Daily report", prompt: "Summarize the week." }),
+    ]);
+    renderTray();
+    expect(screen.queryByTestId("agent-activity-tray")).toBeNull();
+  });
+
+  it("marks a task an automation filed with a dot until the person opens it", async () => {
+    mockAutomations([automation({ id: "g1" })]);
+    vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "t9", added: false })]);
+    mockAgentTasks([task({ id: "t9", title: "Fix the composer draft" })]);
+    renderTray();
+    const chip = await screen.findByRole("button", { name: "Fix the composer draft" });
+    expect(
+      within(chip.parentElement as HTMLElement).getByTestId("agent-activity-new"),
+    ).toBeInTheDocument();
+    // Opening it in this browser clears its dot and takes it out of the tray.
+    act(() => markTaskOpened("t9"));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Fix the composer draft" })).toBeNull(),
+    );
+  });
+
+  it("puts task chips left of source chips, and a source chip is not a button", async () => {
+    mockAutomations([automation({ id: "g1", name: "Omnigent PagerDuty on-call investigator" })]);
+    vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "t9", added: false })]);
+    mockAgentTasks([
+      task({ id: "t9", title: "Fix the composer draft" }),
+      task({ id: "r1", title: "Find why the stall happens", running: true }),
+    ]);
+    renderTray();
+    const tasks = await screen.findByTestId("agent-activity-tasks");
+    const sources = screen.getByTestId("agent-activity-sources");
+    expect(within(tasks).getByRole("button", { name: "Find why the stall happens" })).toBeVisible();
+    // The filed task arrives once the watch's runs load.
+    expect(
+      await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
+    ).toBeVisible();
+    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
+    expect(within(sources).queryByRole("button")).toBeNull();
+    // The task group comes before the source group in the DOM, which is the left-to-right order.
+    expect(tasks.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("does not mark a task a run only added to, or one filed on another board", async () => {
+    mockAutomations([automation({ id: "g1" })]);
+    vi.mocked(listScheduledTaskRuns).mockResolvedValue([
+      run({ id: "added", added: true }),
+      run({ id: "elsewhere", added: false, projectId: OTHER_BOARD }),
+    ]);
+    mockAgentTasks([
+      task({ id: "added", title: "Already open", running: true }),
+      task({ id: "elsewhere", title: "Other board" }),
+    ]);
+    renderTray();
+    await screen.findByRole("button", { name: "Already open" });
+    expect(screen.queryByTestId("agent-activity-new")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Other board" })).toBeNull();
+  });
+});

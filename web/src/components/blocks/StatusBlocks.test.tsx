@@ -171,6 +171,25 @@ describe("ErrorBanner", () => {
     );
   });
 
+  it("shows a refused model switch as its one plain line, with no body to open", () => {
+    render(
+      <ErrorBanner
+        message="Answer the question first, then switch models."
+        source="execution"
+        code="model_change_not_applied"
+        level="info"
+      />,
+    );
+    expect(screen.getByTestId("error-headline")).toHaveTextContent(
+      "Answer the question first, then switch models.",
+    );
+    expect(screen.queryByText("Notice")).toBeNull();
+    expect(screen.queryByTestId("error-disclosure-icon")).toBeNull();
+    fireEvent.click(screen.getByTestId("error-headline"));
+    expect(screen.queryByText("Message")).toBeNull();
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
+  });
+
   it("offers Retry on a turn whose model ran out of budget", () => {
     render(
       <ErrorBanner
@@ -1911,6 +1930,33 @@ describe("TaskNotice", () => {
     expect(screen.getByTestId("task-notice-resolved")).toHaveTextContent(
       "No longer stuck: paused by the spend limit.",
     );
+  });
+
+  it("expands a done line to the task's whole result, rendered as markdown", () => {
+    render(
+      <TaskNotice
+        text="The export task is done: What changed Each writer gets its own folder…"
+        detail={"## What changed\n\n- Each writer gets **its own folder**.\n- Uploads retry."}
+      />,
+    );
+
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Show result" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+
+    const detail = screen.getByTestId("task-notice-detail");
+    expect(detail.querySelector("h2")).toHaveTextContent("What changed");
+    expect(detail).toHaveTextContent("Each writer gets its own folder.");
+    expect(detail.querySelectorAll("li")).toHaveLength(2);
+    expect(detail).not.toHaveTextContent("**");
+    fireEvent.click(screen.getByRole("button", { name: "Hide result" }));
+    expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+  });
+
+  it("offers no result toggle on a line without one", () => {
+    render(<TaskNotice text="The export task is done: shipped the fix." />);
+    expect(screen.queryByTestId("task-notice-detail-toggle")).toBeNull();
   });
 
   it("links the chat's task even before the chat's link scope loads", () => {

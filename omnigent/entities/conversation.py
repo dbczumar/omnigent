@@ -1095,6 +1095,10 @@ class NewConversationItem(BaseModel):
     stable_id: str | None = None
     status: Literal["completed", "in_progress", "incomplete", "failed"] = "completed"
     replaces_pending_id: str | None = Field(default=None, exclude=True)
+    # When the content was produced, for an item persisted after its turn's
+    # output arrives late (a runner that delivers a turn's end after the server
+    # restarts). ``None`` stamps the append time. Not part of the item's payload.
+    created_at: int | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def check_type_matches_data(self) -> NewConversationItem:

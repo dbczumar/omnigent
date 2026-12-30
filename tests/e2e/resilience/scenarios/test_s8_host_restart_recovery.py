@@ -1,0 +1,280 @@
+"""S8: the host daemon is SIGTERMed and restarted at once while a Claude turn runs.
+
+The host is opted in to session recovery. A deploy or updater SIGTERMs either the
+daemon alone, whose runners exit when they see their parent die, or, as
+``systemctl restart`` does, every process in the service together. The daemon is
+back seconds later. Contract: the cut turn is resumed on the restarted host and
+finishes. A turn the user stopped before the restart stays stopped.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+import time
+from collections.abc import Callable, Iterator
+
+import httpx
+import pytest
+
+from tests.e2e.resilience.lab.driver import SessionDriver, Turn
+from tests.e2e.resilience.lab.lab import Lab
+from tests.e2e.resilience.scenarios import _contract as contract
+
+# Recovery waits for the cut runner's liveness stamp to lapse, then for the host's
+# next recovery request, before it relaunches the session.
+_RESUME_S = contract.GRACE_S + 120.0
+# The continuation the server sends when it resumes a cut turn.
+_RESUMED = "[System: session resumed]"
+
+
+@contextlib.contextmanager
+def _owner_keeps_reading(lab: Lab, session_id: str) -> Iterator[None]:
+    """Read the session list and the session every second, as an owner with it open does.
+
+    Reads settle a session the server finds running with no live runner, so a
+    server restarted onto a fresh process, with nothing cached, settles it here.
+    """
+    client = lab.client
+    assert client is not None
+    stop = threading.Event()
+    errors: list[BaseException] = []
+
+    def _read() -> None:
+        while not stop.wait(1.0):
+            try:
+                client.get("/v1/sessions", timeout=10)
+                client.get(f"/v1/sessions/{session_id}", timeout=10)
+            except httpx.HTTPError:
+                continue
+            except Exception as exc:  # surfaced in the test thread below
+                errors.append(exc)
+                return
+
+    reader = threading.Thread(target=_read, name="owner-reads", daemon=True)
+    reader.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        reader.join(timeout=60)
+        assert not reader.is_alive(), "the owner's reads did not stop"
+    if errors:
+        raise errors[0]
+
+
+def _wait_resumed(lab: Lab, driver: SessionDriver, times: int = 1) -> int:
+    resumed = contract.eventually(
+        lambda: count if (count := driver.count_text(_RESUMED, role="user")) >= times else None,
+        timeout=_RESUME_S,
+    )
+    snapshot = lab.snapshot(driver.session_id)
+    assert resumed, (
+        f"the cut turn was not resumed: status={snapshot.get('status')} "
+        f"runner_online={snapshot.get('runner_online')}"
+    )
+    return resumed
+
+
+def _assert_resumed_and_finished(
+    lab: Lab, driver: SessionDriver, turn: Turn, *, resumes: int = 1, round_trip: bool = True
+) -> None:
+    """The cut turn resumes *resumes* times, replies exactly once, and the session still works."""
+    _wait_resumed(lab, driver, resumes)
+    driver.wait_done(turn, timeout=contract.RECOVERY_S)
+    assert driver.count_text(turn.reply, role="assistant") == 1, "the cut turn replied twice"
+    assert driver.count_text(_RESUMED, role="user") == resumes, "the cut turn resumed again"
+    if round_trip:
+        driver.round_trip(timeout=contract.RECOVERY_S)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("second_restart", [False, True], ids=["once", "again-mid-resume"])
+def test_s8_server_redeploy_then_host_restart_resumes(
+    lab_factory: Callable[..., Lab], second_restart: bool
+) -> None:
+    """A deploy restarts the server; ~10 s later the host restarts and returns late.
+
+    With *second_restart*, the host restarts again once the cut turn has resumed,
+    cutting the resumed turn too.
+    """
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(60, earlier_steps=2)
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        lab.restart_server()
+        time.sleep(10.0)
+        lab.restart_host(down_s=10.0)
+        if second_restart:
+            _wait_resumed(lab, driver)
+            # A cut resumed turn can draw replies until its process dies, so queue spares.
+            lab.script_turn(turn.marker, [{"text": turn.reply}] * 3)
+            lab.restart_host(down_s=20.0)
+        _assert_resumed_and_finished(lab, driver, turn, resumes=2 if second_restart else 1)
+
+
+@pytest.mark.timeout(900)
+def test_s8_server_redeploy_while_host_down_resumes(lab_factory: Callable[..., Lab]) -> None:
+    """The server restarts while the cut host is down; the host returns after reads settle it."""
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+
+    def _redeploy_and_let_reads_settle() -> None:
+        lab.restart_server()
+        time.sleep(15.0)
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        lab.restart_host(while_down=_redeploy_and_let_reads_settle)
+        _assert_resumed_and_finished(lab, driver, turn)
+
+
+_RESTARTS = pytest.mark.parametrize(
+    ("whole_service", "down_s"),
+    [(False, 0.0), (True, 0.0), (True, 25.0)],
+    ids=["daemon", "service", "service-slow-start"],
+)
+
+
+@pytest.mark.timeout(900)
+@_RESTARTS
+def test_s8_turn_cut_by_host_restart_resumes(
+    lab_factory: Callable[..., Lab], whole_service: bool, down_s: float
+) -> None:
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    # Like a chain of sleeps: the cut lands in a later step of the turn.
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+
+    lab.restart_host(whole_service=whole_service, down_s=down_s)
+
+    _assert_resumed_and_finished(lab, driver, turn)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("server_first", [False, True], ids=["host-back-first", "server-first"])
+def test_s8_turn_cut_by_host_restart_resumes_after_server_restart(
+    lab_factory: Callable[..., Lab], server_first: bool
+) -> None:
+    """A deploy restarts the server around the cut; the owner keeps reading the list."""
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+
+    if server_first:
+        lab.restart_host(while_down=lab.restart_server)
+    else:
+        lab.restart_host()
+        lab.restart_server()
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        _assert_resumed_and_finished(lab, driver, turn)
+
+
+@pytest.mark.timeout(900)
+def test_s8_turn_after_background_command_cut_by_host_restart_resumes(
+    lab_factory: Callable[..., Lab],
+) -> None:
+    """The session's previous turn ended on a background command finishing, not a prompt."""
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.background_command_round_trip()
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+
+    lab.restart_host()
+
+    _assert_resumed_and_finished(lab, driver, turn)
+
+
+@pytest.mark.timeout(900)
+def test_s8_turn_on_relaunched_runner_cut_by_host_restart_resumes(
+    lab_factory: Callable[..., Lab],
+) -> None:
+    """An earlier restart while idle left the turn to a lazily relaunched runner."""
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    lab.restart_host()
+    turn = driver.start_tool_turn(30, earlier_steps=2)
+
+    lab.restart_host()
+
+    _assert_resumed_and_finished(lab, driver, turn)
+
+
+@pytest.mark.timeout(900)
+@_RESTARTS
+def test_s8_turn_stopped_before_host_restart_stays_stopped(
+    lab_factory: Callable[..., Lab], whole_service: bool, down_s: float
+) -> None:
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn = driver.start_tool_turn(30)
+    assert lab.client is not None
+    response = lab.client.post(
+        f"/v1/sessions/{driver.session_id}/events",
+        json={"type": "stop_session", "data": {}},
+        timeout=120,
+    )
+    assert response.status_code < 400, response.text
+    assert contract.eventually(
+        lambda: True if lab.snapshot(driver.session_id).get("status") != "running" else None,
+        timeout=contract.RECOVERY_S,
+    ), "Stop did not take effect"
+
+    lab.restart_host(whole_service=whole_service, down_s=down_s)
+
+    deadline = time.monotonic() + _RESUME_S
+    while time.monotonic() < deadline:
+        assert not driver.count_text(_RESUMED, role="user"), "a stopped turn was resumed"
+        assert not driver.count_text(turn.reply, role="assistant"), "a stopped turn finished"
+        time.sleep(5.0)
+    driver.round_trip(timeout=contract.RECOVERY_S)
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize(
+    ("whole_service", "with_server"),
+    [(False, False), (True, False), (True, True)],
+    ids=["daemon", "service", "service-and-server"],
+)
+def test_s8_question_pending_across_host_restart_is_still_asked(
+    lab_factory: Callable[..., Lab], whole_service: bool, with_server: bool
+) -> None:
+    """A question card waiting on the user outlives the restart, or is asked again.
+
+    It never vanishes with the session left idle. Answered, the turn finishes once.
+    """
+    lab = lab_factory(recover_interrupted_sessions=True)
+    driver = SessionDriver.create(lab, "claude")
+    driver.round_trip()
+    turn, _ = driver.start_question_turn()
+
+    with _owner_keeps_reading(lab, driver.session_id):
+        lab.restart_host(
+            whole_service=whole_service, while_down=lab.restart_server if with_server else None
+        )
+        # Past the window in which a cut runner is settled, so a card that is
+        # dropped then has had its chance to vanish.
+        time.sleep(contract.GRACE_S + 30.0)
+        pending = contract.eventually(lambda: driver.pending_question(turn), timeout=_RESUME_S)
+        snapshot = lab.snapshot(driver.session_id)
+        assert pending, (
+            f"the question was neither kept nor asked again: status={snapshot.get('status')} "
+            f"runner_online={snapshot.get('runner_online')}"
+        )
+        question = pending["params"]["ask_user_question"]["questions"][0]["question"]
+        driver.answer(str(pending["elicitation_id"]), question, "Red").raise_for_status()
+        driver.wait_done(turn, timeout=contract.RECOVERY_S)
+        assert driver.count_text(turn.reply, role="assistant") == 1, "the turn replied twice"
+        assert driver.pending_question(turn) is None, "the answered question is still pending"
+    # Claude resends the re-ask prompt with every later turn, and its longer match
+    # token would keep routing them to the spent re-ask queue.
+    lab.model.reset()
+    driver.round_trip(timeout=contract.RECOVERY_S)

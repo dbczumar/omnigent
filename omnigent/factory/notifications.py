@@ -150,6 +150,7 @@ from omnigent.factory.ticket_store import (
     TicketValueTooLargeError,
     notification_batch,
     notification_singleton_recipient,
+    parent_on_another_project,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -862,7 +863,7 @@ class FactoryNotifications:
                 if not await asyncio.to_thread(self._runtime.project_active, project):
                     return
                 try:
-                    due: list[TicketEvent] = []
+                    waiting: list[TicketEvent] = []
                     for change in group:
                         for written in change.events:
                             try:
@@ -882,16 +883,17 @@ class FactoryNotifications:
                                     if state != NOTIFICATION_DIGEST_PENDING:
                                         continue
                                     event = replace(event, notification_state=state)
-                                if event.notification_state == NOTIFICATION_DIGEST_PENDING and (
-                                    self._digest_due(
-                                        event,
-                                        project,
-                                        urgent=await self._wakes_now(project, event),
-                                    )
-                                ):
-                                    due.append(event)
+                                if event.notification_state == NOTIFICATION_DIGEST_PENDING:
+                                    waiting.append(event)
                             except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
                                 _log_push_failure(change.ticket_id, error, event_id=written.id)
+                    # Judged together, so a write's other news rides with its urgent event.
+                    urgent = await self._urgent_ids(project, waiting)
+                    due = [
+                        event
+                        for event in waiting
+                        if self._digest_due(event, project, urgent=event.id in urgent)
+                    ]
                     if due:
                         await self._digest_events(project, due)
                     released = await self._release_waits(project, group)
@@ -1214,7 +1216,9 @@ class FactoryNotifications:
         self, workspace_id: int, project_id: str, events: Sequence[PendingNotification]
     ) -> bool:
         if all(
-            event.notification_state == NOTIFICATION_DIGEST_PENDING and not self._digest_due(event)
+            event.notification_state == NOTIFICATION_DIGEST_PENDING
+            and not self._digest_due(event)
+            and not self._delivery_retry_ready(event)
             for event in events
         ):
             return True
@@ -1417,6 +1421,14 @@ class FactoryNotifications:
                 self._retry_at.pop(key, None)
         return result
 
+    def _delivery_retry_ready(self, event: PendingNotification) -> bool:
+        """Whether a digest event whose delivery failed has finished its backoff.
+
+        Such an event is judged now, so a wake on an agent's board isn't held for its window.
+        """
+        retry = self._retry_at.get(self._singleton_retry_key(event))
+        return retry is not None and self._clock() >= retry[1]
+
     def _unread_backoff_active(self, retry_key: tuple[int, str, str]) -> bool:
         """Whether a session the lookup couldn't read still waits out its delivery backoff."""
         return (
@@ -1618,10 +1630,7 @@ class FactoryNotifications:
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        immediate = urgent or (
-            project is not None
-            and wakes_now(coordinator_wake(project, event, factory_settings(project.config)))
-        )
+        immediate = urgent or (project is not None and wakes_now(coordinator_wake(project, event)))
         return BACKGROUND_DIGEST_SECONDS, immediate
 
     def _digest_due(
@@ -1634,12 +1643,12 @@ class FactoryNotifications:
         window, immediate = self._digest_window(event, project, urgent=urgent)
         return immediate or self._clock() >= (event.created_at // window + 1) * window
 
-    async def _wakes_now(self, project: Project, event: TicketEvent) -> bool:
-        """Whether *event* wakes an agent board's coordinator at once."""
-        if not is_agent_board(project):
-            return False
+    async def _urgent_ids(self, project: Project, events: list[TicketEvent]) -> set[str]:
+        """The ids of *events* that wake an agent board's coordinator at once."""
+        if not events or not is_agent_board(project):
+            return set()
         roles = self._pass_roles_for(project)
-        return bool(await asyncio.to_thread(self._coordinator_urgent, project, [event], roles))
+        return await asyncio.to_thread(self._coordinator_urgent, project, events, roles)
 
     def _coordinator_urgent(
         self, project: Project, events: Sequence[TicketEvent], load_roles: _HopRoles
@@ -1651,7 +1660,6 @@ class FactoryNotifications:
         """
         if not is_agent_board(project):
             return set()
-        settings = factory_settings(project.config)
         tickets: dict[str, Ticket | None] = {}
         urgent: set[str] = set()
         for event in events:
@@ -1669,14 +1677,25 @@ class FactoryNotifications:
             wake = coordinator_wake(
                 project,
                 event,
-                settings,
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
             )
             if wakes_now(wake):
                 urgent.add(event.id)
-        return urgent
+        # A ticket's other pending news rides along with its urgent event, so a final
+        # update arrives with the move that came with it.
+        woken = {event.ticket_id for event in events if event.id in urgent}
+        return {
+            event.id
+            for event in events
+            if event.id in urgent
+            or (
+                event.ticket_id in woken
+                and event.notification_state == NOTIFICATION_DIGEST_PENDING
+                and not (event.actor.session_id is None and event.actor.agent_id is None)
+            )
+        }
 
     @contextlib.contextmanager
     def _planning_unit(self, project: Project) -> Iterator[list[bool]]:
@@ -1817,7 +1836,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 events,
                 session_id=session_id,
-                text=ticket_batch_turn(events, _sender_names(await asyncio.to_thread(load_roles))),
+                text=ticket_batch_turn(
+                    events,
+                    _sender_names(await asyncio.to_thread(load_roles)),
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comments=creation_comments,
             )
         except TicketValueTooLargeError:
@@ -1925,7 +1948,11 @@ class FactoryNotifications:
         # Names come only from roles this pass already read; a cold pass names senders by session.
         roles = load_roles.read_so_far()
         try:
-            text = ticket_batch_turn([event], _sender_names(roles) if roles is not None else None)
+            text = ticket_batch_turn(
+                [event],
+                _sender_names(roles) if roles is not None else None,
+                reports_to_requester=is_agent_board(project),
+            )
         except TicketValueTooLargeError:
             # No digest can hold this event, so retrying would fail on every pass.
             settled = await to_thread_joined(
@@ -2797,7 +2824,11 @@ class FactoryNotifications:
                 self._runtime.tickets.reserve_notification_batch,
                 [creation_event, comment_event],
                 session_id=router.id,
-                text=ticket_batch_turn([creation_event, comment_event], names),
+                text=ticket_batch_turn(
+                    [creation_event, comment_event],
+                    names,
+                    reports_to_requester=is_agent_board(project),
+                ),
                 creation_comment=True,
             )
         except EnvelopeWorkspaceError:
@@ -2994,6 +3025,9 @@ class FactoryNotifications:
             return not self._mentions_router(project, event, load_roles)
         changes = payload.get("changes")
         if event.kind != "updated" or not isinstance(changes, dict):
+            return False
+        # The agent reports to the requester's Lead, which must hear of the placement.
+        if is_agent_board(project) and parent_on_another_project(event) is not None:
             return False
         # Written with the edit, so a missing marker (an older server's event) wakes the router.
         if "labels" in changes and not event.label_routine:

@@ -17,7 +17,7 @@ this server hasn't flushed yet:
     new tickets and workers aren't handed comments (:class:`BudgetGatedDelivery`);
   - a team session that ends a turn is stopped (:class:`BudgetWatch`), so running work
     finishes its current turn and then waits;
-  - the agent's open tasks show "Paused · budget" (:func:`paused_reason`).
+  - the agent's open tasks say they're paused in their hover (:func:`paused_reason`).
 
   A person's chat with the agent (its front lead) isn't part of the team and keeps
   answering. Urgent work pauses like any other.
@@ -56,7 +56,7 @@ from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.system_actors import BUDGET_AGENT_ID
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -304,27 +304,40 @@ def _done_stage(project: Project) -> str | None:
     )
 
 
-_NEAR_TITLE = "This agent is near its monthly spend limit"
+def _named(project: Project) -> str:
+    # The ask also shows in the creator's panel, where "This agent" reads as the creator.
+    return agent_name(project.name, project.config)
 
 
-def _title(budget: Budget) -> str:
+_NEAR_TITLE_SUFFIX = " is near its monthly spend limit"
+
+
+def _near_title(project: Project) -> str:
+    return _named(project) + _NEAR_TITLE_SUFFIX
+
+
+#: The "near" title items filed before titles named the agent.
+_UNNAMED_NEAR_TITLE = "This agent" + _NEAR_TITLE_SUFFIX
+
+
+def _title(project: Project, budget: Budget) -> str:
     if budget.at_limit:
-        return "This agent has reached its monthly spend limit"
-    return _NEAR_TITLE
+        return f"{_named(project)} has reached its monthly spend limit"
+    return _near_title(project)
 
 
-def _question(budget: Budget) -> str:
+def _question(project: Project, budget: Budget) -> str:
     # Everyone the board is shared with reads its tickets, and spend is only for the owner
     # and Managers, so the amounts stay on the Settings page.
     assert budget.limit_micros is not None
     if budget.at_limit:
         return (
-            "This agent has reached its monthly spend limit, so its new work is paused. "
-            "Raise the limit, or let new work wait until next month?"
+            f"{_named(project)} has reached its monthly spend limit, so its new work is "
+            "paused. Raise the limit, or let new work wait until next month?"
         )
     return (
-        "This agent is near its monthly spend limit; its Settings page shows how much is "
-        "left. Raise the limit, or let new work wait until next month?"
+        f"{_named(project)} is near its monthly spend limit; its Settings page shows how "
+        "much is left. Raise the limit, or let new work wait until next month?"
     )
 
 
@@ -372,7 +385,7 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
         ):
             _items_known.add(marker)
             return None
-        question = _question(budget)
+        question = _question(project, budget)
         owner = project.user_id
         try:
             managers = _managers(factory, project)
@@ -381,9 +394,9 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
             managers = []
         responders = list(dict.fromkeys([owner, *managers]))[:ASK_RESPONDERS_MAX]
         stages = project_stages(factory_settings(project.config))
-        ticket, events = factory.tickets.create_ticket_recording(
+        ticket, events, _ = factory.tickets.create_ticket_recording(
             project.id,
-            title=_title(budget),
+            title=_title(project, budget),
             description=_description(budget),
             actor=EventActor(agent_id=BUDGET_AGENT_ID),
             stage_id=stages.initial.id,
@@ -426,8 +439,8 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
     if marker in _items_reached:
         return False
     stages = project_stages(factory_settings(project.config))
-    title = _title(budget)
-    question = _question(budget)
+    title = _title(project, budget)
+    question = _question(project, budget)
     changed = False
     items = _budget_items(factory, project, every_stage=False)
     # Set before writing, so an item that can't take the edit isn't retried every turn.
@@ -441,8 +454,9 @@ def mark_item_reached(factory: FactoryRuntime, project: Project, budget: Budget)
             unanswered = NEEDS_HUMAN_LABEL in label_values(locked.labels)
             if (stage is not None and stage.is_complete) or not unanswered:
                 return TicketChange()
-            # Only the wording this module wrote at 80%; a renamed or reworded one stays.
-            if locked.title != _NEAR_TITLE:
+            # Only the wording this module wrote at 80%, under whatever name the agent had
+            # then; a title a person reworded stays.
+            if not locked.title.endswith(_NEAR_TITLE_SUFFIX):
                 return TicketChange()
             labels = [
                 {**label, "value": question[:200]}

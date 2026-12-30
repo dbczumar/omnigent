@@ -28,10 +28,13 @@ class RecordingStore:
     def __init__(self) -> None:
         self.items: list[ConversationItem] = []
         self.fail_append = False
+        # The production time each appended item asked to keep (``None`` = append time).
+        self.produced_at: list[int | None] = []
 
     def append(self, session_id: str, items: list[Any]) -> list[ConversationItem]:
         if self.fail_append:
             raise OSError("storage unavailable")
+        self.produced_at.extend(getattr(item, "created_at", None) for item in items)
         persisted = [
             ConversationItem(id=uuid4().hex, created_at=0, **item.model_dump()) for item in items
         ]
@@ -258,6 +261,39 @@ async def test_child_creation_flushes_prior_text() -> None:
         [{"type": "output_text", "text": "Before child"}],
         [{"type": "output_text", "text": "After child"}],
     ]
+
+
+async def test_a_turn_finished_on_the_runner_keeps_the_time_it_finished() -> None:
+    """The reply is stamped with the runner's completion time, not the time it is persisted.
+
+    A turn that ends while the server is down reaches the server after the runner
+    reattaches. Only the completion time says when the reply was written.
+    """
+    store, _ = await relay(
+        [
+            {"type": "response.in_progress", "response": {"id": "turn-1", "model": "runner-test"}},
+            {"type": "response.output_text.delta", "delta": "Done."},
+            {
+                "type": "response.completed",
+                "response": {"id": "turn-1", "completed_at": 1_700_000_100},
+            },
+        ]
+    )
+    assert [item.data.content for item in store.items] == [
+        [{"type": "output_text", "text": "Done."}]
+    ]
+    assert store.produced_at == [1_700_000_100]
+
+
+async def test_a_completion_without_its_time_keeps_the_append_time() -> None:
+    store, _ = await relay(
+        [
+            {"type": "response.in_progress", "response": {"id": "turn-1", "model": "runner-test"}},
+            {"type": "response.output_text.delta", "delta": "Done."},
+            {"type": "response.completed", "response": {"id": "turn-1"}},
+        ]
+    )
+    assert store.produced_at == [None]
 
 
 async def test_invalid_and_whitespace_deltas_do_not_create_text_items() -> None:

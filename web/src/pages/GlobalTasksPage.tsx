@@ -1,27 +1,18 @@
-import {
-  AlertTriangleIcon,
-  ChevronDownIcon,
-  PlusIcon,
-  SearchIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { AlertTriangleIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
-import type { GlobalTask, TaskShow } from "@/lib/globalTasksApi";
+import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
 import { useViewerId } from "@/hooks/useViewerId";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
@@ -29,6 +20,8 @@ import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDial
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
+import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -41,20 +34,14 @@ import {
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
 
-const DONE_WINDOWS = [
-  { days: 1, label: "Today" },
-  { days: 7, label: "This week" },
-  { days: 30, label: "Past 30 days" },
-] as const;
-
 /** The global Tasks list: every task you can see, one list with filters, Needs you on top. */
 export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
   const [show, setShow] = useState<TaskShow>("mine");
-  const [doneDays, setDoneDays] = useState(7);
   const [doneOpen, setDoneOpen] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
+  const [sort, setSort] = useTaskSort();
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
   const [search, setSearch] = useState("");
   const [newOpen, setNewOpen] = useState(false);
@@ -65,7 +52,7 @@ export function GlobalTasksPage() {
   const [retrying, setRetrying] = useState(false);
 
   const viewerId = useViewerId();
-  const tasks = useTaskList({ show, doneDays });
+  const tasks = useTaskList({ show, doneDays: TASKS_DONE_DAYS });
   const rows = useMemo(() => tasks.data?.data ?? [], [tasks.data]);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => {
@@ -78,8 +65,9 @@ export function GlobalTasksPage() {
   const hasProjects = useMemo(() => rows.some(hasProject), [rows]);
   const grouping: GroupBy = groupBy === "project" && !hasProjects ? "state" : groupBy;
   const groups = useMemo(
-    () => leadWith(groupTasks(filtered, grouping, tasks.data?.recovery_asks), fresh?.ticket.id),
-    [filtered, grouping, fresh, tasks.data?.recovery_asks],
+    () =>
+      leadWith(groupTasks(filtered, grouping, tasks.data?.recovery_asks, sort), fresh?.ticket.id),
+    [filtered, grouping, sort, fresh, tasks.data?.recovery_asks],
   );
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -129,28 +117,23 @@ export function GlobalTasksPage() {
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
-      contentClassName="px-4 md:px-8"
+      contentClassName={PAGE_COLUMN_PADDING}
     >
-      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
-      <div className="mb-6 flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl font-medium">Tasks</h1>
-          <Button
-            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+      <PageHeader
+        title="Tasks"
+        subtitle="Work you've handed to agents, and what they need from you."
+        action={
+          <PageHeaderNewButton
             componentId="global-tasks.new"
             data-testid="global-tasks-new"
             onClick={() => setNewOpen(true)}
           >
-            <PlusIcon />
             New task
-          </Button>
-        </div>
-        <p className="text-ui text-muted-foreground">
-          Work you've handed to agents, and what they need from you.
-        </p>
-      </div>
+          </PageHeaderNewButton>
+        }
+      />
 
       <div className="relative mb-4">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -166,42 +149,7 @@ export function GlobalTasksPage() {
       </div>
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className={PHONE_TAP_HEIGHT}
-              componentId="global-tasks.show"
-              data-testid="global-tasks-show"
-            >
-              <span className="text-muted-foreground">Show</span>
-              {show === "mine" ? (
-                "Mine"
-              ) : (
-                <>
-                  {/* A phone's toolbar keeps one row, so the long name shortens there. */}
-                  <span className="max-md:hidden">Everything I can see</span>
-                  <span className="md:hidden">All</span>
-                </>
-              )}
-              <ChevronDownIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              value={show}
-              onValueChange={(value) => setShow(value as TaskShow)}
-            >
-              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
-                Mine
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
-                Everything I can see
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TaskShowMenu show={show} onChange={setShow} />
 
         <TaskFilterControls
           keys={FILTER_KEYS}
@@ -209,57 +157,10 @@ export function GlobalTasksPage() {
           options={options}
           onChange={setFilters}
         />
+        <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
 
         <div className="ml-auto">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                className={PHONE_TAP_HEIGHT}
-                componentId="global-tasks.display"
-                data-testid="global-tasks-display"
-              >
-                <SlidersHorizontalIcon className="size-3.5" />
-                Display
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Group by</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={grouping}
-                onValueChange={(value) => setGroupBy(value as GroupBy)}
-              >
-                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
-                  State
-                </DropdownMenuRadioItem>
-                {hasProjects && (
-                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
-                    Project
-                  </DropdownMenuRadioItem>
-                )}
-                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
-                  Agent
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={String(doneDays)}
-                onValueChange={(value) => setDoneDays(Number(value))}
-              >
-                {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem
-                    key={window.days}
-                    value={String(window.days)}
-                    className="mobile-touch-target"
-                  >
-                    {window.label}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <TaskDisplayMenu grouping={grouping} onGrouping={setGroupBy} hasProjects={hasProjects} />
         </div>
       </div>
 
@@ -308,7 +209,6 @@ export function GlobalTasksPage() {
       <TaskList
         groups={groups}
         grouping={grouping}
-        doneDays={doneDays}
         doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
         lit={lit}
         onOpen={open}

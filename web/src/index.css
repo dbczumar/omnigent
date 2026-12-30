@@ -588,10 +588,15 @@
    Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
    their height. */
 :is(.factory-ticket-touch, .agent-settings-touch)
-  :is(button, a[href], input:not([type="hidden"]), select, [role="button"], [role="combobox"]):not(
-    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
-    [data-streamdown]
-  ) {
+  :is(
+    button,
+    a[href],
+    input:not([type="hidden"]),
+    select,
+    textarea,
+    [role="button"],
+    [role="combobox"]
+  ):not(:is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *, [data-streamdown]) {
   @apply mobile-touch-target;
 }
 
@@ -1243,24 +1248,28 @@
   }
 }
 
-/* On a phone an agent chat's header, its portrait loaded or not, has no orb below it, so the same
-   frost covers just the header: solid behind its buttons and the agent's name, fading over 16px past its bottom edge. */
-.session-header-glass[data-agent-chat] {
-  @variant max-md {
-    &::before {
-      bottom: -16px;
-      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
-      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
-    }
-  }
-}
-
 .dark .session-header-glass::before {
   background: linear-gradient(
     135deg,
     rgb(255 255 255 / 6%),
     color-mix(in srgb, var(--app-shell-bg) 42%, transparent) 60%
   );
+}
+
+/* On a phone an agent chat's header has no orb below it, and text read through the frost at that
+   size, so its bar is the shell's solid fill down to its bottom edge, then fades over 16px. It
+   follows the dark rule above so its fill wins in both themes. */
+.session-header-glass[data-agent-chat] {
+  @variant max-md {
+    &::before {
+      bottom: -16px;
+      background: var(--app-shell-bg, var(--background));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
 }
 
 /* The Tasks tab's header stays pinned while tasks scroll under it.

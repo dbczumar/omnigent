@@ -313,12 +313,14 @@ class LabConfig:
     :param root: Directory for logs, databases and workspaces. Defaults to a new
         short directory under ``/tmp`` (tmux socket paths must stay short).
     :param server_env: Extra variables for the server, e.g. ``{"OMNIGENT_FEATURES": "factory"}``.
+    :param recover_interrupted_sessions: Opt the host in to resuming turns its restart cut.
     """
 
     mode: LabMode = "host"
     front: LabFront = "ingress"
     root: Path | None = None
     server_env: Mapping[str, str] | None = None
+    recover_interrupted_sessions: bool = False
 
 
 @dataclass(frozen=True)
@@ -797,6 +799,54 @@ class Lab:
                 fault.clear()
             self.events.emit("lab", "wake_host")
 
+    def restart_host(
+        self,
+        *,
+        whole_service: bool = False,
+        down_s: float = 0.0,
+        while_down: Callable[[], None] | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        """SIGTERM the host as a deploy or updater does, then start it again at once.
+
+        :param whole_service: SIGTERM every host-side process together, as
+            ``systemctl restart`` does to the unit's control group, instead of
+            the daemon alone (whose runners then see their parent die).
+        :param down_s: Seconds the host stays down before it starts again.
+        :param while_down: Run while the host is down, after *down_s*, e.g. a
+            server restart.
+        :param timeout: Seconds to wait for the signalled processes to exit
+            before they are killed, e.g. ``15.0``.
+        """
+        host = self._host
+        assert host is not None and host.running
+        targets = self.host_side_processes() if whole_service else [psutil.Process(host.pid)]
+        self.events.emit(
+            "lab", "host_restart", pids=[proc.pid for proc in targets], whole_service=whole_service
+        )
+        for proc in targets:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                proc.send_signal(signal.SIGTERM)
+        # The daemon is our child: leave reaping it to its Popen so its exit code is kept.
+        others = [proc for proc in targets if proc.pid != host.pid]
+        _, alive = psutil.wait_procs(others, timeout=timeout)
+        for proc in alive:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                proc.kill()
+        wait_for(
+            lambda: True if not host.running else None,
+            timeout=timeout,
+            what="the host daemon to exit on SIGTERM",
+        )
+        self.events.emit("lab", "host_exited", returncode=host.returncode)
+        if down_s:
+            time.sleep(down_s)
+        if while_down is not None:
+            while_down()
+        host.start()
+        self._wait_host_ready()
+        self.events.emit("lab", "host_back")
+
     # ── sessions ─────────────────────────────────────────────────
 
     def create_claude_session(self) -> str:
@@ -1150,6 +1200,8 @@ class Lab:
         }
         if self.config.mode == "host":
             config["host"] = {"host_id": self.host_id, "name": self.host_name}
+            if self.config.recover_interrupted_sessions:
+                config["host"]["recover_interrupted_sessions"] = True
         _write_yaml(config_home / "config.yaml", config)
         self._seed_claude_config()
         env = self._base_env()
@@ -1200,7 +1252,10 @@ class Lab:
             self.proxies.host.url,
         ]
         self._host = self._spawn("host", argv, env)
-        assert self.observer is not None
+        self._wait_host_ready()
+
+    def _wait_host_ready(self) -> None:
+        assert self.observer is not None and self._host is not None
         observer, host = self.observer, self._host
         deadline = time.monotonic() + _STARTUP_TIMEOUT_S
         timeout_detail = (

@@ -1286,9 +1286,7 @@ def test_claude_native_refusal_preserves_a_newer_same_model_selection(
             headline = page.get_by_test_id("error-headline").first
             expect(headline).to_be_visible(timeout=10_000)
             headline.click()
-            expect(
-                page.get_by_text("The terminal was not switched to opus:", exact=False)
-            ).to_be_visible()
+            expect(page.get_by_text("The model wasn't switched.", exact=False)).to_be_visible()
             _screenshot(page, "real-native-late-model-refusal")
         finally:
             # Discard the queued command instead of letting it run after refusal.

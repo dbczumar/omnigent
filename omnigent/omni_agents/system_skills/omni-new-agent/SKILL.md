@@ -1,6 +1,6 @@
 ---
 name: omni-new-agent
-description: "Load to make an agent for a new kind of work, or to change your name or look"
+description: "Load to make an agent for new work, or to change your name or look"
 ---
 
 # Make a new agent

@@ -15,13 +15,16 @@ from omnigent.factory.helper_limit import (
     DEFAULT_MAX_CONCURRENT_HELPERS,
     MAX_CONCURRENT_HELPERS_SETTING,
 )
-from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID, LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import (
     FactoryInstructionsProvider,
     identity_block,
     mandate_block,
 )
 from omnigent.factory.role_guidance import (
+    _MESSAGE_HANDOFF,
+    _MESSAGE_HANDOFF_BULLET,
+    _MESSAGE_HANDOFF_INTRO,
     COORDINATION_SECTION,
     COORDINATOR_CONFLICTS_SECTION,
     COORDINATOR_SECTION,
@@ -153,6 +156,18 @@ def test_setup_skill_continues_the_brief_and_gates_home_on_guidance_and_agreemen
 
 
 @ROLE_TEXTS
+def test_every_role_asks_one_question_per_decision(text: str) -> None:
+    """Guards that a worker doesn't re-ask a decision the chat or another worker already asked."""
+    flat = _flat(text)
+    assert (
+        "Before you add `needs-human`, read the ticket's open `ask` and its recent comments"
+        in flat
+    )
+    assert "If someone already asked about the same decision, don't ask it again" in flat
+    assert "wait for that answer, or use it if it's already given" in flat
+
+
+@ROLE_TEXTS
 def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
     """Guards that a blocked agent raises needs-human at once instead of stopping quietly."""
     flat = _flat(text)
@@ -173,6 +188,22 @@ def test_every_role_asks_a_person_right_away_when_blocked(text: str) -> None:
     # The app's sign-off buttons record the approval; a person never types a label or SHA.
     assert "= <sha>" not in flat
     assert "Never ask a person to set a label or give a commit SHA" in flat
+
+
+@ROLE_TEXTS
+def test_every_role_asks_for_the_approval_a_refusal_really_needs(text: str) -> None:
+    """Guards that a refused action's ask names where it's granted, never a ticket reply."""
+    flat = _flat(text)
+    for required in (
+        "A ticket comment never clears a refusal from Auto mode or a permission rule",
+        "nor answers a permission prompt or approval request in a session's own chat",
+        "give the exact command, which check refused it, and what would let it through",
+        "which is the owner's call: narrowing a deny rule, an allow rule for just that command",
+        "or doing that step themselves",
+        "Never present a yes on the ticket as what clears a refusal",
+        "never stop with only a comment",
+    ):
+        assert required in flat
 
 
 def test_lead_messages_a_person_on_slack_directly_by_default() -> None:
@@ -576,6 +607,35 @@ def test_on_an_agent_board_assignment_starts_each_tickets_worker(role: str) -> N
     assert f"Keep to at most {DEFAULT_MAX_CONCURRENT_HELPERS} helper sessions at once" in text
 
 
+@pytest.mark.parametrize("role", ["lead", "router", "worker", "back office", None])
+def test_on_an_agent_board_a_handoff_is_the_assignment_not_a_message(role: str | None) -> None:
+    """Assigning starts the worker there, so messaging the role's session too starts it twice."""
+    ids = {"back office": BACK_OFFICE_IDENTITY_UUID}
+    identity = (
+        None if role is None else SimpleNamespace(id=ids.get(role, role), is_lead=role == "lead")
+    )
+    raw_board = for_session(identity, router_id="router", agent_board=True, coordinator=True)
+    raw_elsewhere = for_session(identity, router_id="router")
+    for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET):
+        assert message not in raw_board
+    assert any(
+        message in raw_elsewhere
+        for message in (_MESSAGE_HANDOFF_INTRO, _MESSAGE_HANDOFF, _MESSAGE_HANDOFF_BULLET)
+    )
+    board = _flat(raw_board)
+    elsewhere = _flat(raw_elsewhere)
+    assert "sys_session_message" not in board
+    assert "omnigent_factory__identity_session" not in board
+    assert "Handing work to a role" in board
+    assert "don't also message a role's session" in board.lower()
+    if role == "lead":
+        assert "assigning a ticket to a role starts its worker" in board
+        assert "omnigent_factory__ticket_sessions" in board
+    # Where a role is one long-lived session, the handoff is still a message.
+    assert "sys_session_message" in elsewhere
+    assert "don't also message a role's session" not in elsewhere.lower()
+
+
 def test_lead_reuses_roles_for_parallel_tickets() -> None:
     assert (
         "Don't duplicate a role for parallelism; let its main session start workers "
@@ -708,8 +768,9 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert WORKER_CONFLICTS_SECTION not in text
     assert COORDINATOR_SECTION not in text
     flat = _flat(text)
-    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+    for step in ("identity_create", "project_ticket_file", "needs-human"):
         assert step in flat
+    assert "filed under this task in that same call" in flat
     assert "Never do the work yourself" in flat
     plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
     assert BACK_OFFICE_SECTION not in plain

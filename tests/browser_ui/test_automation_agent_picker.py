@@ -89,7 +89,7 @@ def test_long_agent_list_scrolls_and_any_row_picks(
         contract.json("/v1/scheduled-tasks", create, method="POST")
         page.goto(f"{contract.base_url}/automations")
         page.get_by_role("button", name="Maybe later", exact=True).click()
-        page.get_by_role("button", name="New", exact=True).click()
+        page.get_by_role("button", name="New automation", exact=True).click()
         page.get_by_label("Automation title", exact=True).fill("Nightly digest")
         page.get_by_label("Instructions", exact=True).fill("Summarize the day.")
 

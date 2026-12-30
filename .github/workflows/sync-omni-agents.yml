@@ -27,7 +27,7 @@ env:
   UPSTREAM_REPO: omnigent-ai/omnigent
   UPSTREAM_BRANCH: main
   ISSUE_TITLE: "omni-agents: upstream main sync failed"
-  # CI workflows whose omni-agents push trigger, branches-ignore and concurrency
+  # CI workflows whose omni-agents push trigger, PR branch filter and concurrency
   # key the branch keeps on top of upstream (CI runs after merge here, not on PRs).
   # A conflict inside these files keeps the branch's side of each conflicting hunk.
   CI_KEEPER_WORKFLOWS: >-

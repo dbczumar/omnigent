@@ -14,12 +14,12 @@ import type { LoadedTicketPullRequests } from "./FactoryTicketPullRequests";
 import { TicketMarkdown } from "./FactoryTicketMarkdown";
 import { rolesBySession } from "./FactoryTicketRoles";
 import { askAudience, askAttentionText, decisionComment } from "./factoryTicketDecision";
-import { personLabel } from "./factoryTicketLabels";
+import { personLabel, questionForViewer } from "./factoryTicketLabels";
 
 const QUESTION_REASON = "question";
 const NO_PULL_REQUESTS: LoadedTicketPullRequests = { urls: [], complete: false };
 /** The server keeps at most this many code points of a question (`ASK_QUESTION_MAX_CHARS`). */
-const STORED_QUESTION_LIMIT = 500;
+export const STORED_QUESTION_LIMIT = 500;
 
 /** Characters as the server counts them: Unicode code points, not UTF-16 units. */
 function codePointLength(text: string): number {
@@ -151,6 +151,7 @@ export function FactoryTicketDecision({
   askText = null,
   onShowAsk,
   linkedPullRequests = NO_PULL_REQUESTS,
+  askedOn,
 }: {
   ask: TicketAsk;
   linkedPullRequests?: LoadedTicketPullRequests;
@@ -169,6 +170,8 @@ export function FactoryTicketDecision({
   askText?: string | null;
   /** Scrolls the timeline to the ask's comment and highlights it. */
   onShowAsk?: (position: number) => void;
+  /** Names the sub-task an ask comes from when its parent's panel shows it. */
+  askedOn?: ReactNode;
 }) {
   // The ask a one-click answer went to; its buttons stay off until the ticket shows the next one.
   // An ask is known by where it was raised, when and what it asks; any of them may be absent.
@@ -176,7 +179,9 @@ export function FactoryTicketDecision({
   const [answeredAsk, setAnsweredAsk] = useState<string | null>(null);
   const answered = answeredAsk === askKey;
   const audience = askAudience(ask, viewerId);
-  const question = (ask.question ?? "").trim();
+  // Read as the viewer reads it before folding, so the fold's offsets are into the shown text.
+  const question = questionForViewer((ask.question ?? "").trim(), viewerId);
+  const wholeQuestion = askText === null ? null : questionForViewer(askText, viewerId);
   // Measured on the server's copy as stored, before trimming.
   const cut = codePointLength(ask.question ?? "") >= STORED_QUESTION_LIMIT;
   const isQuestion = ask.reason === QUESTION_REASON;
@@ -203,6 +208,11 @@ export function FactoryTicketDecision({
         needsViewer || hasSignableApproval ? "factory-ticket-decision" : "factory-ticket-waiting"
       }
     >
+      {askedOn && (
+        <p data-testid="factory-ticket-decision-asked-on" className="text-xs text-muted-foreground">
+          {askedOn}
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         {asker && `From ${asker}`}
         {forWhom && `${asker ? ", for" : "For"} ${forWhom}`}
@@ -216,7 +226,7 @@ export function FactoryTicketDecision({
       <FoldedQuestion
         key={askKey}
         stored={question}
-        whole={askText}
+        whole={wholeQuestion}
         cut={cut}
         render={(text, incompleteAt) =>
           text ? (

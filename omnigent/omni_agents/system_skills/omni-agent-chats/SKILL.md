@@ -1,6 +1,6 @@
 ---
 name: omni-agent-chats
-description: "Load for another agent's chat, a job for it, or feedback on its work or yours"
+description: "Load for another agent's chat, a job for it, or feedback on its work"
 ---
 
 # Another agent's own chat
