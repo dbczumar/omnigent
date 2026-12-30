@@ -66,7 +66,9 @@ describe("SkillSaveCard", () => {
     );
     fetchMock.mockResolvedValueOnce(response({ status: "saved", name: "release-checklist" }));
     fireEvent.click(screen.getByRole("button", { name: "Save for everyone" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Saved for everyone");
+    expect((await screen.findByRole("status")).textContent).toBe("Skill saved for everyone");
+    // Answered, the heading says what happened instead of still asking.
+    expect(screen.queryByText("Save this skill for everyone on the agent?")).toBeNull();
     const [url, init] = fetchMock.mock.calls[1];
     expect(String(url)).toContain(`/v1/omni-agents/${AGENT}/skill-saves/${SAVE}`);
     expect(init.method).toBe("POST");
@@ -80,7 +82,7 @@ describe("SkillSaveCard", () => {
     await screen.findByText("release-checklist");
     fetchMock.mockResolvedValueOnce(response({ status: "discarded" }));
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Discarded");
+    expect((await screen.findByRole("status")).textContent).toBe("Skill not saved");
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ choice: "discard" });
   });
 
@@ -100,7 +102,8 @@ describe("SkillSaveCard", () => {
     expect(screen.getByRole("button", { name: "Keep it" })).toBeTruthy();
     fetchMock.mockResolvedValueOnce(response({ status: "deleted" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete for everyone" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Deleted for everyone");
+    expect((await screen.findByRole("status")).textContent).toBe("Skill deleted for everyone");
+    expect(screen.queryByText("Delete this skill for everyone on the agent?")).toBeNull();
   });
 
   it("says why the person may not share it", async () => {
@@ -122,15 +125,16 @@ describe("SkillSaveCard", () => {
       response({ error: { code: "not_found", message: "Save not found" } }, 404),
     );
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    expect(await screen.findByText("No longer waiting.")).toBeTruthy();
+    expect(await screen.findByText("No longer waiting")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each([
-    ["save", "saved", "Saved for everyone"],
-    ["delete", "deleted", "Deleted for everyone"],
-    ["save", "discarded", "Discarded"],
+    ["save", "saved", "Skill saved for everyone"],
+    ["delete", "deleted", "Skill deleted for everyone"],
+    ["save", "discarded", "Skill not saved"],
+    ["delete", "discarded", "Skill kept"],
   ])("still shows a %s answered %s after a reload", async (action, status, label) => {
     fetchMock.mockResolvedValueOnce(
       response({
@@ -156,7 +160,7 @@ describe("SkillSaveCard", () => {
       response({ error: { code: "not_found", message: "Save not found" } }, 404),
     );
     renderBlock();
-    expect(await screen.findByText("No longer waiting.")).toBeTruthy();
+    expect(await screen.findByText("No longer waiting")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 });

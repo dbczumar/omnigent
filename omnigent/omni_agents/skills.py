@@ -35,6 +35,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.beta.store import PAGE_MAX
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.system_skills import refuse_system_skill
@@ -494,6 +495,28 @@ def ask_person(
     )
 
 
+#: Most pages of saves read for the names of those still waiting. Answered saves are
+#: kept and keys are random, so a waiting one can be on any page.
+PENDING_NAMES_PAGES = 50
+
+
+def skill_names(factory: FactoryRuntime, project_id: str) -> list[str]:
+    """The agent's saved skills' names, and those of saves still waiting."""
+    names = [skill.name for skill in read_skills(factory, project_id)]
+    after: str | None = None
+    for _ in range(PENDING_NAMES_PAGES):
+        page = factory.beta.list_docs(project_id, SAVE_KIND, after=after, limit=PAGE_MAX)
+        for doc in page.items:
+            change = doc.payload.get("change")
+            name = change.get("name") if isinstance(change, dict) else None
+            if doc.payload.get("answered") is None and isinstance(name, str):
+                names.append(name)
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    return names
+
+
 def save_block(project_id: str, save_id: str) -> str:
     """The fenced block a chat shows as the ask, naming the agent and the pending save."""
     return f"```{SAVE_BLOCK}\n{json.dumps({'agent': project_id, 'save': save_id})}\n```"
@@ -612,8 +635,8 @@ Skills are this agent's reusable procedures and reference material, shared with 
 everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
 any scripts or reference files.
 - **Where things go:** standing behavior goes in the mandate, a reusable procedure \
-or reference goes in a skill, and facts go in memory. One correction can update all \
-three.
+or reference goes in a skill, and facts go in memory. Never name a skill in the \
+mandate: the list below offers each one, so its description says when to use it.
 - **Make a skill** when someone teaches you a procedure ("when reviewing migrations, \
 follow this checklist") or when you notice you repeat one. Write it with \
 `omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
@@ -621,7 +644,8 @@ follow this checklist") or when you notice you repeat one. Write it with \
 read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, or on a task someone asked for, a new or changed skill \
 waits for that person's OK, since everyone will use it, unless it cites a `source` \
-everyone with access can see. Tell them so in one line.
+everyone with access can see. Tell them so in one line, and don't call it saved \
+before they OK it.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
 )
 

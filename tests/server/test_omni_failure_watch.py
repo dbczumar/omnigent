@@ -7,6 +7,7 @@ turn; what matters here is which session the watcher asks and what it says.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from dataclasses import replace
@@ -36,7 +37,12 @@ from omnigent.factory.ticket_store import (
     TicketEvent,
     TicketRef,
 )
-from omnigent.factory.ticket_workers import STRANDED_AFTER_SECONDS, TICKET_WORKER_LABEL_KEY
+from omnigent.factory.ticket_workers import (
+    STRANDED_AFTER_SECONDS,
+    TICKET_WORKER_LABEL_KEY,
+    TicketWorkers,
+)
+from omnigent.host.frames import HostHelloFrame
 from omnigent.omni_agents.failure_watch import (
     BOARD_REVIVES_PER_WINDOW,
     HAND_OFF_RETRY_SECONDS,
@@ -69,6 +75,7 @@ from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import (
     PENDING_INPUT_RESPONSE_ID,
     PROJECT_IDENTITY_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
@@ -297,19 +304,151 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
     for _ in range(MAX_RESTARTS + 3):
         clock[0] += RESTART_COOLDOWN_S + 1
         await watch.check_once()
-    assert len(delivery.sent) == 1 + MAX_RESTARTS
+    # The restarts, then one notice that hands the task to the coordinator.
+    assert len(delivery.sent) == 1 + MAX_RESTARTS + 1
+    assert delivery.sent[-1][0] == lead_session
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     keys = [label["key"] for label in stored.labels]
-    assert keys.count(STUCK_LABEL) == 1 and keys.count("needs-human") == 1
+    assert keys.count(STUCK_LABEL) == 1 and keys.count("needs-human") == 0
     kinds = [
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
-    assert kinds == ["restart", "recovered", *["restart"] * MAX_RESTARTS, "stuck"]
-    stuck = _watch_events(tickets, project_id, ticket.id)[-1]
+    assert kinds == [
+        "restart",
+        "recovered",
+        *["restart"] * MAX_RESTARTS,
+        "stuck",
+        "still_down_told",
+    ]
+    stuck = _watch_events(tickets, project_id, ticket.id)[-2]
     assert stuck.payload["text"] == (
         f"Flagged Stuck: {MAX_RESTARTS} restarts didn't help: its session failed."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_question", [False, True])
+async def test_a_restart_limit_flag_and_its_question_lift_once_the_worker_is_back(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    own_question: bool,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+
+    def new_ticket(title: str) -> tuple[str, str]:
+        ticket = tickets.create_ticket(
+            project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=building.id,
+            labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        )
+        return ticket.id, _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+
+    ticket_id, worker = new_ticket("Renew the staging certificate")
+    other_id, other_worker = new_ticket("Move the bucket")
+
+    clock = [time.time()]
+    watch = FailureWatch(factory, conversations, _RecordingDelivery(), clock=lambda: clock[0])
+
+    def labels_of(ticket_id: str) -> list[dict[str, Any]]:
+        stored = tickets.get_ticket(project_id, ticket_id)
+        assert stored is not None
+        return stored.labels
+
+    def set_labels(ticket_id: str, replaced: dict[str, str]) -> None:
+        kept = [label for label in labels_of(ticket_id) if label["key"] not in replaced]
+        tickets.update_ticket(
+            project_id,
+            ticket_id,
+            actor=EventActor(user_id=ALICE),
+            labels=[*kept, *({"key": k, "value": v} for k, v in replaced.items())],
+        )
+
+    def say(ticket_id: str, text: str, session_id: str | None = None) -> None:
+        tickets.append_event(
+            project_id,
+            ticket_id,
+            kind="comment",
+            payload={"text": text},
+            actor=EventActor(
+                user_id=ALICE,
+                agent_id=builder.id if session_id else None,
+                session_id=session_id,
+            ),
+        )
+
+    for session_id in (worker, other_worker):
+        conversations.set_labels(session_id, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    for _ in range(MAX_RESTARTS + 1):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    for flagged in (ticket_id, other_id):
+        stuck = [label["value"] for label in labels_of(flagged) if label["key"] == STUCK_LABEL]
+        assert stuck == [f"{MAX_RESTARTS} restarts didn't help: its session failed"]
+
+    # On the other work a person replaced the watch's flag and question with their own,
+    # though the watch's flag line is still its newest.
+    person_flag = {STUCK_LABEL: "The hotfix didn't help: prod 500s", "needs-human": "Roll back?"}
+    set_labels(other_id, person_flag)
+    if own_question:
+        set_labels(ticket_id, {"needs-human": "Should the old certificate stay valid?"})
+
+    # Running again, and a person's comment, aren't the worker being back: the flag stays.
+    for session_id in (worker, other_worker):
+        assert conversations.replace_label_if(
+            session_id, LATEST_ACTIVITY_ERROR_LABEL_KEY, expected="error", value=None
+        )
+    say(ticket_id, "Looking now.")
+    await watch.check_once()
+    keys = {label["key"] for label in labels_of(ticket_id)}
+    assert STUCK_LABEL in keys and ("needs-human" in keys) is own_question
+
+    # The worker makes progress, and a person's reply after it doesn't hold the lift back.
+    say(ticket_id, "Picked it back up.", worker)
+    say(ticket_id, "Thanks.")
+    say(other_id, "Still on it.", other_worker)
+    await watch.check_once()
+    labels = {label["key"]: label["value"] for label in labels_of(ticket_id)}
+    assert STUCK_LABEL not in labels
+    assert labels.get("needs-human") == (
+        "Should the old certificate stay valid?" if own_question else None
+    )
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert lines[-1].payload["text"] == (
+        "Not stuck: the worker is back up, so the question is withdrawn."
+    )
+    other_labels = {label["key"]: label["value"] for label in labels_of(other_id)}
+    assert {key: other_labels.get(key) for key in person_flag} == person_flag
+    assert [
+        event.payload[MARKER_KEY]["kind"] for event in _watch_events(tickets, project_id, other_id)
+    ][-2:] == ["stuck", "still_down_told"]
+
+    # A later failure starts its restarts afresh.
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert _watch_events(tickets, project_id, ticket_id)[-1].payload["text"] == (
+        f"Restarting the worker because its session failed. Try 1 of {MAX_RESTARTS}."
     )
 
 
@@ -440,15 +579,204 @@ async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
     retried = "Restarting the worker because its session failed. Try 2 of 3."
     assert (retried in lines()) is not urgent
     if urgent:
-        assert STUCK_LABEL in labels() and "needs-human" in labels()
+        # The early ask gives way to a Stuck flag for the coordinator, with no label
+        # question: the Tasks list asks the person about Urgent work in plain words.
+        assert STUCK_LABEL in labels() and "needs-human" not in labels()
         assert URGENT_ASK_LABEL not in labels()
-        stored = tickets.get_ticket(project_id, ticket.id)
-        assert stored is not None
-        assert "still down after 1 restart" in (label_value(stored, "needs-human") or "")
-        # A plain Stuck flag now, which the watch leaves for the person.
+        assert lines()[-1] == "Sent to the coordinator to retry or cancel."
+        assert [target for target, _ in delivery.sent] == [lead_session, lead_session]
         clock[0] += RESTART_COOLDOWN_S + 1
         await watch.check_once()
-        assert len(delivery.sent) == 1
+        assert len(delivery.sent) == 2
+
+
+async def _ticket_with_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    *,
+    urgent: bool,
+) -> SimpleNamespace:
+    """A builder's ticket with its own worker session, as a ticket's start sets them up."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    lead_session = _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the signing key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT if urgent else PRIORITY_NONE,
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+    return SimpleNamespace(
+        factory=factory,
+        conversations=conversations,
+        tickets=tickets,
+        project_id=project_id,
+        ticket=ticket,
+        worker=worker,
+        lead_session=lead_session,
+    )
+
+
+def _ticket_texts(ctx: SimpleNamespace) -> list[str]:
+    return [
+        event.payload["text"]
+        for event in _watch_events(ctx.tickets, ctx.project_id, ctx.ticket.id)
+    ]
+
+
+def _ticket_flags(ctx: SimpleNamespace) -> set[str]:
+    stored = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+    assert stored is not None
+    return {label["key"] for label in stored.labels}
+
+
+#: Mid-turn with no runner heartbeat, which reads "unknown" and so reads dead.
+_UNKNOWN_REASON = "its runner stopped answering mid-turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["stale_runner", "cleared_heartbeat", "no_runner"])
+async def test_an_urgent_worker_reading_unknown_is_asked_and_restarted_only_past_the_grace(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    start: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    now = time.time()
+    # The allowance starts when a stale heartbeat went stale, when a cleared heartbeat's worker
+    # last wrote, and when a worker with no runner was created; each is no later than now.
+    anchor = int(now) - 100 if start == "stale_runner" else int(now)
+    if start != "no_runner":
+        assert ctx.conversations.set_runner_id(ctx.worker, "runner-1")
+    if start == "stale_runner":
+        ctx.conversations.touch_runner_liveness(["runner-1"], anchor)
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    await watch.check_once()
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+    assert not {"needs-human", URGENT_ASK_LABEL, STUCK_LABEL} & _ticket_flags(ctx)
+
+    since = anchor + RUNNER_LIVENESS_TTL_S if start == "stale_runner" else anchor
+    clock[0] = since + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [ctx.lead_session]
+    texts = _ticket_texts(ctx)
+    assert texts[0] == f"Flagged Stuck: urgent, and {_UNKNOWN_REASON}."
+    assert texts[1].startswith(f"Restarting the worker because {_UNKNOWN_REASON}. Try 1 of")
+    assert {STUCK_LABEL, "needs-human", URGENT_ASK_LABEL} <= _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_comes_back_within_the_grace_is_never_asked_about(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    now = time.time()
+    anchor = int(now) - 100
+    assert ctx.conversations.set_runner_id(ctx.worker, "runner-1")
+    ctx.conversations.touch_runner_liveness(["runner-1"], anchor)
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+
+    # The runner reconnects and its heartbeat is fresh again, still inside the grace.
+    ctx.conversations.touch_runner_liveness(["runner-1"], int(now) + 5)
+    clock[0] = now + 10
+    await watch.check_once()
+    clock[0] = anchor + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+    assert not {"needs-human", URGENT_ASK_LABEL, STUCK_LABEL} & _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_routine_worker_reading_unknown_is_restarted_only_past_the_grace(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    now = time.time()
+    ctx.conversations.set_session_live_status(ctx.worker, "running")
+    delivery = _RecordingDelivery()
+    clock = [now]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    await watch.check_once()
+    assert delivery.sent == [] and _ticket_texts(ctx) == []
+
+    clock[0] = int(now) + STRANDED_AFTER_SECONDS + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [ctx.lead_session]
+    assert _ticket_texts(ctx) == [
+        f"Restarting the worker because {_UNKNOWN_REASON}. Try 1 of {MAX_RESTARTS}."
+    ]
+    assert "needs-human" not in _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_a_stuck_worker_reading_unknown_keeps_its_restart_flag_as_before(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    conversations = ctx.conversations
+    clock = [time.time()]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, conversations, delivery, clock=lambda: clock[0])
+    conversations.set_labels(ctx.worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    for _ in range(MAX_RESTARTS + 3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert STUCK_LABEL in _ticket_flags(ctx)
+    sent, texts = len(delivery.sent), _ticket_texts(ctx)
+
+    # The worker now reads unknown: the restart flag stays and nothing new is written.
+    assert conversations.replace_label_if(
+        ctx.worker, LATEST_ACTIVITY_ERROR_LABEL_KEY, expected="error", value=None
+    )
+    conversations.set_session_live_status(ctx.worker, "running")
+    clock[0] += STRANDED_AFTER_SECONDS + RESTART_COOLDOWN_S
+    await watch.check_once()
+    assert len(delivery.sent) == sent and _ticket_texts(ctx) == texts
+    assert STUCK_LABEL in _ticket_flags(ctx)
+
+
+@pytest.mark.asyncio
+async def test_an_urgent_worker_whose_session_failed_is_asked_at_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
+    ctx.conversations.set_labels(ctx.worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: time.time())
+    await watch.check_once()
+    assert "Flagged Stuck: urgent, and its session failed." in _ticket_texts(ctx)
+    assert URGENT_ASK_LABEL in _ticket_flags(ctx)
 
 
 @pytest.mark.asyncio
@@ -555,7 +883,7 @@ async def test_a_stalled_worker_that_only_runs_again_still_reaches_stuck(
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
-    assert kinds == [*["restart"] * MAX_RESTARTS, "stuck"]
+    assert kinds == [*["restart"] * MAX_RESTARTS, "stuck", "still_down_told"]
 
 
 @pytest.mark.asyncio
@@ -608,7 +936,7 @@ async def test_a_stalled_urgent_worker_that_only_runs_again_still_reaches_stuck(
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
     assert kinds[0] == "urgent_asked"
-    assert kinds[-1] == "stuck"
+    assert kinds[-2:] == ["stuck", "still_down_told"]
 
 
 def _first_stage(db_uri: str, project_id: str) -> str:
@@ -3260,3 +3588,251 @@ async def test_a_worker_whose_session_holds_only_prompts_still_stalls(
     lines = _watch_events(tickets, project_id, ticket.id)
     assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart"]
     assert "no progress for 90 min" in lines[0].payload["text"]
+
+
+def _killed_ticket_worker(client: Any, db_uri: str, project_id: str) -> Any:
+    """A builder's ticket whose worker has failed; returns the pieces the watch tests need."""
+    factory = client._transport.app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    building = project_stages(factory_settings(project.config)).stages[1]
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the staging key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+    )
+    worker = _ticket_worker(db_uri, project_id, ticket.id, builder.id)
+    conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    return factory, conversations, tickets, project, project_id, ticket.id, worker
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_moves_to_another_host_instead_of_a_lead_restart(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    calls: list[bool] = []
+
+    async def replace(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
+        calls.append(restarted)
+        assert dead.id == worker
+        return ("moved_session", "host_a", "host_b")
+
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, replace_worker=replace, clock=lambda: time.time()
+    )
+    await watch.check_once()
+
+    assert calls == [False] and delivery.sent == []
+    # The try is counted as a restart, then the move says where the worker went.
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart", "moved"]
+    assert "from host host_a to host host_b" in lines[-1].payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_without_another_host_the_dead_worker_is_restarted_as_before(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, _ = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    calls: list[bool] = []
+
+    async def no_host(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
+        calls.append(restarted)
+        return None
+
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, replace_worker=no_host, clock=lambda: time.time()
+    )
+    await watch.check_once()
+
+    assert calls == [False]
+    assert len(delivery.sent) == 1
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_moves_still_reach_the_restart_limit_and_flag_stuck_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, _worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    calls: list[bool] = []
+    clock = [time.time()]
+
+    async def move(
+        project: Any, ticket: Any, role: str, dead: Any, restarted: bool, moved_from: Any = ()
+    ) -> Any:
+        calls.append(restarted)
+        return ("moved_session", "host_a", "host_b")
+
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory, conversations, delivery, replace_worker=move, clock=lambda: clock[0]
+    )
+    for _ in range(MAX_RESTARTS + 3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+
+    # Each try is one move, so the limit and the Stuck flag apply exactly as for restarts.
+    assert calls == [False, *[True] * (MAX_RESTARTS - 1)]
+    stored = tickets.get_ticket(project_id, ticket_id)
+    assert stored is not None
+    keys = [label["key"] for label in stored.labels]
+    assert keys.count(STUCK_LABEL) == 1
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, ticket_id)
+    ]
+    assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck", "still_down_told"]
+
+
+OLD_HOST = uuid.uuid4().hex
+NEW_HOST = uuid.uuid4().hex
+
+
+class _Socket:
+    """A host tunnel that takes frames and never answers, which is all a placement needs."""
+
+    async def send_text(self, data: str) -> None:
+        return None
+
+    async def receive_text(self) -> str:
+        await asyncio.sleep(3600)
+        return ""
+
+
+@pytest.mark.asyncio
+async def test_a_dead_worker_is_moved_by_the_real_ticket_workers_move(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    # The worker ran on a host that is gone; a live host of the owner's is available.
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket")
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    # The app's own workers object is built at server start; this one shares its stores.
+    workers = TicketWorkers(app, factory)
+    placed: list[tuple[str, str | None]] = []
+
+    async def start(
+        project: Any, ticket: Any, role_id: str, *, placement_override: Any = None, **_: Any
+    ) -> str:
+        placed.append(placement_override)
+        return "moved_session"
+
+    # The start is the one step stubbed; the move decision and its archive run for real.
+    monkeypatch.setattr(workers, "_start", start)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    assert [target for target, _ in placed] == [NEW_HOST]
+    assert delivery.sent == []
+    lines = _watch_events(tickets, project_id, ticket_id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["restart", "moved"]
+    assert f"from host {OLD_HOST} to host {NEW_HOST}" in lines[-1].payload["text"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_move_leaves_the_real_worker_to_the_lead_restart(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = client_for("factory")
+    app = client._transport.app
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    factory, conversations, tickets, _, project_id, ticket_id, worker = _killed_ticket_worker(
+        client, db_uri, project_id
+    )
+    conversations.set_host_id(worker, OLD_HOST, workspace="/work/ticket")
+    app.state.host_registry.register(
+        NEW_HOST,
+        _Socket(),
+        HostHelloFrame(version="0.1.0", frame_protocol_version=1, name="new"),
+        owner=ALICE,
+    )
+    # The app's own workers object is built at server start; this one shares its stores.
+    workers = TicketWorkers(app, factory)
+
+    async def refuse(*_: Any, **__: Any) -> str:
+        raise RuntimeError("the target refused the start")
+
+    monkeypatch.setattr(workers, "_start", refuse)
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(
+        factory,
+        conversations,
+        delivery,
+        replace_worker=workers.replace_worker,
+        clock=lambda: time.time(),
+    )
+    await watch.check_once()
+
+    # Nothing moved: the lead is asked to restart the worker it still has.
+    assert len(delivery.sent) == 1
+    kinds = [
+        event.payload[MARKER_KEY]["kind"]
+        for event in _watch_events(tickets, project_id, ticket_id)
+    ]
+    assert kinds == ["restart"]

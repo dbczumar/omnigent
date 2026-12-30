@@ -127,7 +127,7 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
     # The harness sits with the model and effort, so no Advanced section is left.
     expect(page.get_by_test_id("agent-settings-advanced")).to_have_count(0)
     expect(page.get_by_test_id("agent-settings-model")).to_contain_text(
-        "Default harness for new workers"
+        "Worker harness"
     )
     # On a phone every control is a 44px tap target; desktop keeps its compact rows.
     controls = page.locator(".agent-settings-touch").evaluate(
@@ -173,7 +173,7 @@ def test_agent_settings_show_its_model_effort_and_host(
     expect(model_trigger).to_be_visible(timeout=30_000)
     expect(effort_trigger).to_be_visible()
     # Read-only where the board's harness route is off, as on this server.
-    expect(model).to_contain_text("Default harness for new workers")
+    expect(model).to_contain_text("Worker harness")
     expect(model.get_by_test_id("agent-settings-host")).to_have_text("Not set")
     if phone:
         for trigger in (model_trigger, effort_trigger):
@@ -283,7 +283,7 @@ def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
             "Default · Medium"
         )
         expect(model.get_by_test_id("agent-settings-model-helper")).to_have_text(
-            "Running chats keep their model. Workers use any online host."
+            "Running chats keep their model. New workers start on any online host."
         )
         model.scroll_into_view_if_needed()
         _screenshot(page, f"agent-settings-model-host-{label}")

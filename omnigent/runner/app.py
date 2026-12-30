@@ -309,6 +309,11 @@ _CATCH_UP_ACCEPTED_RERUNS = itertools.count(1)
 _BRIDGE_NOTIFICATIONS = DedicatedExecutor(max_workers=2, thread_name_prefix="runner-bridge-notify")
 # How long a Claude-native turn waits for Claude to list a just-published relay's tools.
 RELAY_TOOLS_LISTED_WAIT_S = 5.0
+# How long a Claude-native turn waits for a freshly started Claude to connect to the
+# Omnigent MCP server. Claude Code connects MCP servers in the background and takes a
+# prompt before they finish; until then it can neither see nor search their tools.
+CLAUDE_MCP_CONNECT_WAIT_S = 30.0
+_CLAUDE_MCP_CONNECT_POLL_S = 0.1
 
 # Allow process termination and forwarder cleanup to finish before DELETE proceeds.
 _SESSION_INIT_CANCEL_TIMEOUT_S = 20.0
@@ -2153,6 +2158,9 @@ def create_runner_app(
     # announcement ended, or no bridge was up yet (Claude then lists them at startup).
     # A turn waits on it before its prompt.
     _relay_tools_listed: dict[str, asyncio.Event] = {}
+    # session_id → the server.json mtime of the serve-mcp a turn already waited on, so a
+    # Claude that never connects costs one wait, not one per turn.
+    _claude_connect_waited: dict[str, int | None] = {}
 
     # Process-lifetime monotonic fill-generation counter per session id.
     # Incremented (never popped) at delete_session so a fill parked across a
@@ -5409,6 +5417,8 @@ def create_runner_app(
         _session_sub_agent_resolved.pop(session_id, None)
         if _binding := _session_comment_relays.pop(session_id, None):
             _binding.relay.close()
+        _relay_tools_listed.pop(session_id, None)
+        _claude_connect_waited.pop(session_id, None)
         _session_histories.pop(session_id, None)
         _last_server_item_id.pop(session_id, None)
         for pending in pending_elicitations.snapshot_for(session_id):
@@ -7349,7 +7359,39 @@ def create_runner_app(
             return
         del _session_comment_relays[session_id]
         _relay_tools_listed.pop(session_id, None)
+        _claude_connect_waited.pop(session_id, None)
         relay.close()
+
+    async def _wait_for_claude_mcp_connect(session_id: str) -> None:
+        """Hold a turn until the session's live Claude has connected to its MCP bridge.
+
+        A prompt Claude reads before then finds no Omnigent tools, not even by search.
+        Waits at most ``CLAUDE_MCP_CONNECT_WAIT_S``, once per ``serve-mcp`` start.
+        """
+        from omnigent.harnesses.claude_native.bridge import (
+            claude_bridge_configured,
+            claude_connected_to_bridge,
+            serve_mcp_started_ns,
+        )
+
+        binding = _session_comment_relays.get(session_id)
+        registry = resource_registry.terminal_registry if resource_registry else None
+        if binding is None or registry is None:
+            return
+        pane = registry.get(session_id, "claude", "main")
+        if pane is None or not await pane.is_alive():
+            return
+        bridge_dir = binding.bridge_dir
+        if not claude_bridge_configured(bridge_dir) or claude_connected_to_bridge(bridge_dir):
+            return
+        started = serve_mcp_started_ns(bridge_dir)
+        if session_id in _claude_connect_waited and _claude_connect_waited[session_id] == started:
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CLAUDE_MCP_CONNECT_WAIT_S
+        while loop.time() < deadline and not claude_connected_to_bridge(bridge_dir):
+            await asyncio.sleep(_CLAUDE_MCP_CONNECT_POLL_S)
+        _claude_connect_waited[session_id] = serve_mcp_started_ns(bridge_dir)
 
     async def _ensure_comment_relay_started(
         session_id: str,
@@ -8357,6 +8399,7 @@ def create_runner_app(
                 await_notify=False,
                 session_labels=startup_labels,
             )
+            await _wait_for_claude_mcp_connect(conv)
             listed = _relay_tools_listed.pop(conv, None)
             if listed is not None and not listed.is_set():
                 # A prompt Claude reads before it lists the new relay's tools finds

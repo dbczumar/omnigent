@@ -13,6 +13,7 @@ import sqlalchemy as sa
 import omnigent
 from omnigent.db.beta_factory_models import (
     SqlBetaFactoryDoc,
+    SqlBetaFactoryQueue,
 )
 from omnigent.db.utils import get_or_create_engine
 from omnigent.factory.beta import slack_reply
@@ -22,6 +23,7 @@ from omnigent.factory.beta.store import (
     BetaStoreError,
     SqlAlchemyBetaFactoryStore,
     WorkerLease,
+    _lease_pk,
     day_of,
 )
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -309,3 +311,23 @@ def test_a_stream_kept_as_long_as_the_longest_is_left_to_the_catch_all_purge(
     assert (950, longest) not in event_steps
     assert (951, 7) in event_steps
     assert event_steps[(None, longest)]() == 1
+
+
+def test_a_refused_lease_names_its_holder_or_none_when_unreadable(
+    store: SqlAlchemyBetaFactoryStore, clock: FakeClock, db_uri: str
+) -> None:
+    assert store.acquire_lease("scan", "first", 120) == {}
+    expires = int(clock()) + 120
+    refused: dict[str, Any] = {}
+    assert store.acquire_lease("scan", "second", 120, refused=refused) is None
+    assert refused == {"holder": "first", "lease_until": expires}
+
+    with get_or_create_engine(db_uri).begin() as connection:
+        connection.execute(
+            sa.update(SqlBetaFactoryQueue)
+            .where(*_lease_pk("scan"))
+            .values(payload=sa.type_coerce(b"damaged", sa.LargeBinary))
+        )
+    refused = {}
+    assert store.acquire_lease("scan", "second", 120, refused=refused) is None
+    assert refused == {"holder": None, "lease_until": expires}

@@ -11,7 +11,7 @@ import {
   resetTaskFocusForTesting,
   useTaskDetailHostedByPanel,
 } from "@/store/taskFocus";
-import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
+import { AgentTasksPanel } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
 vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
@@ -82,6 +82,8 @@ const board: GlobalTask[] = [
     number: 3,
     title: "Session export works for large transcripts",
     target_date: "2026-12-29",
+    // Moved most recently, so it leads Waiting on you.
+    updated_at: now - 5,
     needs_you: true,
     needs_human: "OK to merge PR #123?",
     ask: { reason: "question", question: "OK to merge PR #123?", responders: ["me"] },
@@ -607,7 +609,7 @@ describe("AgentTasksPanel", () => {
       String(path).startsWith("/v1/factory/tasks"),
     );
     expect(tasksCalls.map(([path]) => path)).toEqual([
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=mine",
     ]);
     const cards = within(waiting).getAllByTestId(/^global-task-/);
     expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
@@ -1019,7 +1021,7 @@ describe("AgentTasksPanel", () => {
       ).toBe(true),
     );
   });
-  it("lists only the viewer's requests by default, and others' under All with who asked", async () => {
+  it("lists only the viewer's requests under Show Mine, and others' under All with who asked", async () => {
     const theirs = task({
       id: "t-theirs",
       title: "Their request",
@@ -1032,19 +1034,24 @@ describe("AgentTasksPanel", () => {
     const user = userEvent.setup();
     expect(await screen.findByTestId("global-task-t-mine")).toBeInTheDocument();
     expect(screen.queryByTestId("global-task-t-theirs")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-task-filter-mine")).toHaveAttribute("aria-pressed", "true");
-    // Each tab is a 44px tap target on a phone.
-    expect(screen.getByTestId("agent-task-filter-mine")).toHaveClass("min-h-11", "md:min-h-0");
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowMine");
+    // The Tasks page's own toolbar, with its 44px phone tap height.
+    expect(screen.getByTestId("agent-tasks-show")).toHaveClass("max-md:h-11");
+    expect(screen.getByTestId("agent-tasks-display")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
     expect(screen.getByTestId("global-task-t-mine").getAttribute("title")).not.toContain(
       "requested by",
     );
 
-    await user.click(screen.getByTestId("agent-task-filter-all"));
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-theirs")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=all",
       expect.anything(),
     );
+    // The panel is as narrow as a phone, so the menu keeps its short name there.
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowAll");
     expect(screen.getByTestId("global-task-t-theirs").getAttribute("title")).toContain(
       "requested by Sam Lee",
     );
@@ -1053,43 +1060,81 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("lists sub-tasks from the viewer's projects under From my projects", async () => {
+  it("offers an Editor the same Show menu, reading what they can see on the board", async () => {
     const step = task({ id: "t-step", title: "A sub-task", requested_by: "sam@example.com" });
-    renderPanel((filter) => (filter === "projects" ? [step] : []), "conv_1", undefined, {
+    renderPanel((filter) => (filter === "all" ? [step] : []), "conv_1", undefined, {
       access: "editor",
     });
     const user = userEvent.setup();
     expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
-    await user.click(screen.getByTestId("agent-task-filter-projects"));
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-step")).toBeInTheDocument();
   });
 
-  it("offers All only to the owner and Managers, and Omni no filters", () => {
-    const agent = { id: "a", project_id: "a", name: "Docs", builtin: null } as const;
-    const names = (access: string, builtin: string | null = null) =>
-      agentTaskFilters({ ...agent, builtin, access } as never);
-    expect(names("owner")).toEqual(["mine", "projects", "all"]);
-    expect(names("manager")).toEqual(["mine", "projects", "all"]);
-    expect(names("editor")).toEqual(["mine", "projects"]);
-    expect(names("viewer")).toEqual(["mine", "projects"]);
-    expect(names("owner", "omni")).toEqual([]);
+  it("regroups the list from Display and sorts it from Sort, as the Tasks page does", async () => {
+    renderPanel(board, "conv_1", undefined, { access: "owner" });
+    const user = userEvent.setup();
+    const list = await screen.findByTestId("global-tasks-list");
+    const headings = () =>
+      within(list)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent?.replace(/\d+$/, ""));
+    const byState = headings();
+    expect(screen.getByTestId("global-tasks-sort")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("agent-tasks-display"));
+    expect(screen.queryByRole("menuitemradio", { name: "Past 30 days" })).toBeNull();
+    await user.click(await screen.findByRole("menuitemradio", { name: "Agent" }));
+    await waitFor(() => expect(headings()).not.toEqual(byState));
   });
 
-  it("shows an Editor every filter but All", async () => {
-    renderPanel(board, "conv_1", undefined, { access: "editor" });
-    expect(await screen.findByTestId("agent-task-filter-projects")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-task-filter-all")).not.toBeInTheDocument();
-  });
-
-  it("shows all of Omni's tasks, with no filter control or who asked", async () => {
+  it("gives Omni the Tasks page's row: Mine is its central list, All the Tasks page's", async () => {
     const handed = task({ id: "t-handed", via: "Deploys", requested_by: "sam@example.com" });
-    renderPanel((filter) => (filter === "all" ? [...board, handed] : board), "conv_1", undefined, {
+    const elsewhere = task({ id: "t-elsewhere", title: "On a shared board" });
+    renderPanel(
+      (filter) => (filter === "all" ? [...board, handed] : [elsewhere]),
+      "conv_1",
+      undefined,
+      {
+        access: "owner",
+        builtin: "omni",
+      },
+    );
+    const user = userEvent.setup();
+    expect(await screen.findByTestId("global-task-t-handed")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowMine");
+    expect(screen.getByTestId("agent-tasks-display")).toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
+
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
+    expect(await screen.findByTestId("global-task-t-elsewhere")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/v1/factory/tasks?show=all&done_days=365",
+      expect.anything(),
+    );
+  });
+
+  it("opens another agent's task from Omni's Everything I can see in that agent's thread", async () => {
+    threads = { "p-agent": "conv_1", "p-deploys": "conv_deploys" };
+    const theirs = task({
+      id: "t-theirs",
+      project_id: "p-deploys",
+      agent: "Deploys",
+      agent_id: "p-deploys",
+    });
+    renderPanel((filter) => (filter === "all" ? board : [theirs]), "conv_1", undefined, {
       access: "owner",
       builtin: "omni",
     });
-    expect(await screen.findByTestId("global-task-t-handed")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
-    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
+    await user.click(await screen.findByTestId("global-task-t-theirs"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_deploys"),
+    );
   });
 
   it("opens a task another agent owns in the viewer's chat with that agent about it", async () => {
@@ -1109,16 +1154,14 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("keeps the picked filter after opening a task and coming back", async () => {
+  it("keeps the picked Show after opening a task and coming back", async () => {
     renderPanel(board, "conv_1", undefined, { access: "manager" });
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId("agent-task-filter-all"));
+    await user.click(await screen.findByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     await user.click(await screen.findByTestId("global-task-t-work"));
     await user.click(await screen.findByRole("button", { name: "Tasks" }));
-    expect(await screen.findByTestId("agent-task-filter-all")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(await screen.findByTestId("agent-tasks-show")).toHaveTextContent("ShowAll");
   });
 
   it("shows no Activity or month's spend, even to the owner and Managers", async () => {

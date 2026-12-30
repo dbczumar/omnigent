@@ -26,6 +26,7 @@ import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as SessionModelLabelModule from "@/hooks/useSessionModelLabel";
 import { useSessionModelLabel } from "@/hooks/useSessionModelLabel";
+import { recordTempConvHydrated } from "@/lib/tempConversationId";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
 import type { NativeModelOption } from "@/lib/types";
@@ -1313,4 +1314,118 @@ it.each([
   );
   await waitFor(() => expect(screen.getByTestId("header-entry-label")).toHaveTextContent(entry));
   expect(screen.getByTestId("header-entry-label").textContent).toBe(entry);
+});
+
+/** Runs *body* with the label hook driven by the test, restoring the real hook after. */
+async function withDrivenLabel(
+  body: (labelHook: ReturnType<typeof vi.mocked<typeof useSessionModelLabel>>) => unknown,
+) {
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    await body(labelHook);
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
+}
+
+it("keeps naming the model when a new chat's temp id becomes its real id", async () => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "temp:first",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    recordTempConvHydrated("temp:first", "conv_first");
+    act(() => useChatStore.setState({ conversationId: "conv_first" }));
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+    expect(screen.queryByTestId("composer-model-placeholder")).toBeNull();
+  });
+});
+
+it("keeps naming the model while it is briefly unknown in the same chat", async () => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    act(() => useChatStore.setState({ llmModel: null }));
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+  });
+});
+
+it.each([
+  ["a chat that isn't the one the temp id became", { conversationId: "conv_other" }],
+  ["a different model after a moment unknown", { llmModel: "claude-sonnet-5-6" }],
+])("starts fresh after switching from a new chat to %s", async (_, change) => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "temp:second",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    recordTempConvHydrated("temp:second", "conv_second");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    act(() => useChatStore.setState({ llmModel: null }));
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+    expect(screen.getByTestId("composer-model-placeholder")).toBeInTheDocument();
+  });
+});
+
+it("names the current model in the menu instead of loading while its label reloads", async () => {
+  await withDrivenLabel(async (labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    // The session's own catalog hasn't arrived, as while a question waits for an answer.
+    renderDesktopPicker({ options: [] });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState({ sessionReasoningEffort: "high" }));
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    const models = await screen.findByTestId("composer-agent-models");
+    expect(models).toHaveTextContent("Claude Opus 5.5 (current)");
+    expect(models).not.toHaveTextContent("Loading model…");
+  });
+});
+
+it.each([
+  ["picking Default", [{ sessionModelOverride: null, llmModel: null }]],
+  [
+    "turning routing on and off",
+    [
+      { costControlModeOverride: "on" as const, sessionModelOverride: null, llmModel: null },
+      { costControlModeOverride: "off" as const },
+    ],
+  ],
+])("does not name the pinned model after %s", async (_, changes) => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      sessionModelOverride: "claude-opus-5-5",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker({ costRoutingEligible: true });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    for (const change of changes) act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+  });
 });

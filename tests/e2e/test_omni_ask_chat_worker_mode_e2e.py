@@ -78,7 +78,7 @@ def _park_write(server: Server, session_id: str) -> tuple[threading.Thread, dict
             )
             response.raise_for_status()
             outcome["response"] = response.json()
-        except Exception as exc:  # noqa: BLE001 -- reported by the test's assertions
+        except Exception as exc:  # reported by the test's assertions
             outcome["error"] = exc
 
     thread = threading.Thread(target=post, daemon=True)
@@ -113,7 +113,7 @@ def test_an_ask_chats_file_change_waits_on_the_person_and_an_auto_chats_does_not
     # Its write waits under Waiting on you on the task's row until the person answers.
     parked, outcome = _park_write(server, office)
     row = _waiting_row(server, task)
-    time.sleep(1.0)
+    parked.join(1.0)  # returns early if the hook answered without the person
     assert parked.is_alive(), outcome
     answered = server.http.post(
         f"/v1/omni-agents/{agent}/tasks/{task}/prompt",
@@ -149,7 +149,7 @@ def _park_push(server: Server, session_id: str) -> tuple[threading.Thread, dict[
             )
             response.raise_for_status()
             outcome["response"] = response.json()
-        except Exception as exc:  # noqa: BLE001 -- reported by the test's assertions
+        except Exception as exc:  # reported by the test's assertions
             outcome["error"] = exc
 
     thread = threading.Thread(target=post, daemon=True)
@@ -183,7 +183,7 @@ def test_a_standing_jobs_task_never_pushes_without_the_person(
     # Its push waits under Waiting on you; declined, it doesn't happen.
     parked, outcome = _park_push(server, office)
     row = _waiting_row(server, filed["id"])
-    time.sleep(1.0)
+    parked.join(1.0)  # returns early if the hook answered without the person
     assert parked.is_alive(), outcome
     declined = server.http.post(
         f"/v1/omni-agents/{agent}/tasks/{filed['id']}/prompt",

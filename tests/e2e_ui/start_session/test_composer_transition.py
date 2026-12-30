@@ -122,7 +122,11 @@ async def _drive(
             label = page.get_by_test_id("composer-agent-config-value")
             await expect(label).to_be_visible()
             loading = page.get_by_test_id("composer-model-loading")
-            await expect(loading).to_be_visible()
+            # The pick is named while it is still unconfirmed, beside the pending spinner.
+            pending = page.get_by_test_id("composer-model-pending")
+            compact_selected_label = selected_label.replace(" (1M context)", " 1M")
+            await expect(pending).to_be_visible()
+            await expect(label).to_contain_text(compact_selected_label)
             await expect(label).not_to_contain_text(selected)
             await expect(label).to_contain_text("High")
             await page.locator("[data-composer-card]").screenshot(
@@ -136,11 +140,11 @@ async def _drive(
             await page.locator("[data-composer-card]").screenshot(
                 path=output / "bound-pending-model.png", animations="disabled"
             )
-            await expect(loading).to_be_visible()
+            await expect(pending).to_be_visible()
+            await expect(label).to_contain_text(compact_selected_label)
             await expect(label).not_to_contain_text(selected)
             await expect(label).to_contain_text("High")
             snapshot_ready.set()
-            compact_selected_label = selected_label.replace(" (1M context)", " 1M")
             await expect(label).to_contain_text(compact_selected_label)
             await expect(loading).to_have_count(0)
             await page.locator("[data-composer-card]").screenshot(
@@ -148,18 +152,14 @@ async def _drive(
             )
             samples = await page.evaluate("window.composerSamples")
             assert not await page.evaluate("window.sawConversationLoading")
-            assert any("/c/temp" in sample["path"] and sample["loading"] for sample in samples), (
-                samples
-            )
+            assert any("/c/temp" in sample["path"] for sample in samples), samples
             assert all(
                 previous_label not in sample["text"]
                 and previous not in sample["text"]
                 and selected not in sample["text"]
                 for sample in samples
             ), samples
-            assert all(
-                sample["loading"] or compact_selected_label in sample["text"] for sample in samples
-            ), samples
+            assert all(compact_selected_label in sample["text"] for sample in samples), samples
         finally:
             release.set()
             snapshot_ready.set()

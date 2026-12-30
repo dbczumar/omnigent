@@ -15,6 +15,17 @@ export function agentScopeLabel(agent: Pick<OmniAgent, "access" | "owner">): str
   return agent.owner ? `shared with you by ${agent.owner}` : "shared with you";
 }
 
+/** How often a thread rereads the agents list while its agent still has its placeholder name. */
+export const UNNAMED_AGENT_REFETCH_MS = 2_000;
+/** The first send creates the agent and names it, so a name that hasn't come by now won't soon. */
+export const UNNAMED_AGENT_REFETCH_WINDOW_S = 120;
+
+function awaitingName(agent: OmniAgent): boolean {
+  return (
+    agent.unnamed === true && Date.now() / 1000 - agent.created_at < UNNAMED_AGENT_REFETCH_WINDOW_S
+  );
+}
+
 /** The agent behind a thread, from the Agents nav's list; undefined until it loads or if absent. */
 export function useOmniAgent(agentId: string | null): OmniAgent | undefined {
   const { data } = useQuery({
@@ -22,6 +33,12 @@ export function useOmniAgent(agentId: string | null): OmniAgent | undefined {
     queryFn: ({ signal }) => listOmniAgents(signal),
     staleTime: 30_000,
     enabled: agentId !== null,
+    // The rename's push reaches only update streams on the replica that ran the
+    // agent's naming call, so the header can't wait for it.
+    refetchInterval: (query) =>
+      query.state.data?.some((agent) => agent.id === agentId && awaitingName(agent))
+        ? UNNAMED_AGENT_REFETCH_MS
+        : false,
   });
   return agentId === null ? undefined : data?.find((agent) => agent.id === agentId);
 }

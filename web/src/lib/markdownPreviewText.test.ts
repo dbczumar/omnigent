@@ -108,6 +108,20 @@ describe("markdownPreviewText", () => {
     expect(preview).not.toContain("sentinel");
   });
 
+  it("leaves an image out when asked to, even in a table cell", () => {
+    expect(markdownPreviewText("See ![the chart](chart.png) here", { images: "drop" })).toBe(
+      "See here",
+    );
+    expect(markdownPreviewText("| ![a](a.png) | b |", { images: "drop" })).toBe("b");
+    expect(markdownPreviewText("![only](a.png)", { images: "drop" })).toBe("");
+  });
+
+  it("reads a linked image as its image", () => {
+    const badge = "CI [![build](https://ci/badge.svg)](https://ci/run/1) green";
+    expect(markdownPreviewText(badge)).toBe("CI build green");
+    expect(markdownPreviewText(badge, { images: "drop" })).toBe("CI green");
+  });
+
   it("is empty when no text remains", () => {
     expect(markdownPreviewText("")).toBe("");
     expect(markdownPreviewText("---\n\n  \n-\n")).toBe("");

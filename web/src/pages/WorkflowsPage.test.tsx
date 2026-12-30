@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -127,6 +128,16 @@ describe("WorkflowsPage", () => {
     mockShared([]);
   });
   afterEach(cleanup);
+
+  it("renders the shared page header with its New workflow button", () => {
+    mockWorkflows({ workflows: WORKFLOWS });
+    render(<WorkflowsPage />);
+    expectSharedPageHeader({
+      title: "Workflows",
+      subtitle: "Reusable step-by-step routines that agents can run for you.",
+      newButton: "New workflow",
+    });
+  });
 
   it("lists workflows shared with the viewer apart, offering Run and Clone only", () => {
     const shared: SavedWorkflow = {

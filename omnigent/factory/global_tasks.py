@@ -49,7 +49,6 @@ from omnigent.factory.sub_tasks import (
     progress_view,
     sub_task_needs,
     sub_task_progress,
-    task_ask,
 )
 from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
@@ -201,41 +200,6 @@ def _task_row(
         "running": False,
         "step": None,
         "worker_session_ids": [],
-    }
-
-
-def _hand_off_waiting(
-    factory: FactoryRuntime,
-    asking: dict[str, str],
-    user_id: str | None,
-    levels: dict[str, int],
-) -> dict[str, Any] | None:
-    """The ticket asking down a hand-off, as a waiting entry of the person's task.
-
-    Only when the viewer answers its question: answering writes to that ticket's board, so
-    a board they can't reach routes nothing to them, as for a sub-task.
-    """
-    level = levels.get(asking["project_id"])
-    if level is None:
-        return None
-    try:
-        board = factory.project(asking["project_id"], refresh_gate=False)
-        ticket = factory.tickets.get_ticket(asking["project_id"], asking["ticket_id"])
-        if board is None or ticket is None:
-            return None
-        ask = task_ask(factory, board, ticket)
-    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
-        # One unreadable ticket down a hand-off leaves its row as it was, not the list broken.
-        _logger.warning("Could not read a hand-off's asking ticket (%s)", type(exc).__name__)
-        return None
-    if ask is None or not answers(FactoryCaller(user_id, board, level), ask):
-        return None
-    return {
-        **asking,
-        "number": ticket.number,
-        "title": ticket.title,
-        "ask": ask.view(owner=board.user_id),
-        "needs_human": needs_human(ticket.labels),
     }
 
 
@@ -642,27 +606,27 @@ def list_tasks(
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is sub-tasks whose task
-    is on another board the caller can see; ``all`` is every task, for Managers only.
+    is on another board the caller can see; ``all`` is every task the caller can see there:
+    the whole board for its Managers, both of the others for anyone else.
 
     *category* keeps only the listed tasks in that category, matched ignoring case and
     spacing; a milestone's own category doesn't list it.
 
-    :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
-        ``FORBIDDEN`` for ``all`` below Manager.
+    :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*.
     """
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
     visible = factory.task_projects(user_id)
+    if project_id is not None and all(project.id != project_id for project, _level in visible):
+        # A board shared past the first shared page is still the one the caller asked for.
+        visible.extend(factory.visible_projects(user_id, [project_id]).values())
     projects = {
         project.id: (project, level)
         for project, level in visible
         if project_id is None or project.id == project_id
     }
-    if agent_filter == "all" and project_id in projects and projects[project_id][1] < LEVEL_MANAGE:
-        # Everyone's requests on the board are its Managers' to see, not its Editors'.
-        raise OmnigentError(
-            "Only Managers can see all of this agent's tasks", code=ErrorCode.FORBIDDEN
-        )
+    # Everyone's requests on the board are its Managers' to see, not its Editors'.
+    sees_everyones = project_id in projects and projects[project_id][1] >= LEVEL_MANAGE
     via: dict[str, str] = {}
     omni_mine = False
     # Another board's one ticket a project lists: the task the project realizes.
@@ -746,7 +710,7 @@ def list_tasks(
         if key in listed_boards and limit_of(project) is not None
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
-    from omnigent.omni_agents.hand_off_link import asking_of, linked_receiver
+    from omnigent.omni_agents.hand_off_link import asking_of, hand_off_waiting, linked_receiver
     from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
 
     sessions = factory.conversation_store
@@ -820,7 +784,7 @@ def list_tasks(
             levels,
         )
         waiting = (
-            _hand_off_waiting(factory, hand_off["asking"], user_id, levels)
+            hand_off_waiting(factory, hand_off["asking"], user_id, levels)
             if hand_off is not None and hand_off["asking"] is not None
             else None
         )
@@ -878,7 +842,12 @@ def list_tasks(
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
     # Read over every row, shown or not, so each answer covers what the viewer may act on.
-    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
+    parents = {}
+    for key in children:
+        parent = families[key].parent
+        assert parent is not None
+        parents[key] = (parent.project_id, parent.ticket_id)
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id, parents=parents)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -898,11 +867,12 @@ def list_tasks(
         # A question for the caller is theirs under any filter, for Waiting on you.
         if row["needs_you"]:
             return True
+        requested = user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
         if agent_filter == "mine":
-            return user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
+            return requested
         if agent_filter == "projects":
             return from_my_projects(ticket)
-        return True
+        return sees_everyones or requested or from_my_projects(ticket)
 
     def shown(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]
