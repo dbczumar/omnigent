@@ -917,6 +917,33 @@ describe("TerminalSession", () => {
     notice.mockRestore();
   });
 
+  it("sends nothing typed while hidden, and takes input again once shown", () => {
+    const { session, container, socket } = makeSession();
+    const term = (session as unknown as { term: Terminal }).term;
+    const input = container.querySelector("textarea")!;
+    socket.open();
+    session.setInputLabel("Terminal input: claude main");
+    session.setInputEnabled(false);
+    expect(input).toHaveAttribute("aria-label", "Terminal input: claude main");
+    expect(input.tabIndex).toBe(-1);
+    // As the rig did: a chat message typed into the hidden input, then Enter.
+    term.input("hello from the chat");
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(binaryFrames(socket)).toEqual([]);
+    session.setInputEnabled(true);
+    expect(input.tabIndex).toBe(0);
+    term.input("pwd");
+    expect(binaryFrames(socket)).toEqual([new TextEncoder().encode("pwd")]);
+    session.dispose();
+  });
+
   it("warns again after a connection that accepted no typing closes", () => {
     const notice = vi.spyOn(toast, "warning").mockReturnValue("disconnected");
     const { session, socket } = makeSession();

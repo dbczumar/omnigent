@@ -750,6 +750,8 @@ export class TerminalSession implements DraftTerminal {
   private focusOnConnect: boolean;
   /** ``performance.now()`` of the last keystroke; gates clipboard writes. */
   private lastUserInputAt = 0;
+  /** False while the surface is hidden: nothing typed may reach the terminal. */
+  private inputEnabled = true;
   /** Set while the touch key bar's Ctrl waits for the next typed character. */
   private armedCtrl: (() => void) | null = null;
   /** Set while a paste turns into input, which an armed Ctrl must leave alone. */
@@ -1004,6 +1006,7 @@ export class TerminalSession implements DraftTerminal {
     });
 
     this.dataDispose = this.term.onData((typed) => {
+      if (!this.inputEnabled) return;
       const d = this.applyArmedCtrl(typed);
       onInput?.();
       // Stamp before the readyState guard so clipboard trust still reflects
@@ -1013,6 +1016,7 @@ export class TerminalSession implements DraftTerminal {
     });
 
     this.term.attachCustomKeyEventHandler((e) => {
+      if (!this.inputEnabled) return false;
       const payload = terminalKeyEventPayload(e);
       if (payload === null) return true;
       // xterm invokes this handler for keydown, keypress, and keyup.
@@ -1139,6 +1143,26 @@ export class TerminalSession implements DraftTerminal {
   private theme(isDark: boolean, surfaceColors?: TerminalSurfaceColors): ITheme {
     const theme = terminalTheme(isDark, surfaceColors);
     return this.codexPalette ? codexTerminalTheme(theme, isDark) : theme;
+  }
+
+  /**
+   * Take typed input only while the surface is on screen. A pre-warmed attach hidden behind
+   * the chat keeps xterm's input textarea in the page, where automation or a stray focus
+   * could type into the agent's live terminal, so while hidden it leaves the tab order and
+   * whatever reaches it is dropped.
+   */
+  setInputEnabled(enabled: boolean): void {
+    this.inputEnabled = enabled;
+    this.term.options.disableStdin = !enabled;
+    const input = this.term.textarea;
+    if (!input) return;
+    input.tabIndex = enabled ? 0 : -1;
+    if (!enabled && document.activeElement === input) input.blur();
+  }
+
+  /** Name the terminal's input for assistive tech and automation, e.g. "Terminal input: claude main". */
+  setInputLabel(label: string): void {
+    this.term.textarea?.setAttribute("aria-label", label);
   }
 
   /** Enable clipboard bridging only for the visible, interactive surface. */
