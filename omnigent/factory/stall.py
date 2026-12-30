@@ -29,10 +29,14 @@ WAIT_FORMS = (
     "go, until the person who asked says to start it",
     "on T-12, while another ticket in this project is not done",
     "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
+    "on a deployed check of owner/repo@1a2b3c4, until the app runs a build with that merge",
 )
 _WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
 _WAIT_ON_BRANCH = re.compile(
     r"on ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@(\S+) past ([0-9a-fA-F]{7,40})"
+)
+_WAIT_ON_DEPLOY = re.compile(
+    r"on a deployed check of ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([0-9a-fA-F]{7,40})"
 )
 #: A task the person said not to start yet waits on this until they say go.
 WAIT_FOR_GO = "go"
@@ -210,6 +214,31 @@ def wait_branch(value: str) -> BranchWait | None:
     return BranchWait(owner, repo, branch, sha.lower())
 
 
+@dataclass(frozen=True)
+class DeployWait:
+    """A wait for the app to run a build that includes *sha*, a merge in *owner*/*repo*."""
+
+    owner: str
+    repo: str
+    sha: str
+
+    @property
+    def value(self) -> str:
+        """The ``waiting`` label's text, which the task's card shows."""
+        return f"on a deployed check of {self.owner}/{self.repo}@{self.sha}"
+
+
+def wait_deploy(value: str) -> DeployWait | None:
+    """The merge a wait on the app's deploy names, or ``None`` for any other wait."""
+    match = _WAIT_ON_DEPLOY.fullmatch(value.strip())
+    if match is None:
+        return None
+    owner, repo, sha = match.groups()
+    if not owner.strip(".") or not repo.strip("."):
+        return None
+    return DeployWait(owner, repo, sha.lower())
+
+
 def check_wait_value(value: str) -> str:
     """*value* as a ``waiting`` label stores it, or ``ValueError`` naming the accepted forms.
 
@@ -220,6 +249,7 @@ def check_wait_value(value: str) -> str:
         text in ("question", "budget", WAIT_FOR_GO)
         or wait_ticket_number(text) is not None
         or wait_branch(text) is not None
+        or wait_deploy(text) is not None
     ):
         return text
     if _HAND_OFF_WAIT.fullmatch(text):

@@ -20,7 +20,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.factory.stages import CANCELLED, Stages
-from omnigent.factory.stall import WAITING_LABEL, BranchWait, wait_branch, wait_ticket_number
+from omnigent.factory.stall import (
+    WAITING_LABEL,
+    BranchWait,
+    DeployWait,
+    wait_branch,
+    wait_deploy,
+    wait_ticket_number,
+)
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, TicketEvent
 from omnigent.server.github_pr_status import BRANCH_DELETED, COMPARE_UNKNOWN, BranchHead
 
@@ -114,11 +121,13 @@ def release_waits(
     project: Project,
     stages: Stages,
     branch_waits: list[tuple[Ticket, BranchWait]] | None = None,
+    deploy_waits: list[tuple[Ticket, DeployWait]] | None = None,
 ) -> list[tuple[Ticket, list[TicketEvent]]]:
     """End every wait in *project* that has ended, with the writes that ended them.
 
     Waits on a branch's head are appended to *branch_waits* when given, so the board scan
-    finds them in this same read and ends them once it has read the branches.
+    finds them in this same read and ends them once it has read the branches; waits on
+    the app's deploy go to *deploy_waits* the same way.
     """
     open_ids = [stage.id for stage in stages.stages if not stage.is_complete]
     if not open_ids:
@@ -133,6 +142,9 @@ def release_waits(
                 continue
             if branch_waits is not None and (wait := wait_branch(raw)) is not None:
                 branch_waits.append((ticket, wait))
+                continue
+            if deploy_waits is not None and (deploy := wait_deploy(raw)) is not None:
+                deploy_waits.append((ticket, deploy))
                 continue
             written = clear_wait_if_ended(factory, project, ticket, stages)
             if written is not None:
@@ -229,6 +241,44 @@ async def release_branch_waits(
                     relation or "not compared with",
                 )
                 continue
+        written = await asyncio.to_thread(_clear_wait, factory, project, ticket, reason)
+        if written is not None:
+            cleared.append(written)
+    return cleared
+
+
+#: How a running build relates to a deploy wait's merge when it includes the merge. A build
+#: on another line ends the wait too: no deploy of this app would bring that merge.
+_DEPLOYED = frozenset({"ahead", "identical"})
+
+
+async def release_deploy_waits(
+    factory: FactoryRuntime,
+    project: Project,
+    waits: Sequence[tuple[Ticket, DeployWait]],
+    running: str | None,
+    compare: ReadComparisons,
+) -> list[tuple[Ticket, list[TicketEvent]]]:
+    """End each of *waits* whose merge the *running* build includes, or can't include.
+
+    A build that is still an older commit on the merge's line keeps the wait, as does a
+    compare that fails or a build whose commit is unknown.
+    """
+    if not waits or running is None:
+        return []
+    pairs = list(dict.fromkeys((wait.owner, wait.repo, wait.sha, running) for _, wait in waits))
+    relations = await compare(pairs)
+    cleared: list[tuple[Ticket, list[TicketEvent]]] = []
+    for ticket, wait in waits:
+        relation = relations.get((wait.owner, wait.repo, wait.sha, running))
+        if relation is None or relation == "behind":
+            continue
+        merge = f"{wait.owner}/{wait.repo}@{wait.sha}"
+        reason = (
+            f"the deploy that includes {merge} is live"
+            if relation in _DEPLOYED
+            else f"the app isn't built from the line {merge} merged into"
+        )
         written = await asyncio.to_thread(_clear_wait, factory, project, ticket, reason)
         if written is not None:
             cleared.append(written)

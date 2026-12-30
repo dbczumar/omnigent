@@ -36,6 +36,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from omnigent.automation_permissions import FACTORY_ROLE_AUTOMATION_KEY
 from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
 from omnigent.cli_invocation import cli_invocation
+from omnigent.codex_approval_modes import codex_permission_preset_from_launch_args
 from omnigent.db.db_models import current_workspace_id
 from omnigent.db.utils import (
     generate_agent_id,
@@ -277,6 +278,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _CLAUDE_NATIVE_UI_LABEL_VALUE,
     _CLAUDE_NATIVE_WRAPPER_LABEL_KEY,
     _CLAUDE_NATIVE_WRAPPER_LABEL_VALUE,
+    _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY,
     _CODEX_NATIVE_MODEL,
     _CURSOR_NATIVE_WRAPPER_LABEL_VALUE,
     _EXTERNAL_SESSION_STATUS_TYPE,
@@ -17866,6 +17868,17 @@ async def _create_session_from_existing_agent(
             )
             or {}
         )
+    elif selected_harness == "codex-native":
+        # Codex reports its preset only once it emits thread settings.
+        launch_preset = codex_permission_preset_from_launch_args(validated_launch_args)
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (initial_labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
+            initial_labels = {
+                **(initial_labels or {}),
+                _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+            }
 
     snapshot_kwargs: dict[str, Any] = (
         {"inference_snapshot": inference_snapshot} if inference_snapshot is not None else {}
@@ -18481,6 +18494,21 @@ def _create_session_from_bundle(
                 or {}
             }
         )
+    elif _spec_harness(spec) == "codex-native":
+        # Codex reports its preset only once it emits thread settings.
+        launch_preset = codex_permission_preset_from_launch_args(metadata.terminal_launch_args)
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (metadata.labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
+            metadata = metadata.model_copy(
+                update={
+                    "labels": {
+                        **(metadata.labels or {}),
+                        _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+                    }
+                }
+            )
 
     factory = getattr(request.app.state, "factory", None) if request is not None else None
     if agent_store is not None and metadata.parent_session_id is None:

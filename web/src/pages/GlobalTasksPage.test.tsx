@@ -1393,13 +1393,13 @@ describe("GlobalTasksPage", () => {
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
     const dialog = await screen.findByTestId("new-task-dialog");
-    const field = within(dialog).getByLabelText("Target date (optional)");
-    expect(within(dialog).getByText("Target date (optional)")).toBeTruthy();
+    const field = within(dialog).getByLabelText("Target date");
+    expect(within(dialog).getByText("Target date")).toBeTruthy();
     expect(field.className).toContain("text-transparent");
     // jsdom has no partial date entry; the browser reports one as badInput with an empty value.
     Object.defineProperty(field, "validity", { value: { badInput: true }, configurable: true });
     fireEvent.blur(field);
-    expect(within(dialog).queryByText("Target date (optional)")).toBeNull();
+    expect(within(dialog).queryByText("Target date")).toBeNull();
     expect(field.className).not.toContain("text-transparent");
   });
 
@@ -1425,7 +1425,7 @@ describe("GlobalTasksPage", () => {
     expect(within(picker).queryByText("Omni")).toBeNull();
     await userEvent.click(within(picker).getByText("Docs"));
     expect(within(dialog).getByTestId("new-task-assign").textContent).toContain("Docs");
-    fireEvent.change(within(dialog).getByLabelText("Target date (optional)"), {
+    fireEvent.change(within(dialog).getByLabelText("Target date"), {
       target: { value: "2027-01-15" },
     });
     await userEvent.type(within(dialog).getByLabelText("What done looks like"), "Docs live");
