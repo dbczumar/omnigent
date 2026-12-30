@@ -7662,12 +7662,13 @@ async def test_a_failed_role_session_is_replaced_unless_a_move_settled_it(
     assert created.status_code == 200, created.text
     pid = created.json()["id"]
     app.state.factory.settings.update(pid, actor_user_id=ALICE, changes={"enabled": True})
-    _online_host(app, monkeypatch)
+    host_id = _online_host(app, monkeypatch)
     first = await _start(client, pid, "orchestrator")
     assert first.status_code == 200, first.text
     conversations = app.state.factory.conversation_store
     for labels in failure_writes:
         conversations.set_labels(first.json()["session_id"], labels)
+    await _save_host(client, pid, host_id)
     again = await _start(client, pid, "orchestrator")
     assert again.status_code == 200, again.text
     assert (again.json()["session_id"] != first.json()["session_id"]) is replaced, again.text

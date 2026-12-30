@@ -1390,20 +1390,23 @@ async def _start_identity_session(
     def replaced_by_start(session: Conversation, identity: ProjectIdentity) -> bool:
         """Whether a start replaces *session* rather than resuming it.
 
-        A session whose startup failed never runs, and one with no host never got
-        placed; the first is replaced, and the second once the role has a saved host.
-        A move's settled failure is left to the move, a sandbox's failures to its
-        placement, and a ticket's worker to the ticket workers.
+        Only a session that never got placed or ran is replaced, and only once the role
+        has a saved host to start the new one on. One still being placed, one a move
+        settled, and a ticket's worker are left alone; so is one whose item count is
+        unknown, as a conversation from before the counter may hold history.
         """
-        if ticket is not None or (session.next_position or 0) > 0:
-            # One with items holds the role's history; a start resumes it.
-            return False
         if (
-            session.labels.get(STARTUP_LABEL) == "failed"
-            and STARTUP_SETTLED_BY_LABEL not in session.labels
+            ticket is not None
+            or session.host_id is not None
+            or session.runner_id is not None
+            or session.next_position != 0
+            or saved_host(identity) is None
         ):
-            return not uses_sandbox_placement(identity.session_overrides, project.config)
-        return session.host_id is None and saved_host(identity) is not None
+            return False
+        state = session.labels.get(STARTUP_LABEL)
+        if state == "failed":
+            return STARTUP_SETTLED_BY_LABEL not in session.labels
+        return state != "pending"
 
     def resolve_settings(prepared: IdentityStart | None = None) -> _RoleSettings | None:
         current = current_session_id(snapshot)
@@ -1542,6 +1545,7 @@ async def _start_identity_session(
             and identity_key(identity.id) == LEAD_IDENTITY_UUID
             and require_agent_host
             and agent_block(project.config) is not None
+            and not uses_sandbox_placement(identity.session_overrides, project.config)
             and saved_host(identity) is None
         ):
             # An agent's Lead needs its host saved; one started without it never gets placed.
