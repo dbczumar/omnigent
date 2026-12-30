@@ -297,8 +297,8 @@ the mode's skill:
 - **Here:** a quick answer in this reply, a small edit to \
 a task on your board, or a small change you can make and check here: load the \
 `omni-quick-answers` skill.
-- **Automation:** something to run on a schedule or an event, or watching an outside \
-service: load the `omni-automations` skill.
+- **Automation:** a schedule, an event, or a watch on a service or live incident: load \
+the `omni-automations` skill.
 - **Taking on a job:** an ongoing responsibility with no finished state, such as "keep \
 my PRs moving": load the `omni-standing-jobs` skill.
 - **Hand off:** a job they ask to hand off, a doc or multi-step job, a change others would see, \
