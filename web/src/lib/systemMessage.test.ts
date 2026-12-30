@@ -489,6 +489,7 @@ const BRIEF_CLOSING = [
 const BRIEF_GUARDS = [
   "Investigating is read-only: post to an outside service as the owner (a note, comment, reply, message, issue or pull request) only if the person asked for that post. Otherwise leave it out, and if a post would help, ask the owner one plain question in your reply.",
   "Before you conclude that a service has no tools here, search for them with tool search if your harness has it. If its MCP server is still connecting, wait and check again, for up to two minutes in all; only then say the service is unreachable.",
+  "If you couldn't do what this automation asks (something it needs is missing, unreadable or unreachable), first report the run with sys_scheduled_run_report, blocked or failed with a one-line reason, then end with an OUTCOME line saying what stopped you.",
 ].join("\n");
 
 function agentRunBrief(name: string, scope = ""): string {
@@ -533,6 +534,12 @@ describe("stripAgentRunBrief", () => {
     const older = agentRunBrief("Triage", TRIGGER_SCOPE).replace(`${BRIEF_GUARDS}\n`, "");
     expect(older).not.toContain("Investigating is read-only");
     expect(stripAgentRunBrief(`Watch PagerDuty.\n\n${older}`)).toBe("Watch PagerDuty.");
+  });
+
+  it("hides a brief stored before runs were told to report a job they couldn't do", () => {
+    const older = agentRunBrief("Triage incidents").replace(/If you couldn't do[^\n]*\n/, "");
+    expect(older).not.toContain("sys_scheduled_run_report");
+    expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
 
   it("hides a brief stored with the first wording of the tool-search line", () => {

@@ -419,6 +419,12 @@ const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
   "up to two minutes in all; only then say the service is unreachable.\n";
+// Briefs stored before runs were told to report a job they couldn't do lack this line.
+const COULD_NOT_LINE =
+  "If you couldn't do what this automation asks (something it needs is missing, " +
+  "unreadable or unreachable), first report the run with sys_scheduled_run_report, " +
+  "blocked or failed with a one-line reason, then end with an OUTCOME line saying what " +
+  "stopped you.\n";
 // Briefs from a short-lived earlier build waited about 30 seconds instead.
 const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
   "up to two minutes in all",
@@ -467,6 +473,7 @@ function escapeRegExp(text: string): string {
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
+    `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${[BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD].map(escapeRegExp).join("|")})$`,
 );

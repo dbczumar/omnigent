@@ -114,11 +114,13 @@ def install_match_run_requester(requester: MatchRunRequester | None) -> None:
     _match_run_requester = requester
 
 
-def note_agent_run(project: Project | None, task: ScheduledTask) -> None:
+def note_agent_run(
+    project: Project | None, task: ScheduledTask, *, can_report: bool = True
+) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's."""
     slot = AGENT_RUN_BRIEF.get()
     if slot is not None and not slot and is_agent_project(project):
-        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get()))
+        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get(), can_report=can_report))
 
 
 def current_agent_brief() -> str | None:
@@ -325,11 +327,15 @@ def source_label(task: ScheduledTask) -> str:
     return f"via {service} · {task.name}"[:_LABEL_VALUE_MAX_CHARS]
 
 
-def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
+def agent_run_brief(
+    task: ScheduledTask, *, match: str | None = None, can_report: bool = True
+) -> str:
     """How an agent run reports what it did, appended to the automation's prompt.
 
     A trigger check may instead list the items it found, so each runs on its own; the
-    run for one of them, *match*, is told to handle only it.
+    run for one of them, *match*, is told to handle only it. Without *can_report* (a run
+    that continues a session, saved once its prompt is in), it isn't told to report a
+    job it couldn't do.
     """
     if match is not None:
         scope = (
@@ -346,6 +352,15 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         )
     else:
         scope = ""
+    # Without a report, a run that couldn't do its job is saved as succeeded.
+    could_not = (
+        "If you couldn't do what this automation asks (something it needs is missing, "
+        "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
+        "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
+        "stopped you.\n"
+        if can_report
+        else ""
+    )
     return (
         f"{AGENT_RUN_BRIEF_MARKER}\n"
         f"You are handling this automation ({task.name!r}) as yourself, the agent. "
@@ -359,6 +374,7 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
         "Before you conclude that a service has no tools here, search for them with tool search "
         "if your harness has it. If its MCP server is still connecting, wait and check again, for "
         "up to two minutes in all; only then say the service is unreachable.\n"
+        + could_not
         + scope
         + "Finish your final reply with exactly one of these:\n"
         "- If it was quick and nothing needs tracking (a question answered, an alert "
