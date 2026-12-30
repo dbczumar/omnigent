@@ -10,13 +10,24 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests._helpers.host import isolated_host
+from tests._helpers.session import post_session_bundle
+from tests.e2e_ui.conftest import _build_hello_world_bundle
 from tests.e2e_ui.sessions._sidebar_helpers import patch_session
+
+_DESKTOP = {"width": 1280, "height": 800}
+_PHONE = {"width": 390, "height": 844}
+_CATALOG = [
+    {"id": "claude-opus-5-5", "model": "claude-opus-5-5", "displayName": "Claude Opus 5.5"},
+    {"id": "claude-sonnet-5", "model": "claude-sonnet-5", "displayName": "Claude Sonnet 5"},
+]
 
 
 def test_rename_on_settings_page_shows_in_chat_header_and_agents_list(
@@ -83,7 +94,7 @@ def _screenshot(page: Page, name: str) -> None:
 def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
     page: Page, seeded_session: tuple[str, str], viewport: dict[str, int], phone: bool
 ) -> None:
-    """Owner alone under People, Transfer in Manage, and the harness under Advanced."""
+    """Owner alone under People, Transfer in Manage, and the harness in the Model group."""
     base_url, _ = seeded_session
     page.set_viewport_size(viewport)
     created = httpx.post(
@@ -110,9 +121,11 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
         assert box["height"] >= 44, box
 
     expect(page.get_by_role("heading", name="Workers", exact=True)).to_have_count(0)
-    advanced = page.get_by_test_id("agent-settings-advanced")
-    expect(advanced.get_by_role("heading", name="Advanced")).to_be_visible()
-    expect(advanced).to_contain_text("Default harness for new workers")
+    # The harness sits with the model and effort, so no Advanced section is left.
+    expect(page.get_by_test_id("agent-settings-advanced")).to_have_count(0)
+    expect(page.get_by_test_id("agent-settings-model")).to_contain_text(
+        "Default harness for new workers"
+    )
     # On a phone every control is a 44px tap target; desktop keeps its compact rows.
     controls = page.locator(".agent-settings-touch").evaluate(
         """root => [...root.querySelectorAll('button, a[href], input:not([type="hidden"])')]
@@ -139,7 +152,7 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
 def test_agent_settings_show_its_model_effort_and_host(
     page: Page, seeded_session: tuple[str, str], viewport: dict[str, int], phone: bool
 ) -> None:
-    """The Model group names the agent's host and holds its default model and effort, editable."""
+    """The Model group holds the default model, effort and harness, editable, then the host."""
     base_url, _ = seeded_session
     page.set_viewport_size(viewport)
     created = httpx.post(
@@ -156,7 +169,9 @@ def test_agent_settings_show_its_model_effort_and_host(
     effort_trigger = model.get_by_role("combobox", name="Default effort")
     expect(model_trigger).to_be_visible(timeout=30_000)
     expect(effort_trigger).to_be_visible()
-    expect(model.get_by_test_id("agent-settings-host")).to_be_visible()
+    # Read-only where the board's harness route is off, as on this server.
+    expect(model).to_contain_text("Default harness for new workers")
+    expect(model.get_by_test_id("agent-settings-host")).to_have_text("Not set")
     if phone:
         for trigger in (model_trigger, effort_trigger):
             box = trigger.bounding_box()
@@ -173,3 +188,99 @@ def test_agent_settings_show_its_model_effort_and_host(
     saved = httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}", timeout=10.0).json()
     assert saved["model"], saved
     _screenshot(page, f"{shot}-picked")
+
+
+@pytest.fixture
+def online_host(live_server: str, mock_llm_server_url: str, tmp_path: Path) -> Iterator[str]:
+    """A real ``omnigent host`` daemon on the mock LLM; yields its host id once online."""
+    with (
+        httpx.Client(base_url=live_server) as client,
+        isolated_host(
+            tmp_path / "host",
+            live_server,
+            env={"OPENAI_BASE_URL": f"{mock_llm_server_url}/v1", "OPENAI_API_KEY": "mock-key"},
+        ) as host,
+    ):
+        host.wait_online(client, timeout=90, poll_interval=1)
+        yield host.host_id
+
+
+@pytest.mark.timeout(600)
+def test_agent_settings_show_the_chats_host_and_what_default_resolves_to(
+    page: Page,
+    live_server: str,
+    online_host: str,
+    tmp_path: Path,
+) -> None:
+    """An agent whose board saves no host still shows the host its chat runs on.
+
+    The pickers name what Default resolves to on that host, the same pick the
+    server makes for a new chat.
+    """
+    base_url = live_server
+    host_id = online_host
+    created = httpx.post(
+        f"{base_url}/v1/omni-agents",
+        json={"name": f"Host agent {uuid.uuid4().hex[:6]}"},
+        timeout=10.0,
+    )
+    created.raise_for_status()
+    agent = created.json()
+    assert not agent.get("host_id"), agent
+    response = post_session_bundle(
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"host_id": host_id, "workspace": str(tmp_path), "title": "Agent chat"},
+        timeout=30.0,
+    )
+    assert response.is_success, response.text
+    chat_id = response.json()["session_id"]
+    patch_session(
+        base_url,
+        chat_id,
+        project_id=agent["project_id"],
+        labels={"omni_agent_thread": agent["id"]},
+    )
+    httpx.put(
+        f"{base_url}/v1/omni-agents/{agent['id']}/thread",
+        json={"conversation_id": chat_id},
+        timeout=10.0,
+    ).raise_for_status()
+    # The rig's host has no Claude Code to list models, so the host's catalog and the
+    # server's pick from it are answered in the browser.
+    page.route(
+        re.compile(r".*/harnesses/[^/]+/model-options$"),
+        lambda route: route.fulfill(json={"status": "ok", "models": _CATALOG}),
+    )
+    page.route(
+        re.compile(r".*/harnesses/[^/]+/agent-defaults\?.*"),
+        lambda route: route.fulfill(json={"model": "claude-opus-5-5", "effort": "medium"}),
+    )
+    host_name = next(
+        host["name"]
+        for host in httpx.get(f"{base_url}/v1/hosts", timeout=10.0).json()["hosts"]
+        if host["host_id"] == host_id
+    )
+
+    for viewport, label in ((_DESKTOP, "desktop"), (_PHONE, "phone")):
+        page.set_viewport_size(viewport)
+        page.goto(f"{base_url}/agents/{agent['id']}")
+        model = page.get_by_test_id("agent-settings-model")
+        host = model.get_by_test_id("agent-settings-host")
+        expect(host).to_contain_text(host_name, timeout=30_000)
+        expect(host.get_by_test_id("agent-settings-host-status")).to_have_attribute(
+            "data-status", "online"
+        )
+        expect(host.get_by_test_id("agent-settings-host-icon")).to_be_visible()
+        expect(model.get_by_role("combobox", name="Default model")).to_have_text(
+            "Default · Claude Opus 5.5", timeout=30_000
+        )
+        expect(model.get_by_role("combobox", name="Default effort")).to_have_text(
+            "Default · Medium"
+        )
+        expect(model.get_by_test_id("agent-settings-model-helper")).to_have_text(
+            "Running chats keep their model. Workers use any online host."
+        )
+        model.scroll_into_view_if_needed()
+        _screenshot(page, f"agent-settings-model-host-{label}")

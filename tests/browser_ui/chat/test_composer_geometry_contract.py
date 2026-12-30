@@ -638,6 +638,8 @@ def test_picker_rows_follow_the_row_grid(
             for segment in segment_boxes:
                 assert segment["y"] == pytest.approx(first["y"], abs=TOLERANCE)
                 assert segment["height"] == pytest.approx(first["height"], abs=TOLERANCE)
+                # The levels share the row evenly, so a picked "Medium" doesn't crowd "High".
+                assert segment["width"] == pytest.approx(first["width"], abs=TOLERANCE)
             assert first["y"] + first["height"] <= model_boxes[0]["y"]
         else:
             submenu.locator('[data-testid="composer-agent-models"] [data-active="true"]').hover()

@@ -53,10 +53,13 @@ const MobileHeaderActionsContext = createContext<{
 
 /** The session's harness menu, offered as one item of the header's ⋯ menu on a phone. */
 export interface HeaderHarnessEntry {
-  sessionId: string;
+  /** `null` for a page with no session yet, such as an agent's empty chat. */
+  sessionId: string | null;
   /** Names the current harness and model, e.g. "Claude Code · Opus 5.5". */
   label: string;
   icon: ReactNode;
+  /** Shown but can't be opened, as when there's nothing to switch to. */
+  disabled?: boolean;
   /** Opens the harness menu; focus goes back to *returnFocusTo* when it closes. */
   open: (returnFocusTo?: HTMLElement | null) => void;
 }
@@ -260,14 +263,16 @@ export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
   const setEntry = useContext(HeaderHarnessEntryContext)?.setEntry;
   const sessionId = entry?.sessionId ?? null;
   const label = entry?.label ?? null;
+  const disabled = entry?.disabled ?? false;
   // The icon and opener are read when used, so the offer is only renewed for a new label.
   const latest = useRef(entry);
   latest.current = entry;
   useEffect(() => {
-    if (!setEntry || sessionId === null || label === null) return;
+    if (!setEntry || label === null) return;
     const offered: HeaderHarnessEntry = {
       sessionId,
       label,
+      disabled,
       get icon() {
         return latest.current?.icon ?? null;
       },
@@ -275,7 +280,7 @@ export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
     };
     setEntry(() => offered);
     return () => setEntry((current) => (current === offered ? null : current));
-  }, [setEntry, sessionId, label]);
+  }, [setEntry, sessionId, label, disabled]);
 }
 
 /** The harness menu *sessionId*'s composer offers the header, if any. */

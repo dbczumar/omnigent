@@ -115,7 +115,7 @@ from omnigent.factory.stages import (
     stage_settings_fingerprint,
 )
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
-from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.factory.system_actors import BUDGET_AGENT_ID, TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
     OUTPUT_URL_MAX_CHARS,
@@ -685,7 +685,7 @@ def event_view(
         "created_at": event.created_at,
     }
     # The reserved system writers' user id is the owner's; only the display uses this.
-    if event.actor.agent_id in (SYSTEM_ACTOR, TASK_PROGRESS_AGENT_ID):
+    if event.actor.agent_id in (SYSTEM_ACTOR, TASK_PROGRESS_AGENT_ID, BUDGET_AGENT_ID):
         view["system"] = True
     return view
 
