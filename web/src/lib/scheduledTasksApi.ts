@@ -707,6 +707,29 @@ export async function listScheduledTaskRuns(id: string): Promise<ScheduledTaskRu
   return (body.runs ?? []).map(runFromWire);
 }
 
+/**
+ * One page of a task's runs, most recent first. `nextCursor` is the `after` for the next page,
+ * or null on the last page.
+ */
+export async function listScheduledTaskRunsPage(
+  id: string,
+  { after, limit }: { after: string | null; limit: number },
+): Promise<{ runs: ScheduledTaskRun[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (after !== null) params.set("after", after);
+  const res = await authenticatedFetch(
+    `/v1/scheduled-tasks/${encodeURIComponent(id)}/runs?${params}`,
+  );
+  const body = await readJsonOrThrow<{
+    runs: ScheduledTaskRunWire[];
+    next_cursor?: string | null;
+  }>(res);
+  return {
+    runs: (body.runs ?? []).map(runFromWire),
+    nextCursor: body.next_cursor ?? null,
+  };
+}
+
 /** The outcomes a task's run counts are split by, in the order its chart stacks them. */
 export const RUN_OUTCOMES = ["succeeded", "failed", "skipped", "inProgress"] as const;
 

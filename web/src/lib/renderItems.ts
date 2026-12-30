@@ -2344,7 +2344,13 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId;
   }
   if (a.kind === "filed_task" && b.kind === "filed_task") {
-    return a.itemId === b.itemId && a.title === b.title && a.source === b.source;
+    return (
+      a.itemId === b.itemId &&
+      a.title === b.title &&
+      a.source === b.source &&
+      a.filedAt === b.filedAt &&
+      a.projectId === b.projectId
+    );
   }
   if (a.kind === "subagent_activity" && b.kind === "subagent_activity") {
     return a.itemId === b.itemId && a.data === b.data;

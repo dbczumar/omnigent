@@ -3,6 +3,7 @@ import { openAgentChatTask } from "@/components/blocks/FactoryTicketLink";
 import { ACTIVITY_LINK_CLASS } from "@/components/blocks/TaskActivityMessage";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { useNavigate } from "@/lib/routing";
+import { formatMessageTimestamp } from "@/lib/relativeTime";
 import { cn } from "@/lib/utils";
 
 /**
@@ -25,7 +26,6 @@ export function FiledTaskLine({
 }) {
   const navigate = useNavigate();
   const conversationId = useScopedConversationId();
-  const when = new Date(filedAt * 1000);
   return (
     <div
       className="not-prose flex w-full min-w-0 items-center gap-2 py-2 text-sm text-muted-foreground"
@@ -39,6 +39,7 @@ export function FiledTaskLine({
           <button
             type="button"
             className={cn(ACTIVITY_LINK_CLASS, "min-w-0 truncate")}
+            title={title}
             // A task that can't be read leaves the chat as it was.
             onClick={() =>
               void openAgentChatTask(conversationId, projectId, ticketId, navigate).catch(
@@ -49,14 +50,16 @@ export function FiledTaskLine({
             {title}
           </button>
         ) : (
-          <span className="min-w-0 truncate text-foreground">{title}</span>
+          <span className="min-w-0 truncate text-foreground" title={title}>
+            {title}
+          </span>
         )}{" "}
         <span className="max-w-[50%] shrink-0 truncate" data-testid="filed-task-line-source">
           from {source}
         </span>
       </span>
-      <time className="shrink-0 tabular-nums" dateTime={when.toISOString()}>
-        {when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+      <time className="shrink-0 tabular-nums" dateTime={new Date(filedAt * 1000).toISOString()}>
+        {formatMessageTimestamp(filedAt)}
       </time>
     </div>
   );

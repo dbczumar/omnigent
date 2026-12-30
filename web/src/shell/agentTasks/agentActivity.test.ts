@@ -22,6 +22,7 @@ import {
   watchAccessibleName,
   watchSourceLabel,
   watchSourceOf,
+  oldestStampedBlockS,
   watchFiledTasksOf,
   withFiledTaskBubbles,
   workerSessionIds,
@@ -485,5 +486,51 @@ describe("withFiledTaskBubbles", () => {
   it("returns the same bubbles when no task was filed", () => {
     const bubbles = [bubble("user", 100)];
     expect(withFiledTaskBubbles(bubbles, [])).toBe(bubbles);
+  });
+
+  it("keeps a line for a task filed before the first page as the first row", () => {
+    const out = withFiledTaskBubbles([bubble("user", 300)], [filed("old", 50)]);
+    expect(out.map((item) => ("itemId" in item ? item.itemId : null))).toEqual([
+      "filed_task:old",
+      "user-300",
+    ]);
+  });
+
+  it("leaves out a line older than the oldest loaded bubble while history is unloaded", () => {
+    const bubbles = [bubble("user", 300), bubble("assistant", 400)];
+    const out = withFiledTaskBubbles(bubbles, [filed("older", 200), filed("loaded", 350)], true);
+    expect(out.map((item) => ("itemId" in item ? item.itemId : null))).toEqual([
+      "user-300",
+      "filed_task:loaded",
+      "assistant-400",
+    ]);
+  });
+
+  it("keeps a line older than the oldest loaded bubble once all history is loaded", () => {
+    const out = withFiledTaskBubbles([bubble("user", 300)], [filed("older", 200)], false);
+    expect(out[0]).toMatchObject({ kind: "filed_task", ticketId: "older" });
+  });
+
+  it("places an appended line before a trailing compaction indicator", () => {
+    const compacting = { kind: "compaction_loading", itemId: "compacting" } as unknown as Bubble;
+    const out = withFiledTaskBubbles([bubble("user", 100), compacting], [filed("late", 500)]);
+    expect(out.map((item) => ("itemId" in item ? item.itemId : null))).toEqual([
+      "user-100",
+      "filed_task:late",
+      "compacting",
+    ]);
+  });
+});
+
+describe("oldestStampedBlockS", () => {
+  it("reads the first stamped block, falling back to the client stamp", () => {
+    expect(
+      oldestStampedBlockS([
+        { ctx: {} },
+        { ctx: { clientCreatedAtS: 40 } },
+        { ctx: { createdAtS: 90 } },
+      ]),
+    ).toBe(40);
+    expect(oldestStampedBlockS([{ ctx: {} }])).toBeNull();
   });
 });

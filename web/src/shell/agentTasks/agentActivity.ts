@@ -351,16 +351,39 @@ function bubbleTimeS(bubble: Bubble): number | null {
 }
 
 /**
+ * When the oldest loaded item was sent or started, in epoch seconds, or null when none is
+ * stamped. The chat's first block is the oldest loaded one, so this reads from the front.
+ */
+export function oldestStampedBlockS(
+  blocks: readonly { ctx: { createdAtS?: number; clientCreatedAtS?: number } }[],
+): number | null {
+  for (const block of blocks) {
+    const time = block.ctx.createdAtS ?? block.ctx.clientCreatedAtS;
+    if (time !== undefined) return time;
+  }
+  return null;
+}
+
+/**
  * The transcript's bubbles with each task's line placed in time order: before the first bubble
- * stamped later than the task was filed, else at the end. Returns the same array when none is due.
+ * stamped later than the task was filed, else at the end, ahead of any trailing compaction
+ * indicator. While older history is unloaded, a line older than the oldest loaded bubble is left
+ * out, since it belongs with that history when its page loads. Returns the same array when no
+ * line is due.
  */
 export function withFiledTaskBubbles(
   bubbles: readonly Bubble[],
   tasks: readonly WatchFiledTask[],
+  hasMoreHistory = false,
 ): Bubble[] {
   if (tasks.length === 0) return bubbles as Bubble[];
+  const oldestLoadedS = hasMoreHistory
+    ? bubbles.map(bubbleTimeS).find((time): time is number => time !== null)
+    : undefined;
   const out = bubbles.slice();
+  let added = false;
   for (const task of tasks) {
+    if (oldestLoadedS !== undefined && task.filedAt < oldestLoadedS) continue;
     const line: Bubble = {
       kind: "filed_task",
       itemId: `filed_task:${task.ticketId}`,
@@ -370,12 +393,18 @@ export function withFiledTaskBubbles(
       source: task.source,
       filedAt: task.filedAt,
     };
+    added = true;
     const at = out.findIndex((bubble) => {
       const time = bubbleTimeS(bubble);
       return time !== null && time > task.filedAt;
     });
-    if (at < 0) out.push(line);
-    else out.splice(at, 0, line);
+    if (at >= 0) {
+      out.splice(at, 0, line);
+      continue;
+    }
+    let end = out.length;
+    while (end > 0 && out[end - 1]!.kind === "compaction_loading") end--;
+    out.splice(end, 0, line);
   }
-  return out;
+  return added ? out : (bubbles as Bubble[]);
 }
