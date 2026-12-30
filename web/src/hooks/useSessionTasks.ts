@@ -49,6 +49,12 @@ export interface SessionTasksView extends SessionTaskList {
    */
   paused: PausedLabel | null;
   /**
+   * Whether the person can ask the agent to continue the plan: it's idle with
+   * tasks it could run, whatever the reason it stopped or is waiting. Unlike
+   * `paused`, a reply leaves it true, since the next step is still runnable.
+   */
+  continuable: boolean;
+  /**
    * Whether the list had finished before the person's latest message: it was an
    * earlier job's, so the chat's preview leaves it out. The Plan tab still shows it.
    */
@@ -118,6 +124,7 @@ export function useSessionTasks(
     journalSupported,
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
+    continuable: !replySettling && pausedLabel(tasks.progress, entries, sessionWorking) !== null,
     paused: replySettling
       ? null
       : pausedLabel(
