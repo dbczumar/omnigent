@@ -12,7 +12,7 @@ call itself.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.guidance import (
@@ -32,6 +32,7 @@ from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME
 from omnigent.omni_agents.project_leads import LEAD_MESSAGE_TOOL_NAME
 from omnigent.omni_agents.scope import agent_project_id, is_team_session
 from omnigent.omni_agents.skill_tools import DELETE_TOOL, LIST_TOOL, READ_TOOL, WRITE_TOOL
+from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
 if TYPE_CHECKING:
     from omnigent.entities import Conversation
@@ -84,6 +85,13 @@ FRONT_LEAD_FACTORY_TOOLS = frozenset(
     }
 )
 
+#: Why a scheduled run's prompt is refused: nobody is there to answer a card, so the work
+#: is handed off, where its approval waits under Waiting on you.
+UNATTENDED_RUN_REFUSAL = (
+    "Not run: this scheduled run has no one to answer an approval. Hand this work off as a "
+    f"task with {TASK_TOOL_NAME}, where its approval waits under Waiting on you."
+)
+
 #: Claude Code's names for them: the Omnigent relay serves Factory tools under its service.
 #: The chat also replies to an agent session that handed it work.
 FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS = frozenset(
@@ -123,26 +131,30 @@ def is_read_only_factory_lookup(tool_name: str) -> bool:
     return tool_name in READ_ONLY_FACTORY_CLAUDE_TOOLS
 
 
-def front_lead_auto_allows(
+def front_lead_prompt_answer(
     factory: FactoryRuntime, conversation: Conversation, tool_name: str
-) -> bool:
-    """Whether *conversation* is a person's chat with an agent (or a helper it started)
-    and *tool_name* is one it calls without a prompt. Any other call keeps its prompt,
-    which the person answers in the chat. Fails closed, so the prompt shows."""
-    if (
-        tool_name in FRONT_LEAD_PROMPTED_CLAUDE_TOOLS
-        or tool_name not in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
-    ):
-        return False
+) -> Literal["allow", "deny"] | None:
+    """The server's answer to Claude Code's prompt for *tool_name* in *conversation*.
+
+    ``"allow"`` for a call a person's chat with an agent (or a helper it started) makes
+    unprompted. A scheduled run of such a chat has nobody to answer a card, so any call it
+    would prompt for is ``"deny"``. ``None`` leaves the prompt to show: every other call in
+    a person's chat, and any session outside one. Fails closed, so the prompt shows."""
+    if tool_name in FRONT_LEAD_PROMPTED_CLAUDE_TOOLS:
+        return None
     try:
         if agent_project_id(factory, conversation) is None:
-            return False
+            return None
         root_id = conversation.root_conversation_id or conversation.id
         # A helper whose root can't be read might be a worker's, so it keeps the prompt.
         if root_id != conversation.id and factory.session_conversation(root_id) is None:
-            return False
-        return not is_team_session(factory, conversation)
+            return None
+        if is_team_session(factory, conversation):
+            return None
     except Exception:
         # Any failure to read the session or project leaves Claude Code's prompt in place.
         _logger.warning("Couldn't tell whether %s is a front lead", conversation.id, exc_info=True)
-        return False
+        return None
+    if tool_name in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS:
+        return "allow"
+    return "deny" if SCHEDULED_TASK_RUN_LABEL_KEY in conversation.labels else None

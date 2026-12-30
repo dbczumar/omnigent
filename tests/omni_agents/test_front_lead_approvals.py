@@ -8,6 +8,7 @@ where its approval will appear.
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from omnigent.omni_agents.guidance import (
     ROLE_OMNI_GUIDANCE,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
+from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 from tests._helpers.omni_guidance import flat, skill_text
 
 # Wording that hands the person a command to run: a `!` shell line, "run it yourself", or
@@ -81,3 +83,20 @@ def test_the_hand_off_skill_says_where_a_long_jobs_approval_will_appear() -> Non
         "under Waiting on you."
     ) in skill
     assert "A small write or command that needs approval stays in the chat" in skill
+
+
+def test_a_scheduled_run_in_a_persons_chat_is_refused_because_no_one_can_answer_its_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(unprompted, "agent_project_id", lambda factory, conversation: "project")
+    monkeypatch.setattr(unprompted, "is_team_session", lambda factory, conversation: False)
+    run = SimpleNamespace(
+        id="run-session", root_conversation_id=None, labels={SCHEDULED_TASK_RUN_LABEL_KEY: "run"}
+    )
+    chat = SimpleNamespace(id="chat-session", root_conversation_id=None, labels={})
+    allowed = next(iter(unprompted.FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS))
+
+    assert unprompted.front_lead_prompt_answer(object(), run, "Bash") == "deny"
+    assert unprompted.front_lead_prompt_answer(object(), chat, "Bash") is None
+    assert unprompted.front_lead_prompt_answer(object(), run, allowed) == "allow"
+    assert "`!`" not in unprompted.UNATTENDED_RUN_REFUSAL
