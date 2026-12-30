@@ -59,6 +59,17 @@ _ATTRIBUTION_KEYS = frozenset(
 )
 
 
+def _single_spaced(text: str) -> bool:
+    """No leading, trailing or repeated whitespace and no line breaks of any kind, so the
+    stored line matches what :func:`violations` reads back from a message."""
+    return text == " ".join(text.split())
+
+
+def _is_attribution_key(key: str) -> bool:
+    folded = key.casefold()
+    return folded in _ATTRIBUTION_KEYS or folded.endswith("-by")
+
+
 class RepoPolicy(BaseModel):
     """One repo's attribution rules, as its owner set them."""
 
@@ -83,7 +94,7 @@ class RepoPolicy(BaseModel):
         if value is None:
             return None
         match = _SIGNOFF.fullmatch(value)
-        if match is None or not match["name"].strip() or match["name"] != match["name"].strip():
+        if match is None or not match["name"].strip() or not _single_spaced(value):
             raise ValueError('must look like "Name <email>"')
         return value
 
@@ -93,7 +104,7 @@ class RepoPolicy(BaseModel):
         for trailer in value:
             if (
                 len(trailer) > TRAILER_MAX_CHARS
-                or trailer != trailer.strip()
+                or not _single_spaced(trailer)
                 or not _TRAILER.fullmatch(trailer)
             ):
                 raise ValueError('each allowed trailer must be one "Key: value" line')
@@ -228,15 +239,28 @@ def pr_body(body: str) -> str:
 
 
 def _attribution_lines(text: str, kind: Literal["commit", "pr"]) -> list[tuple[str, str]]:
-    """Every attribution trailer in *text* as (key as written, value), wherever it sits, with
-    folded continuation lines joined. A commit's subject line never counts."""
-    lines = text.strip().splitlines()
+    """Every attribution trailer in *text* as (key as written, value), with folded continuation
+    lines joined. An attribution key (Co-authored-by, any ``*-by`` and the like) counts
+    wherever it sits; in a commit, so does every line of a final paragraph git reads as a
+    trailer block. A commit's subject line never counts."""
+    lines = [line.rstrip("\r") for line in text.strip().split("\n")]
     if kind == "commit":
         lines = lines[1:]
+    block_start = len(lines)
+    if kind == "commit":
+        while block_start > 0 and lines[block_start - 1].strip():
+            block_start -= 1
+        block = lines[block_start:]
+        if not block or not all(
+            _LOOSE_TRAILER.fullmatch(line) or line[:1].isspace() for line in block
+        ):
+            block_start = len(lines)
     found: list[tuple[str, str]] = []
     for index, line in enumerate(lines):
+        if line[:1].isspace() and index >= block_start:
+            continue
         match = _LOOSE_TRAILER.fullmatch(line)
-        if match is None or match["key"].casefold() not in _ATTRIBUTION_KEYS:
+        if match is None or not (index >= block_start or _is_attribution_key(match["key"])):
             continue
         value = match["value"].strip()
         for follow in lines[index + 1 :]:

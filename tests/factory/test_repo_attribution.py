@@ -345,3 +345,48 @@ def test_an_unset_or_valid_document_is_readable() -> None:
     assert not repo_attribution_unreadable({})
     stored = {"repos": [_policy().model_dump(mode="json")]}
     assert not repo_attribution_unreadable({REPO_ATTRIBUTION_SETTING: stored})
+
+
+@pytest.mark.parametrize(
+    "trailer", ["Assisted-by: Example Bot <bot@example.com>", "Generated-with: Example Bot"]
+)
+def test_an_unlisted_trailer_in_a_public_commit_trailer_block_is_reported(trailer: str) -> None:
+    message = commit_message(_policy(), "Fix the parser", "Body.").rstrip("\n") + f"\n{trailer}\n"
+    assert violations(_policy(), message, kind="commit") == [
+        f'commit message for {REPO} has a trailer the policy does not allow: "{trailer}"'
+    ]
+
+
+def test_any_by_trailer_in_a_public_pr_body_is_reported() -> None:
+    body = pr_body("Changed the parser.\n\nAssisted-by: Example Bot\n\nThanks.")
+    assert len(violations(_policy(), body, kind="pr")) == 1
+
+
+def test_a_trailer_on_a_crlf_line_is_still_read() -> None:
+    message = (
+        f"Fix\r\n\r\nBody.\r\n\r\nSigned-off-by: {SIGNOFF}\r\nCo-authored-by: Bot <b@x.io>\r\n"
+    )
+    assert violations(_policy(), message, kind="commit") == [
+        f"commit message for {REPO} has a trailer the policy does not allow: "
+        '"Co-authored-by: Bot <b@x.io>"'
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"signoff": "Jane  Example <jane@example.com>"},
+        {"signoff": "Jane\tExample <jane@example.com>"},
+        {"allowed_trailers": ["Reviewed-by: A <a@b.io>\u2028Co-authored-by: Bot <c@d.io>"]},
+        {"allowed_trailers": ["Reviewed-by: A  B <a@b.io>"]},
+    ],
+)
+def test_a_sign_off_or_trailer_with_odd_whitespace_is_refused(change: dict) -> None:
+    with pytest.raises(Exception, match="must"):
+        _policy(**change)
+
+
+def test_every_line_built_for_a_policy_passes_its_own_check() -> None:
+    policy = _policy(allowed_trailers=["Reviewed-by: Pat Example <pat@example.com>"])
+    message = commit_message(policy, "Fix the parser", "Body.")
+    assert violations(policy, message, kind="commit") == []
