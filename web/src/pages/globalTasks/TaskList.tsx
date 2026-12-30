@@ -614,8 +614,8 @@ export function TaskRow({
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
   const needsYou = recovery != null || asks.length > 0;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  // A task in hand spins, unless a person has to answer it first.
-  const working = task.state !== "done" && !needsYou && task.spinning === true;
+  // The server settles whether a task spins: a task waiting on a person or stuck doesn't.
+  const working = task.spinning === true;
   // The step is the live worker's; a task that spins without one has none to show.
   const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);

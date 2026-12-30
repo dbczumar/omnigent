@@ -1,5 +1,5 @@
-// Which agents and tasks have a turn running, for the spinners on their rows. The server
-// answers for the agent's task workers and older chats; the sidebar's session lists carry
+// Which agents have a turn running or a task in hand, for the spinners on their rows. The
+// server answers for each agent's own board and older chats; the sidebar's session lists carry
 // the caller's own loaded chats live, so a chat that starts spins before the next poll.
 
 import { useCallback, useMemo, useSyncExternalStore } from "react";

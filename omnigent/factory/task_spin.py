@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
+from omnigent.factory.assignees import ASSIGNEE_LABEL, Roles, assigned_identity, assigned_person
 from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.omni_agents.task_projects import TASK_PROJECT_LABEL
 
@@ -20,18 +20,31 @@ from omnigent.omni_agents.task_projects import TASK_PROJECT_LABEL
 STUCK_AFTER_SECONDS = 2 * 24 * 3600
 
 
-def assigned_to_agent(labels: Iterable[Mapping[str, Any]], agent_board: bool) -> bool:
-    """Whether the task is an agent's: it sits on an agent's own board, a role is its
-    assignee, a chat handed it to an agent, or it's realized through another project."""
+def assigned_to_agent(
+    labels: Iterable[Mapping[str, Any]], agent_board: bool, roles: Roles | None = None
+) -> bool:
+    """Whether the task is an agent's.
+
+    A person it's assigned to is not an agent's task, even on an agent's board. A role
+    counts only while the board still has it, not retired. Without an assignee, the task
+    is an agent's when it sits on an agent's board, a chat handed it over, or it's
+    realized through another project.
+    """
+    labels = list(labels)
+    assignee = next(
+        (label.get("value") for label in labels if label.get("key") == ASSIGNEE_LABEL), None
+    )
+    if assigned_person(assignee) is not None:
+        return False
+    identity = assigned_identity(assignee)
+    if identity is not None:
+        return roles is None or (identity in roles.names and identity not in roles.retired)
     if agent_board:
         return True
-    for label in labels:
-        key, value = label.get("key"), label.get("value")
-        if key == ASSIGNEE_LABEL and assigned_identity(value) is not None:
-            return True
-        if key in (HANDED_OFF_LABEL, TASK_PROJECT_LABEL) and value:
-            return True
-    return False
+    return any(
+        label.get("key") in (HANDED_OFF_LABEL, TASK_PROJECT_LABEL) and label.get("value")
+        for label in labels
+    )
 
 
 def quiet_too_long(updated_at: int, now: int) -> bool:

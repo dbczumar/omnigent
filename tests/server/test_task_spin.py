@@ -1,26 +1,41 @@
 """A task spins by one rule everywhere it shows: in progress and an agent's, and neither
-waiting on a person nor stuck. The Tasks list and the sidebar both read the server's answer.
+waiting on a person nor stuck. The Tasks list and the sidebar both read the server's answer,
+and these tests hold the two to the same answer.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
 
+from omnigent.factory.assignees import ASSIGNEE_LABEL, Roles, identity_assignee
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
+from omnigent.factory.task_spin import assigned_to_agent
 from omnigent.factory.ticket_store import EventActor, TicketRef
+from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+from omnigent.omni_agents.working import clear_busy_cache
+from omnigent.server.auth import LEVEL_OWNER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
+    IDENTITY_AGENT_ID,
     client_for,  # noqa: F401 -- shared fixture
 )
 from tests.server.test_omni_hand_off_link import _boards, _stages
 
 #: The stage an open task sits in once work has begun; the first stage is not started.
 _IN_PROGRESS = 1
+
+
+@pytest.fixture(autouse=True)
+def _fresh_busy_answers() -> None:
+    clear_busy_cache()
 
 
 def _task(factory: Any, db_uri: str, project_id: str, stage: int, labels: Any = ()) -> Any:
@@ -35,11 +50,48 @@ def _task(factory: Any, db_uri: str, project_id: str, stage: int, labels: Any = 
     )
 
 
+def _worker(db_uri: str, factory: Any, board: str, ticket_id: str, *, prompt: bool = False) -> str:
+    """A session of Alice's linked to the ticket as its worker, stopped on a prompt if asked."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(ALICE)
+    worker = conversations.create_conversation(
+        title="Worker", agent_id=IDENTITY_AGENT_ID, project_id=board
+    )
+    permissions.grant(ALICE, worker.id, LEVEL_OWNER)
+    conversations.set_labels(worker.id, {TICKET_WORKER_LABEL_KEY: ticket_id})
+    factory.tickets.link_session(board, ticket_id, worker.id)
+    if prompt:
+        conversations.set_pending_elicitation_count(worker.id, 1)
+    return worker.id
+
+
+def _rows(factory: Any, board: str | None = None) -> list[dict[str, Any]]:
+    if board is None:
+        return list_tasks(factory, ALICE, show="mine", done_days=365)["data"]
+    return list_tasks(factory, ALICE, project_id=board, agent_filter="all", done_days=0)["data"]
+
+
 def _row(factory: Any, ticket_id: str) -> dict[str, Any]:
-    rows = list_tasks(factory, ALICE, show="mine", done_days=365)["data"]
-    matches = [row for row in rows if row["id"] == ticket_id]
-    assert len(matches) == 1, [row["id"] for row in rows]
+    matches = [row for row in _rows(factory) if row["id"] == ticket_id]
+    assert len(matches) == 1, [row["id"] for row in _rows(factory)]
     return matches[0]
+
+
+async def _busy_agents(client: Any) -> list[str]:
+    response = await client.get("/v1/omni-agents/working", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()["agents"]
+
+
+async def _spins_and_busy(client: Any, factory: Any, board: str, ticket_id: str) -> bool:
+    """Whether the task spins on the Tasks list, after asserting the sidebar agrees with
+    the list about the board as a whole."""
+    rows = _rows(factory, board)
+    spinning = any(row["id"] == ticket_id and row["spinning"] for row in rows)
+    clear_busy_cache()
+    assert (board in await _busy_agents(client)) == any(row["spinning"] for row in rows)
+    return spinning
 
 
 @pytest.mark.asyncio
@@ -114,14 +166,108 @@ async def test_sidebar_counts_an_agent_with_a_spinning_task(
     client = client_for("factory")
     factory = client._transport.app.state.factory
     _omni_id, builder_id = await _boards(client, db_uri)
-    task = _task(factory, db_uri, builder_id, _IN_PROGRESS)
-    waiting = _task(
-        factory, db_uri, builder_id, _IN_PROGRESS, [{"key": NEEDS_HUMAN_LABEL, "value": ""}]
-    )
+    _task(factory, db_uri, builder_id, _IN_PROGRESS)
+    _task(factory, db_uri, builder_id, _IN_PROGRESS, [{"key": NEEDS_HUMAN_LABEL, "value": ""}])
 
-    response = await client.get("/v1/omni-agents/working", headers=HEADERS)
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert {"project_id": builder_id, "ticket_id": task.id} in body["tasks"]
-    assert {"project_id": builder_id, "ticket_id": waiting.id} not in body["tasks"]
-    assert builder_id in body["agents"]
+    assert await _busy_agents(client) == [builder_id]
+
+
+@pytest.mark.asyncio
+async def test_a_person_or_a_missing_role_assignee_is_not_an_agents_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    to_person = _task(
+        factory,
+        db_uri,
+        builder_id,
+        _IN_PROGRESS,
+        [{"key": ASSIGNEE_LABEL, "value": "dana@example.com"}],
+    )
+    to_missing = _task(
+        factory,
+        db_uri,
+        builder_id,
+        _IN_PROGRESS,
+        [{"key": ASSIGNEE_LABEL, "value": identity_assignee(uuid.uuid4().hex)}],
+    )
+    unassigned = _task(factory, db_uri, builder_id, _IN_PROGRESS)
+
+    assert _row(factory, to_person.id)["spinning"] is False
+    assert _row(factory, to_missing.id)["spinning"] is False
+    assert _row(factory, unassigned.id)["spinning"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_on_the_worker_stops_its_task_spinning(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    task = _task(factory, db_uri, builder_id, _IN_PROGRESS)
+    _worker(db_uri, factory, builder_id, task.id, prompt=True)
+
+    assert _row(factory, task.id)["spinning"] is False
+    assert await _spins_and_busy(client, factory, builder_id, task.id) is False
+
+
+@pytest.mark.asyncio
+async def test_sidebar_agrees_with_the_list_on_a_parent_and_its_sub_task_on_another_board(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+
+    # A parent whose sub-task waits on a prompt: the sub-task doesn't spin, and neither does
+    # a parent that hasn't started.
+    parent = _task(factory, db_uri, builder_id, 0)
+    waiting = _task(factory, db_uri, omni_id, _IN_PROGRESS)
+    _worker(db_uri, factory, omni_id, waiting.id, prompt=True)
+    factory.tickets.place_child(
+        TicketRef(builder_id, parent.id),
+        TicketRef(omni_id, waiting.id),
+        position=None,
+        actor=EventActor(),
+    )
+    assert await _spins_and_busy(client, factory, builder_id, parent.id) is False
+
+    # A first-stage sub-task that has a worker has started, so its parent spins through it.
+    started = _task(factory, db_uri, omni_id, 0)
+    _worker(db_uri, factory, omni_id, started.id)
+    factory.tickets.place_child(
+        TicketRef(builder_id, parent.id),
+        TicketRef(omni_id, started.id),
+        position=None,
+        actor=EventActor(),
+    )
+    assert await _spins_and_busy(client, factory, builder_id, parent.id) is True
+
+    # A stuck parent doesn't spin, its spinning sub-task notwithstanding.
+    stuck = _task(
+        factory, db_uri, builder_id, 0, [{"key": STUCK_LABEL, "value": "the login expired"}]
+    )
+    factory.tickets.place_child(
+        TicketRef(builder_id, stuck.id),
+        TicketRef(omni_id, _task(factory, db_uri, omni_id, _IN_PROGRESS).id),
+        position=None,
+        actor=EventActor(),
+    )
+    assert await _spins_and_busy(client, factory, builder_id, stuck.id) is False
+
+
+def test_a_retired_role_assignee_is_not_an_agents_task() -> None:
+    """A retired role's task is not the agent's, though the role still exists on the board."""
+    role = uuid.uuid4().hex
+    labels = [{"key": ASSIGNEE_LABEL, "value": identity_assignee(role)}]
+    live = Roles(names={role: "Builder"})
+    retired = Roles(names={role: "Builder"}, retired=frozenset({role}))
+
+    assert assigned_to_agent(labels, agent_board=True, roles=live) is True
+    assert assigned_to_agent(labels, agent_board=True, roles=retired) is False

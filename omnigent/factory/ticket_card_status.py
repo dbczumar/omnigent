@@ -263,6 +263,8 @@ class TicketWorkers:
     running: bool
     #: What a running one reports doing in its own task list, the newest that says.
     step: str | None
+    #: Whether one of them is stopped on a prompt for the person, from the same session read.
+    prompted: bool = False
 
 
 def session_step(session: Conversation) -> str | None:
@@ -342,6 +344,10 @@ def boards_ticket_workers(
                 session_ids=shown,
                 running=bool(running),
                 step=next((step for session in running if (step := session_step(session))), None),
+                prompted=any(
+                    (sessions[session_id].pending_elicitation_count or 0) > 0
+                    for session_id in shown
+                ),
             )
     return found
 

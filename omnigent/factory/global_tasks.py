@@ -280,21 +280,73 @@ def _task_row(
     }
 
 
-def _row_spins(row: dict[str, Any], ticket: Ticket, project: Project) -> bool:
-    """Whether a task row spins, decided from its own flags by the one rule."""
+def _row_waiting(row: dict[str, Any]) -> bool:
+    """Whether a task row waits on a person: a question, a prompt, a hand-off it asks about."""
+    hand_off = row["hand_off"]
+    return bool(
+        row["needs_you"]
+        or row["ask"] is not None
+        or row["needs_human"] is not None
+        or row["approval"] is not None
+        or row.get("prompted")
+        or (hand_off is not None and hand_off["asking"] is not None)
+    )
+
+
+def _row_spins(
+    row: dict[str, Any],
+    ticket: Ticket,
+    project: Project,
+    roles: Roles | None,
+    started: bool | None = None,
+) -> bool:
+    """Whether a task row spins, decided from its own flags by the one rule.
+
+    *started* is the task's own start, before its sub-tasks' progress: a task whose only
+    work is a sub-task's spins through that sub-task, not on its own account.
+    """
     hand_off = row["hand_off"]
     return spins(
         open_=row["state"] != "done",
-        started=started_now(row["started"], hand_off),
-        assigned=assigned_to_agent(ticket.labels, agent_block(project.config) is not None),
-        waiting=bool(
-            row["needs_you"]
-            or row["needs_human"] is not None
-            or row["approval"] is not None
-            or (hand_off is not None and hand_off["asking"] is not None)
-        ),
+        started=started_now(row["started"] if started is None else started, hand_off),
+        assigned=assigned_to_agent(ticket.labels, agent_block(project.config) is not None, roles),
+        waiting=_row_waiting(row),
         stuck=row["stuck"],
     )
+
+
+def _unlisted_reads(
+    factory: FactoryRuntime,
+    sub_tasks: dict[tuple[str, str], list[SubTask]],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The sub-tasks on boards the list doesn't read, as (staffed, prompted): the waiting ones
+    a session is linked to, and those whose worker is stopped on a prompt.
+
+    One read of each for all of them, so a parent spins through a sub-task on another board
+    only while that sub-task is actually in hand.
+    """
+    tickets: list[Ticket] = []
+    projects: dict[str, Project] = {}
+    for subs in sub_tasks.values():
+        for sub in subs:
+            ticket, project = sub.ticket, sub.project
+            if ticket is None or project is None or project.id not in levels:
+                continue
+            if (project.id, ticket.id) in built:
+                continue
+            tickets.append(ticket)
+            projects[project.id] = project
+    if not tickets:
+        return set(), set()
+    stages = {
+        key: project_stages(factory_settings(project.config)) for key, project in projects.items()
+    }
+    staffed = staffed_tickets(factory, tickets, stages)
+    workers = _task_workers(factory, tickets, stages, user_id)
+    return staffed, {key for key, found in workers.items() if found.prompted}
 
 
 def _task_progress(
@@ -469,6 +521,8 @@ def _sub_task_rows(
     settings: dict[str, dict[str, Any]],
     stages: dict[str, Stages],
     roles: dict[str, Roles],
+    staffed_elsewhere: set[tuple[str, str]],
+    prompted_elsewhere: set[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """A task's sub-tasks as rows of the list, in the task's order, from what's read.
 
@@ -502,7 +556,7 @@ def _sub_task_rows(
             user_id,
             now,
             roles.get(project.id),
-            False,
+            (project.id, ticket.id) in staffed_elsewhere,
         )
         ask = sub_task.ask if row["state"] != "done" else None
         row["ask"] = ask.view(owner=project.user_id) if ask is not None else None
@@ -524,7 +578,8 @@ def _sub_task_rows(
             approval=None,
             paused=None,
         )
-        row["spinning"] = _row_spins(row, ticket, project)
+        row["prompted"] = (project.id, ticket.id) in prompted_elsewhere
+        row["spinning"] = _row_spins(row, ticket, project, roles.get(project.id))
         rows.append(row)
     return rows
 
@@ -556,7 +611,9 @@ def _receiver_sub_task(
         editable=False,
         project=visible.get(receiver.project_id),
     )
-    rows = _sub_task_rows([sub_task], built, levels, user_id, now, settings, stages, roles)
+    rows = _sub_task_rows(
+        [sub_task], built, levels, user_id, now, settings, stages, roles, set(), set()
+    )
     if (
         rows
         and (ref.project_id, ref.ticket_id) not in built
@@ -788,13 +845,9 @@ def list_tasks(
     for ticket in tickets:
         if needs_human(ticket.labels) is not None:
             asked.setdefault(ticket.project_id, []).append(ticket.id)
-    # Only boards with a task assigned to a role read their roles, to show its name.
-    roled = {
-        ticket.project_id
-        for ticket in tickets
-        if names_a_role(ticket.labels)
-        and agent_block(projects[ticket.project_id][0].config) is None
-    }
+    # Only boards with a task assigned to a role read their roles, to show its name and to
+    # tell a live role's task from a retired or missing one.
+    roled = {ticket.project_id for ticket in tickets if names_a_role(ticket.labels)}
     roles = {key: project_roles(factory.identities, projects[key][0]) for key in roled}
     # Only boards with an open ask are read again, for the ask's routing.
     asks: dict[tuple[str, str], Any] = {}
@@ -850,6 +903,8 @@ def list_tasks(
             if agent_block(projects[ticket.project_id][0].config) is not None
         },
     )
+    # Each task's own start, before its sub-tasks' progress makes it read as started.
+    own_started: dict[tuple[str, str], bool] = {}
     receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
     receivers: dict[tuple[str, str], Ticket] = {}
     # The viewer-answerable question down each hand-off, as its waiting entry shows it.
@@ -869,6 +924,7 @@ def list_tasks(
             roles.get(ticket.project_id),
             (ticket.project_id, ticket.id) in staffed,
         )
+        own_started[(ticket.project_id, ticket.id)] = row["started"]
         row["via"] = via.get(ticket.project_id)
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         asking = asking_of(factory, receiver) if receiver is not None else None
@@ -964,10 +1020,6 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
-    for ticket in tickets:
-        if (ticket.project_id, ticket.id) in built:
-            row = built[(ticket.project_id, ticket.id)]
-            row["spinning"] = _row_spins(row, ticket, projects[ticket.project_id][0])
     # Read over every row, shown or not, so each answer covers what the viewer may act on.
     parents = {}
     for key in children:
@@ -1079,6 +1131,21 @@ def list_tasks(
         built[key]["running"] = workers.running
         built[key]["step"] = workers.step
         built[key]["worker_session_ids"] = workers.session_ids
+        built[key]["prompted"] = workers.prompted
+    staffed_elsewhere, prompted_elsewhere = _unlisted_reads(
+        factory, sub_tasks, built, levels, user_id
+    )
+    # Once the workers and their prompts are read, so a prompt on a worker counts as waiting.
+    for ticket in tickets:
+        if (ticket.project_id, ticket.id) in built:
+            row = built[(ticket.project_id, ticket.id)]
+            row["spinning"] = _row_spins(
+                row,
+                ticket,
+                projects[ticket.project_id][0],
+                roles.get(ticket.project_id),
+                own_started[(ticket.project_id, ticket.id)],
+            )
     # After every row is final, so a sub-task reads as it would listed on its own.
     attached: set[tuple[str, str]] = set()
     # A receiver already shown as a sub-task of its own parent is never shown twice.
@@ -1097,10 +1164,16 @@ def list_tasks(
             settings,
             stages,
             roles,
+            staffed_elsewhere,
+            prompted_elsewhere,
         )
-        # A task spins while any of its sub-tasks does, whichever board the sub-task is on.
-        row["spinning"] = row["state"] != "done" and (
-            row["spinning"] or any(sub["spinning"] for sub in row["sub_tasks"])
+        # A task spins while any of its sub-tasks does, whichever board the sub-task is on;
+        # a task waiting on a person or stuck doesn't spin, its sub-tasks notwithstanding.
+        row["spinning"] = (
+            row["state"] != "done"
+            and not _row_waiting(row)
+            and not row["stuck"]
+            and (row["spinning"] or any(sub["spinning"] for sub in row["sub_tasks"]))
         )
         target = receiver_of.get((row["project_id"], row["id"]))
         if target is not None and target in folded and target not in attached:

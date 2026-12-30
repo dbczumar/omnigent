@@ -109,7 +109,7 @@ it("keeps the plain In progress icon on a task with no running worker, and no sp
     task("idle", { running: false, spinning: false, step: "Stale step" }),
     task("asking", {
       running: true,
-      spinning: true,
+      spinning: false,
       step: "Waiting on a reply",
       needs_you: true,
       ask: {

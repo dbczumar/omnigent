@@ -115,8 +115,10 @@ export function startedAgoLabel(startedAtMs: number, nowMs: number): string {
   return `${Math.floor(hours / 24)} d ago`;
 }
 
+// A sub-task's workers are stopped only while its live worker runs; a sub-task that spins
+// with no live worker has none to stop or to time from.
 function isRunningSubTask(sub: GlobalTask): boolean {
-  return sub.spinning === true && sub.state !== "done";
+  return sub.running === true && sub.state !== "done";
 }
 
 /**
@@ -147,8 +149,6 @@ export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
       refs.push({ sessionId, ticketId: ticket.id, listedRunning });
     }
   };
-  // A parent's own workers run only while its live worker does; one spinning through a
-  // sub-task has no worker of its own running.
   add(row, row.running === true && row.state !== "done");
   for (const sub of row.sub_tasks ?? []) {
     if (isRunningSubTask(sub)) add(sub, true);

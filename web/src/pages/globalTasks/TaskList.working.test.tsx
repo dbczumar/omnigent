@@ -44,10 +44,9 @@ it("spins only the tasks the server marks as spinning, with no worker needed", a
     task("idle"),
     task("done", {
       state: "done",
-      spinning: true,
       stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
     }),
-    task("asking", { spinning: true, needs_you: true }),
+    task("asking", { needs_you: true }),
   ];
   render(
     <QueryClientProvider

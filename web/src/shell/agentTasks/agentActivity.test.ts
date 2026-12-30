@@ -148,7 +148,7 @@ describe("worker sessions", () => {
       worker_session_ids: ["p1"],
       sub_tasks: [
         row({ id: "idle-sub", worker_session_ids: ["i1"] }),
-        row({ id: "run-sub", spinning: true, worker_session_ids: ["s1", "p1"] }),
+        row({ id: "run-sub", running: true, spinning: true, worker_session_ids: ["s1", "p1"] }),
       ],
     });
     const refs = workerSessionsOf(parent);
@@ -201,6 +201,19 @@ describe("working sessions", () => {
     expect(isWorkingSession(session("idle", { bg: false }))).toBe(false);
     expect(isWorkingSession(session("idle"))).toBe(false);
     expect(isWorkingSession(session("failed"))).toBe(false);
+  });
+
+  it("a sub-task that spins with no live worker has no workers to stop or to time", () => {
+    const parent = row({
+      id: "parent",
+      spinning: true,
+      sub_tasks: [row({ id: "sub", spinning: true, running: false, worker_session_ids: ["sw1"] })],
+    });
+    const refs = workerSessionsOf(parent);
+    const sessions = reads({ sw1: session("idle", { bg: true, ageS: 600 }) });
+    expect(refs.some((item) => item.listedRunning)).toBe(false);
+    expect(workersToStop(refs, sessions)).toEqual([]);
+    expect(runningWorkStartedAt(refs, sessions)).toBeNull();
   });
 
   it("takes a running sub-task's idle-status worker with background work as its running work", () => {
