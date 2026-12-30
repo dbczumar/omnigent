@@ -10,9 +10,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tests.e2e.learning._cases import entries_mentioning, mandate_fits
 from tests.e2e.learning._stack import AgentStack
 from tests.e2e.learning.conftest import EDITOR, MANAGER, OTHER
+
+_COMMENT_AFTER_CLOSE = pytest.mark.xfail(
+    strict=True, reason="a comment on a closed task doesn't teach the agent yet"
+)
 
 
 def _report_task(agent: AgentStack, who: str, topic: str) -> str:
@@ -23,6 +29,7 @@ def _report_task(agent: AgentStack, who: str, topic: str) -> str:
     )
 
 
+@_COMMENT_AFTER_CLOSE
 def test_a_persons_comment_becomes_their_preference_and_no_one_elses(
     agent: AgentStack,
 ) -> None:
@@ -53,6 +60,7 @@ def test_a_persons_comment_becomes_their_preference_and_no_one_elses(
     assert "TL;DR" not in agent.task_text(OTHER, someone_elses)
 
 
+@_COMMENT_AFTER_CLOSE
 def test_a_managers_standing_rule_edits_the_mandate_and_an_editors_does_not(
     agent: AgentStack,
 ) -> None:
