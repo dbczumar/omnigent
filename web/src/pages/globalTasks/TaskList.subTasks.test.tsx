@@ -104,6 +104,17 @@ it("opens the sub-tasks under the task without opening the task itself", async (
   expect(onOpen).not.toHaveBeenCalled();
 });
 
+it("lists only the sub-tasks the count covers when opened", async () => {
+  const user = userEvent.setup();
+  renderList([
+    parentWithSubTasks([task("a"), task("b"), task("c"), task("d", { canceled: true })]),
+  ]);
+  expect(screen.getByTestId("task-row-sub-task-count-parent")).toHaveTextContent("0/3");
+  await user.click(screen.getByTestId("task-row-sub-tasks-toggle-parent"));
+  expect(screen.getAllByTestId(/^global-task-[abcd]$/)).toHaveLength(3);
+  expect(screen.queryByTestId("global-task-d")).toBeNull();
+});
+
 it("indents each open sub-task one step in the same columns as its task", async () => {
   const user = userEvent.setup();
   const { onOpen } = renderList([

@@ -336,6 +336,8 @@ function TaskRowWithSubTasks({
 }) {
   const [subTasksOpen, setSubTasksOpen] = useState(false);
   const count = subTaskCount(task);
+  // Close when the last live sub-task goes, so a later one doesn't reopen the list by itself.
+  if (count == null && subTasksOpen) setSubTasksOpen(false);
   return (
     <>
       <TaskRow
@@ -354,15 +356,18 @@ function TaskRowWithSubTasks({
       />
       {count != null &&
         subTasksOpen &&
-        (task.sub_tasks ?? []).map((subTask) => (
-          <TaskRow
-            key={`${subTask.project_id}:${subTask.id}`}
-            task={subTask}
-            onOpen={onOpen}
-            context={context}
-            depth={1}
-          />
-        ))}
+        (task.sub_tasks ?? [])
+          // Same rows the count covers, so "1/3" never opens onto four.
+          .filter((subTask) => !subTask.canceled)
+          .map((subTask) => (
+            <TaskRow
+              key={`${subTask.project_id}:${subTask.id}`}
+              task={subTask}
+              onOpen={onOpen}
+              context={context}
+              depth={1}
+            />
+          ))}
     </>
   );
 }
