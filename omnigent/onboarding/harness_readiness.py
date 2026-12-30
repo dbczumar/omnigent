@@ -1012,7 +1012,10 @@ def _cli_family_availability(canonical: str, install_key: str) -> HarnessAvailab
     # the same probe the setup wizard uses; runs off the event loop on the
     # throttled readiness refresh). Checking the config first avoids the
     # subprocess on the common key-configured path.
-    from omnigent.onboarding.harness_install import harness_cli_logged_in
+    from omnigent.onboarding.harness_install import (
+        harness_cli_logged_in,
+        harness_cli_sign_in_state,
+    )
 
     if _family_provider_configured(canonical):
         return True
@@ -1024,10 +1027,19 @@ def _cli_family_availability(canonical: str, install_key: str) -> HarnessAvailab
     # without depending on the probe resolving the CLI on PATH.
     if install_key == ANTHROPIC_FAMILY and _claude_managed_gateway_configured():
         return True
+    if install_key == ANTHROPIC_FAMILY:
+        # Claude turns fail on a signed-out CLI, so a definite "not signed in" must
+        # read as unavailable to placement. A probe that gave no verdict (timeout,
+        # unexpected output) fails open: it must not unready a host that may be fine.
+        state = harness_cli_sign_in_state(install_key, timeout=READINESS_CLI_PROBE_TIMEOUT_S)
+        if state is None:
+            _logger.warning("readiness: claude sign-in probe gave no verdict; reporting ready")
+            return True
+        return True if state else HARNESS_NEEDS_AUTH
     return (
         True
         if harness_cli_logged_in(install_key, timeout=READINESS_CLI_PROBE_TIMEOUT_S)
-        else "needs-auth"
+        else HARNESS_NEEDS_AUTH
     )
 
 

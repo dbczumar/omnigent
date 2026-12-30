@@ -2425,3 +2425,56 @@ def test_harness_cli_unusable_reason_follows_harness_aliases(
     monkeypatch.setattr(hi.shutil, "which", lambda name: None)
 
     assert hi.harness_cli_unusable_reason("devin") == f"{spec.binary} was not found"
+
+
+def _status_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stdout: str = "",
+    returncode: int = 0,
+    error: Exception | None = None,
+) -> None:
+    """Stub the Claude status subprocess with a fixed output, exit code, or failure."""
+    hi.invalidate_harness_probe_caches()
+    monkeypatch.setattr(hi.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+
+    def _run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if error is not None:
+            raise error
+        return subprocess.CompletedProcess(
+            args=argv, returncode=returncode, stdout=stdout, stderr=""
+        )
+
+    monkeypatch.setattr(hi, "run_isolated", _run)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode", "verdict"),
+    [
+        ('{"loggedIn": true, "authMethod": "claude.ai"}', 0, True),
+        ('{"loggedIn": false, "authMethod": "none"}', 1, False),
+        ('{"loggedIn": false}', 0, False),
+        ("Not logged in", 1, None),
+        ("", 1, None),
+    ],
+)
+def test_claude_sign_in_state_reports_verdict_or_none(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int, verdict: bool | None
+) -> None:
+    """The JSON ``loggedIn`` field is the verdict; output without one is no verdict."""
+    _status_probe(monkeypatch, stdout=stdout, returncode=returncode)
+    assert hi.harness_cli_sign_in_state(ANTHROPIC_FAMILY) is verdict
+    assert hi.harness_cli_logged_in(ANTHROPIC_FAMILY) is (verdict is True)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [subprocess.TimeoutExpired(cmd="claude", timeout=10.0), OSError("exec failed")],
+)
+def test_claude_sign_in_state_is_none_when_probe_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A probe that cannot run is no verdict; the bool wrapper reads that as signed out."""
+    _status_probe(monkeypatch, error=error)
+    assert hi.harness_cli_sign_in_state(ANTHROPIC_FAMILY) is None
+    assert hi.harness_cli_logged_in(ANTHROPIC_FAMILY) is False
