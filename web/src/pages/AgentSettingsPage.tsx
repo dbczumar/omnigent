@@ -345,7 +345,6 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             </h1>
           </div>
         </div>
-        {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
         {!canEdit && (
           <p className="text-sm text-muted-foreground" data-testid="agent-settings-read-only">
             Only the agent's owner and Managers can change its settings.
@@ -759,7 +758,10 @@ function harnessName(option: WorkerHarnessOption): string {
   return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
 }
 
-/** The agent's own Slack app, which gives it an @-handle there; hidden from viewers until it exists. */
+/**
+ * The agent's own Slack app, which gives it an @-handle there. Hidden until it exists, unless the
+ * viewer can add it on a server that has a Slack app.
+ */
 function SlackSettings({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient();
   const queryKey = omniAgentSlackAppQueryKey(agentId);
@@ -772,7 +774,8 @@ function SlackSettings({ agentId }: { agentId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const app = slack.data;
-  if (!app || (app.state === "none" && !app.can_add)) return null;
+  // With nothing installed or pending, there's nothing to show unless this person can add one here.
+  if (!app || (app.state === "none" && (!app.can_add || !app.available))) return null;
 
   async function change(request: (agentId: string) => Promise<OmniAgentSlackApp>) {
     setBusy(true);
@@ -1095,7 +1098,7 @@ function ModelSettings({
         )}
       </Row>
       <WorkerHarnessRow agent={agent} canManage={canEdit} />
-      <Row label="Host">
+      <Row label="Chat host">
         <AgentHostValue
           agent={agent}
           chatSessionId={chat.sessionId}
@@ -1106,7 +1109,7 @@ function ModelSettings({
       </Row>
       <p className="mt-2 text-sm text-muted-foreground" data-testid="agent-settings-model-helper">
         Running chats keep their model.
-        {workersElsewhere && " Workers use any online host."}
+        {workersElsewhere && " New workers start on any online host."}
       </p>
     </SettingsGroup>
   );
@@ -1146,7 +1149,7 @@ function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: b
   }
 
   return (
-    <Row label="Default harness for new workers">
+    <Row label="Worker harness">
       {!data && setting.isError ? (
         // Where the setting's route is off (no Factory), the agent's saved value still reads.
         <span data-testid="agent-settings-harness">
@@ -1166,7 +1169,7 @@ function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: b
           valueHasNoPii
         >
           <SelectTrigger
-            aria-label="Default harness for new workers"
+            aria-label="Worker harness"
             data-testid="agent-settings-harness-trigger"
             className="w-64"
           >
@@ -1181,6 +1184,9 @@ function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: b
           </SelectContent>
         </Select>
       )}
+      <p className="mt-1 text-sm text-muted-foreground" data-testid="agent-settings-harness-helper">
+        New workers on this agent&apos;s board start with it.
+      </p>
       {error && (
         <p className="mt-1 text-sm text-destructive" role="alert">
           {error}
