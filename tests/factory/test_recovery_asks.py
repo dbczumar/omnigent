@@ -53,7 +53,7 @@ def test_an_unstarted_task_is_asked_about_only_while_its_router_has_no_session()
     assert ask["id"] == not_started_ask_id("a" * 32)
     assert ask["question"] == "Scout isn't running, so 2 tasks can't start."
     assert [option["id"] for option in ask["options"]] == [START, CANCEL]
-    assert [option["label"] for option in ask["options"]] == ["Start it now", "Cancel"]
+    assert [option["label"] for option in ask["options"]] == ["Start it now", "Cancel 2 tasks"]
     # Oldest first, and the question keeps its time while the tasks it covers stay the same.
     assert [ref["ticket_id"] for ref in ask["ticket_ids"]] == ["older", "newer"]
     assert ask["raised_at"] == 100

@@ -14,6 +14,17 @@ const StoppedTurnContinueContext = createContext<StoppedTurnContinue | null>(nul
 
 export const StoppedTurnContinueProvider = StoppedTurnContinueContext.Provider;
 
+const NO_STOPPED_RESPONSES: ReadonlySet<string> = new Set();
+const StoppedResponsesContext = createContext<ReadonlySet<string>>(NO_STOPPED_RESPONSES);
+
+/** Response ids of turns the person stopped, each followed by its Stopped line. */
+export const StoppedResponsesProvider = StoppedResponsesContext.Provider;
+
+/** Whether the person stopped this turn, so its Stopped line already says how it ended. */
+export function useStoppedByPerson(responseId: string): boolean {
+  return useContext(StoppedResponsesContext).has(responseId);
+}
+
 /** A quiet line where a turn the person stopped ended, kept with the steps it ran. */
 export function StoppedTurnLine({ itemId }: { itemId: string }) {
   const resume = useContext(StoppedTurnContinueContext);

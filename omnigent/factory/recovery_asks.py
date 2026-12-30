@@ -102,7 +102,9 @@ def unstarted_ask(
     count = len(covered)
     options = [{"id": START, "label": "Start it now"}]
     if cancel_stage(project) is not None:
-        options.append({"id": CANCEL, "label": "Cancel"})
+        # Says what it cancels, so it doesn't read as dismissing the question.
+        label = "Cancel the task" if count == 1 else f"Cancel {count} tasks"
+        options.append({"id": CANCEL, "label": label})
     noun = "task" if count == 1 else "tasks"
     return {
         "id": not_started_ask_id(project.id),

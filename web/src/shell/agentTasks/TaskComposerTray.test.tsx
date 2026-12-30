@@ -38,9 +38,10 @@ describe("TaskComposerTray", () => {
       title: "Ship the export",
     } as Awaited<ReturnType<typeof getTicket>>);
     renderTray({ [OMNI_AGENT_TASK_CHAT_LABEL]: "t-7" });
-    expect(await screen.findByTestId("composer-task-tray")).toHaveTextContent(
-      "Chatting about T-7 ·Ship the export",
-    );
+    const tray = await screen.findByTestId("composer-task-tray");
+    // The header names the task by its title, never its board number.
+    expect(tray).toHaveTextContent("Chatting aboutShip the export");
+    expect(tray).not.toHaveTextContent(/Chatting about T-/);
     expect(getTicket).toHaveBeenCalledWith("p-agent", "t-7");
     expect(getFocusedTask("conv_1")).toEqual({
       projectId: "p-agent",

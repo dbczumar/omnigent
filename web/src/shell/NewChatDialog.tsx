@@ -74,6 +74,7 @@ import {
   MobileHeaderControlPortal,
   HeaderTitlePortal,
   SessionControlPortal,
+  useOfferHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
 import {
@@ -1493,6 +1494,7 @@ export function AgentHarnessPicker({
   onPrefetchEntries,
   curatedEntries,
   entriesFailed = false,
+  offerHeaderEntry = false,
 }: {
   appearance?: "composer" | "header";
   agentEntries: AvailableAgent[];
@@ -1587,6 +1589,8 @@ export function AgentHarnessPicker({
   /** Whether the roster could not be loaded, so an empty curated list is a
    *  failed fetch rather than the deployment's doing. */
   entriesFailed?: boolean;
+  /** Offers the menu to the phone header's ⋯, for a bar with no room for this trigger. */
+  offerHeaderEntry?: boolean;
 }) {
   // Controlled so picking a row can close the menu.
   const [internalOpen, setInternalOpen] = useState(false);
@@ -1598,6 +1602,13 @@ export function AgentHarnessPicker({
     },
     [onOpenChange],
   );
+  // Opened from the header's ⋯ menu: its own trigger is hidden there, so focus goes back to ⋯.
+  const headerReturnFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (open || !headerReturnFocus.current) return;
+    headerReturnFocus.current.focus();
+    headerReturnFocus.current = null;
+  }, [open]);
   // Tracks the last-applied openNonce so the imperative-open effect (below,
   // after the drill-in state it drives) skips the initial value.
   const appliedOpenNonce = useRef(0);
@@ -2017,6 +2028,29 @@ export function AgentHarnessPicker({
     triggerTooltip || null
   );
 
+  const triggerDisabled =
+    disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated);
+  const headerEntryName = hasAgents ? agentLabel : "No agents";
+  useOfferHeaderHarnessEntry(
+    offerHeaderEntry
+      ? {
+          sessionId: null,
+          // A disabled picker names why, as its own trigger does.
+          label:
+            disabledLabel ??
+            (visibleModelText && visibleModelText !== headerEntryName
+              ? `${headerEntryName} · ${visibleModelText}`
+              : headerEntryName),
+          icon: triggerIcon,
+          disabled: triggerDisabled,
+          open: (returnFocusTo) => {
+            headerReturnFocus.current = returnFocusTo ?? null;
+            changeOpen(true);
+          },
+        }
+      : null,
+  );
+
   if (previewOnly && cachedPreview === null) {
     return (
       <NewChatPickerLoading
@@ -2036,8 +2070,7 @@ export function AgentHarnessPicker({
       onOpenChange={changeOpen}
       trigger={{
         appearance,
-        disabled:
-          disabled || disabledLabel !== undefined || previewOnly || (!hasAgents && !curated),
+        disabled: triggerDisabled,
         "aria-busy": loading || undefined,
         label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
         model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
@@ -9180,6 +9213,12 @@ function NewChatLandingContent({
   ) : null;
 
   const agentLandingTitled = landingAgent !== null || newAgentLanding;
+  // Starter cards need the window's height: the greeting fills it from the top and scrolls
+  // above a composer docked at the bottom, as the home page's composer is.
+  const agentLandingDocked =
+    landingAgent !== null &&
+    !landingAgentNeedsHost &&
+    agentStarters(landingAgent.builtin).length > 0;
   const landing = (
     // The full-page home scrolls as one column; project and floating composers
     // keep their existing placement.
@@ -9193,9 +9232,9 @@ function NewChatLandingContent({
               (showNewSessionHome
                 ? "new-session-home min-h-0 flex-1 items-start justify-center overflow-y-auto"
                 : cn(
-                    "min-h-0 flex-1 items-stretch justify-center md:pb-24",
+                    "min-h-0 flex-1 items-stretch justify-center",
+                    !agentLandingDocked && "md:items-center md:pb-24",
                     // An agent's landing names it in the header, so it starts below that.
-                    "md:items-center",
                     agentLandingTitled && "md:pt-12",
                   )),
       )}
@@ -9217,7 +9256,8 @@ function NewChatLandingContent({
                 )
               : !onProjectHome &&
                 cn(
-                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))] md:pb-16",
+                  "max-w-[800px] items-center px-4 pt-8 pb-[max(16px,env(safe-area-inset-bottom))]",
+                  agentLandingDocked ? "md:pt-0" : "md:pb-16",
                   // Fits the window, so a tall greeting scrolls above a composer that stays in view.
                   agentLandingTitled && "md:max-h-full",
                 ),
@@ -9232,8 +9272,12 @@ function NewChatLandingContent({
                 so the composer sits at the bottom; my-auto keeps a tall greeting scrollable, and the
                 top padding clears the header. */}
             <div
-              className="flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12"
+              className={cn(
+                "flex w-full min-h-0 flex-col overflow-y-auto max-md:flex-1 max-md:pt-12",
+                agentLandingDocked && "md:flex-1",
+              )}
               data-testid="agent-landing-area"
+              data-docked={agentLandingDocked || undefined}
             >
               <div className="flex w-full flex-col items-center max-md:my-auto">
                 {landingAgentNeedsHost ? (
@@ -9393,11 +9437,7 @@ function NewChatLandingContent({
               icon={<ListTodoIcon className="size-3.5 shrink-0" aria-hidden="true" />}
             >
               <span className="flex min-w-0 items-baseline gap-1">
-                <span className="shrink-0 whitespace-nowrap">
-                  {taskChatTask.number
-                    ? `Chatting about T-${taskChatTask.number} ·`
-                    : "Chatting about task"}
-                </span>
+                <span className="shrink-0 whitespace-nowrap">Chatting about</span>
                 <span className="min-w-0 truncate font-semibold" title={taskChatTask.title}>
                   {taskChatTask.title}
                 </span>
@@ -10023,7 +10063,7 @@ function NewChatLandingContent({
                       </SessionControlPortal>
                     )}
                     <MobileHeaderControlPortal sessionId={null} popoverSlot="harness">
-                      <div className="flex min-w-0 items-center rounded-lg">
+                      <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                         {/* One trigger combines the harness glyph with model / effort;
                     the selected entry's submenu owns run configuration. */}
                         <AgentHarnessPicker
@@ -10101,6 +10141,8 @@ function NewChatLandingContent({
                           autoHarnessActive={smartRoutingHarnessSelected}
                           onSelectAutoHarness={handleSelectSmartRoutingHarness}
                           contentClassName={COMPOSER_HARNESS_MENU_SIZE}
+                          // An agent's bar keeps its room for the agent's name.
+                          offerHeaderEntry={isMobileViewport && landingAgent !== null}
                           triggerClassName="text-ui leading-5"
                         />
                       </div>

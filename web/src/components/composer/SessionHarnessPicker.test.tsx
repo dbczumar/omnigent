@@ -435,6 +435,34 @@ it("an effort under the current model reported by its catalog id changes only th
   expect(setModel).not.toHaveBeenCalled();
 });
 
+it.each([
+  [
+    "the model a budget fallback moved it to",
+    "claude-opus-5-5",
+    "Claude Opus 5.5",
+    "Claude Opus 5.6",
+  ],
+  ["the reported model when no fallback is pending", null, "Claude Opus 5.6", "Claude Opus 5.5"],
+])("the chip shows %s", (_case, budgetMovedModel, shown, hidden) => {
+  // The pane still reports the spent model; the next message hands it the new one.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-opus-5-6",
+    sessionModelOverride: "claude-opus-5-5",
+    budgetMovedModel,
+  });
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-6", displayName: "Claude Opus 5.6" },
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+    ],
+  });
+  const chip = screen.getByTestId("composer-config-gear");
+  expect(chip).toHaveTextContent(shown);
+  expect(chip).not.toHaveTextContent(hidden);
+});
+
 it("an effort under another model switches to that model at that effort", async () => {
   useChatStore.setState({
     conversationId: "active",
