@@ -32,7 +32,8 @@ import { factoryKeys } from "@/lib/factoryApi";
 import { resolveIdentity } from "@/lib/identity";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
-import { visibleTranscriptBubbles } from "./Transcript";
+import { stoppedResponseIds, visibleTranscriptBubbles } from "./Transcript";
+import { BRIDGE_WAKE_TRANSCRIPT_ITEMS } from "./finishedBackgroundWake.fixture";
 import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
@@ -3050,65 +3051,8 @@ describe("system-injected user items", () => {
   });
 
   it("hides a finished background wake from the bridge's own transcript output", () => {
-    // Items exactly as the claude-native bridge emits them for a request, its narration, a
-    // background command's wake record, and the follow-up answer. Nothing is hand-seeded.
-    const items = [
-      {
-        id: "u1",
-        response_id: "resp_claude_bb82030dbc2bcaba32a90bf2e207a84a",
-        type: "message",
-        status: "completed",
-        role: "user",
-        content: [
-          {
-            type: "input_text",
-            text: "Write a tiny CLI with tests",
-          },
-        ],
-      },
-      {
-        id: "a1",
-        response_id: "resp_claude_f55ff16f66f43360266b95db6f8fec01",
-        type: "message",
-        status: "completed",
-        role: "assistant",
-        content: [
-          {
-            type: "output_text",
-            text: "Meanwhile I'll write the project.",
-          },
-        ],
-        model: "Claude",
-      },
-      {
-        id: "w1",
-        response_id: "resp_claude_60c5590f72eef292f9545afc28bf63ca",
-        type: "message",
-        status: "completed",
-        role: "user",
-        content: [
-          {
-            type: "input_text",
-            text: '<task-notification>\n<task-id>bx9</task-id>\n<status>completed</status>\n<summary>Background command "Run triage" completed (exit code 0)</summary>\n</task-notification>',
-          },
-        ],
-        is_meta: true,
-      },
-      {
-        id: "a2",
-        response_id: "resp_claude_2c3a4249d77070058649dbd822dcaf79",
-        type: "message",
-        status: "completed",
-        role: "assistant",
-        content: [
-          {
-            type: "output_text",
-            text: "The CLI and its tests are done.",
-          },
-        ],
-        model: "Claude",
-      },
-    ] as unknown as ConversationItem[];
+    // The items mirror the claude-native bridge's output shape for this transcript.
+    const items = BRIDGE_WAKE_TRANSCRIPT_ITEMS;
     const blocks = itemsToBlocks(items);
     const built = buildBubbles(blocks, null);
     // The wake block still splits the narration from the follow-up answer.
@@ -3124,6 +3068,25 @@ describe("system-injected user items", () => {
     expect(JSON.stringify(narration.items)).toContain("Meanwhile I'll write the project.");
     expect(JSON.stringify(answer.items)).toContain("The CLI and its tests are done.");
     expect(JSON.stringify(visible)).not.toContain("Background task completed");
+  });
+
+  it("reads a stop that lands after a wake against the wake, not the answer before it", () => {
+    const [, narration, wake] = BRIDGE_WAKE_TRANSCRIPT_ITEMS;
+    const interrupt = {
+      id: "int1",
+      response_id: "resp_claude_interrupt",
+      type: "message",
+      status: "completed",
+      role: "user",
+      content: [{ type: "input_text", text: "[Request interrupted by user]" }],
+    } as unknown as ConversationItem;
+    // Stop-source lookup must see the wake, so the answer before it is not treated as stopped.
+    // Filtering the wake out first would make the narration the stop's predecessor.
+    const stopped = buildBubbles(itemsToBlocks([narration!, wake!, interrupt]), null);
+    expect(stoppedResponseIds(stopped)).toEqual([]);
+    // Control: a stop straight after the narration still marks it.
+    const direct = buildBubbles(itemsToBlocks([narration!, interrupt]), null);
+    expect(stoppedResponseIds(direct)).toEqual([narration!.response_id]);
   });
 
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {
