@@ -58,6 +58,8 @@ export interface ShowPullRequestsOptions {
 
 interface FileViewerContextType {
   openFile: (path: string, options?: OpenFileOptions) => void;
+  /** Shows a project file in the workspace panel. Absent where no panel hosts it, such as a ticket's viewer. */
+  openProjectFile?: (projectId: string, fileId: string) => void;
   /** The mounted viewer confirms dirty navigation before selection or URL changes. */
   registerNavigationGuard?: (guard: FileNavigationGuard) => () => void;
   /** Runs the registered guards, then `commit` once the viewer allows leaving its file. */
@@ -117,6 +119,11 @@ export const FileViewerContext = createContext<FileViewerContextType | null>(nul
  */
 export function useFileViewer(): ((path: string, options?: OpenFileOptions) => void) | null {
   return useContext(FileViewerContext)?.openFile ?? null;
+}
+
+/** Returns the callback that shows a project file in the workspace panel, or `null` when none hosts it. */
+export function useProjectFileOpener(): ((projectId: string, fileId: string) => void) | null {
+  return useContext(FileViewerContext)?.openProjectFile ?? null;
 }
 
 /** Returns the callback that shows a folder in the Files tree, or `null` when there is none. */

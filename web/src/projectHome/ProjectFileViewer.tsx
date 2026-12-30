@@ -5,6 +5,7 @@ import { FileViewerContext } from "@/shell/FileViewerContext";
 import {
   ProjectFileScopeContext,
   isViewerLinkActivation,
+  parseProjectFileTabPath,
   projectFileScopeId,
 } from "./projectFileViewerScope";
 import { useWorkspaceDraftOwner } from "@/lib/workspaceDraftOwner";
@@ -28,8 +29,15 @@ import {
   useRef,
   useCallback,
   useContext,
+  type ReactNode,
 } from "react";
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -49,6 +57,7 @@ import {
   type ProjectFile,
 } from "@/lib/factoryApi";
 import { isProjectTextFile } from "@/lib/attachments";
+import { LEVEL_READ } from "@/lib/permissionsApi";
 import { classifyImage, mimeEssence } from "@/lib/imageSource";
 import { projectLinkHref } from "@/lib/projectLinkUrl";
 import {
@@ -103,6 +112,22 @@ const deletionListeners = new Set<(projectId: string, fileId: string) => void>()
 
 export function notifyProjectFileDeleted(projectId: string, fileId: string) {
   for (const listener of deletionListeners) listener(projectId, fileId);
+}
+
+/**
+ * Re-reads a file after the server refused it. The callback is stable, and a refusal the query
+ * has already re-read after is left alone, so an effect that depends on it stays bounded.
+ */
+function useProjectFileReadRevalidation(projectId: string, fileId: string) {
+  const client = useQueryClient();
+  return useCallback(
+    async (refusedAt = Infinity) => {
+      const state = client.getQueryState(factoryKeys.file(projectId, fileId));
+      if (Math.max(state?.dataUpdatedAt ?? 0, state?.errorUpdatedAt ?? 0) < refusedAt)
+        await client.refetchQueries({ queryKey: factoryKeys.file(projectId, fileId), exact: true });
+    },
+    [client, projectId, fileId],
+  );
 }
 
 /** Existing Files and ticket entry points delegate to the page's one viewer when present. */
@@ -415,14 +440,7 @@ function ProjectFileDialog({
     () => recoverRead(projectReadRefusal),
     [recoverRead, projectReadRefusal],
   );
-  const revalidateReadDenial = useCallback(
-    (refusedAt = Infinity) => {
-      const state = client.getQueryState(factoryKeys.file(projectId, fileId));
-      if (Math.max(state?.dataUpdatedAt ?? 0, state?.errorUpdatedAt ?? 0) < refusedAt)
-        void client.refetchQueries({ queryKey: factoryKeys.file(projectId, fileId), exact: true });
-    },
-    [client, projectId, fileId],
-  );
+  const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
   const projectReadRefused =
     !!projectReadRefusal && projectReadRefusal !== acknowledgedProjectReadRefusal.current;
   useLayoutEffect(() => {
@@ -563,6 +581,7 @@ function ProjectFileDialog({
             >
               <ProjectDocumentBody
                 key={documentKey}
+                inDialog
                 projectReadError={
                   hostAccessLost ? hostReadError : projectReadRefused ? projectReadError : undefined
                 }
@@ -607,6 +626,7 @@ function ProjectFileDialog({
 
 /** A document uses the shared viewer while its data and permission scope stay project-local. */
 function ProjectDocumentBody({
+  inDialog,
   projectReadError,
   onOpenLink,
   pendingComment,
@@ -621,10 +641,13 @@ function ProjectDocumentBody({
   onDeleted,
   fullScreen,
   onToggleFullScreen,
+  toolbarTrailing,
   registerLeaveGuard,
   onReadDenied,
   portalContainer,
 }: {
+  /** A dialog's title is Radix's, which only renders inside its Dialog. */
+  inDialog: boolean;
   projectReadError?: Error;
   onOpenLink?: (href: string) => boolean;
   pendingComment?: { current: ((targetFileId: string) => boolean) | null };
@@ -639,12 +662,16 @@ function ProjectDocumentBody({
   onClose: () => void;
   onDeleted: (id: string) => void;
   fullScreen: boolean;
-  onToggleFullScreen: () => void;
+  /** Absent where the viewer cannot change its size, so no full screen control shows. */
+  onToggleFullScreen?: () => void;
+  /** Controls shown beside the close button, such as a panel's own toggle. */
+  toolbarTrailing?: ReactNode;
   onReadDenied: (refusedAt?: number) => void;
   registerLeaveGuard: (guard: () => Promise<"leave" | "cancel">) => () => void;
 }) {
   const owner = useWorkspaceDraftOwner();
   const client = useQueryClient();
+  const TitleTag = inDialog ? DialogTitle : "h2";
   const [readRefused, setReadRefused] = useState(false);
   const mime = mimeEssence(file.content_type);
   const text = isProjectTextFile(mime, file.filename);
@@ -761,9 +788,9 @@ function ProjectDocumentBody({
           onCloseTab={onClose}
           pathHeader={
             <div className="flex min-w-0 items-center gap-3">
-              <DialogTitle className="truncate !min-h-0 !pr-0 text-sm font-medium">
+              <TitleTag className="truncate !min-h-0 !pr-0 text-sm font-medium">
                 {file.title || file.filename}
-              </DialogTitle>
+              </TitleTag>
               <span className="truncate text-xs text-muted-foreground">
                 {[file.folder, file.filename].filter(Boolean).join("/")}
               </span>
@@ -773,18 +800,21 @@ function ProjectDocumentBody({
           onManageProjectFile={canManage ? () => setManage((open) => !open) : undefined}
           toolbarTrailing={
             <>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={fullScreen ? "Exit full screen" : "Full screen"}
-                onClick={onToggleFullScreen}
-              >
-                {fullScreen ? (
-                  <Minimize2Icon className="size-4" />
-                ) : (
-                  <Maximize2Icon className="size-4" />
-                )}
-              </Button>
+              {toolbarTrailing}
+              {onToggleFullScreen && (
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={fullScreen ? "Exit full screen" : "Full screen"}
+                  onClick={onToggleFullScreen}
+                >
+                  {fullScreen ? (
+                    <Minimize2Icon className="size-4" />
+                  ) : (
+                    <Maximize2Icon className="size-4" />
+                  )}
+                </Button>
+              )}
               <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
                 <XIcon className="size-4" />
               </Button>
@@ -822,6 +852,119 @@ function ProjectDocumentBody({
         {move.error && <FileError error={move.error} />}
       </ProjectFileScopeContext.Provider>
     </FileViewerContext.Provider>
+  );
+}
+
+/**
+ * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
+ * has no project permission of its own, so the file reads at the ticket-link level.
+ */
+export function ProjectFileTabViewer({
+  projectId,
+  fileId,
+  onClose,
+  toolbarTrailing,
+}: {
+  projectId: string;
+  fileId: string;
+  onClose: () => void;
+  /** The panel's own controls, kept beside the file's toolbar. */
+  toolbarTrailing?: ReactNode;
+}) {
+  const file = useQuery({
+    queryKey: factoryKeys.file(projectId, fileId),
+    queryFn: () => getProjectFile(projectId, fileId),
+    retry: false,
+  });
+  const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
+  const [readRevision, setReadRevision] = useState(0);
+  const { refetch } = file;
+  const retryRead = useCallback(() => {
+    setReadRevision((revision) => revision + 1);
+    void refetch();
+  }, [refetch]);
+  if (file.isPending)
+    return (
+      <p role="status" className="p-4">
+        Loading file…
+      </p>
+    );
+  if (file.isError || !file.data) {
+    return (
+      <div className="grid gap-3 p-4">
+        <FileError error={file.error} />
+        <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
+          Retry file
+        </Button>
+      </div>
+    );
+  }
+  if (file.data.type === "link")
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {toolbarTrailing && <div className="flex justify-end p-1">{toolbarTrailing}</div>}
+        <div className="p-4">
+          <FileBody
+            projectId={projectId}
+            file={file.data}
+            level={LEVEL_READ}
+            onDeleted={onClose}
+            onReadDenied={revalidateReadDenial}
+            initialAction="view"
+            onClose={onClose}
+          />
+        </div>
+      </div>
+    );
+  return (
+    <ProjectDocumentBody
+      inDialog={false}
+      projectId={projectId}
+      file={file.data}
+      level={LEVEL_READ}
+      portalContainer={null}
+      onRetryRead={retryRead}
+      readRecoveryPending={false}
+      readRecoveryRevision={readRevision || undefined}
+      onClose={onClose}
+      onDeleted={onClose}
+      fullScreen={false}
+      toolbarTrailing={toolbarTrailing}
+      registerLeaveGuard={noopLeaveGuard}
+      onReadDenied={revalidateReadDenial}
+    />
+  );
+}
+
+/** A panel tab has no edits to guard, so leaving it never waits on a decision. */
+const noopLeaveGuard = () => () => undefined;
+
+/** Titles of the project files open as panel tabs, from the same cache the viewer reads. */
+export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<string, string> {
+  const refs = useMemo(
+    () =>
+      paths.flatMap((path) => {
+        const ref = parseProjectFileTabPath(path);
+        return ref ? [{ path, ...ref }] : [];
+      }),
+    [paths],
+  );
+  const results = useQueries({
+    queries: refs.map(({ projectId, fileId }) => ({
+      queryKey: factoryKeys.file(projectId, fileId),
+      queryFn: () => getProjectFile(projectId, fileId),
+      retry: false,
+    })),
+  });
+  return useMemo(
+    () =>
+      new Map(
+        refs.flatMap((ref, index) => {
+          const data = results[index]?.data;
+          return data ? [[ref.path, data.title || data.filename] as const] : [];
+        }),
+      ),
+    [refs, results],
   );
 }
 
