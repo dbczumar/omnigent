@@ -1295,7 +1295,7 @@ function RunRow({
   const showSessionActivity = steps === undefined || steps.isCurrent;
   const inFlightLabel =
     IN_FLIGHT_RUN_LABELS[run.status] ??
-    (showSessionActivity && isSessionStillRunning(run) ? "Session running" : undefined);
+    (showSessionActivity && isSessionStillRunning(run) ? "Still working" : undefined);
 
   const body = (
     <>
@@ -1527,7 +1527,7 @@ function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
  *   1. failed / incomplete → amber warning triangle, tooltip = "Failed".
  *   2. skipped             → muted calendar-off icon, tooltip = "Skipped".
  *   3. starting / running  → spinning loader icon, tooltip = the status.
- *      succeeded, session still running → the same spinner, tooltip "Session still running".
+ *      succeeded, session still running → the same spinner, tooltip "Still working".
  *   4. succeeded + UNREAD  → blue filled dot, tooltip = "Unread".
  *   5. succeeded + READ / no conversation → muted grey dot, tooltip = "Completed".
  *   6. scheduled           → muted grey dot, no tooltip (not started yet).
@@ -1581,7 +1581,7 @@ function RunStatusIcon({
   }
   if (showSessionActivity && isSessionStillRunning(run)) {
     return (
-      <IndicatorWithTooltip tooltip="Session still running" announce={false}>
+      <IndicatorWithTooltip tooltip="Still working" announce={false}>
         <Loader2Icon
           data-testid="run-status-icon"
           data-run-icon="session-running"

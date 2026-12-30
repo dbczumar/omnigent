@@ -439,6 +439,10 @@ const MATCH_SCOPE_HEAD =
 const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
 const BRIEF_TASK_LINE =
   "The server files the task on your board for you; don't file it yourself.\n";
+const NOT_CHECKED_LINES =
+  "- If you couldn't do the check at all (its service or tools were still unreachable after the wait), one line instead, and no task:\n" +
+  "  NOT CHECKED: <which service, and what failed>\n" +
+  "In journal notes and these lines, say what you did or found, not that a session started.\n";
 const SAME_TITLE_SENTENCE =
   "Without a THREAD line, a task with the same title as this automation's open one " +
   "is added to that one.";
@@ -451,6 +455,7 @@ const BRIEF_CLOSE =
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
   "  <what needs doing and where it stands>\n" +
   BRIEF_TASK_LINE +
+  NOT_CHECKED_LINES +
   "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:\n" +
   "  THREAD: <its id or link>\n" +
   "A repeat of it is then added to the open task instead of making a new one. " +
@@ -462,8 +467,17 @@ const BRIEF_CLOSE_BEFORE_SAME_TITLE = BRIEF_CLOSE.replace(` ${SAME_TITLE_SENTENC
 
 // Runs stored before the brief named a thread still end with this.
 const BRIEF_CLOSE_BEFORE_THREAD =
-  BRIEF_CLOSE.slice(0, BRIEF_CLOSE.indexOf(BRIEF_TASK_LINE) + BRIEF_TASK_LINE.length) +
+  BRIEF_CLOSE.slice(0, BRIEF_CLOSE.indexOf(NOT_CHECKED_LINES) + NOT_CHECKED_LINES.length) +
   "</omni-agent-automation>";
+
+// Runs stored before the brief asked for a NOT CHECKED line end with each close without it.
+const BRIEF_CLOSES = [
+  BRIEF_CLOSE,
+  BRIEF_CLOSE_BEFORE_SAME_TITLE,
+  BRIEF_CLOSE_BEFORE_THREAD,
+].flatMap((close) =>
+  close.includes(NOT_CHECKED_LINES) ? [close, close.replace(NOT_CHECKED_LINES, "")] : [close],
+);
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -475,7 +489,7 @@ const AGENT_RUN_BRIEF_RE = new RegExp(
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
-    `(?:${[BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD].map(escapeRegExp).join("|")})$`,
+    `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
 );
 
 /** Hide the canonical agent-run brief at the end of a user message; other text stays visible. */
