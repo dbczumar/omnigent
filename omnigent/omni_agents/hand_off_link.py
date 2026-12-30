@@ -12,7 +12,9 @@ Linking happens on the failure watch's pass, which also heals tickets recorded b
 existed. The receiver's own event path only copies the state onto tickets already linked.
 
 Only a ticket on the agent's own board, filed from or for a hand-off the server delivered, is
-ever linked or read, since the labels are writable from the board.
+ever linked or read, since the labels are writable from the board. The one exception is a
+ticket the person named for the hand-off in their chat: the server records that in the chat,
+and the record, not the label, is what keeps the link.
 """
 
 from __future__ import annotations
@@ -26,9 +28,11 @@ from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
+    HAND_OFF_NAMED_EVENT,
     HAND_OFF_THREAD_LABEL,
     hand_off_delivered,
     hand_off_failure_reason,
+    hand_off_named_item_id,
     hand_off_stall_reason,
     open_hand_offs,
     sent_hand_offs,
@@ -108,8 +112,32 @@ def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str
     return chat_id, thread_id, thread.project_id
 
 
+def _named(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
+    """The receiver the chat's ticket links to, if the person named that one in the chat."""
+    ref = link_of(sender)
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    store = factory.conversation_store
+    if ref is None or chat_id is None or store is None:
+        return None
+    item = store.get_item(chat_id, hand_off_named_item_id(sender.id, ref[1]))
+    data = getattr(item, "data", None)
+    resource = getattr(data, "resource", None)
+    if (
+        item is None
+        or item.type != "resource_event"
+        or getattr(data, "event_type", None) != HAND_OFF_NAMED_EVENT
+        or not isinstance(resource, dict)
+        or resource.get("project_id") != ref[0]
+    ):
+        return None
+    return factory.tickets.get_ticket(ref[0], ref[1])
+
+
 def _linked(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     """The receiver the chat's ticket links to, if the link is still one of its hand-offs."""
+    named = _named(factory, sender)
+    if named is not None:
+        return named
     ref = link_of(sender)
     hand_off = _hand_off_of(factory, sender)
     if ref is None or hand_off is None:
@@ -460,6 +488,10 @@ def sync_hand_off(
     :returns: The linked receiver, or ``None`` when there is none, and whether this sync closed
         the chat's ticket.
     """
+    named = _named(factory, sender)
+    if named is not None:
+        # The person said which ticket it is, so no guess or later acknowledgement undoes it.
+        return named, _sync(factory, project, sender, named)
     receiver = _linked(factory, sender)
     if receiver is not None and not _link_holds(factory, sender, receiver, acknowledged):
         # Linked by an earlier, looser guess to another request's ticket: drop it and look again.
@@ -471,6 +503,54 @@ def sync_hand_off(
             return None, False
         _link(factory, project, sender, receiver)
     return receiver, _sync(factory, project, sender, receiver)
+
+
+def named_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
+    """The receiver the person named for *sender* in their chat; ``None`` when they didn't."""
+    return _named(factory, sender)
+
+
+def link_as_named(
+    factory: FactoryRuntime, project: Project, sender: Ticket, receiver: Ticket, person: str
+) -> bool:
+    """Link *sender* to the *receiver* the person named for it in their chat, then sync.
+
+    The record goes in the chat the hand-off was sent from, where nothing on the board can
+    write it. The caller checks *receiver* is on the agent's board and was filed after it.
+
+    :returns: Whether the sync closed *sender*.
+    """
+    from omnigent.entities import NewConversationItem
+    from omnigent.entities.conversation import ResourceEventData
+
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    store = factory.conversation_store
+    if chat_id is None or store is None:
+        raise ValueError("the task wasn't handed off from a chat")
+    stable_id = hand_off_named_item_id(sender.id, receiver.id)
+    store.append(
+        chat_id,
+        [
+            NewConversationItem(
+                type="resource_event",
+                stable_id=stable_id,
+                response_id="hand_off_named_" + stable_id,
+                data=ResourceEventData(
+                    event_type=HAND_OFF_NAMED_EVENT,
+                    resource_id=receiver.id,
+                    resource_type="hand_off",
+                    resource={
+                        "project_id": receiver.project_id,
+                        "ticket_id": sender.id,
+                        "named_by": person,
+                    },
+                ),
+            )
+        ],
+    )
+    _link(factory, project, sender, receiver)
+    linked = factory.tickets.get_ticket(sender.project_id, sender.id)
+    return _sync(factory, project, linked or sender, receiver)
 
 
 def sync_from_event(factory: FactoryRuntime, board: Project, event: TicketEvent) -> None:
