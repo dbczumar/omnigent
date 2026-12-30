@@ -651,7 +651,8 @@ export function HeaderConversationMenu({
         modal={!isMobile}
         onOpenChange={(open) => {
           setMenuOpen(open);
-          if (!open) setProjectPickerOpen(false);
+          if (open) harnessPicked.current = false;
+          else setProjectPickerOpen(false);
         }}
       >
         <DropdownMenuTrigger asChild>
@@ -668,9 +669,6 @@ export function HeaderConversationMenu({
           </MobileHeaderButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
-          onOpenAutoFocus={() => {
-            harnessPicked.current = false;
-          }}
           onCloseAutoFocus={(event) => {
             if (!harnessPicked.current) return;
             harnessPicked.current = false;

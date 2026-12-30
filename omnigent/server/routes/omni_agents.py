@@ -31,7 +31,6 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.mandate_write import replace_mandate
 from omnigent.factory.priority import PriorityName
 from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
@@ -49,7 +48,11 @@ from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
-from omnigent.planes.project_records import factory_enabled, validate_mandate
+from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
+    validate_mandate,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,

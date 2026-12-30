@@ -3,12 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
+import type * as FactoryApi from "@/lib/factoryApi";
 import type { FactoryStage, RelatedTicket } from "@/lib/factoryApi";
 import { FactoryRelatedTickets } from "./FactoryRelatedTickets";
 
 const listRelatedTickets = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/factoryApi")>()),
+  ...(await importOriginal<typeof FactoryApi>()),
   listRelatedTickets,
 }));
 
