@@ -48,10 +48,18 @@ export function TaskDetail({
     queryFn: ({ signal }) => listTasks(agentBoardScope(projectId), signal),
     enabled: !!agent,
   });
+  // The Tasks page's own lists come last: a big board's list can take seconds, and until it
+  // answers the row the person just opened says whether anyone has started.
   const listedTask = [
     mine.data,
     ...queryClient
       .getQueriesData<GlobalTaskList>({ queryKey: ["global-tasks", "board", projectId] })
+      .map(([, data]) => data),
+    ...queryClient
+      .getQueriesData<GlobalTaskList>({
+        queryKey: globalTaskKeys.all,
+        predicate: ({ queryKey }) => queryKey.length === 3,
+      })
       .map(([, data]) => data),
   ]
     .flatMap((list) => list?.data ?? [])
