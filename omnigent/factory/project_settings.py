@@ -108,6 +108,7 @@ from omnigent.factory.work_rules import (
     validate_work_rules,
     work_rules_fingerprint,
 )
+from omnigent.factory.worker_shipping import WORKERS_SHIP_PRS_SETTING
 from omnigent.omni_agents import is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.spaces.telemetry import note as _note_space_telemetry
@@ -181,6 +182,7 @@ SETTINGS_KEYS: frozenset[str] = frozenset(
         RETIRED_SETTING,
         REVIEW_STAGE_SETTING,
         MAX_CONCURRENT_HELPERS_SETTING,
+        WORKERS_SHIP_PRS_SETTING,
     }
 )
 #: Largest mandate, in UTF-8 bytes.
@@ -377,6 +379,8 @@ def _checked(key: str, value: object, project_id: str) -> object:
         raise _invalid(f"{key} can only be set to true")
     if key == MAX_CONCURRENT_HELPERS_SETTING:
         return validate_max_concurrent_helpers(value)
+    if key == WORKERS_SHIP_PRS_SETTING and not isinstance(value, bool):
+        raise _invalid(f"{key} must be true or false")
     if key == REPO_ATTRIBUTION_SETTING:
         return validate_repo_attribution(value).document()
     return value
@@ -476,6 +480,12 @@ def _require_allowed(
     if actor_user_id is None:
         raise OmnigentError(
             "Only a signed-in person can change these settings", code=ErrorCode.FORBIDDEN
+        )
+    if WORKERS_SHIP_PRS_SETTING in keys:
+        # It grants merge authority, so not even an Omni Agent's Manager may change it.
+        raise OmnigentError(
+            f"Only the project owner can change {WORKERS_SHIP_PRS_SETTING}",
+            code=ErrorCode.FORBIDDEN,
         )
     owner_only = sorted(key for key in keys if key not in NON_OWNER_SETTINGS)
     # An Omni Agent's Managers equal its owner here: no setting is its identity.

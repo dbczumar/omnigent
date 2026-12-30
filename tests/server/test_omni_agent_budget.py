@@ -309,7 +309,9 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
         "Omni has reached its monthly spend limit, so its new work is paused"
     )
     assert "$" not in row["ask"]["question"]
-    assert row["ask"]["options"] == before["options"]
+    # New work already waits at the limit, so raising it is the only answer left.
+    assert before["options"] == [omni_budget.RAISE_OPTION, omni_budget.WAIT_OPTION]
+    assert row["ask"]["options"] == [omni_budget.RAISE_OPTION]
     assert set(row["ask"]["responders"]) == set(before["responders"])
     # The at-limit behavior is unchanged: the team's session stops after its turn.
     assert agent.stopped == [worker]
@@ -323,13 +325,38 @@ async def test_crossing_the_limit_rewords_the_open_heads_up_in_place(agent: Any)
 
     answered = await agent.client.post(
         f"/v1/projects/{agent.id}/tickets/{item.id}/comments",
-        json={"text": omni_budget.WAIT_OPTION},
+        json={"text": omni_budget.RAISE_OPTION},
         headers=HEADERS,
     )
     assert answered.status_code == 200, answered.text
     await _settle(agent)
     closed = agent.factory.tickets.get_ticket(agent.id, item.id)
     assert closed is not None and closed.stage_id != item.stage_id
+
+
+@pytest.mark.asyncio
+async def test_spend_crossing_the_limit_after_the_last_turn_rewords_the_heads_up(
+    agent: Any,
+) -> None:
+    """Guards that spend counted after the crossing turn ended still rewords the heads-up:
+    at the limit no team turn follows to do it, so the periodic check does."""
+    worker = _session(agent.db_uri, agent.id, ALICE, role=True)[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, worker, 0.85)
+    _turn_end(agent, worker)
+    (near,) = _items(agent)
+    assert near.title == "Omni is near its monthly spend limit"
+
+    # The crossing turn's cost lands after its end; no limit or settings change follows.
+    _spend(agent, worker, 0.3)
+    omni_budget.forget(agent.id)
+    project = agent.factory.project(agent.id, refresh_gate=False)
+    assert await agent.watch.check_project(project) is True
+    (item,) = _items(agent)
+    assert item.id == near.id
+    assert item.title == "Omni has reached its monthly spend limit"
+    ask = (await _tasks(agent))[item.id]["ask"]
+    assert ask["question"].startswith("Omni has reached its monthly spend limit")
+    assert ask["options"] == [omni_budget.RAISE_OPTION]
 
 
 @pytest.mark.asyncio

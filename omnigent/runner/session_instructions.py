@@ -175,7 +175,7 @@ def session_instructions_update(session_id: str) -> str | None:
     one reattached after a restart. Its text is unknown, so the update restates the whole
     guidance and holds it as unknown until the write returns.
     """
-    current = latest_session_instructions(session_id)
+    current = latest_session_update_instructions(session_id)
     if session_id not in _given:
         if not current:
             return None

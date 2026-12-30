@@ -819,6 +819,12 @@ def _lift_interrupt_fence(session_id: str) -> None:
     _interrupt_fence_runners.pop(session_id, None)
 
 
+# Sessions whose runner dropped while a prompt was pending. Their turn waits on that prompt,
+# so its approval card stays up past the re-park grace. Cleared when the runner returns or
+# the session is stopped.
+_approval_held_sessions: WorkspaceScopedSet[str] = WorkspaceScopedSet()
+
+
 # Markers belong to one runner and expire after teardown plus disconnect grace.
 # Do not evict live markers under load: each one suppresses an expected drop.
 _intentional_stop_sessions: WorkspaceScopedCache[str, str] = WorkspaceScopedCache(
@@ -1456,6 +1462,7 @@ __all__ = [
     "_RelayHandle",
     "_RelayStatusSnapshot",
     "_RunnerStatusProbeBackoff",
+    "_approval_held_sessions",
     "_browser_action_claim_events",
     "_browser_action_claims",
     "_browser_action_mac_chrome",

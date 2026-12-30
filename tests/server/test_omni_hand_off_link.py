@@ -865,6 +865,47 @@ async def test_a_hand_offs_question_is_read_with_the_tasks_sub_tasks(
 
 
 @pytest.mark.asyncio
+async def test_a_hand_offs_receiver_is_the_tasks_one_sub_task_in_its_panel(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+
+    async def panel() -> list[dict[str, Any]]:
+        read = await client.get(
+            f"/v1/projects/{omni_id}/tickets/{hand.sender.id}/sub-tasks", headers=HEADERS
+        )
+        assert read.status_code == 200, read.text
+        return read.json()["data"]
+
+    (row,) = await panel()
+    assert (row["project_id"], row["ticket_id"]) == (builder_id, hand.receiver.id)
+    assert row["title"] == "Ship the fixes"
+    assert row["question"] == "Ship to production?"
+    assert row["editable"] is False and row["hidden"] is False
+
+    # It's not the task's child, so the sub-task edits refuse it.
+    renamed = await client.patch(
+        f"/v1/projects/{omni_id}/tickets/{hand.sender.id}/sub-tasks",
+        headers=HEADERS,
+        json={
+            "child_ticket_id": hand.receiver.id,
+            "child_project_id": builder_id,
+            "title": "Renamed",
+        },
+    )
+    assert renamed.status_code == 400, renamed.text
+
+    # A finished task's hand-off is history, as on the Tasks list.
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        omni_id, hand.sender.id, actor=EventActor(user_id=ALICE), stage_id=DONE
+    )
+    assert await panel() == []
+
+
+@pytest.mark.asyncio
 async def test_a_hand_offs_question_on_a_board_the_viewer_cannot_reach_is_not_shown(
     client_for: Any,  # noqa: F811
     db_uri: str,

@@ -64,6 +64,9 @@ SHUTDOWN_WINDOW_S: float = 150.0
 
 _marked_at: float | None = None
 
+# Wall-clock start of this server process; a turn stamped before it was cut off by a restart.
+SERVER_STARTED_AT: float = time.time()
+
 
 def mark_server_shutting_down() -> None:
     """

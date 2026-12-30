@@ -11,9 +11,9 @@
 //    cards and messages to other sessions stay in the transcript.
 //
 // 2. Turn folding: once settled, each work run collapses behind a
-//    "Worked" row, sub-agent notices included. Pending elicitations,
-//    routing cards, messages to other sessions, task markers, the newest
-//    notices and assistant messages stay visible; opt-in `foldNarration`
+//    "Worked" row, sub-agent notices included. Pending and resolved
+//    elicitations, routing cards, messages to other sessions, task markers,
+//    the newest notices and assistant messages stay visible; opt-in `foldNarration`
 //    folds narration too (Codex commentary, else all but the last message).
 //
 // `conversationOnly` (an Omni Agent chat) folds narration and messages to
@@ -569,7 +569,9 @@ function partitionTurn(
     const item = settled[i]!;
     if (isPlumbingItem(item)) continue;
     if (
-      isPendingElicitation(item) ||
+      // A resolved card is the record of what was proposed; folding it into the
+      // steps would hide it behind "Worked for" once the agent moves on.
+      item.kind === "elicitation" ||
       isSlashCommandCard(item) ||
       isInProgressTool(item) ||
       // Conversation-only chats fold messages to other sessions with the work,
@@ -606,7 +608,8 @@ function partitionTurn(
  * Each work run's "Worked for" seconds. Task markers split the turn's time into
  * stretches; a run alone in its stretch reads that stretch's time, from the marker
  * before it (or the turn's start) to the next (or the turn's end). Runs that share
- * a stretch can't be timed apart, so they read "Worked".
+ * a stretch can't be timed apart, so they read "Worked". A resolved card splits the
+ * runs around it without ending the stretch, so its time goes to the first run.
  */
 function workRunDurations(
   segments: TurnSegment[],
@@ -615,11 +618,12 @@ function workRunDurations(
   const durations = new Map<TurnSegment, number>();
   let runs: TurnSegment[] = [];
   let startS: number | undefined = 0;
+  let hasResolvedCard = false;
   const endStretch = (endS: number | undefined) => {
     const [run, ...others] = runs;
     if (
       run &&
-      others.length === 0 &&
+      (others.length === 0 || hasResolvedCard) &&
       startS !== undefined &&
       endS !== undefined &&
       endS >= startS
@@ -627,11 +631,15 @@ function workRunDurations(
       durations.set(run, endS - startS);
     }
     runs = [];
+    hasResolvedCard = false;
     startS = endS;
   };
   for (const segment of segments) {
     if (segment.kind === "work") runs.push(segment);
     else if (segment.kind === "marker") endStretch(segment.item.turnElapsedS);
+    else if (segment.kind === "exempt" && segment.item.kind === "elicitation") {
+      hasResolvedCard = true;
+    }
   }
   endStretch(workedForS);
   return durations;

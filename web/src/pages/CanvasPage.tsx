@@ -78,6 +78,7 @@ import { useOmnigentAnalytics } from "@/lib/analytics";
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { useNavigate, useSearchParams } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import { projectLeadLandingPath } from "@/projectHome/projectHomeNavigation";
 import { NewProjectButton } from "@/shell/NewProjectButton";
 import { ProjectRowIcon } from "@/shell/ProjectPicker";
@@ -163,7 +164,7 @@ function CanvasSurface({ selectedSessionId }: { selectedSessionId?: string | nul
   const projectsQuery = useProjects();
   const projects = projectsQuery.data ?? EMPTY_PROJECTS;
   const { data: hosts = [], isLoading: hostsLoading } = useHosts();
-  const defaultProjectHostId = hosts.find((host) => host.status === "online")?.host_id ?? null;
+  const defaultProjectHostId = defaultOnlineHost(hosts)?.host_id ?? null;
 
   const [nodes, setNodes] = useState<SessionCardNode[]>([]);
   // The URL names the canvas; without it, reopen the viewer's last selection

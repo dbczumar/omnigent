@@ -38,6 +38,8 @@ const api = vi.hoisted(() => ({
   getOmniAgentSkill: vi.fn(),
   updateOmniAgentSkill: vi.fn(),
   deleteOmniAgentSkill: vi.fn(),
+  listOmniAgentStandingApprovals: vi.fn(),
+  revokeOmniAgentStandingApproval: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
   useSession: vi.fn(),
   useAgentLaunchDefaults: vi.fn(),
@@ -64,6 +66,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentSkill: api.getOmniAgentSkill,
   updateOmniAgentSkill: api.updateOmniAgentSkill,
   deleteOmniAgentSkill: api.deleteOmniAgentSkill,
+  listOmniAgentStandingApprovals: api.listOmniAgentStandingApprovals,
+  revokeOmniAgentStandingApproval: api.revokeOmniAgentStandingApproval,
 }));
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
   ...(await importOriginal<typeof FactoryApi>()),
@@ -204,6 +208,7 @@ beforeEach(() => {
   api.getOmniAgentSources.mockResolvedValue([]);
   api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
   api.listOmniAgentSkills.mockResolvedValue([]);
+  api.listOmniAgentStandingApprovals.mockResolvedValue([]);
   api.useHosts.mockReturnValue({ data: [], isPending: false });
   api.getOmniAgentThread.mockResolvedValue({ agent_id: "a1", conversation_id: null });
   api.useSession.mockReturnValue({ session: null, isLoading: false, error: null });

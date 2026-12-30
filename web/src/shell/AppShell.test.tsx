@@ -35,7 +35,7 @@ import type * as ResumeSandboxCommandModule from "@/shell/resumeSandboxCommand";
 import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -1699,6 +1699,44 @@ describe("AppShell header", () => {
       expect(document.querySelector("header")).toContainElement(viewSwitch());
       expect(viewSwitch()).toHaveAttribute("data-variant", "header");
     });
+  });
+
+  it.each([
+    ["the chat view", "/c/conv_agent", true],
+    ["the terminal view", "/c/conv_agent?view=terminal", false],
+  ] as const)("draws an agent's orb in %s only", (_, path, orbShown) => {
+    const labels = { "omnigent.ui": "terminal", [OMNI_AGENT_THREAD_LABEL]: "p-agent" };
+    mockConversations([{ id: "conv_agent", permission_level: 4, project_id: "p-agent", labels }]);
+    useTerminalsMock.mockReturnValue({
+      terminals: [{ id: "terminal_claude_main", name: "claude", session: "main", running: true }],
+      isLoading: false,
+      error: null,
+    });
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({ id: "conv_agent", projectId: "p-agent", labels }),
+      isLoading: false,
+      error: null,
+    });
+
+    renderShell(path, undefined, {
+      seedQueryClient: (client) =>
+        client.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+          {
+            id: "p-agent",
+            project_id: "p-agent",
+            name: "Scout",
+            description: "Takes notes",
+            instructions: "",
+            icon: "starfish",
+            builtin: null,
+            owner: null,
+            worker_harness: null,
+          },
+        ]),
+    });
+
+    expect(document.querySelector("[data-factory-lead-avatar='round']") !== null).toBe(orbShown);
+    expect(screen.queryByRole("img", { name: "Scout agent" }) !== null).toBe(orbShown);
   });
 
   it("defaults to chat view on a native Claude session", () => {

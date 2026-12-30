@@ -75,6 +75,9 @@ MANAGED_ROWS = [
     {"id": "gw.claude-sonnet-5-6", "model": "gw.claude-sonnet-5-6"},
 ]
 NEWER_OPUS, DEFAULT_OPUS = "gw.claude-opus-5-6", "gw.claude-opus-5-5"
+# Where a budget stop on the default goes: the listed Sonnet, not the newer Opus nothing
+# names a default, which may bill to a separate budget.
+STANDARD_FALLBACK = "gw.claude-sonnet-5-5"
 
 
 class TestPickDefaultModel:
@@ -143,9 +146,23 @@ class TestBudgetExhaustedSkip:
         skip = frozenset({NEWER_OPUS})
         assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == DEFAULT_OPUS
 
-    def test_an_exhausted_default_gives_way_to_the_strongest_model_left(self) -> None:
+    def test_an_exhausted_default_gives_way_to_a_listed_version_not_a_newer_one(self) -> None:
+        # The newer Opus nothing names a default may bill to a separate budget.
         skip = frozenset({DEFAULT_OPUS})
-        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == NEWER_OPUS
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) == STANDARD_FALLBACK
+
+    def test_with_only_newer_versions_left_a_budget_stop_picks_nothing(self) -> None:
+        skip = frozenset({DEFAULT_OPUS, STANDARD_FALLBACK})
+        assert pick_default_model("claude-native", MANAGED_ROWS, skip=skip) is None
+
+    def test_a_row_without_a_version_leaves_the_listed_versions_eligible(self) -> None:
+        # An unnumbered id can't be told older or newer, so it doesn't mark Sonnet 5.5 opt-in.
+        rows = [
+            *MANAGED_ROWS,
+            {"id": "gw.claude-sonnet-latest", "model": "gw.claude-sonnet-latest"},
+        ]
+        skip = frozenset({DEFAULT_OPUS})
+        assert pick_default_model("claude-native", rows, skip=skip) == STANDARD_FALLBACK
 
     def test_a_family_alias_is_skipped_by_the_model_it_runs(self) -> None:
         skip = frozenset({"claude-opus-5-5"})
@@ -165,7 +182,7 @@ class TestBudgetExhaustedSkip:
             return MANAGED_ROWS
 
         launch_defaults.note_budget_exhausted("host-a", "claude-native", DEFAULT_OPUS.upper())
-        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        assert await default_model("claude-native", rows, host_id="host-a") == STANDARD_FALLBACK
         # Another host has its own budgets.
         assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
         now[0] += launch_defaults.BUDGET_EXHAUSTED_SKIP_S + 1
@@ -184,7 +201,7 @@ class TestUnresponsiveSkip:
             return MANAGED_ROWS
 
         launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS.upper())
-        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        assert await default_model("claude-native", rows, host_id="host-a") == STANDARD_FALLBACK
         # Another host has its own record of the model.
         assert await default_model("claude-native", rows, host_id="host-b") == DEFAULT_OPUS
 
@@ -200,7 +217,7 @@ class TestUnresponsiveSkip:
         assert launch_defaults.UNRESPONSIVE_SKIP_S == 30 * 60
         launch_defaults.note_model_unresponsive("host-a", "claude-native", DEFAULT_OPUS)
         now[0] += launch_defaults.UNRESPONSIVE_SKIP_S - 1
-        assert await default_model("claude-native", rows, host_id="host-a") == NEWER_OPUS
+        assert await default_model("claude-native", rows, host_id="host-a") == STANDARD_FALLBACK
         now[0] += 2
         assert await default_model("claude-native", rows, host_id="host-a") == DEFAULT_OPUS
 
@@ -588,7 +605,7 @@ class TestMoveSessionsOffBudgetExhaustedModels:
     async def test_a_default_that_is_spent_too_gives_way_to_a_model_with_budget(self) -> None:
         store = _Store(_Conv(model_override=NEWER_OPUS))
         assert await _sweep([store], {NEWER_OPUS, DEFAULT_OPUS}) == (1, True)
-        assert store.conv.model_override == "gw.claude-sonnet-5-6"
+        assert store.conv.model_override == "gw.claude-sonnet-5-5"
 
     async def test_with_nothing_left_with_budget_a_session_stays(self) -> None:
         store = _Store(_Conv(model_override=NEWER_OPUS))
@@ -602,7 +619,7 @@ class TestMoveSessionsOffBudgetExhaustedModels:
         launch_defaults._budget_exhausted.clear()
         store = _Store(_Conv(model_override=DEFAULT_OPUS))
         assert await _sweep([store], {DEFAULT_OPUS}) == (1, True)
-        assert store.conv.model_override == NEWER_OPUS
+        assert store.conv.model_override == STANDARD_FALLBACK
 
     async def test_a_session_whose_refusal_named_another_model_stays(self) -> None:
         store = _Store(
@@ -1248,7 +1265,10 @@ async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out
         sweep = (host_id, store, app.state.host_registry)
         assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 1
 
-        assert await default_model("claude-native", model_options, host_id=host_id) == NEWER_OPUS
+        assert (
+            await default_model("claude-native", model_options, host_id=host_id)
+            == STANDARD_FALLBACK
+        )
 
 
 def test_a_budget_failure_expires_on_its_own_clock_not_on_the_reconnect() -> None:
@@ -1385,19 +1405,22 @@ class TestBudgetFallback:
         self,
     ) -> None:
         store = _Store(_on(DEFAULT_OPUS))
-        assert await _fall_back(store) == NEWER_OPUS
-        assert store.conv.model_override == NEWER_OPUS
+        assert await _fall_back(store) == STANDARD_FALLBACK
+        assert store.conv.model_override == STANDARD_FALLBACK
         assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_LABEL_KEY] == DEFAULT_OPUS
+        assert store.conv.labels[launch_defaults.BUDGET_FALLBACK_TARGET_LABEL_KEY] == (
+            STANDARD_FALLBACK
+        )
         assert launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
         assert not launch_defaults.is_budget_exhausted("host", "codex-native", DEFAULT_OPUS)
         # The pane still runs the old model until the next message hands it the new one.
-        assert store.conv.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        assert store.conv.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == STANDARD_FALLBACK
         assert store.conv.labels[BUDGET_MOVED_FROM_LABEL_KEY] == DEFAULT_OPUS
 
         # The fallback model out of budget too: the person picks next.
         assert await _fall_back(store) is None
-        assert store.conv.model_override == NEWER_OPUS
-        assert launch_defaults.is_budget_exhausted("host", "claude-native", NEWER_OPUS)
+        assert store.conv.model_override == STANDARD_FALLBACK
+        assert launch_defaults.is_budget_exhausted("host", "claude-native", STANDARD_FALLBACK)
 
     async def test_a_persons_pick_out_of_budget_moves_too(self) -> None:
         store = _Store(_on("gw.claude-sonnet-5-5"))
@@ -1427,9 +1450,9 @@ class TestBudgetFallback:
         from omnigent.server.routes._sessions.helpers import budget_moved_model
 
         store = _Store(_on(DEFAULT_OPUS))
-        assert await _fall_back(store) == NEWER_OPUS
-        assert budget_moved_model(store.conv) == NEWER_OPUS  # type: ignore[arg-type]
-        store.conv.model_override = "gw.claude-sonnet-5-5"
+        assert await _fall_back(store) == STANDARD_FALLBACK
+        assert budget_moved_model(store.conv) == STANDARD_FALLBACK  # type: ignore[arg-type]
+        store.conv.model_override = NEWER_OPUS
         assert budget_moved_model(store.conv) is None  # type: ignore[arg-type]
 
     async def test_two_refusals_reported_together_move_the_session_once(self) -> None:
@@ -1437,7 +1460,7 @@ class TestBudgetFallback:
 
         store = _Store(_on(DEFAULT_OPUS))
         moved = await asyncio.gather(_fall_back(store), _fall_back(store))
-        assert moved.count(NEWER_OPUS) == 1 and moved.count(None) == 1
+        assert moved.count(STANDARD_FALLBACK) == 1 and moved.count(None) == 1
         assert len(store.updates) == 1
 
     async def test_no_other_model_listed_leaves_the_session(self) -> None:
@@ -1537,7 +1560,7 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
         error = await refuse("resp_first")
         line = (
             "claude-opus-5-5's budget is used up, so this chat switched to "
-            "claude-opus-5-6. Retry to keep going on it."
+            "claude-sonnet-5-5. Retry to keep going on it."
         )
         assert (error["code"], error["message"], error["title"]) == (
             "budget_exhausted",
@@ -1545,8 +1568,8 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
             line,
         )
         moved = store.get_conversation(conv.id)
-        assert moved is not None and moved.model_override == NEWER_OPUS
-        assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == NEWER_OPUS
+        assert moved is not None and moved.model_override == STANDARD_FALLBACK
+        assert moved.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == STANDARD_FALLBACK
         # The gateway's raw text never reaches the chat.
         texts = [
             block.get("text")
@@ -1568,11 +1591,11 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
         # The fallback model refused too: it says so plainly and stays put.
         error = await refuse("resp_second")
         assert error["message"] == (
-            "claude-opus-5-6's budget is used up. Pick another model to keep going."
+            "claude-sonnet-5-5's budget is used up. Pick another model to keep going."
         )
         assert delivered == []
         again = store.get_conversation(conv.id)
-        assert again is not None and again.model_override == NEWER_OPUS
+        assert again is not None and again.model_override == STANDARD_FALLBACK
     launch_defaults._budget_exhausted.clear()
 
 
@@ -1939,7 +1962,7 @@ class TestUncertainBudgetRefusal:
     async def test_a_refusal_of_another_budget_moves_only_its_own_session(self) -> None:
         refused = _Store(_on(DEFAULT_OPUS))
         text = "API Error: 403 Budget 'shared-experimental' has reached its limit of $1000"
-        assert await _fall_back(refused, refusal=text) == NEWER_OPUS
+        assert await _fall_back(refused, refusal=text) == STANDARD_FALLBACK
         assert launch_defaults.BUDGET_SPENT_MODEL_LABEL_KEY not in refused.conv.labels
         # The host doesn't pass the model over: a new session with no pick starts on it.
         assert not launch_defaults.is_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
@@ -1979,7 +2002,7 @@ class TestUncertainBudgetRefusal:
 
     async def test_a_certain_refusal_is_kept_on_the_session_for_a_restart(self) -> None:
         store = _Store(_on(DEFAULT_OPUS))
-        assert await _fall_back(store) == NEWER_OPUS
+        assert await _fall_back(store) == STANDARD_FALLBACK
         assert store.conv.labels[launch_defaults.BUDGET_SPENT_MODEL_LABEL_KEY] == DEFAULT_OPUS
 
 
@@ -1994,11 +2017,14 @@ class TestClaudeStartsOnClaude:
     def test_a_spent_default_falls_back_to_a_claude_model_with_budget(self) -> None:
         assert pick_default_model("claude-native", OTHER_VENDOR_ROWS) == DEFAULT_OPUS
         skip = frozenset({DEFAULT_OPUS})
-        assert pick_default_model("claude-native", OTHER_VENDOR_ROWS, skip=skip) == NEWER_OPUS
-        skip = frozenset({DEFAULT_OPUS, NEWER_OPUS})
         assert (
-            pick_default_model("claude-native", OTHER_VENDOR_ROWS, skip=skip)
-            == "gw.claude-sonnet-5-6"
+            pick_default_model("claude-native", OTHER_VENDOR_ROWS, skip=skip) == STANDARD_FALLBACK
+        )
+        # Only newer versions nothing names a default are left in Claude, so another
+        # vendor's model runs.
+        skip = frozenset({DEFAULT_OPUS, STANDARD_FALLBACK})
+        assert (
+            pick_default_model("claude-native", OTHER_VENDOR_ROWS, skip=skip) == "gw.gpt-6-2-astra"
         )
 
     def test_another_vendor_runs_only_when_no_claude_model_has_budget(self) -> None:
@@ -2017,7 +2043,7 @@ class TestClaudeStartsOnClaude:
         launch_defaults.note_budget_exhausted("host", "claude-native", DEFAULT_OPUS)
         spent = _Store(_Conv(id="spent"))
         await _apply(spent, _other_vendor_rows)
-        assert spent.conv.model_override == NEWER_OPUS
+        assert spent.conv.model_override == STANDARD_FALLBACK
 
         # Any session's answer on it proves the budget, not only an agent's.
         answered = _TranscriptStore(

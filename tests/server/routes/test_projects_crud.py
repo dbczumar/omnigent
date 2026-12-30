@@ -241,6 +241,28 @@ async def test_create_trims_and_rejects_empty(project_client: httpx.AsyncClient)
     assert resp.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "name", ["2eb6e86cf1f15b2db5b2822b815b5e80", "2EB6E86C-F1F1-5B2D-B5B2-822B815B5E80"]
+)
+async def test_create_and_rename_refuse_an_id_as_the_name(
+    project_client: httpx.AsyncClient, name: str
+) -> None:
+    """An id where a name belongs would list as a hex-named folder in the sidebar."""
+    resp = await project_client.post("/v1/projects", json={"name": name})
+    assert resp.status_code == 422, resp.text
+    assert "not an id" in resp.text
+
+    created = (await project_client.post("/v1/projects", json={"name": "Named"})).json()
+    resp = await project_client.patch(f"/v1/projects/{created['id']}", json={"name": name})
+    assert resp.status_code == 422, resp.text
+    listed = (await project_client.get("/v1/projects")).json()["data"]
+    assert [p["name"] for p in listed] == ["Named"]
+
+    # Words that merely include hex stay valid names.
+    resp = await project_client.post("/v1/projects", json={"name": f"Notes {name[:8]}"})
+    assert resp.status_code == 200, resp.text
+
+
 async def test_create_duplicate_name_conflicts(project_client: httpx.AsyncClient) -> None:
     """Two projects with the same name for one owner returns 409."""
     await project_client.post("/v1/projects", json={"name": "dup"})

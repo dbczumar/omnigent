@@ -1246,7 +1246,12 @@ async def _recover_subagent_results_from_server(
             status == "failed"
             and isinstance(error, dict)
             and error.get("code")
-            in {"runner_disconnected", "runner_failed_to_start", RUNNER_PROCESS_CRASH}
+            in {
+                "runner_disconnected",
+                "server_restarted",
+                "runner_failed_to_start",
+                RUNNER_PROCESS_CRASH,
+            }
         )
         if status not in _SUBAGENT_TERMINAL_STATUSES and not interrupted:
             continue

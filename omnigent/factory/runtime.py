@@ -2227,9 +2227,16 @@ class FactoryRuntime:
 
         # Within one access check, reuse the policy's row; project_active reads the flag live.
         projects.update(session_policy_projects(self._project_store, list(wanted)))
+        # project_active's rule, with the batch's Leads read in one query rather than one each.
+        owned = {
+            key: project for key, project in projects.items() if self._enabled_for(project.user_id)
+        }
+        turned_on = self.settings.projects_turned_on(
+            {project.id: project.config for project in owned.values()}
+        )
         return {
             **known,
-            **{key: project for key, project in projects.items() if self.project_active(project)},
+            **{key: project for key, project in owned.items() if project.id in turned_on},
         }
 
     def _session_projects(

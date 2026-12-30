@@ -209,6 +209,9 @@ def _register_app_shell_defaults(contract: BrowserContract) -> None:
     for path in _APP_SHELL_EMPTY_LISTS:
         contract.json(path, {"object": "list", "data": []})
     contract.json(_CHAT_DEFAULTS_PATH, {"model": None, "effort": None})
+    # The boot watchdog polls /health while the entry bundle is held back. A non-200
+    # answer keeps the boot screen up, which is the state these tests inspect.
+    contract.response("/health", status=503)
 
 
 @pytest.fixture

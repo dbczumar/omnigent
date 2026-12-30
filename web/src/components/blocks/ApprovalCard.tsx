@@ -1158,6 +1158,37 @@ export function ApprovalCard({
       label = isExitPlanMode ? "Plan approved" : "Approved";
     }
 
+    // A plain approve or reject collapses to one muted line in the chat, so the
+    // transcript keeps a record of what was proposed. Cards that carry more than the
+    // gated message (a sub-agent requester, a directory list, an Antigravity action
+    // description) keep their full body, and so does the inbox, which has its own look.
+    const plainVerdict =
+      inChat &&
+      !isAskUserQuestion &&
+      !isExitPlanMode &&
+      !isCodexCommandApproval &&
+      !hasPermissionDirectories &&
+      !requester &&
+      !agyPermission?.actionDescription &&
+      (label === "Rejected" || label === "Approved");
+    if (plainVerdict) {
+      return (
+        <div
+          data-testid="approval-card"
+          data-state="responded"
+          data-verdict={label === "Rejected" ? "declined" : "approved"}
+          className={cn(
+            "not-prose flex w-full min-w-0 flex-wrap items-baseline gap-x-1 py-2 text-sm text-muted-foreground",
+            className,
+          )}
+        >
+          <span>{label === "Rejected" ? "Declined:" : "Approved:"}</span>{" "}
+          <ElicitationMessage message={message} className="whitespace-pre-line" />
+          {policyLabel && <span> · {policyLabel}</span>}
+        </div>
+      );
+    }
+
     // The gating message ("Claude wants to call **AskUserQuestion**") is
     // written in pending tense. On a question or plan card the ask has
     // already happened and the user answered it, so echoing it reads as

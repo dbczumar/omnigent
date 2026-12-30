@@ -13206,12 +13206,17 @@ def _stdio_jsonrpc_loop(
     pending_lock = threading.Lock()
 
     def dispatch(
-        request_id: object, method: str, params: object, framed: bool, cancelled: threading.Event
+        request_id: object,
+        method: str,
+        params: object,
+        framed: bool,
+        cancelled: threading.Event,
+        slot: _RequestSlot,
     ) -> None:
         token = _MCP_CALL_CANCEL_EVENT.set(cancelled)
         try:
             _handle_and_write_mcp_request(
-                request_id, method, params, bridge_dir, stdout_lock, framed, request_slots
+                request_id, method, params, bridge_dir, stdout_lock, framed, slot
             )
         finally:
             _MCP_CALL_CANCEL_EVENT.reset(token)
@@ -13268,6 +13273,7 @@ def _stdio_jsonrpc_loop(
         if method == "tools/list":
             _startup_trace.record("tools_list_received")
         if request_slots.acquire(blocking=False):
+            slot = _RequestSlot(request_slots)
             cancelled = threading.Event()
             with pending_lock:
                 pending_calls[json.dumps(request_id)] = cancelled
@@ -13279,6 +13285,7 @@ def _stdio_jsonrpc_loop(
                     message.get("params"),
                     use_content_length,
                     cancelled,
+                    slot,
                 ),
                 name="claude-native-mcp-request",
                 daemon=True,
@@ -13288,7 +13295,8 @@ def _stdio_jsonrpc_loop(
             except RuntimeError:
                 with pending_lock:
                     pending_calls.pop(json.dumps(request_id), None)
-                request_slots.release()
+                # A start that ran the request (and raised after) already gave it back.
+                slot.release()
             else:
                 continue
         _write_jsonrpc(
@@ -13425,7 +13433,7 @@ def _handle_and_write_mcp_request(
     bridge_dir: Path,
     stdout_lock: threading.Lock,
     framed: bool,
-    request_slots: threading.BoundedSemaphore,
+    request_slots: _RequestSlot | threading.BoundedSemaphore,
 ) -> None:
     """
     Handle one request without blocking the stdio reader.
@@ -13478,6 +13486,22 @@ def _handle_and_write_mcp_request(
         request_slots.release()
 
 
+class _RequestSlot:
+    """One request's hold on the stdio loop's concurrency slots, given back at most once."""
+
+    def __init__(self, slots: threading.BoundedSemaphore) -> None:
+        self._slots = slots
+        self._lock = threading.Lock()
+        self._held = True
+
+    def release(self) -> None:
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        self._slots.release()
+
+
 def _begin_tools_list() -> int:
     """
     Number one tools/list request before it reads the relay.
@@ -13499,9 +13523,12 @@ def _mark_claude_connected(bridge_dir: Path) -> None:
     """
     if _claude_connected_marker_written.is_set():
         return
-    with contextlib.suppress(OSError):
+    try:
         _write_json_file(bridge_dir / _TOOLS_LISTED_FILE, {"pid": os.getpid()})
-        _claude_connected_marker_written.set()
+    except Exception:  # The tools were listed; only the marker is lost.
+        _logger.debug("Could not write the tools-listed marker", exc_info=True)
+        return
+    _claude_connected_marker_written.set()
 
 
 def claude_bridge_configured(bridge_dir: Path) -> bool:

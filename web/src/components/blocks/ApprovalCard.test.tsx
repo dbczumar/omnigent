@@ -3990,3 +3990,82 @@ describe("ApprovalCard — automation change review", () => {
     expect(screen.getByText(/Label each by team\.\s+Post a summary\./)).toBeInTheDocument();
   });
 });
+
+describe("ApprovalCard — resolved verdict line in the chat", () => {
+  const props = {
+    elicitationId: "elic_verdict",
+    message: "Claude wants to call **Bash**",
+    phase: "pre_tool_use",
+    policyName: "claude_native_permission",
+    contentPreview: "Bash({})",
+    requestedSchema: {},
+    status: "pending",
+    response: null,
+  } as const;
+
+  it("collapses a declined card to one muted line that keeps the tool name bold", () => {
+    render(<ApprovalCard {...props} inChat status="responded" response={{ action: "decline" }} />);
+    const line = screen.getByTestId("approval-card");
+    expect(line).toHaveAttribute("data-verdict", "declined");
+    expect(line).toHaveTextContent("Declined: Claude wants to call Bash · Claude Code");
+    expect(within(line).getByText("Bash", { selector: "strong" })).toBeDefined();
+    expect(line.textContent).not.toContain("**");
+    expect(line).toHaveClass("text-muted-foreground", "text-sm", "flex-wrap");
+    expect(line.querySelector(".truncate")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("collapses an approved card to one muted Approved line", () => {
+    render(<ApprovalCard {...props} inChat status="responded" response={{ action: "accept" }} />);
+    const line = screen.getByTestId("approval-card");
+    expect(line).toHaveAttribute("data-verdict", "approved");
+    expect(line).toHaveTextContent("Approved: Claude wants to call Bash · Claude Code");
+  });
+
+  it("keeps markers the tool-name shape does not match, so raw command text stays verbatim", () => {
+    render(
+      <ApprovalCard
+        {...props}
+        inChat
+        message="create automation **weekday 9am digest**"
+        status="responded"
+        response={{ action: "accept" }}
+      />,
+    );
+    expect(screen.getByTestId("approval-card").textContent).toContain(
+      "create automation **weekday 9am digest**",
+    );
+  });
+
+  it("keeps the full card for a sub-agent requester", () => {
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter>
+          <ApprovalCard
+            {...props}
+            inChat
+            requester={{ sessionId: "conv_child", ancestorSessionId: "conv_root" }}
+            status="responded"
+            response={{ action: "decline" }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByTestId("approval-card")).not.toHaveAttribute("data-verdict");
+  });
+
+  it("keeps the full card outside the chat, such as the inbox", () => {
+    render(<ApprovalCard {...props} status="responded" response={{ action: "decline" }} />);
+    expect(screen.getByTestId("approval-card")).not.toHaveAttribute("data-verdict");
+    expect(screen.getByText("Rejected")).toBeDefined();
+  });
+
+  it("keeps the pending card with its buttons", () => {
+    render(<ApprovalCard {...props} inChat />);
+    expect(screen.getByTestId("approval-card")).toHaveAttribute("data-state", "pending");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDefined();
+  });
+});

@@ -23,6 +23,7 @@ from omnigent.factory.beta.store import BetaStoreError
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.instructions import one_read_per_pass
 from omnigent.factory.role_guidance import TICKET_WORK_INSTRUCTIONS
+from omnigent.factory.runtime import RoleMemoryGuidance
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -74,8 +75,13 @@ def _guidance(app: Any, db_uri: str, project_id: str, ticket_id: str) -> str:
     project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
     assert project is not None
     identity = _identity(db_uri, project_id)
-    text = role_memory_guidance(app.state.factory, project, identity, ticket_id=ticket_id)
-    return text or ""
+    guidance = role_memory_guidance(app.state.factory, project, identity, ticket_id=ticket_id)
+    return _guidance_text(guidance)
+
+
+def _guidance_text(guidance: RoleMemoryGuidance) -> str:
+    """The checkpoint and the shared index, where the project's decisions are listed."""
+    return "\n\n".join(part for part in guidance if part)
 
 
 async def _raise_conflict(
@@ -332,7 +338,9 @@ async def test_every_session_in_a_pass_gets_the_decisions_even_past_one_memory_p
     def pass_texts() -> list[str]:
         with one_read_per_pass():
             return [
-                role_memory_guidance(app.state.factory, project, identity, ticket_id=second) or ""
+                _guidance_text(
+                    role_memory_guidance(app.state.factory, project, identity, ticket_id=second)
+                )
                 for _ in range(2)
             ]
 

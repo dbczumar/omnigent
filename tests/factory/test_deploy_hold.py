@@ -11,7 +11,9 @@ import pytest
 from starlette.requests import Request
 
 from omnigent.factory import deploy_hold, tickets
+from omnigent.factory.assignees import Roles
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_deploy
+from omnigent.factory.tickets import event_view
 from omnigent.factory.tools import FactoryTools
 from tests.factory import test_board_scan
 from tests.factory.test_board_scan import _owner_account, _ticket, _worker
@@ -151,11 +153,14 @@ async def test_done_is_held_until_the_deploy_with_the_merge_is_live(
     clock.now += 61
     await scanner._board_scan.maybe_scan(leased=False)
     assert WAITING_LABEL not in _labels(board, project, ticket)
-    texts = [
-        str(event.payload.get("text"))
-        for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
-    ]
-    assert "No longer waiting: the deploy with #781 is live" in texts
+    events = board.factory.tickets.list_events(project.id, ticket["id"]).items
+    cleared = next(
+        event
+        for event in events
+        if event.payload.get("text") == "No longer waiting: the deploy with #781 is live"
+    )
+    # The board ended the wait: it carries the owner's user id, but isn't shown as theirs.
+    assert event_view(cleared, Roles())["system"] is True
     moved = await done()
     assert "held" not in moved
     assert _stage(board, project, ticket) == "done"

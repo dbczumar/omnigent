@@ -1051,5 +1051,8 @@ def test_a_rejected_call_reads_as_the_users_decision() -> None:
 
     # The agent repeats this to the person, so it names their choice, never a setting.
     assert USER_DECLINED_TOOL_CALL_MESSAGE.startswith("The user declined this tool call.")
-    assert "not a setting or a hook" in USER_DECLINED_TOOL_CALL_MESSAGE
-    assert "without retrying it or offering it again" in USER_DECLINED_TOOL_CALL_MESSAGE
+    assert "not a settings or hook block" in USER_DECLINED_TOOL_CALL_MESSAGE
+    assert (
+        "don't retry it, offer it again, or suggest a workaround"
+        in USER_DECLINED_TOOL_CALL_MESSAGE
+    )

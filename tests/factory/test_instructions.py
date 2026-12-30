@@ -478,8 +478,9 @@ def test_init_without_update_text_resends_checkpoint_changes(
             )
     update = runner_instructions.session_instructions_update(session.id)
     assert envelope.session_instructions is not None
-    assert update is not None and envelope.session_instructions in update
-    assert "Latest checkpoint." in update
+    # Only the changed section is restated, from the full launch text.
+    assert update is not None and "## Saved role working state" in update
+    assert "Latest checkpoint." in update and "Earlier checkpoint." not in update
 
 
 def test_the_notice_is_fixed_text_of_factory_s_own() -> None:

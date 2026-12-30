@@ -224,6 +224,7 @@ from omnigent.server.routes._sessions.common import (
     _SNAPSHOT_RUNNER_TIMEOUT_S,
     _STOP_SESSION_TYPE,
     _SUBAGENT_STATUS_TYPE,
+    _approval_held_sessions,
     _intentional_stop_sessions,
     _interrupt_fence_runners,
     _interrupt_fenced_sessions,
@@ -353,6 +354,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _persist_host_launch_failure_turn,
     _persist_native_terminal_failure,
     _recover_side_chat_runner_via_source,
+    _release_approval_hold,
     _resolve_elicitation,
     _runner_live_on_another_replica_from_conversations,
     _session_is_moving,
@@ -671,6 +673,24 @@ async def _let_hook_verdicts_land(session_id: str, stopped_turn_id: str | None) 
         ):
             return
         await asyncio.sleep(_HOOK_VERDICT_POLL_S)
+
+
+def _held_prompt_ids(session_id: str) -> list[str]:
+    """Prompts a session held for its lost runner still waits on, which a stop must settle.
+
+    The runner that parked them is gone, so the server settles them itself. The hold is
+    released only once that has happened, so a stop that fails keeps the card answerable.
+
+    :param session_id: Session being stopped, e.g. ``"conv_abc123"``.
+    :returns: Outstanding prompt ids, empty when the session was not held.
+    """
+    if session_id not in _approval_held_sessions:
+        return []
+    return [
+        str(event["elicitation_id"])
+        for event in pending_elicitations.snapshot_for(session_id)
+        if event.get("elicitation_id")
+    ]
 
 
 async def _cancel_elicitations_for_interrupt(
@@ -3459,6 +3479,9 @@ def register_events_routes(
                 # marked only if the interrupt lands, else the turn may still run them.
                 queued_pending_ids = pending_inputs.pending_ids(session_id)
                 stopped_elicitation_ids = _turn_bound_elicitation_ids(session_id)
+                stopped_elicitation_ids = list(
+                    dict.fromkeys([*stopped_elicitation_ids, *_held_prompt_ids(session_id)])
+                )
                 # Captured before the forward: by the time the runner answers, a
                 # newer turn may own the session's active response id.
                 stopped_turn_id = _session_active_response_cache.get(session_id)
@@ -3582,6 +3605,7 @@ def register_events_routes(
                     agent_store,
                     created_by,
                 )
+            _release_approval_hold(session_id, conversation_store)
             if stop_codex_side_chat:
                 await asyncio.to_thread(
                     conversation_store.set_labels,
@@ -3624,6 +3648,18 @@ def register_events_routes(
             # non-2xx / unreachable runner (503) rather than swallowing
             # it, letting the web UI show the stop didn't land instead
             # of closing the dialog as if it succeeded.
+            held_prompt_ids = _held_prompt_ids(session_id)
+            if held_prompt_ids:
+                await _cancel_elicitations_for_interrupt(
+                    session_id,
+                    held_prompt_ids,
+                    conv,
+                    runner_router,
+                    conversation_store,
+                    agent_store,
+                    created_by,
+                )
+                _release_approval_hold(session_id, conversation_store)
             try:
                 if require_confirmed_stop:
                     stop_delivered = await _stop_session_via_runner(

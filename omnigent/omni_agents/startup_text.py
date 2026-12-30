@@ -23,9 +23,9 @@ from omnigent.runtime.project_instructions_notice import (
 )
 
 #: The whole startup text's budget, in estimated tokens. With every part at its usual
-#: largest, the agent's Lead measures about 13,700 and its front lead about 7,100; the
+#: largest, the agent's Lead measures about 16,700 and its front lead about 7,100; the
 #: Lead's board guidance is the largest part.
-STARTUP_TEXT_BUDGET_TOKENS = 16_000
+STARTUP_TEXT_BUDGET_TOKENS = 17_000
 
 #: Each part's heading, in launch order, and where its project text ends, so a heading
 #: quoted inside that text isn't taken for the next part.
