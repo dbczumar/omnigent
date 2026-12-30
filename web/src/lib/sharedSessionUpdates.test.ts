@@ -12,6 +12,7 @@ import {
   MEMBER_PRUNE_INTERVAL_MS,
   REJECTION_RETRY_MS,
   SERVER_MAX_WATCHED,
+  SERVER_MAX_WATCHED_TICKETS,
   SharedSessionUpdates,
   type SharedUpdatesEnvironment,
   type TabChannel,
@@ -451,12 +452,35 @@ describe("SharedSessionUpdates", () => {
     expect(first.transport.tickets).toEqual([ticket]);
   });
 
+  it("puts every tab's shown tickets ahead of tickets only a list follows at the cap", async () => {
+    const first = openTab([]);
+    await settle();
+    const second = openTab([]);
+    await settle();
+    const listed = Array.from({ length: SERVER_MAX_WATCHED_TICKETS }, (_, index) => ({
+      project_id: "project",
+      ticket_id: `listed-${index}`,
+      background: true as const,
+    }));
+    first.updates.setWatchedTickets(listed);
+    const shown = { project_id: "project", ticket_id: "shown" };
+    second.updates.setWatchedTickets([shown]);
+    expect(first.transport.tickets[0]).toEqual(shown);
+    expect(first.transport.tickets).toHaveLength(SERVER_MAX_WATCHED_TICKETS);
+    // A list's own ticket that another tab shows counts as shown.
+    second.updates.setWatchedTickets([shown, { project_id: "project", ticket_id: "listed-9" }]);
+    expect(first.transport.tickets.slice(0, 2)).toEqual([
+      shown,
+      { project_id: "project", ticket_id: "listed-9" },
+    ]);
+  });
+
   it("merges ticket watches without evicting a previously acknowledged ticket at the cap", async () => {
     const first = openTab([]);
     await settle();
     const second = openTab([]);
     await settle();
-    const tickets = Array.from({ length: 10 }, (_, index) => ({
+    const tickets = Array.from({ length: SERVER_MAX_WATCHED_TICKETS }, (_, index) => ({
       project_id: "project",
       ticket_id: String(index),
     }));
@@ -473,7 +497,7 @@ describe("SharedSessionUpdates", () => {
     const first = openTab(many);
     await settle();
     first.updates.setWatchedTickets(
-      Array.from({ length: 10 }, (_, index) => ({
+      Array.from({ length: SERVER_MAX_WATCHED_TICKETS }, (_, index) => ({
         project_id: "project",
         ticket_id: String(index),
       })),
