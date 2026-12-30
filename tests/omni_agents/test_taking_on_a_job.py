@@ -10,7 +10,7 @@ from omnigent.omni_agents.guidance import (
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
-from tests._helpers.omni_guidance import assert_lives_in, flat
+from tests._helpers.omni_guidance import always_loaded, assert_lives_in, flat
 
 
 def _modes() -> str:
@@ -32,7 +32,7 @@ def test_taking_on_a_job_is_a_mode_of_its_own_before_hand_off() -> None:
     assert job < modes.index("When unsure, hand it off")
     text = _mode("Taking on a job")
     assert "an ongoing responsibility with no finished state" in text
-    assert '"keep my PRs moving"' in text
+    assert '"automate my job"' in text
     assert "load the `omni-standing-jobs` skill" in text
     assert_lives_in(
         "skill:omni-standing-jobs", '"be my on-call bot"', 'even with no "every" or "whenever"'
@@ -79,12 +79,29 @@ def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -
     )
 
 
-def test_sending_in_the_persons_name_follows_the_jobs_approval() -> None:
+def test_a_job_sends_as_the_person_except_to_senior_or_unknown_recipients() -> None:
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Sending in the person's name (a message, comment or review) happens only when the person "
-        "has approved that for this job in its instructions.",
-        "Otherwise the draft goes on the item's task for their OK, and nobody sends it.",
+        "Inside the job, send in the person's name on your own (a message, a PR review comment "
+        "but not an approval, or a calendar reply).",
+        "A send to someone at director, VP or Senior Staff engineer level or above, or whose "
+        "level you can't confirm, goes on the item's task as a draft for their OK, and nobody "
+        "sends it.",
+        "Other outside writes, such as pushes, merges and approvals on a service, still wait",
+        "unless they approved that write for this job when they gave it.",
+    )
+
+
+def test_automate_my_job_takes_the_whole_job_path() -> None:
+    routing = flat(always_loaded())
+    assert 'such as "automate my job": load the `omni-standing-jobs` skill' in routing
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        '"automate my job and do all my work"',
+        "Taking on someone's whole job means every automation below, the first pass now, and a "
+        "task for each item found.",
+        "No weekday or business-hours limit unless the person asks for one.",
+        "run each new automation once with `sys_scheduled_task_run`",
     )
 
 
@@ -158,7 +175,10 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
     )
     assert "each new item it finds then becomes its own task, which its workers do" in ask
     assert "Report-only only when the person asks." in ask
-    assert "otherwise they wait for their OK" in ask
+    assert "In a job, send in the person's name yourself, except to a director" in ask
+    assert "or anyone whose level you can't confirm: draft those on the task." in ask
+    assert "Outside a job, nothing is sent as the person." in ask
+    assert "Other outside writes wait for their OK" in ask
     assert (
         'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
     )

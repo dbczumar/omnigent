@@ -395,13 +395,14 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
     assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
 
 
-def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> None:
-    # A watch's checks run unattended, so a post the person never asked for goes out unseen.
+def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
+    # A watch's checks run unattended, so a post outside a job would go out unseen.
     assert_lives_in(
         "skill:omni-automations",
         "Investigating is read-only",
         "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message) unless they asked for that post.",
+        "reply or message); inside a job the person gave you, follow the `omni-standing-jobs` "
+        "skill.",
         "If one would help, ask them one plain question first.",
     )
 
@@ -417,11 +418,12 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
     assert "keep it to one friendly line" in text
-    # Nothing goes out as the person without their OK, even when they asked for it.
-    rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
-    assert "happens only in a job the person approved it for" in rule
-    assert "stays a draft on its task for their OK." in rule
-    assert "unless" not in rule
+    # Sends as the person happen only inside a job, and senior or unknown recipients get a draft.
+    rule = text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
+    assert (
+        "To a director, VP, Senior Staff or above, or anyone of unknown level, draft it on its "
+        "task." in rule
+    )
 
 
 def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:

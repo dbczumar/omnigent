@@ -237,7 +237,7 @@ async def test_a_receiver_handed_a_jobs_first_piece_files_only_that_piece(
         assert HAND_OFF_JOB_CLAUSE in sent
         assert "each new item it finds then becomes its own task, which its workers do" in sent
         assert "Report-only only when the person asks." in sent
-        assert "otherwise they wait for their OK" in sent
+        assert "Other outside writes wait for their OK" in sent
         number = next(t["number"] for t in await _tickets(client, omni_id))
         assert f'file nothing and reply "T-{number}: taken on as a job, no task"' in sent
 
