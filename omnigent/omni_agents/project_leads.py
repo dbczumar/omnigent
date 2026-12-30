@@ -96,7 +96,7 @@ class LeadReport(BaseModel):
 
     @model_validator(mode="after")
     def _one_note(self) -> LeadReport:
-        if self.message is None:
+        if not self.message:
             return self
         # Two different notes would be a guess about which one the sender meant.
         if self.note and self.note != self.message:
