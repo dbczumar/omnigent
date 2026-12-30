@@ -169,7 +169,10 @@ def test_claude_terminal_request_pins_launch_cwd(tmp_path, monkeypatch) -> None:
         "serve-mcp",
         "--bridge-dir",
         str(bridge_dir),
+        "--always-load",
     ]
+    # Server-level, so the relay can load the one tool it marks; it lists the rest deferred.
+    assert mcp_config["mcpServers"]["omnigent"]["alwaysLoad"] is True
     # The experimental Claude Channels flag is blocked at the org
     # policy layer — the wrapper must not pass it. Web-UI input now
     # goes through tmux send-keys.
@@ -2545,7 +2548,7 @@ async def test_prepare_daemon_terminal_reports_progress_steps(
     Daemon-routed startup surfaces each long wait to the user.
 
     The user-visible failure mode is silence until ``tmux attach``.
-    This test pins the small set of user-facing milestones shown while
+    This test pins the small set of user-facing startup steps shown while
     the CLI creates the session, waits for the runner, and waits for the
     runner-owned Claude terminal. Regressing to internal labels or
     silence makes this test fail.

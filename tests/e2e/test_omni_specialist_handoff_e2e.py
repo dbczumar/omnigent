@@ -12,8 +12,8 @@ from typing import Any
 
 import httpx
 
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stall import WAITING_LABEL
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, VIA_LABEL_KEY
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from tests.e2e.test_omni_agent_list_e2e import _accepted, _acting_as, _send
@@ -127,7 +127,7 @@ async def test_work_no_agent_fits_stays_with_omnis_workers(
     assert not failed, task
     assert "handed_to" not in task
     assert task["reply"] == (
-        'I\'ve added "Book the offsite venue" to your tasks. Follow along in the tray.'
+        "I've added \"Book the offsite venue\" to your tasks. It'll report back when it's done."
     )
     own = await _ticket(client, omni_id, task["id"])
     assert _via(own) == []

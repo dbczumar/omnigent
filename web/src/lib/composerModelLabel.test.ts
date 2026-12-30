@@ -4,6 +4,7 @@ import type { NativeModelOption } from "@/lib/types";
 
 import {
   claudeModelFamilyLabel,
+  claudeModelNameFromId,
   compactModelTriggerLabel,
   defaultModelLabel,
   formatModelEffortStatusLabel,
@@ -229,5 +230,24 @@ describe("claudeModelFamilyLabel", () => {
     expect(claudeModelFamilyLabel("claude-instant")).toBeNull();
     expect(claudeModelFamilyLabel("claude-opusx")).toBeNull();
     expect(claudeModelFamilyLabel("Default (claude-opus-4-5)")).toBeNull();
+  });
+});
+
+describe("claudeModelNameFromId", () => {
+  it("names a stock Claude model id, with any gateway prefix, date or revision", () => {
+    expect(claudeModelNameFromId("ws_catalog.default.claude-opus-5-5")).toBe("Claude Opus 5.5");
+    expect(claudeModelNameFromId("claude-sonnet-5-6")).toBe("Claude Sonnet 5.6");
+    expect(claudeModelNameFromId("claude-opus-4-20250514")).toBe("Claude Opus 4");
+    expect(claudeModelNameFromId("us.anthropic.claude-opus-4-5-20251101-v1:0")).toBe(
+      "Claude Opus 4.5",
+    );
+  });
+
+  it("leaves custom endpoints, 1M variants and other ids to show as they are", () => {
+    expect(claudeModelNameFromId("claude-opus-4-5-finetune")).toBeNull();
+    expect(claudeModelNameFromId("claude-opus-4-5[1m]")).toBeNull();
+    expect(claudeModelNameFromId("claude-opus-45")).toBeNull();
+    expect(claudeModelNameFromId("notclaude-opus-4-5")).toBeNull();
+    expect(claudeModelNameFromId("gpt-5")).toBeNull();
   });
 });

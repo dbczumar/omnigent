@@ -27,15 +27,15 @@ from tests.server.test_omni_agent_sessions import _agent_project
 BOB = "bob@example.com"
 
 
-async def _task_with_milestones(
-    client: httpx.AsyncClient, chat: dict[str, str], title: str, milestones: list[str]
+async def _task_with_sub_tasks(
+    client: httpx.AsyncClient, chat: dict[str, str], title: str, sub_tasks: list[str]
 ) -> tuple[str, list[str]]:
     failed, task = await _call(client, chat, "omni_task_record", title=title)
     assert not failed, task
     children = []
-    for position, milestone in enumerate(milestones):
+    for position, sub_task in enumerate(sub_tasks):
         failed, child = await _call(
-            client, chat, "ticket_create", title=milestone, related_ids=[task["id"]]
+            client, chat, "ticket_create", title=sub_task, related_ids=[task["id"]]
         )
         assert not failed, child
         failed, placed = await _call(
@@ -60,7 +60,7 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
     activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
     chat = _session(db_uri, omni_id, ALICE)
-    task_id, milestones = await _task_with_milestones(
+    task_id, sub_tasks = await _task_with_sub_tasks(
         client, chat, "Move the team to the new build system", ["Pilot", "Rollout", "Outcome"]
     )
 
@@ -83,7 +83,7 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
     store = SqlAlchemyProjectTicketStore(db_uri)
     family = store.get_family(omni_id, task_id)
     assert family is not None
-    assert [child.ticket_id for child in family.children] == milestones
+    assert [child.ticket_id for child in family.children] == sub_tasks
     panel = await client.get(
         "/v1/factory/tasks", params={"show": "all", "project": omni_id}, headers=HEADERS
     )
@@ -102,7 +102,7 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
         client, chat, "ticket_update", ticket_id=task_id, remove_labels=[TASK_PROJECT_LABEL]
     )
     assert failed and "stays one until it's done or dropped" in refused
-    other, _ = await _task_with_milestones(client, chat, "Another task", [])
+    other, _ = await _task_with_sub_tasks(client, chat, "Another task", [])
     failed, refused = await _call(
         client,
         chat,
@@ -136,7 +136,7 @@ async def test_a_task_scales_up_into_a_project_and_never_back(
     assert not failed, own
     assert own["made"] is True and own["project_id"] != project_id
     # A sub-task isn't a task of its own to scale up.
-    failed, refused = await _call(client, chat, "omni_task_scale_up", task_id=milestones[0])
+    failed, refused = await _call(client, chat, "omni_task_scale_up", task_id=sub_tasks[0])
     assert failed and "sub-task" in refused
 
 
@@ -149,7 +149,7 @@ async def test_sharing_a_task_makes_it_a_project_shared_with_that_person(
     activated = await client.post(f"/v1/omni-agents/{omni_id}/activate", headers=HEADERS)
     assert activated.status_code == 200, activated.text
     chat = _session(db_uri, omni_id, ALICE)
-    task_id, _ = await _task_with_milestones(client, chat, "Plan the offsite", ["Venue"])
+    task_id, _ = await _task_with_sub_tasks(client, chat, "Plan the offsite", ["Venue"])
 
     share = f"/v1/omni-agents/{omni_id}/tasks/{task_id}/share"
     # Bob isn't the agent's owner, so the agent reads as missing.

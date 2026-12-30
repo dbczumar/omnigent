@@ -180,6 +180,17 @@ class McpTurnContext:
         }
 
 
+def without_tool_meta(schemas: list[_JsonObject]) -> list[_JsonObject]:
+    """Drop MCP ``_meta`` from tool schemas sent to a model provider.
+
+    Only a native relay reads ``_meta``; providers can reject a tool with fields they don't know.
+    """
+    return [
+        {k: v for k, v in schema.items() if k != "_meta"} if "_meta" in schema else schema
+        for schema in schemas
+    ]
+
+
 class ProxyMcpManager:
     """Routes runner-side MCP calls through the Omnigent server MCP proxy endpoint.
 
@@ -373,6 +384,10 @@ class ProxyMcpManager:
                 "description": description if isinstance(description, str) else "",
                 "parameters": parameters,
             }
+            # Carried so a native bridge can mark a tool as loaded up front.
+            meta = tool.get("_meta")
+            if isinstance(meta, dict) and meta:
+                schema["_meta"] = meta
             schemas.append(schema)
             tool_names.add(name)
 

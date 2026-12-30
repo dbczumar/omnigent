@@ -21,6 +21,7 @@ from omnigent.omni_agents.task_projects import (
     scale_up_view,
 )
 from omnigent.omni_agents.tools import OmniTaskTools
+from tests._helpers.omni_guidance import assert_lives_in
 
 LINK = {"key": TASK_PROJECT_LABEL, "value": "p1"}
 
@@ -91,12 +92,17 @@ def test_only_a_new_project_is_announced() -> None:
 
 
 def test_guidance_scales_up_without_asking_and_leaves_sharing_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    section = text.split("### A task that grows", 1)[1].split("###", 1)[0]
-    assert f"`{SCALE_UP_TOOL_NAME}` without asking" in section
-    assert "`announcement`" in section
-    assert "stays one until it's done or dropped" in section
-    assert "only the person shares" in section and "suggest sharing it once" in section
+    assert "load the `omni-tasks` skill" in OMNI_GUIDANCE.format(
+        name="Omni", purpose=DEFAULT_AGENT_PURPOSE
+    )
+    assert_lives_in(
+        "skill:omni-tasks",
+        f"`{SCALE_UP_TOOL_NAME}` without asking",
+        "`announcement`",
+        "stays one until it's done or dropped",
+        "only the person shares",
+        "suggest sharing it once",
+    )
 
 
 def test_the_tool_is_served() -> None:

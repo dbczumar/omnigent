@@ -57,7 +57,7 @@ def test_header_menu_pops_the_session_out_and_chats_there(
     seed_committed_turn(
         session_id,
         prompt=f"Summarize the plan. {_HISTORY_MARKER}",
-        reply="The plan has three milestones.",
+        reply="The plan has three steps.",
     )
     configure_mock_llm(
         mock_llm_server_url,

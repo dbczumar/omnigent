@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type * as RoutingModule from "@/lib/routing";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { Toaster } from "@/components/ui/sonner";
+import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentsSection, nestAgents } from "./AgentsSection";
 
 const navigate = vi.fn();
@@ -20,10 +21,12 @@ const api = vi.hoisted(() => ({
   promoteOmniAgent: vi.fn(),
   createOmniAgent: vi.fn(),
   listDeletedOmniAgents: vi.fn(),
-  getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
   restoreOmniAgent: vi.fn(),
+  purgeOmniAgent: vi.fn(),
   getOmniAgentsWorking: vi.fn(),
+  updateOmniAgent: vi.fn(),
+  saveOmniAgentOrder: vi.fn(),
 }));
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -104,6 +107,35 @@ it("shows a new agent under its creator, marked new, with a caret on the creator
   expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
 });
 
+it("marks a collapsed creator new while it hides a new agent", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id, is_new: true }),
+  ]);
+  renderSection();
+
+  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+  fireEvent.click(caret);
+  expect(screen.queryByTestId("sidebar-agent-deploys")).toBeNull();
+  expect(screen.getByTestId("sidebar-agent-omni-new").textContent).toBe("new");
+  fireEvent.click(caret);
+  expect(screen.getByTestId("sidebar-agent-deploys-new").textContent).toBe("new");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+});
+
+it("leaves a collapsed creator unmarked once its agents have been opened", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+  ]);
+  renderSection();
+
+  const caret = await screen.findByTestId("sidebar-agent-omni-caret");
+  expect(caret.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByTestId("sidebar-agent-omni-new")).toBeNull();
+});
+
 it("reports each page it opens, after navigating, so a phone's drawer can close", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   const onNavigate = vi.fn(() => expect(navigate).toHaveBeenCalled());
@@ -166,7 +198,16 @@ it("offers the agent row actions and Promote moves the agent to the top level", 
     ctrlKey: false,
   });
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-  expect(items).toEqual(["Promote", "Share…", "Agent settings", "Copy link", "Delete agent"]);
+  expect(items).toEqual([
+    "Promote",
+    "Rename",
+    "Share…",
+    "Change icon",
+    "Agent settings",
+    "Copy link",
+    "Archive",
+    "Delete",
+  ]);
 
   fireEvent.click(screen.getByTestId("sidebar-agent-deploys-promote"));
   await waitFor(() => expect(api.promoteOmniAgent).toHaveBeenCalledWith("deploys"));
@@ -190,13 +231,123 @@ it("gives every top-level agent a menu whose Agent settings opens its Settings p
     ctrlKey: false,
   });
   const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
-  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Delete agent"]);
+  expect(items).toEqual(["Share…", "Agent settings", "Copy link", "Move", "Archive", "Delete"]);
   // A viewer can't delete it.
   expect(screen.getByTestId("sidebar-agent-shared-delete").getAttribute("aria-disabled")).toBe(
     "true",
   );
   fireEvent.click(screen.getByTestId("sidebar-agent-shared-settings"));
   expect(navigate).toHaveBeenCalledWith("/agents/shared");
+});
+
+it("renames an agent from its menu and shows the new name in the nav at once", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-rename"));
+  const input = await screen.findByTestId("rename-agent-input");
+  expect(screen.getByText("Rename agent")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "  Releases  " } });
+  fireEvent.submit(input.closest("form")!);
+
+  await waitFor(() =>
+    expect(api.updateOmniAgent).toHaveBeenCalledWith("deploys", { name: "Releases" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").textContent).toContain("Releases"),
+  );
+});
+
+it("keeps an agent's page on it when the agent is renamed there", async () => {
+  const deploys = agent("deploys");
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  let search = "";
+  function SearchProbe() {
+    search = useLocation().search;
+    return null;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Deploys"]}>
+        <AgentsSection />
+        <SearchProbe />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByTestId("sidebar-agent-deploys");
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
+
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys-rename"));
+  const input = await screen.findByTestId("rename-agent-input");
+  fireEvent.change(input, { target: { value: "Releases" } });
+  fireEvent.submit(input.closest("form")!);
+
+  await waitFor(() => expect(new URLSearchParams(search).get("project")).toBe("Releases"));
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").getAttribute("aria-current")).toBe("page"),
+  );
+});
+
+it("changes an agent's icon from its menu and shows the new one in the nav at once", async () => {
+  const deploys = agent("deploys", { icon: "pip" });
+  api.listOmniAgents.mockResolvedValue([omni, deploys]);
+  api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+    // Later list reads see the saved icon, as after a reload.
+    api.listOmniAgents.mockResolvedValue([omni, { ...deploys, ...patch }]);
+    return { ...deploys, ...patch };
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-deploys-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  expect(items).toEqual([
+    "Rename",
+    "Share…",
+    "Change icon",
+    "Agent settings",
+    "Copy link",
+    "Move",
+    "Archive",
+    "Delete",
+  ]);
+  fireEvent.click(screen.getByTestId("sidebar-agent-deploys-change-icon"));
+  const palette = await screen.findByTestId("sidebar-agent-deploys-icon-palette");
+  fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+
+  await waitFor(() =>
+    expect(api.updateOmniAgent).toHaveBeenCalledWith("deploys", { icon: "ducky" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByTestId("sidebar-agent-deploys-icon-palette")).toBeNull(),
+  );
+  // The nav row draws the picked avatar.
+  const ducky = render(<AgentAvatar icon="ducky" size={16} className="size-4" />).container;
+  await waitFor(() =>
+    expect(screen.getByTestId("sidebar-agent-deploys").querySelector("svg")?.outerHTML).toBe(
+      ducky.querySelector("svg")?.outerHTML,
+    ),
+  );
 });
 
 it("highlights the agent whose thread is open", async () => {
@@ -278,75 +429,111 @@ it("gives Omni no menu, since it can only be reset", async () => {
   expect(screen.queryByTestId("sidebar-agent-omni-menu")).toBeNull();
 });
 
-it("confirms what a delete archives, deletes, and offers Undo", async () => {
+function openMenu(id: string) {
+  return screen
+    .findByTestId(`sidebar-agent-${id}-menu`)
+    .then((menu) => fireEvent.pointerDown(menu, { button: 0, ctrlKey: false }));
+}
+
+it("archives from the menu and offers Undo", async () => {
   const authoring = agent("authoring");
-  api.listOmniAgents.mockResolvedValueOnce([omni, authoring]).mockResolvedValue([omni]);
-  api.getOmniAgentDeletion.mockResolvedValue({
-    object: "omni_agent.deletion",
-    sessions: 3,
-    automations: 1,
-    agents: [{ id: "hotfix", name: "Hotfix" }],
-  });
+  api.listOmniAgents
+    .mockResolvedValueOnce([omni, authoring])
+    .mockResolvedValueOnce([omni])
+    .mockResolvedValue([omni, authoring]);
   api.deleteOmniAgent.mockResolvedValue(authoring);
+  api.restoreOmniAgent.mockResolvedValue(authoring);
+  render(<Toaster />);
+  onTestFinished(() => {
+    toast.dismiss();
+  });
   renderSection();
 
-  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-authoring-menu"), {
-    button: 0,
-    ctrlKey: false,
+  await openMenu("authoring");
+  fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-archive"));
+  await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("authoring"));
+  expect(api.purgeOmniAgent).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByTestId("sidebar-agent-authoring")).toBeNull());
+  expect(await screen.findByText("Archived Authoring")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(api.restoreOmniAgent).toHaveBeenCalledWith("authoring"));
+  expect(await screen.findByTestId("sidebar-agent-authoring")).toBeTruthy();
+});
+
+it("deletes for good only after confirming, with no Undo", async () => {
+  const authoring = agent("authoring");
+  api.listOmniAgents.mockResolvedValueOnce([omni, authoring]).mockResolvedValue([omni]);
+  api.purgeOmniAgent.mockResolvedValue(undefined);
+  render(<Toaster />);
+  onTestFinished(() => {
+    toast.dismiss();
   });
+  renderSection();
+
+  await openMenu("authoring");
   fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
   const summary = await screen.findByTestId("delete-agent-summary");
-  await waitFor(() =>
-    expect(summary.textContent).toContain(
-      "3 sessions, 1 automation, its memory and the agent it made, Hotfix",
-    ),
-  );
-  expect(summary.textContent).toContain("restore it from Recently deleted for 30 days");
+  expect(summary.textContent).toContain("This cannot be undone.");
+  expect(api.purgeOmniAgent).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("delete-agent-confirm"));
-  await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("authoring"));
+  await waitFor(() => expect(api.purgeOmniAgent).toHaveBeenCalledWith("authoring"));
+  expect(api.deleteOmniAgent).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByTestId("delete-agent-dialog")).toBeNull());
   await waitFor(() => expect(screen.queryByTestId("sidebar-agent-authoring")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+it("leaves the page of an agent deleted for good", async () => {
+  const authoring = agent("authoring");
+  api.listOmniAgents.mockResolvedValueOnce([omni, authoring]).mockResolvedValue([omni]);
+  api.purgeOmniAgent.mockResolvedValue(undefined);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/?project=Authoring"]}>
+        <AgentsSection />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  await openMenu("authoring");
+  fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
+  fireEvent.click(await screen.findByTestId("delete-agent-confirm"));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/"));
 });
 
 it("shows the delete error and keeps the dialog open", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
-  api.getOmniAgentDeletion.mockResolvedValue({
-    object: "omni_agent.deletion",
-    sessions: 0,
-    automations: 0,
-    agents: [],
-  });
-  api.deleteOmniAgent.mockRejectedValue(
-    new Error("Only the agent's owner and Managers can delete or restore it"),
-  );
+  api.purgeOmniAgent.mockRejectedValue(new Error("Only its owner can delete an agent"));
   renderSection();
 
-  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-authoring-menu"), {
-    button: 0,
-    ctrlKey: false,
-  });
+  await openMenu("authoring");
   fireEvent.click(await screen.findByTestId("sidebar-agent-authoring-delete"));
-  await waitFor(() =>
-    expect(screen.getByTestId("delete-agent-confirm").hasAttribute("disabled")).toBe(false),
-  );
-  fireEvent.click(screen.getByTestId("delete-agent-confirm"));
-  expect(await screen.findByText(/owner and Managers can delete/)).toBeTruthy();
+  fireEvent.click(await screen.findByTestId("delete-agent-confirm"));
+  expect(await screen.findByText(/Only its owner can delete/)).toBeTruthy();
   expect(screen.getByTestId("delete-agent-dialog")).toBeTruthy();
 });
 
-it("lists recently deleted agents and restores one", async () => {
-  const gone = agent("drafts", { deleted_at: 100, restore_until: 2_000_000_000 });
-  api.listOmniAgents.mockResolvedValueOnce([omni]).mockResolvedValue([omni, agent("drafts")]);
-  api.listDeletedOmniAgents.mockResolvedValueOnce([gone]).mockResolvedValue([]);
-  api.restoreOmniAgent.mockResolvedValue(agent("drafts"));
+it("lets a Manager archive but not delete an agent shared with the viewer", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("desk", { owner: "alice@example.com", access: "manager", shared: true }),
+  ]);
   renderSection();
 
-  const section = await screen.findByTestId("sidebar-agents-deleted");
-  fireEvent.click(section.querySelector("button")!);
-  fireEvent.click(await screen.findByTestId("sidebar-agent-drafts-restore"));
-  await waitFor(() => expect(api.restoreOmniAgent).toHaveBeenCalledWith("drafts"));
-  expect(await screen.findByTestId("sidebar-agent-drafts")).toBeTruthy();
-  await waitFor(() => expect(screen.queryByTestId("sidebar-agents-deleted")).toBeNull());
+  await openMenu("desk");
+  expect(await screen.findByTestId("sidebar-agent-desk-archive")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-desk-delete").hasAttribute("data-disabled")).toBe(true);
+});
+
+it("no longer lists archived agents in the sidebar", async () => {
+  api.listOmniAgents.mockResolvedValue([omni]);
+  api.listDeletedOmniAgents.mockResolvedValue([agent("drafts", { deleted_at: 100 })]);
+  renderSection();
+  await screen.findByTestId("sidebar-agent-omni");
+  expect(screen.queryByTestId("sidebar-agents-deleted")).toBeNull();
+  expect(screen.queryByTestId("sidebar-agent-drafts")).toBeNull();
 });
 
 it("lists agents shared with the viewer under their own heading", async () => {
@@ -516,4 +703,180 @@ it("opens the agent's project share form from its row's Share…", async () => {
   expect(within(form).getByTestId("factory-share-warning")).toHaveTextContent(
     "They'll be able to act as you.",
   );
+});
+
+it("moves an agent from its row menu, showing the new order at once and saving it", async () => {
+  const listed = [omni, agent("deploys"), agent("docs"), agent("triage")];
+  api.listOmniAgents.mockResolvedValue(listed);
+  let finishSave = () => {};
+  api.saveOmniAgentOrder.mockReturnValue(
+    new Promise<void>((done) => {
+      finishSave = done;
+    }),
+  );
+  renderSection();
+  const order = () =>
+    screen
+      .getAllByTestId(/^sidebar-agent-(omni|deploys|docs|triage)$/)
+      .map((row) => row.dataset.testid);
+
+  // Omni stays first, so its row has no menu to move it with.
+  await screen.findByTestId("sidebar-agent-triage");
+  expect(screen.queryByTestId("sidebar-agent-omni-menu")).toBeNull();
+  fireEvent.pointerDown(screen.getByTestId("sidebar-agent-deploys-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-deploys-move"), { key: "ArrowRight" });
+  expect(await screen.findByRole("menuitem", { name: "Move up" })).toHaveAttribute("data-disabled");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() =>
+    expect(api.saveOmniAgentOrder).toHaveBeenCalledWith(["docs", "triage", "deploys"]),
+  );
+  expect(order()).toEqual([
+    "sidebar-agent-omni",
+    "sidebar-agent-docs",
+    "sidebar-agent-triage",
+    "sidebar-agent-deploys",
+  ]);
+  api.listOmniAgents.mockResolvedValue([omni, listed[2], listed[3], listed[1]]);
+  await act(async () => finishSave());
+  await waitFor(() => expect(api.listOmniAgents).toHaveBeenCalledTimes(2));
+  expect(order()).toEqual([
+    "sidebar-agent-omni",
+    "sidebar-agent-docs",
+    "sidebar-agent-triage",
+    "sidebar-agent-deploys",
+  ]);
+});
+
+it("restores the order when saving it fails", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("docs")]);
+  api.saveOmniAgentOrder.mockRejectedValue(new Error("offline"));
+  renderSection();
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-docs-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-docs-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move up" }));
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledWith(["docs", "deploys"]));
+  await waitFor(() =>
+    expect(
+      screen.getAllByTestId(/^sidebar-agent-(deploys|docs)$/).map((row) => row.dataset.testid),
+    ).toEqual(["sidebar-agent-deploys", "sidebar-agent-docs"]),
+  );
+});
+
+/** Top-level agents agent01 to agentNN, after Omni. */
+function manyAgents(count: number, extra: Partial<OmniAgent> = {}) {
+  return [
+    omni,
+    ...Array.from({ length: count }, (_, i) =>
+      agent(`agent${String(i + 1).padStart(2, "0")}`, extra),
+    ),
+  ];
+}
+
+it("lists the first 8 top-level agents, Omni included, with Show more for the rest", async () => {
+  api.listOmniAgents.mockResolvedValue(manyAgents(29));
+  renderSection();
+
+  await screen.findByTestId("sidebar-agent-agent07");
+  expect(screen.getByTestId("sidebar-agent-omni")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-agent08")).toBeNull();
+  expect(screen.queryByTestId("sidebar-agent-agent29")).toBeNull();
+
+  fireEvent.click(screen.getByTestId("agent-show-more"));
+  expect(await screen.findByTestId("sidebar-agent-agent29")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent08")).toBeTruthy();
+  expect(screen.queryByTestId("agent-show-more")).toBeNull();
+});
+
+it("keeps the open, working, and new agents listed past the cap", async () => {
+  api.listOmniAgents.mockResolvedValue(
+    manyAgents(29).map((a) => (a.id === "agent20" ? { ...a, is_new: true } : a)),
+  );
+  api.getOmniAgentsWorking.mockResolvedValue({
+    agents: ["agent15"],
+    tasks: [{ project_id: "agent15", ticket_id: "t1" }],
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["session", "thread-1"], { labels: { omni_agent_thread: "agent25" } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/c/thread-1"]}>
+        <Routes>
+          <Route path="/c/:conversationId" element={<AgentsSection />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByTestId("sidebar-agent-agent15-working")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent20-new")).toBeTruthy();
+  expect(screen.getByTestId("sidebar-agent-agent25").getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByTestId("sidebar-agent-agent12")).toBeNull();
+  expect(screen.getByTestId("agent-show-more")).toBeTruthy();
+});
+
+it("saves a reorder made while collapsed with the hidden agents kept in place", async () => {
+  api.listOmniAgents.mockResolvedValue(manyAgents(29));
+  api.saveOmniAgentOrder.mockResolvedValue(undefined);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-agent03-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-agent03-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledTimes(1));
+  const expected = Array.from({ length: 29 }, (_, i) => `agent${String(i + 1).padStart(2, "0")}`);
+  expect(api.saveOmniAgentOrder.mock.calls[0][0]).toEqual([
+    ...expected.filter((id) => id !== "agent03"),
+    "agent03",
+  ]);
+});
+
+it("keeps an agent moved past the cap listed", async () => {
+  const agents = manyAgents(29);
+  api.listOmniAgents.mockResolvedValue(agents);
+  api.saveOmniAgentOrder.mockImplementation(async (ids: string[]) => {
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    api.listOmniAgents.mockResolvedValue([omni, ...ids.map((id) => byId.get(id)!)]);
+  });
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-agent03-menu"), { button: 0 });
+  fireEvent.keyDown(await screen.findByTestId("sidebar-agent-agent03-move"), { key: "ArrowRight" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to bottom" }));
+
+  await waitFor(() => expect(api.saveOmniAgentOrder).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByTestId("sidebar-agent-agent08")).toBeTruthy());
+  expect(screen.getByTestId("sidebar-agent-agent03")).toBeTruthy();
+  expect(screen.queryByTestId("sidebar-agent-agent20")).toBeNull();
+});
+
+it("reveals an agent row's menu on hover or focus, not at rest on desktop", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  const menu = await screen.findByTestId("sidebar-agent-deploys-menu");
+  // The menu sits in the row's group/agent; touch screens of any width keep it shown.
+  expect(menu.parentElement).toHaveClass("group/agent");
+  for (const cls of [
+    "md:opacity-0",
+    "md:group-hover/agent:opacity-100",
+    "md:group-has-[:focus-visible]/agent:opacity-100",
+    "pointer-coarse:opacity-100",
+  ]) {
+    expect(menu).toHaveClass(cls);
+  }
+});
+
+it("keeps Omni's spinner in the same column as other agents' spinners", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  renderSection();
+
+  // Omni has no menu, but its row keeps the menu's slot so the spinners line up.
+  const omniRow = await screen.findByTestId("sidebar-agent-omni");
+  const otherRow = screen.getByTestId("sidebar-agent-deploys");
+  for (const cls of ["pr-8", "max-md:pr-12"]) {
+    expect(omniRow).toHaveClass(cls);
+    expect(otherRow).toHaveClass(cls);
+  }
 });

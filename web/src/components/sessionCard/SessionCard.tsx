@@ -18,12 +18,15 @@ export function SessionCardDetail({
   icon: Icon,
   testId,
   suffix,
+  wrap = false,
   children,
 }: {
   label: string;
   icon: LucideIcon;
   testId: string;
   suffix?: ReactNode;
+  /** Wrap a value whose every part matters (a model line's effort) instead of cutting it. */
+  wrap?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -31,7 +34,7 @@ export function SessionCardDetail({
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className="flex min-w-0 items-center gap-1.5">
         <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{children}</span>
+        <span className={wrap ? "min-w-0 text-right break-words" : "truncate"}>{children}</span>
         {suffix && <span className="shrink-0 text-muted-foreground">{suffix}</span>}
       </span>
     </div>

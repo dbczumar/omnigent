@@ -1,10 +1,10 @@
-"""Keep each task's brief and close it once its milestones are done.
+"""Keep each task's brief and close it once its sub-tasks are done.
 
-A task on an agent's board is a ticket whose ordered children are its milestones
-(:mod:`omnigent.factory.milestones`). After a write to a task or one of its
-milestones, :class:`TaskBriefs` reads the task again:
+A task on an agent's board is a ticket whose ordered children are its sub-tasks
+(:mod:`omnigent.factory.sub_tasks`). After a write to a task or one of its
+sub-tasks, :class:`TaskBriefs` reads the task again:
 
-- When its last milestone is done, it moves the task to Done.
+- When its last sub-task is done, it moves the task to Done.
 - Otherwise, when what the brief says changed (the state, the count done, or which
   question is open), it posts one activity line with the new brief, which becomes the
   task's latest update. Nothing is written on a timer, so a quiet task stays quiet.
@@ -16,22 +16,26 @@ import asyncio
 import contextvars
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
+from omnigent.factory.asks import ASK_EVENT, QUESTION, needs_human
 from omnigent.factory.background import background_scope
-from omnigent.factory.milestones import (
-    Milestone,
+from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL
+from omnigent.factory.stages import DONE, Stages, project_stages
+from omnigent.factory.sub_tasks import (
+    SubTask,
     TaskProgress,
     brief,
     done_brief,
     done_stage,
     legacy_done_briefs,
+    task_ask,
     task_progress,
 )
-from omnigent.factory.stages import DONE, Stages, project_stages
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.planes.project_records import (
@@ -45,6 +49,7 @@ from omnigent.planes.project_records import (
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
+    from omnigent.planes.project_records import TicketEvent
 
 _logger = logging.getLogger(__name__)
 
@@ -56,7 +61,7 @@ _BRIEF_LOOKBACK = 50
 #: How far back a closed task's activity is read for the close: nothing marks it while it
 #: stays closed, however busy it gets.
 _CLOSED_LOOKBACK_PAGES = 20
-#: The marker key listing the milestones it counted, so a milestone added later is told
+#: The marker key listing the sub-tasks it counted, so a sub-task added later is told
 #: apart from one taken out and another put in.
 _COUNTED_KEY = "counted"
 #: The close marker key holding the update it set, so a later brief knows it's its own.
@@ -65,6 +70,9 @@ _SAID_KEY = "said"
 _DELIVERED_CHARS = 500
 #: Event kinds that never change a task's progress, so they don't trigger a read.
 _QUIET_KINDS = frozenset({"execution", "output"})
+#: A ticket an ask cites, by its board number.
+# A bare T-n; "OAB T-12" names another board's ticket.
+_CITED_TICKET = re.compile(r"(?<![A-Z]{2} )\bT-(\d+)\b")
 
 
 def _last_brief(
@@ -88,6 +96,50 @@ def _last_brief(
     return None, -1, frozenset()
 
 
+def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
+    """Whether *child* had an open ask at *when*, so a parent question raised then relayed
+    it and the child's answer settles both."""
+    asked: TicketEvent | None = None
+    cursor: str | None = None
+    for _ in range(_CLOSED_LOOKBACK_PAGES):
+        page = factory.tickets.list_events_of_kind(
+            child.project_id, child.id, ASK_EVENT, after=cursor, limit=_BRIEF_LOOKBACK
+        )
+        # Newest first (list_events_of_kind's order), so this is the latest ask by *when*.
+        asked = next((event for event in page.items if event.created_at <= when), None)
+        cursor = page.next_cursor
+        if asked is not None or cursor is None:
+            break
+    if asked is None:
+        return False
+    cursor = None
+    for _ in range(_CLOSED_LOOKBACK_PAGES):
+        page = factory.tickets.list_events(
+            child.project_id,
+            child.id,
+            after=cursor,
+            since_position=asked.position,
+            limit=_BRIEF_LOOKBACK,
+        )
+        for event in page.items:
+            if event.created_at > when:
+                return True
+            if _clears_ask(event.payload if isinstance(event.payload, dict) else {}):
+                return False
+        cursor = page.next_cursor
+        if cursor is None:
+            return True
+    return False
+
+
+def _clears_ask(payload: dict[str, Any]) -> bool:
+    if payload.get("cleared_by") is not None or payload.get("cleared_needs_human"):
+        return True
+    changes = payload.get("changes")
+    labels = changes.get("labels") if isinstance(changes, dict) else None
+    return isinstance(labels, list) and needs_human(labels) is None
+
+
 def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
     """What the brief *marker* belongs to set the task's update to."""
     text = payload.get("text")
@@ -107,40 +159,38 @@ def _said(payload: dict[str, Any], marker: dict[str, Any]) -> frozenset[str]:
     return frozenset()
 
 
-def _counted(milestones: list[Milestone]) -> list[str]:
-    return sorted(milestone.ref.ticket_id for milestone in milestones if milestone.counted)
+def _counted(sub_tasks: list[SubTask]) -> list[str]:
+    return sorted(sub_task.ref.ticket_id for sub_task in sub_tasks if sub_task.counted)
 
 
-def _milestone_added(
-    last: dict[str, Any], derived: TaskProgress, milestones: list[Milestone]
-) -> bool:
-    """Whether an open milestone counts now that didn't when *last* was written."""
+def _sub_task_added(last: dict[str, Any], derived: TaskProgress, sub_tasks: list[SubTask]) -> bool:
+    """Whether an open sub-task counts now that didn't when *last* was written."""
     if derived.done == derived.total:
         return False
     counted = last.get(_COUNTED_KEY)
     if isinstance(counted, list):
         return any(
-            milestone.counted
-            and milestone.status != "done"
-            and milestone.ref.ticket_id not in counted
-            for milestone in milestones
+            sub_task.counted
+            and sub_task.status != "done"
+            and sub_task.ref.ticket_id not in counted
+            for sub_task in sub_tasks
         )
-    # Written before markers listed their milestones.
+    # Written before markers listed their sub-tasks.
     total = last.get("total")
     return isinstance(total, int) and derived.total > total
 
 
-def _delivered(factory: FactoryRuntime, project: Project, milestones: list[Milestone]) -> str:
+def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTask]) -> str:
     """What the task's finished sub-tasks delivered, from those its readers may see."""
     from omnigent.omni_agents.task_outcomes import delivered_text
 
     finished = [
-        (milestone.project or project, milestone.ticket)
-        for milestone in milestones
-        if milestone.ticket is not None
-        and milestone.status == "done"
-        and milestone.editable
-        and not milestone.hidden
+        (sub_task.project or project, sub_task.ticket)
+        for sub_task in sub_tasks
+        if sub_task.ticket is not None
+        and sub_task.status == "done"
+        and sub_task.editable
+        and not sub_task.hidden
     ]
     text = delivered_text(factory, finished)
     if len(text) <= _DELIVERED_CHARS:
@@ -149,7 +199,7 @@ def _delivered(factory: FactoryRuntime, project: Project, milestones: list[Miles
 
 
 class TaskBriefs:
-    """Reconcile a task's brief and Done with its milestones after each write."""
+    """Reconcile a task's brief and Done with its sub-tasks after each write."""
 
     def __init__(self, factory: FactoryRuntime) -> None:
         self._factory = factory
@@ -229,7 +279,7 @@ class TaskBriefs:
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
     ) -> str | None:
-        """Bring one task's brief and stage in line with its milestones.
+        """Bring one task's brief and stage in line with its sub-tasks.
 
         :returns: ``"closed"``, ``"reopened"``, ``"brief"`` or ``None`` when nothing was
             written.
@@ -265,28 +315,32 @@ class TaskBriefs:
         current = stages.get(task.stage_id) if task is not None else None
         if task is None:
             return None
-        derived, milestones = task_progress(factory, project, task)
+        actor = EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID)
+        if self._close_settled_ask(project, stages, task, actor):
+            task = factory.tickets.get_ticket(project.id, ticket_id)
+            if task is None:
+                return None
+        derived, sub_tasks = task_progress(factory, project, task)
         if derived is None:
             return None
-        actor = EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID)
         text = brief(derived)
         if derived.state == "done":
             # A count tells the person nothing; what the sub-tasks delivered does.
-            text = _delivered(factory, project, milestones) or text
-        counted = _counted(milestones)
+            text = _delivered(factory, project, sub_tasks) or text
+        counted = _counted(sub_tasks)
         if current is not None and current.is_complete:
-            # A done task an open milestone was added to since it closed reopens: its state
-            # follows its children. Progress on the milestones it closed over, or a dropped
+            # A done task an open sub-task was added to since it closed reopens: its state
+            # follows its children. Progress on the sub-tasks it closed over, or a dropped
             # task, leaves it as it is.
             if current.outcome != DONE:
                 return None
             last, _position, said_texts = _last_brief(factory, task, pages=_CLOSED_LOOKBACK_PAGES)
             if last is None:
                 return None
-            if _milestone_added(last, derived, milestones):
+            if _sub_task_added(last, derived, sub_tasks):
                 reopened = self._reopen(project, stages, task, derived, last, text, counted, actor)
                 return "reopened" if reopened else None
-            # Its brief follows its milestones while the brief is still this watcher's; a
+            # Its brief follows its sub-tasks while the brief is still this watcher's; a
             # final update someone wrote since stands.
             if task.latest_update not in said_texts or task.latest_update == text:
                 return None
@@ -297,7 +351,9 @@ class TaskBriefs:
                 )
                 else None
             )
-        last, position, _said = _last_brief(factory, task)
+        # Read as far back as a closed task's close, so restart and flag lines since the
+        # last brief never hide it and the same brief isn't posted again.
+        last, position, _said = _last_brief(factory, task, pages=_CLOSED_LOOKBACK_PAGES)
         if derived.closes:
             if (
                 last is not None
@@ -305,13 +361,13 @@ class TaskBriefs:
                 and (last.get("done"), last.get("total")) == (derived.done, derived.total)
             ):
                 # Someone reopened the task this closed; it stays open until its
-                # milestones change.
+                # sub-tasks change.
                 return None
             closed = self._close(project, stages, task, derived, text, counted, actor)
             return "closed" if closed else None
         marker = derived.marker()
         said = {key: value for key, value in (last or {}).items() if key != _COUNTED_KEY}
-        # Markers written before they listed their milestones stand while their counts do.
+        # Markers written before they listed their sub-tasks stand while their counts do.
         fresh = last is not None and last.get(_COUNTED_KEY, counted) == counted
         if (fresh and said == marker) or (last is None and task.latest_update == text):
             return None
@@ -346,7 +402,7 @@ class TaskBriefs:
         actor: EventActor,
     ) -> bool:
         # Carried over from the close, so a reopen still returns where it closed from, a
-        # person's reopen still stands, and a milestone it closed over isn't a new one.
+        # person's reopen still stands, and a sub-task it closed over isn't a new one.
         kept = {key: last[key] for key in ("closed", "from") if key in last}
         closed_over = last.get(_COUNTED_KEY)
         if isinstance(closed_over, list):
@@ -367,6 +423,71 @@ class TaskBriefs:
         if written is None or not written[1]:
             return False
         self._factory.ticket_events_written(written[0], written[1])
+        return True
+
+    def _close_settled_ask(
+        self, project: Project, stages: Stages, task: Ticket, actor: EventActor
+    ) -> bool:
+        """Close the task's question about one sub-task once that sub-task is done.
+
+        Only an agent's question that cites exactly one ticket, a sub-task on this board,
+        raised before it was done, while that sub-task asks nothing itself: then the
+        question describes work that has finished, and a later brief or Stuck flag would
+        show it as open. Anything else waits for an answer.
+        """
+        from omnigent.factory.tickets import completed_at
+
+        factory = self._factory
+        ask = task_ask(factory, project, task)
+        if ask is None or ask.reason != QUESTION or ask.asker is not None:
+            return False
+        cited = {int(number) for number in _CITED_TICKET.findall(ask.question or "")}
+        if len(cited) != 1:
+            return False
+        family = factory.tickets.get_family(project.id, task.id)
+        if family is None:
+            return False
+        refs = [ref.ticket_id for ref in family.children if ref.project_id == project.id]
+        children = factory.tickets.get_tickets(project.id, refs) if refs else {}
+        number = next(iter(cited))
+        child = next((c for c in children.values() if c.number == number), None)
+        stage = stages.get(child.stage_id) if child is not None else None
+        if (
+            child is None
+            or stage is None
+            or not stage.is_complete
+            or stage.outcome != DONE
+            or needs_human(child.labels) is not None
+        ):
+            return False
+        finished = completed_at(factory, child, stages)
+        if finished is None or ask.raised_at is None or ask.raised_at >= finished:
+            return False
+        if not _asking_at(factory, child, ask.raised_at):
+            return False
+        question = needs_human(task.labels)
+        text = f"Closed the question: T-{number}, which it asked about, is done."
+
+        def edit(_project: Any, locked: Ticket, latest: Any) -> TicketChange:
+            # Under the ticket's lock: a question asked or answered since stands.
+            if needs_human(locked.labels) != question:
+                return TicketChange()
+            if latest is None or latest.position != ask.position:
+                return TicketChange()
+            labels = [label for label in locked.labels if label.get("key") != NEEDS_HUMAN_LABEL]
+            return TicketChange(
+                labels=labels,
+                latest_update=text,
+                payload={"text": text, "system_actor": SYSTEM_ACTOR_NAME},
+            )
+
+        written = factory.tickets.edit_ticket(
+            project.id, task.id, actor=actor, edit=edit, latest_kind=ASK_EVENT
+        )
+        if written is None or not written[1]:
+            return False
+        factory.ticket_events_written(written[0], written[1])
+        _logger.info("Closed task %s's question about its done sub-task %s", task.id, child.id)
         return True
 
     def _close(

@@ -170,8 +170,9 @@ def test_session_table_shows_other_harnesses_badge(
 
     row = page.locator("table tr", has_text="Multi-harness session")
     expect(row).to_be_visible(timeout=10_000)
-    expect(row.get_by_text("claude-sdk")).to_be_visible()
-    badge = row.get_by_text("+2")
+    # The harness also sits under the title for phones, hidden here; check the column.
+    expect(row.get_by_text("claude-sdk").filter(visible=True)).to_be_visible()
+    badge = row.get_by_text("+2").filter(visible=True)
     expect(badge).to_be_visible()
     expect(badge).to_have_attribute("title", "antigravity, openai-agents")
 

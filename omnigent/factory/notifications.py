@@ -121,9 +121,11 @@ from omnigent.factory.responder import (
     review_turn,
     ticket_batch_turn,
     urgent_router_turn,
+    wait_cleared_turn,
 )
 from omnigent.factory.signoffs import APPROVED_LABEL, label_values
 from omnigent.factory.stages import project_stages, review_stage
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.factory.ticket_store import (
     AGENT_MENTIONS_KEY,
     BATCH_PAYLOAD_KEY,
@@ -149,8 +151,10 @@ from omnigent.factory.ticket_store import (
     notification_batch,
     notification_singleton_recipient,
 )
+from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import task_outcomes
+from omnigent.omni_agents import hand_off_link, task_outcomes
+from omnigent.omni_agents.budget import is_budget_item
 from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
@@ -404,6 +408,12 @@ class _Plan:
 
 #: What a plan's tiers yield once they run out, unlike the None that defers to the next pass.
 _NO_TAKER: list[_Delivery] = []
+
+
+def _finished_stage(event: TicketEvent) -> bool:
+    """Whether *event* moved its ticket into a complete stage, which ends waits on it."""
+    stage = event.payload.get("stage")
+    return event.kind == "updated" and isinstance(stage, dict) and stage.get("is_complete") is True
 
 
 def _saved_notice_entries(event: TicketEvent | PendingNotification) -> Sequence[object]:
@@ -884,10 +894,40 @@ class FactoryNotifications:
                                 _log_push_failure(change.ticket_id, error, event_id=written.id)
                     if due:
                         await self._digest_events(project, due)
+                    released = await self._release_waits(project, group)
+                    if released:
+                        await self._deliver_project_writes(workspace_id, project_id, released)
                 except Exception as error:  # noqa: BLE001 - Logged by kind; left pending.
                     _log_push_failure(project_id, error)
                 finally:
                     self._pass_roles.pop((workspace_id, project.id), None)
+
+    async def _release_waits(
+        self, project: Project, group: Sequence[TicketActivityChange]
+    ) -> list[TicketActivityChange]:
+        """End the waits on tickets that *group*'s writes finished, so their workers hear now.
+
+        Each ended wait is a ticket write of its own, returned for delivery like the rest. The
+        failure watch's pass ends the same waits on a timer, which covers a push that never ran.
+        """
+        from omnigent.factory.runtime import TicketActivityChange
+
+        if not any(_finished_stage(written) for change in group for written in change.events):
+            return []
+        settings = await asyncio.to_thread(factory_settings, project.config)
+        cleared = await asyncio.to_thread(
+            release_waits, self._runtime, project, project_stages(settings)
+        )
+        return [
+            TicketActivityChange(
+                current_workspace_id(),
+                project.id,
+                ticket.id,
+                max(event.position for event in events),
+                tuple(events),
+            )
+            for ticket, events in cleared
+        ]
 
     async def _deliver_bounded(
         self, event: TicketEvent | None, session: Conversation, text: str, **options: Any
@@ -1303,7 +1343,11 @@ class FactoryNotifications:
                 again = True
             else:
                 observed, state = result
-                await self._settle_all([observed], state, decision, project)
+                settled = await self._settle_all([observed], state, decision, project)
+                # As a push does: an event that wakes an agent board's coordinator goes out
+                # now; a later pass would judge it without its payload and wait the window.
+                if settled and state == NOTIFICATION_DIGEST_PENDING and is_agent_board(project):
+                    digests.append(replace(observed, notification_state=state))
         digest_key = (digests[0].workspace_id, digests[0].project_id, "") if digests else None
         if digest_key is not None and self._principal_backoff_active(digest_key):
             again = True
@@ -2260,6 +2304,8 @@ class FactoryNotifications:
             plan = await asyncio.to_thread(self._plan, project, event, roles, decision)
             # The chat that recorded a task hears how it ended, whoever moved it.
             await asyncio.to_thread(task_outcomes.post_outcome, self._runtime, project, event)
+            # A chat's task follows the agent ticket it was handed to, as that ticket moves.
+            await asyncio.to_thread(hand_off_link.sync_from_event, self._runtime, project, event)
         if isinstance(plan, int):
             return event, NOTIFICATION_QUEUED if any(route.get("done", {}).values()) else plan
         actor = TurnActor(event.actor.user_id)
@@ -2793,17 +2839,29 @@ class FactoryNotifications:
         if event.kind == "output" and _agent_authored(event):
             decision.reason = "routine"
             return NOTIFICATION_SKIPPED
+        # The spend limit's notices are system items for the owner and Managers, read on the
+        # board; no router or worker is woken over them, now or in a digest.
+        if event.actor.agent_id == BUDGET_AGENT_ID:
+            decision.reason = "routine"
+            return NOTIFICATION_SKIPPED
         if event.kind not in ("comment", "updated"):
             return NOTIFICATION_DIGEST_PENDING
         ticket = self._runtime.tickets.get_ticket(project.id, event.ticket_id)
         if ticket is None:
             return NOTIFICATION_SKIPPED
         if event.kind == "comment" and event.actor.session_id is None:
+            # A person's answer to a spend-limit heads-up is handled by its budget watch.
+            if is_budget_item(ticket):
+                decision.reason = "routine"
+                return NOTIFICATION_SKIPPED
             return self._person_comment(project, ticket, event, decision)
         load_roles = load_roles or self._pass_roles_for(project)
         reprioritized = self._priority_to_worker(project, ticket, event, load_roles)
         if reprioritized is not None:
             return reprioritized
+        ended = self._wait_cleared_to_worker(project, ticket, event, load_roles)
+        if ended is not None:
+            return ended
         plan = self._review(project, ticket, event, load_roles, decision)
         if (
             isinstance(plan, int)
@@ -2860,6 +2918,30 @@ class FactoryNotifications:
                 turn = urgent_router_turn(ticket, worker_told=worker is not None)
                 deliveries.append(_Delivery(router, turn, worker=False))
         return _Plan([deliveries]) if deliveries else None
+
+    def _wait_cleared_to_worker(
+        self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles
+    ) -> _Plan | None:
+        """A wait that ended wakes the ticket's worker with why, as a priority change does.
+
+        A worker that is down gets nothing here: the failure watch restarts it with the same
+        reason, so it isn't sent the turn and a restart in one pass.
+        """
+        reason = event.payload.get(WAIT_CLEARED_KEY)
+        if event.kind != "updated" or not isinstance(reason, str):
+            return None
+        worker_id = self._assignee_session(project, ticket, load_roles())
+        worker = self._project_session(project, worker_id) if worker_id is not None else None
+        if worker is None:
+            return None
+        # Imported here: the failure watch imports the runtime this module is part of.
+        from omnigent.omni_agents.failure_watch import assess_worker
+
+        if assess_worker(worker, now=time.time(), last_progress=0.0, stall_seconds=0).health == (
+            "dead"
+        ):
+            return None
+        return _Plan([[_Delivery(worker, wait_cleared_turn(ticket, reason))]])
 
     def _agent_comment_to_worker(
         self, project: Project, ticket: Ticket, event: TicketEvent, load_roles: _HopRoles

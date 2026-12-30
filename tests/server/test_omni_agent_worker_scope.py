@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 
+from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
-from omnigent.omni_agents.scope import WORKER_OTHER_TICKET
+from omnigent.omni_agents.scope import BACK_OFFICE_STARTS_NO_SESSIONS, WORKER_OTHER_TICKET
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -29,14 +31,19 @@ from tests.server.test_omni_agent_sessions import _register
 pytestmark = pytest.mark.asyncio
 
 
-def worker_for(db_uri: str, project_id: str, ticket_id: str) -> dict[str, str]:
-    """Headers of the worker session a role started for *ticket_id*."""
+def worker_for(
+    db_uri: str, project_id: str, ticket_id: str, *, role: str | None = None
+) -> dict[str, str]:
+    """Headers of the worker session a role (*role*, or a new one) started for *ticket_id*."""
     worker = _session(db_uri, project_id, ALICE, role=True)
     conversations = SqlAlchemyConversationStore(db_uri)
     session_id = worker[ORCHESTRATION_SOURCE_HEADER]
     stored = conversations.get_conversation(session_id)
     assert stored is not None
-    conversations.set_labels(session_id, {**stored.labels, TICKET_WORKER_LABEL_KEY: ticket_id})
+    labels = {**stored.labels, TICKET_WORKER_LABEL_KEY: ticket_id}
+    if role is not None:
+        labels[PROJECT_IDENTITY_LABEL_KEY] = role
+    conversations.set_labels(session_id, labels)
     SqlAlchemyProjectTicketStore(db_uri).link_session(project_id, ticket_id, session_id)
     return worker
 
@@ -54,14 +61,14 @@ async def test_a_ticket_worker_writes_only_to_its_persons_tickets(
         bob = _session(db_uri, project_id, BOB)
         alice_task = await _task(client, alice, "Plan the offsite agenda")
         bob_task = await _task(client, bob, "Book the offsite venue")
-        failed, bob_milestone = await _call(
+        failed, bob_sub_task = await _call(
             client, bob, "ticket_create", title="Venue shortlist", related_ids=[bob_task]
         )
-        assert not failed, bob_milestone
+        assert not failed, bob_sub_task
         worker = worker_for(db_uri, project_id, bob_task)
 
         # Its own ticket and Bob's other tickets take its writes.
-        for ticket_id in (bob_task, bob_milestone["id"]):
+        for ticket_id in (bob_task, bob_sub_task["id"]):
             failed, receipt = await _call(
                 client, worker, "ticket_comment", ticket_id=ticket_id, text="Shortlist ready"
             )
@@ -105,14 +112,14 @@ async def test_a_ticket_a_worker_files_is_requested_by_its_person(
         project_id = await _shared_agent(client, db_uri)
         bob = _session(db_uri, project_id, BOB)
         bob_task = await _task(client, bob, "Book the offsite venue")
-        failed, milestone = await _call(
+        failed, sub_task = await _call(
             client, bob, "ticket_create", title="Venue shortlist", related_ids=[bob_task]
         )
-        assert not failed, milestone
+        assert not failed, sub_task
         tickets = SqlAlchemyProjectTicketStore(db_uri)
 
-        # A worker on the task, and one on the task's milestone, both file for Bob.
-        for worked in (bob_task, milestone["id"]):
+        # A worker on the task, and one on the task's sub-task, both file for Bob.
+        for worked in (bob_task, sub_task["id"]):
             worker = worker_for(db_uri, project_id, worked)
             failed, filed = await _call(
                 client, worker, "ticket_create", title=f"Call the venue ({worked[:6]})"
@@ -170,6 +177,48 @@ async def test_a_worker_on_no_ones_task_writes_only_its_own_ticket(
             client, lead, "ticket_comment", ticket_id=other["id"], text="Archived"
         )
         assert not failed, receipt
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_back_office_is_told_its_filed_work_starts_on_its_own(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = await _shared_agent(client, db_uri)
+        bob = _session(db_uri, project_id, BOB)
+        task = await _task(client, bob, "Book the offsite venue")
+        office = worker_for(db_uri, project_id, task, role=BACK_OFFICE_IDENTITY_UUID)
+        failed, role = await _call(
+            client, office, "identity_create", name="Venue scout", instructions="Find venues."
+        )
+        assert not failed, role
+        failed, filed = await _call(
+            client,
+            office,
+            "ticket_create",
+            title="Shortlist venues",
+            labels=[{"key": "assignee", "value": role["id"]}],
+            related_ids=[task],
+        )
+        assert not failed, filed
+
+        # Starting the role itself would repeat the board's start, and a failed one
+        # reads as the work failing while the ticket's worker runs: it's refused.
+        failed, text = await _call(
+            client, office, "identity_session", parse_json=False, identity_id=role["id"]
+        )
+        assert failed and text == BACK_OFFICE_STARTS_NO_SESSIONS
+        # Another role's worker isn't held to that.
+        worker = worker_for(db_uri, project_id, task)
+        failed, text = await _call(
+            client, worker, "identity_session", parse_json=False, identity_id=role["id"]
+        )
+        assert text != BACK_OFFICE_STARTS_NO_SESSIONS
     finally:
         for stop in unregister:
             stop()

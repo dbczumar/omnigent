@@ -6,7 +6,7 @@ they work for:
 - A **front lead** is a person's chat with the agent: a session on the agent's
   project that isn't a Factory role, or a helper such a chat started. It is bound
   to its root session's owner, and the server scopes it to that person. Its board
-  reads see only their tasks and those tasks' milestones; it can't message another
+  reads see only their tasks and those tasks' sub-tasks; it can't message another
   person's thread.
 - **Coordinators and workers** (role sessions and the helpers they start) read the
   whole board, since they don't talk to people. A worker may message a person's
@@ -17,7 +17,7 @@ they work for:
   that ticket is for, and the tickets it files are requested by that person
   (:func:`worker_scope`, :func:`worker_refusal`, :func:`worker_create_fields`).
 
-Milestones are the tickets that relate to a task (a task's child tickets record it in
+Sub-tasks are the tickets that relate to a task (a task's child tickets record it in
 their related tickets until scope follows parent links too). A ticket is in a person's scope when
 it is:
 
@@ -97,6 +97,16 @@ def _labels(value: Any) -> Mapping[str, Any]:
 
 def _is_role(conversation: Conversation) -> bool:
     return bool(_labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY))
+
+
+def _is_back_office(factory: FactoryRuntime, conversation: Conversation) -> bool:
+    """Whether *conversation* is the back office, or a helper it started."""
+    from omnigent.planes.project_records import BACK_OFFICE_IDENTITY_UUID, identity_key
+
+    role = _labels(conversation).get(PROJECT_IDENTITY_LABEL_KEY) or _labels(
+        _root(factory, conversation)
+    ).get(PROJECT_IDENTITY_LABEL_KEY)
+    return isinstance(role, str) and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
 
 
 def _root(factory: FactoryRuntime, conversation: Conversation) -> Conversation | None:
@@ -576,6 +586,13 @@ WORKER_WRITE_TOOLS = frozenset(
 #: people's tickets, which isn't one ticket's work.
 WORKER_REFUSED_TOOLS = frozenset({"stages_set"})
 
+#: Why the back office can't start a session: a ticket assigned to a role starts its own
+#: worker, so a start here only repeats that, and one that fails reads as the work failing.
+BACK_OFFICE_STARTS_NO_SESSIONS = (
+    "The back office doesn't start sessions: a ticket assigned to a role starts its worker "
+    "on its own, so nothing has failed. File the work as tickets and follow their stages."
+)
+
 
 @dataclass(frozen=True)
 class WorkerScope:
@@ -683,6 +700,8 @@ def worker_refusal(
     ticket or saved by the worker. A refusal is logged as a warning, since it means
     the worker was steered at someone else's work.
     """
+    if tool == "identity_session" and _is_back_office(factory, conversation):
+        return BACK_OFFICE_STARTS_NO_SESSIONS
     if tool in WORKER_REFUSED_TOOLS:
         refused: str | None = "the board"
     elif tool not in WORKER_WRITE_TOOLS or (

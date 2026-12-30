@@ -8,21 +8,28 @@ user created.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
 from tests._helpers.live_server import isolated_local_server
 from tests._helpers.session import post_session_bundle
-from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+from tests.e2e_ui.conftest import (
+    _BUILD_OUTPUT,
+    _REPO_ROOT,
+    _build_hello_world_bundle,
+    fetch_with_retry,
+)
 
 _PHONE = pytest.mark.browser_context_args(
     viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
@@ -199,3 +206,188 @@ def test_phone_created_agent_chat_shows_its_icon_and_name(
     _wait_on_me(base_url, db_uri, agent)
     thread_id = _thread(base_url, agent)
     _assert_title_shown(page, base_url, thread_id, "Release notes writer", "created-agent.png")
+
+
+#: How many of a long name's characters the bar keeps before it truncates, its harness
+#: menu having moved into ⋯.
+_NAME_MIN_CHARS = 12
+
+#: Width of the name's first *n* characters as drawn, against the width it's given.
+_PREFIX_FITS = """([selector, n]) => {
+    const el = document.querySelector(selector);
+    const text = el.firstChild;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, Math.min(n, text.length));
+    return [Math.ceil(range.getBoundingClientRect().width), el.clientWidth];
+}"""
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("name", ["Omnigent Pager Watch", "Accessibility"])
+def test_phone_long_agent_name_keeps_its_first_characters(
+    page: Page, agent_server: tuple[str, str], name: str
+) -> None:
+    base_url, _db_uri = agent_server
+    response = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    response.raise_for_status()
+    agent = dict(response.json())
+    httpx.post(
+        f"{base_url}/v1/omni-agents/{agent['id']}/activate", timeout=30.0
+    ).raise_for_status()
+    page.goto(f"{base_url}/c/{_thread(base_url, agent)}")
+    close = page.get_by_role("button", name="Close sidebar")
+    menu = page.get_by_test_id("header-conversation-actions")
+    expect(close.or_(menu).first).to_be_visible(timeout=60_000)
+    if close.is_visible():
+        close.click()
+    expect(menu).to_be_visible(timeout=30_000)
+    expect(page.locator(_TITLE)).to_contain_text(name, timeout=30_000)
+    if shots := os.environ.get("PHONE_AGENT_TITLE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / f"long-name-{len(name)}.png"))
+    # Nothing waiting: Tasks is the icon alone, under the same accessible name.
+    tasks = page.get_by_test_id("mobile-agent-tasks-button")
+    expect(tasks).to_be_visible(timeout=30_000)
+    expect(tasks).to_have_accessible_name("Tasks")
+    expect(tasks).to_have_text("")
+    selector = f"{_TITLE} > :nth-child(2)"
+    expect(page.locator(selector)).to_have_text(name)
+    page.wait_for_function(f"() => ({_SHOWN})({selector!r}) === 'shown'", timeout=10_000)
+    prefix, given = page.evaluate(f"(args) => ({_PREFIX_FITS})(args)", [selector, _NAME_MIN_CHARS])
+    clear = page.evaluate(
+        """(selector) => {
+            const name = document.querySelector(selector).getBoundingClientRect();
+            const pill = document
+                .querySelector('[data-mobile-header-group]')
+                .getBoundingClientRect();
+            return [Math.round(name.right), Math.round(pill.left)];
+        }""",
+        selector,
+    )
+    assert clear[0] <= clear[1], (
+        f"the name runs under the bar's controls: {clear}; bar: {page.evaluate(_BAR)}"
+    )
+    assert given >= prefix, (
+        f"{given}px of {name!r} shows, {prefix}px needed for {_NAME_MIN_CHARS} characters;"
+        f" bar: {page.evaluate(_BAR)}"
+    )
+
+
+def _show_as_claude_code(page: Page, session_id: str) -> None:
+    """Shows the browser *session_id* as a Claude Code session on Sonnet 5.
+
+    Only the browser's snapshot read is reshaped; switching goes to the real server.
+    """
+
+    def handle(route: Route) -> None:
+        request = route.request
+        if urlparse(request.url).path != f"/v1/sessions/{session_id}" or request.method != "GET":
+            route.continue_()
+            return
+        response = fetch_with_retry(route)
+        payload = response.json()
+        payload["labels"] = {
+            **payload.get("labels", {}),
+            "omnigent.wrapper": "claude-code-native-ui",
+        }
+        payload["harness"] = "claude"
+        payload["llm_model"] = "sonnet"
+        payload["model_options"] = [
+            {"id": "sonnet", "model": "sonnet", "displayName": "Sonnet 5", "isDefault": True}
+        ]
+        route.fulfill(
+            status=200,
+            headers={**response.headers, "content-type": "application/json"},
+            body=json.dumps(payload),
+        )
+
+    page.route("**/v1/sessions/**", handle)
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_agent_chat_switches_harness_from_its_menu(
+    page: Page, agent_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = agent_server
+    response = httpx.post(
+        f"{base_url}/v1/omni-agents", json={"name": "Harness Switcher"}, timeout=20.0
+    )
+    response.raise_for_status()
+    agent = dict(response.json())
+    httpx.post(
+        f"{base_url}/v1/omni-agents/{agent['id']}/activate", timeout=30.0
+    ).raise_for_status()
+    thread_id = _thread(base_url, agent)
+    before = httpx.get(f"{base_url}/v1/sessions/{thread_id}", timeout=20.0).json()["agent_id"]
+    _show_as_claude_code(page, thread_id)
+    page.goto(f"{base_url}/c/{thread_id}")
+    close = page.get_by_role("button", name="Close sidebar")
+    menu = page.get_by_test_id("header-conversation-actions")
+    expect(close.or_(menu).first).to_be_visible(timeout=60_000)
+    if close.is_visible():
+        close.click()
+    shots = os.environ.get("PHONE_AGENT_TITLE_SCREENSHOT_DIR")
+    entry = page.get_by_test_id("header-harness-entry")
+    # The bar keeps no harness button of its own: ⋯ carries it.
+    expect(page.get_by_test_id("composer-config-gear")).to_be_hidden(timeout=30_000)
+    menu.click()
+    expect(entry).to_have_text("Claude Code · Sonnet 5", timeout=30_000)
+    if shots:
+        page.screenshot(path=str(Path(shots) / "menu-harness-entry.png"))
+    entry.click()
+    expect(page.get_by_test_id("composer-agent-menu")).to_be_visible(timeout=10_000)
+    page.get_by_test_id("composer-harness-row").click()
+    codex = page.get_by_test_id("composer-harness-codex")
+    expect(codex).to_be_enabled(timeout=30_000)
+    if shots:
+        page.screenshot(path=str(Path(shots) / "harness-choices.png"))
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/v1/sessions/{thread_id}/switch-harness")
+    ) as switched:
+        codex.click()
+    assert switched.value.ok, switched.value.text()
+    expect(page.get_by_test_id("composer-agent-menu")).to_be_hidden(timeout=10_000)
+    # The picker's own button is hidden in this bar, so focus goes back to ⋯.
+    expect(menu).to_be_focused()
+    after = httpx.get(f"{base_url}/v1/sessions/{thread_id}", timeout=20.0).json()["agent_id"]
+    assert after != before
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_agent_with_no_host_names_it_first_and_keeps_its_harness_in_its_menu(
+    page: Page, agent_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = agent_server
+    name = "Weekly release checker"
+    response = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    response.raise_for_status()
+    agent = dict(response.json())
+    project = httpx.get(f"{base_url}/v1/projects/{agent['project_id']}", timeout=20.0).json()
+    page.goto(f"{base_url}/?project={project['name']}")
+    close = page.get_by_role("button", name="Close sidebar")
+    landing = page.get_by_test_id("agent-landing-no-host")
+    expect(close.or_(landing).first).to_be_visible(timeout=60_000)
+    if close.is_visible():
+        close.click()
+    expect(landing).to_contain_text(f"{name} needs a computer to work on", timeout=30_000)
+    expect(page.locator(_TITLE)).to_contain_text(name, timeout=30_000)
+    shots = os.environ.get("PHONE_AGENT_TITLE_SCREENSHOT_DIR")
+    if shots:
+        page.screenshot(path=str(Path(shots) / "no-host.png"))
+    # The bar keeps no harness button of its own: ⋯ carries it.
+    expect(page.get_by_test_id("new-chat-landing-agent-select")).to_be_hidden(timeout=30_000)
+    selector = f"{_TITLE} > :nth-child(2)"
+    page.wait_for_function(f"() => ({_SHOWN})({selector!r}) === 'shown'", timeout=10_000)
+    prefix, given = page.evaluate(f"(args) => ({_PREFIX_FITS})(args)", [selector, _NAME_MIN_CHARS])
+    assert given >= prefix, (
+        f"{given}px of {name!r} shows, {prefix}px needed for {_NAME_MIN_CHARS} characters;"
+        f" bar: {page.evaluate(_BAR)}"
+    )
+    page.get_by_test_id("header-landing-actions").click()
+    entry = page.get_by_test_id("header-harness-entry")
+    expect(entry).to_be_visible(timeout=10_000)
+    if shots:
+        page.screenshot(path=str(Path(shots) / "no-host-menu.png"))

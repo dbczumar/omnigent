@@ -67,6 +67,21 @@ export function claudeModelFamilyLabel(value: string): string | null {
   return CLAUDE_NATIVE_MODELS.find((model) => model.id === id)?.label ?? null;
 }
 
+// A Claude model id's family and version ("claude-opus-5-5", "x.y.claude-sonnet-4-5-20250929").
+// Only a release date or provider revision may follow, so a custom endpoint
+// ("claude-opus-4-5-finetune") or a 1M variant keeps its raw id rather than passing as the stock model.
+const CLAUDE_MODEL_VERSION_ID =
+  /^(?:\S*?[-./])?claude-(fable|opus|sonnet|haiku)-(\d)(?:-(\d{1,2}))?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?$/i;
+
+/** A readable name ("Claude Opus 5.5") for a Claude model id that no catalog names, else ``null``. */
+export function claudeModelNameFromId(value: string): string | null {
+  const match = CLAUDE_MODEL_VERSION_ID.exec(value.trim());
+  if (!match) return null;
+  const family = match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase();
+  const version = match[3] === undefined ? match[2] : `${match[2]}.${match[3]}`;
+  return `Claude ${family} ${version}`;
+}
+
 export function compactModelTriggerLabel(value: string): string {
   const withoutDefault = /^Default \((.*)\)$/.exec(value)?.[1] ?? value;
   return withoutDefault.replace(/\s*\((\d+(?:\.\d+)?[KMG]) context\)/gi, " $1");
