@@ -435,9 +435,8 @@ def _write_final_update(
     A worker often closes a task with an ordinary comment, which leaves the task's Final
     update empty. Written once per completion, as an activity entry that wakes no one.
     """
-    from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED
     from omnigent.factory.tickets import COMMENT_MAX_CHARS
-    from omnigent.planes.project_records import EventActor
+    from omnigent.planes.project_records import NOTIFICATION_SKIPPED, EventActor
 
     if not text.strip() or text == ticket.title:
         return
