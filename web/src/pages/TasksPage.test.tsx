@@ -594,6 +594,17 @@ describe("filtering + search", () => {
     expect(within(rows[0]).getByText("Active task")).toBeInTheDocument();
   });
 
+  it("keeps the sort label whole by wrapping the row instead of shrinking the trigger", () => {
+    setTasks([task({ id: "a", name: "Active task", state: "active" })]);
+    renderPage();
+    const sort = screen.getByTestId("tasks-sort");
+    expect(sort).toHaveClass("shrink-0");
+    expect(sort.parentElement).toHaveClass("flex-wrap");
+    expect(screen.getByRole("group", { name: "Filter automations" })).toContainElement(
+      screen.getByTestId("tasks-filter-all"),
+    );
+  });
+
   it("filters by name via the search box", () => {
     setTasks([task({ id: "a", name: "Nightly triage" }), task({ id: "b", name: "PR sweep" })]);
     renderPage();

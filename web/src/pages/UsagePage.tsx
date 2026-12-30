@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { CalendarIcon, Loader2Icon, TriangleAlertIcon } from "lucide-react";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { PAGE_COLUMN_MAX_WIDTH, PAGE_COLUMN_PADDING, PageHeader } from "@/components/PageHeader";
+import { type FilterTabOption, FilterTabs } from "@/components/FilterTabs";
 import { PageScroll } from "@/components/PageScroll";
 import { CostTimelineChart } from "@/components/usage/CostTimelineChart";
 import { UsageBreakdownCharts } from "@/components/usage/UsageBreakdownCharts";
@@ -10,18 +11,16 @@ import { UsageSessionTable } from "@/components/usage/UsageSessionTable";
 import { useUsageReport } from "@/hooks/useUsageReport";
 import { formatSessionCostUsd } from "@/lib/formatCost";
 import type { DailyCost, SessionUsage } from "@/lib/usageApi";
-import { cn } from "@/lib/utils";
 
 type RangeKey = "7d" | "30d" | "90d" | "all" | "custom";
 
-// A phone shows the short labels so all five chips fit one row; the hidden label is
-// display:none, so each chip's accessible name is the label on screen.
-const RANGE_PRESETS: { key: RangeKey; label: string; shortLabel: string }[] = [
-  { key: "7d", label: "7 days", shortLabel: "7d" },
-  { key: "30d", label: "30 days", shortLabel: "30d" },
-  { key: "90d", label: "90 days", shortLabel: "90d" },
-  { key: "all", label: "All time", shortLabel: "All" },
-  { key: "custom", label: "Custom", shortLabel: "Custom" },
+// One short label set so all five fit one row at 390px, on a phone and on desktop alike.
+const RANGE_PRESETS: FilterTabOption<RangeKey>[] = [
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+  { value: "90d", label: "90d" },
+  { value: "all", label: "All" },
+  { value: "custom", label: "Custom" },
 ];
 
 function daysAgoIso(days: number): string {
@@ -111,33 +110,18 @@ export function UsagePage() {
       contentClassName={PAGE_COLUMN_PADDING}
     >
       <PageHeader title="Usage" subtitle="What your sessions have cost, by day and by session." />
-      {/* Below the header, like the other pages' filters, so a phone keeps all five on one row. */}
-      <div
-        role="group"
-        aria-label="Date range"
-        className="mb-6 grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:items-center"
-      >
-        {RANGE_PRESETS.map(({ key, label, shortLabel }) => (
-          <button
-            type="button"
-            key={key}
-            aria-pressed={rangeKey === key}
-            className={cn(
-              "mobile-touch-target whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-              rangeKey === key
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-muted-foreground hover:bg-muted/80",
-            )}
-            onClick={() => {
-              trackClick(`usage.range_${key}`, "button");
-              setRangeKey(key);
-            }}
-          >
-            <span className="sm:hidden">{shortLabel}</span>
-            <span className="hidden sm:inline">{label}</span>
-          </button>
-        ))}
-      </div>
+      {/* Below the header, like the other pages' filters. */}
+      <FilterTabs
+        options={RANGE_PRESETS}
+        value={rangeKey}
+        onChange={(key) => {
+          trackClick(`usage.range_${key}`, "button");
+          setRangeKey(key);
+        }}
+        ariaLabel="Date range"
+        testIdPrefix="usage-range"
+        className="mb-6"
+      />
 
       {rangeKey === "custom" && (
         <div className="mb-6 flex items-center gap-2 text-sm">
