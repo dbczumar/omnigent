@@ -430,7 +430,11 @@ function SortableAgentItem({
         : "before"
       : undefined;
   return (
-    <li ref={sortable.setNodeRef} className="relative" data-agent-order-id={agent.id}>
+    <li
+      ref={sortable.setNodeRef}
+      className={cn("relative", sortable.isDragging && "opacity-40")}
+      data-agent-order-id={agent.id}
+    >
       {insertion && (
         <span
           data-testid="agent-order-insertion"
