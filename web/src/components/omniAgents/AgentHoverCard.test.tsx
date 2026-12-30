@@ -99,8 +99,10 @@ it("shows the thread's harness, model, effort, mode, host and status", async () 
   expect(api.getOmniAgentThread).toHaveBeenCalledWith("builder", { peek: true });
   expect(card).toHaveTextContent("Builds the feature branches");
   await waitFor(() =>
-    expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/Claude Opus 5\.5 · Medium$/),
+    expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/^ModelClaude Opus 5\.5$/),
   );
+  expect(screen.getByTestId("agent-card-harness")).toHaveTextContent(/^HarnessClaude SDK$/);
+  expect(screen.getByTestId("agent-card-effort")).toHaveTextContent(/^EffortMedium$/);
   expect(screen.getByTestId("agent-card-mode")).toHaveTextContent("Auto");
   expect(screen.getByTestId("agent-card-host")).toHaveTextContent("Dev laptop");
   expect(screen.getByTestId("agent-card-status")).toHaveTextContent("Idle");
@@ -115,15 +117,33 @@ it("names a native harness and a workspace model id the way the composer does, i
   });
   renderCard(agent());
   fireEvent.focus(screen.getByTestId("trigger"));
-  const model = await screen.findByTestId("agent-card-model");
   await waitFor(() =>
-    expect(model).toHaveTextContent(/^Model\s*Claude Code · Claude Opus 5\.5 · High$/),
+    expect(screen.getByTestId("agent-card-harness")).toHaveTextContent(/^HarnessClaude Code$/),
   );
-  // The line wraps rather than cutting off the effort.
-  expect(model.querySelector(".truncate")).toBeNull();
-  // Its icon starts the value, as on the one-line Mode and Host rows, not beside the label.
-  const value = screen.getByText(/Claude Code · Claude Opus 5\.5 · High/);
-  expect(value.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/^ModelClaude Opus 5\.5$/);
+  expect(screen.getByTestId("agent-card-effort")).toHaveTextContent(/^EffortHigh$/);
+});
+
+it("gives the harness row the composer model picker's harness icon", async () => {
+  thread.session = session({ harness: "claude-native", labels: {} });
+  renderCard(agent());
+  fireEvent.focus(screen.getByTestId("trigger"));
+
+  const harness = await screen.findByTestId("agent-card-harness");
+  await waitFor(() => expect(harness.querySelector('[data-harness-icon="claude"]')).not.toBeNull());
+  expect(harness).toHaveTextContent(/^HarnessClaude Code$/);
+});
+
+it("leaves the Effort row out when the session has no effort value", async () => {
+  thread.session = session({ reasoningEffort: null });
+  renderCard(agent());
+  fireEvent.focus(screen.getByTestId("trigger"));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-card-model")).toHaveTextContent(/^ModelClaude Opus 5\.5$/),
+  );
+  expect(screen.getByTestId("agent-card-harness")).toBeInTheDocument();
+  expect(screen.queryByTestId("agent-card-effort")).toBeNull();
 });
 
 it("names the viewer's own agent without an Owner row", async () => {
