@@ -659,9 +659,11 @@ UNATTENDED_RUN_NOTE = (
     "get past the restriction. If you have the sys_journal tools, start by reading your "
     "journal with sys_journal_read; if the session has no plan, write one with "
     "sys_journal_write_plan (one step is fine); and before your final reply, write a "
-    "status for each step you worked on with sys_journal_write_status. Lead your final "
-    "reply with unresolved decisions and assumptions, prioritizing those the user is most "
-    "likely to want to change, then summarize what you did and anything you couldn't do.\n"
+    "status for each step you worked on with sys_journal_write_status. If the goal above "
+    "asks for a reply of a set length or format, your final reply follows that. "
+    "Otherwise, lead your final reply with unresolved decisions and assumptions, "
+    "prioritizing those the user is most likely to want to change, then summarize what "
+    "you did and anything you couldn't do.\n"
     "</omnigent-automation-context>"
 )
 

@@ -6422,6 +6422,42 @@ def test_unattended_run_note_opens_with_the_run_time_in_utc(scheduled: bool, lab
     )
 
 
+REPLY_LENGTH_PROMPT = (
+    "Each run, reply with one line saying what is in your scratch folder. Do not change anything."
+)
+
+
+def test_a_scheduled_prompt_sends_its_reply_format_ahead_of_the_run_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The note after a prompt yields to the format the prompt asks for.
+
+    The note is the last thing the model reads, so a fixed "then summarize" order there
+    would outrank a request for one line.
+    """
+    monkeypatch.setattr(fire_mod.time, "time", lambda: 1_794_895_414.9)
+    text = fire_mod._task_event(_task(prompt=REPLY_LENGTH_PROMPT)).data["content"][0]["text"]
+
+    assert text.startswith(REPLY_LENGTH_PROMPT + "\n\n<omnigent-automation-context>\n")
+    note = text[len(REPLY_LENGTH_PROMPT) :]
+    assert "your final reply follows that" in note
+    summary = "then summarize what you did"
+    assert note.count(summary) == 1
+    # The summary order is the fallback, only once the goal asks for no set length or format.
+    assert note.index("set length or format") < note.index("Otherwise, lead your final reply")
+    assert note.index("Otherwise, lead your final reply") < note.index(summary)
+
+
+def test_the_web_hides_the_run_note_the_server_sends() -> None:
+    """The browser hides the note by exact text, so its copy must match the server's."""
+    web_source = re.sub(
+        r'"\s*\+\s*"',
+        "",
+        (Path(__file__).resolve().parents[3] / "web/src/lib/systemMessage.ts").read_text(),
+    )
+    assert fire_mod.UNATTENDED_RUN_NOTE.replace("\n", "\\n") in web_source
+
+
 def test_new_session_run_titles_carry_the_fire_time_in_the_task_timezone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
