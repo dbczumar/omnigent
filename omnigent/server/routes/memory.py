@@ -200,9 +200,9 @@ def _within(root: str, path: str) -> bool:
 
 def _outside(root: str) -> OmnigentError:
     return OmnigentError(
-        f"This agent keeps what each person tells it under {root}/, and nothing outside that "
-        f"is read or changed here. A person's preferences for it go in {root}/preferences "
-        "(the board's `memory_write` with path `preferences`).",
+        f"This agent's memory is under {root}/, and nothing outside it is read or changed "
+        f"here. A person's standing preferences for this agent go in {root}/preferences, "
+        "saved from their own chat (the board's `memory_write` with path `preferences`).",
         code=ErrorCode.FORBIDDEN,
     )
 
@@ -213,14 +213,18 @@ def _confined_path(root: str | None, path: str) -> str:
     return path
 
 
-def _confined_prefix(root: str | None, prefix: str | None) -> str | None:
-    """*prefix* narrowed to *root*: one that takes in all of *root* reads just *root*."""
+def _confined_prefix(root: str | None, prefix: str | None) -> tuple[bool, str | None]:
+    """Whether *prefix* reaches into *root*, and the prefix to read there.
+
+    One that takes in all of *root* reads just *root*; one outside it reads nothing, so
+    a listing of the usual places comes back empty rather than failing.
+    """
     if root is None:
-        return prefix
+        return True, prefix
     trimmed = (prefix or "").rstrip("/")
     if not trimmed or _within(trimmed, root):
-        return root
-    return _confined_path(root, trimmed)
+        return True, root
+    return _within(root, trimmed), trimmed
 
 
 def create_memory_router(
@@ -346,9 +350,10 @@ def create_memory_router(
         page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     ) -> MemoryEntryList:
         actor, root = await resolve_call(request)
-        page = await asyncio.to_thread(
-            memory_store.list, actor, _confined_prefix(root, prefix), page_token, page_size
-        )
+        inside, prefix = _confined_prefix(root, prefix)
+        if not inside:
+            return MemoryEntryList(entries=[], next_page_token=None)
+        page = await asyncio.to_thread(memory_store.list, actor, prefix, page_token, page_size)
         return MemoryEntryList(
             entries=[_entry_response(entry) for entry in page.entries],
             next_page_token=page.next_page_token,
@@ -359,12 +364,11 @@ def create_memory_router(
         actor, root = await resolve_call(request)
         if not memory_store.supports_search:
             raise OmnigentError(MEMORY_SEARCH_UNSUPPORTED, code=ErrorCode.NOT_FOUND)
+        inside, path_prefix = _confined_prefix(root, body.path_prefix)
+        if not inside:
+            return MemorySearchResponse(hits=[])
         hits = await asyncio.to_thread(
-            memory_store.search,
-            actor,
-            body.query,
-            _confined_prefix(root, body.path_prefix),
-            body.limit,
+            memory_store.search, actor, body.query, path_prefix, body.limit
         )
         return MemorySearchResponse(
             hits=[

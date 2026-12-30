@@ -30,10 +30,16 @@ from tests.server.test_omni_agent_sessions import _agent_project
 _PERSON = {"X-Forwarded-Email": ALICE}
 
 
-def _plain_session(db_uri: str) -> dict[str, str]:
-    """Headers of a verified tool call from Alice's session outside any project."""
+def _unfiled_session(db_uri: str, *, parent: str | None = None) -> dict[str, str]:
+    """Headers of a verified tool call from an Alice session filed in no project.
+
+    With *parent*, it's a helper that session started: helpers are stored unfiled and
+    follow their parent's filing.
+    """
     conversations = SqlAlchemyConversationStore(db_uri)
-    session = conversations.create_conversation(title="Plain chat", agent_id=IDENTITY_AGENT_ID)
+    session = conversations.create_conversation(
+        title="Unfiled", agent_id=IDENTITY_AGENT_ID, parent_conversation_id=parent
+    )
     SqlAlchemyPermissionStore(db_uri).grant(ALICE, session.id, LEVEL_OWNER)
     token = f"runner-{uuid.uuid4().hex}"
     conversations.set_runner_id(session.id, token_bound_runner_id(token))
@@ -94,11 +100,32 @@ async def test_an_agents_chat_reads_and_writes_only_its_own_subtree(
         assert listed.status_code == 200, listed.text
         paths = [item["path"] for item in listed.json()["entries"]]
         assert paths == [preferences_path(project_id)], (params, paths)
-    outside = await client.get("/v1/memory/entries", headers=chat, params={"prefix": "/user"})
-    assert outside.status_code == 403, outside.text
+    # The usual places outside it list as empty, so startup indexing still works.
+    for prefix in ("/user", "/feedback", f"{root}x"):
+        outside = await client.get("/v1/memory/entries", headers=chat, params={"prefix": prefix})
+        assert outside.status_code == 200 and outside.json()["entries"] == [], outside.text
+
+    # A helper the chat started is held to the same subtree.
+    helper = _unfiled_session(db_uri, parent=chat[ORCHESTRATION_SOURCE_HEADER])
+    refused = await client.put(
+        entry, headers=helper, json={"path": "/user/preferences", "content": "Numbered lists."}
+    )
+    assert refused.status_code == 403, refused.text
+    listed = await client.get("/v1/memory/entries", headers=helper)
+    assert [item["path"] for item in listed.json()["entries"]] == [preferences_path(project_id)]
+    deleted = await client.delete(
+        entry, headers=helper, params={"path": preferences_path(project_id)}
+    )
+    assert deleted.status_code == 200 and deleted.json()["deleted"], deleted.text
+    rewritten = await client.put(
+        entry,
+        headers=chat,
+        json={"path": preferences_path(project_id), "content": "Numbered lists."},
+    )
+    assert rewritten.status_code == 200, rewritten.text
 
     # A session outside any agent still reaches the person's account-wide entries.
-    plain = _plain_session(db_uri)
+    plain = _unfiled_session(db_uri)
     read = await client.get(entry, headers=plain, params={"path": "/user/preferences"})
     assert read.status_code == 200 and read.json()["content"] == "Short answers.", read.text
     listed = await client.get("/v1/memory/entries", headers=plain)
@@ -107,3 +134,8 @@ async def test_an_agents_chat_reads_and_writes_only_its_own_subtree(
         "/user/preferences",
         preferences_path(project_id),
     }
+
+    # The person still manages all of it themselves.
+    for path in ("/user/preferences", preferences_path(project_id)):
+        read = await client.get(entry, headers=_PERSON, params={"path": path})
+        assert read.status_code == 200, read.text
