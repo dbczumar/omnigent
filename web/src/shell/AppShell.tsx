@@ -12,6 +12,7 @@ import {
 import { requestSandboxWake } from "@/hooks/useSandboxAutoWake";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
 import { PaneLoading } from "@/components/PageLoading";
+import { Button } from "@/components/ui/button";
 import { GridSessionsProvider, useGridSessions } from "@/grid/GridSessionsContext";
 import { GridWorkspace } from "@/grid/GridWorkspace";
 import { usePullRequestsV2 } from "@/lib/workspaceSurfaces";
@@ -3835,6 +3836,30 @@ function AppShellImpl() {
             data-ios-native={isIOSShell() ? "true" : undefined}
             data-android-native={isAndroidShell() ? "true" : undefined}
           >
+            {/* The first Tab stop, so a keyboard needn't pass every sidebar row to reach the page. */}
+            <div className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:top-2 focus-within:left-2 focus-within:z-50">
+              <Button asChild variant="outline" size="sm">
+                <a
+                  href="#main-content"
+                  data-testid="skip-to-content"
+                  onClick={(event) => {
+                    // Focus moves without a hash in the URL, which routes would read.
+                    event.preventDefault();
+                    const main = document.getElementById("main-content");
+                    if (!main) return;
+                    // Focusable only for this jump: a lasting tabindex would take the focus on any
+                    // click in the page's empty space, where code expects it on the body.
+                    main.tabIndex = -1;
+                    main.addEventListener("blur", () => main.removeAttribute("tabindex"), {
+                      once: true,
+                    });
+                    main.focus();
+                  }}
+                >
+                  Skip to content
+                </a>
+              </Button>
+            </div>
             {/* Frameless-window titlebar stand-in (macOS Electron only): the
           sidebar's electron top margin (see index.css) frees this strip of
           canvas for the traffic lights, and the strip is the window's one
@@ -4105,7 +4130,8 @@ function AppShellImpl() {
                   />
                 )}
                 <GridSessionMain
-                  className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+                  id="main-content"
+                  className="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none"
                   data-flyout-boundary=""
                   data-shell-header={extensionOwnsHeader ? "hidden" : "visible"}
                   data-session-id={columnConversationId}
