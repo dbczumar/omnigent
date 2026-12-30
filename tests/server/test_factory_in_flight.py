@@ -13,13 +13,14 @@ from typing import Any
 import pytest
 
 from omnigent.factory import in_flight as in_flight_module
+from omnigent.factory import tickets
 from omnigent.factory.access import FactoryCaller
 from omnigent.factory.in_flight import in_flight
 from omnigent.factory.stages import DONE
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
 from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor
-from omnigent.factory.tools import _board_summary
+from omnigent.factory.tools import _board_summary, _with_work
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401 -- shared fixture
@@ -137,3 +138,35 @@ async def test_board_summary_tool_carries_in_flight_with_the_stage_counts(
     assert "stages" in result
     assert result["in_flight"]["count"] == 0
     assert result["held"]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ticket_list_and_search_rows_say_what_each_task_is_doing(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """An agent counting from a listing, not the summary, still tells running work apart."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    _omni_id, builder_id = await _boards(client, db_uri)
+    running = _task(factory, db_uri, builder_id, _IN_PROGRESS)
+    held = _task(
+        factory, db_uri, builder_id, _IN_PROGRESS, [{"key": NEEDS_HUMAN_LABEL, "value": ""}]
+    )
+    stale = _task(
+        factory, db_uri, builder_id, _IN_PROGRESS, [{"key": STUCK_LABEL, "value": "stalled"}]
+    )
+    unshipped = _task(factory, db_uri, builder_id, "done")
+    caller = _caller(db_uri, builder_id)
+    expected = {
+        running.id: "running",
+        held.id: "held",
+        stale.id: "stale",
+        unshipped.id: "done_without_pr",
+    }
+
+    listed = _with_work(tickets.list_tickets)(factory, caller)
+    searched = _with_work(tickets.search_tickets)(factory, caller, "Task")
+
+    assert {row["id"]: row.get("work") for row in listed["data"]} == expected
+    assert {row["id"]: row.get("work") for row in searched["data"]} == expected

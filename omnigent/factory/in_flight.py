@@ -38,13 +38,7 @@ def _question(row: dict[str, Any]) -> str:
     return text[:QUESTION_MAX_CHARS]
 
 
-def in_flight(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
-    """Tasks on *caller*'s board, grouped: ``in_flight`` really running, ``held`` on an open
-    question (each distinct question named once, with its tasks), ``stale`` open and stuck
-    without a question, and ``done_without_pr`` finished, not cancelled, with no pull request.
-
-    Only a Manager sees every task on the board; anyone else counts the tasks they asked for.
-    """
+def _board_rows(factory: FactoryRuntime, caller: FactoryCaller) -> list[dict[str, Any]]:
     listed = list_tasks(
         factory,
         caller.user_id,
@@ -53,24 +47,62 @@ def in_flight(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
         done_days=7,
         own_board=True,
     )
-    rows = [row for row in listed["data"] if row["project_id"] == caller.project.id]
+    return [row for row in listed["data"] if row["project_id"] == caller.project.id]
+
+
+def _open_work(row: dict[str, Any]) -> str:
+    if row["spinning"]:
+        return "running"
+    if row["ask"] is not None or row["needs_human"] is not None:
+        return "held"
+    if row["stuck"]:
+        return "stale"
+    return "idle"
+
+
+def _classified(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    rows: list[dict[str, Any]],
+    only: set[str] | None = None,
+) -> dict[str, str]:
+    """Each row's ``work``: an open task's ``running``, ``held``, ``stale`` or ``idle``;
+    a finished one's ``canceled``, or, for the newest :data:`DONE_READ_MAX` done ones,
+    ``shipped`` or ``done_without_pr``. With *only*, just the rows with those ids."""
+    work: dict[str, str] = {}
+    finished = []
+    for row in rows:
+        if only is not None and row["id"] not in only:
+            continue
+        if row["state"] != "done":
+            work[row["id"]] = _open_work(row)
+        elif row["canceled"]:
+            work[row["id"]] = "canceled"
+        else:
+            finished.append(row)
+    finished.sort(key=lambda row: row["number"], reverse=True)
+    for row in finished[:DONE_READ_MAX]:
+        shipped = bool(pull_requests(factory, caller, row["id"])["data"])
+        work[row["id"]] = "shipped" if shipped else "done_without_pr"
+    return work
+
+
+def in_flight(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
+    """Tasks on *caller*'s board, grouped: ``in_flight`` really running, ``held`` on an open
+    question (each distinct question named once, with its tasks), ``stale`` open and stuck
+    without a question, and ``done_without_pr`` finished, not cancelled, with no pull request.
+
+    Only a Manager sees every task on the board; anyone else counts the tasks they asked for.
+    """
+    rows = _board_rows(factory, caller)
     if caller.level < LEVEL_MANAGE:
         rows = [row for row in rows if row["mine"]]
-    open_rows = [row for row in rows if row["state"] != "done"]
-    running = [row for row in open_rows if row["spinning"]]
-    held = [
-        row
-        for row in open_rows
-        if not row["spinning"] and (row["ask"] is not None or row["needs_human"] is not None)
-    ]
-    held_ids = {row["id"] for row in held}
-    stale = [
-        row
-        for row in open_rows
-        if not row["spinning"] and row["stuck"] and row["id"] not in held_ids
-    ]
+    work = _classified(factory, caller, rows)
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[work.get(row["id"], "")].append(row)
     by_question: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in held:
+    for row in grouped["held"]:
         by_question[_question(row)].append(row)
     blockers = [
         {"question": question, **_numbers(group)}
@@ -80,18 +112,27 @@ def in_flight(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
             reverse=True,
         )
     ]
-    unshipped = []
-    finished = sorted(
-        (row for row in rows if row["state"] == "done" and not row["canceled"]),
-        key=lambda row: row["number"],
-        reverse=True,
-    )
-    for row in finished[:DONE_READ_MAX]:
-        if not pull_requests(factory, caller, row["id"])["data"]:
-            unshipped.append(row)
     return {
-        "in_flight": _numbers(running),
-        "held": {**_numbers(held), "blockers": blockers},
-        "stale": _numbers(stale),
-        "done_without_pr": _numbers(unshipped),
+        "in_flight": _numbers(grouped["running"]),
+        "held": {**_numbers(grouped["held"]), "blockers": blockers},
+        "stale": _numbers(grouped["stale"]),
+        "done_without_pr": _numbers(grouped["done_without_pr"]),
     }
+
+
+def with_work(
+    factory: FactoryRuntime, caller: FactoryCaller, page: dict[str, Any]
+) -> dict[str, Any]:
+    """*page* of tickets with each task's ``work`` (see :func:`_classified`), so a listing
+    tells a running task from one held, stuck, or done with nothing shipped. A ticket the
+    Tasks list doesn't carry, such as one finished over a week ago, gets none."""
+    tickets = page.get("data") or []
+    if not tickets:
+        return page
+    ids = {ticket["id"] for ticket in tickets if ticket.get("id")}
+    work = _classified(factory, caller, _board_rows(factory, caller), ids)
+    for ticket in tickets:
+        state = work.get(ticket.get("id"))
+        if state is not None:
+            ticket["work"] = state
+    return page
