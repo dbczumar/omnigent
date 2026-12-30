@@ -43,9 +43,9 @@ export interface SessionTasksView extends SessionTaskList {
   sessionWorking: boolean;
   /**
    * What the list says while the session is idle with tasks the agent could
-   * run and none waiting for the user: "Waiting on you" after the agent's
-   * reply or with a question pending, "Run ended" after an automation run, else
-   * "Stopped". Null otherwise.
+   * run and none waiting for the user: "Waiting on you" while a question is
+   * open, "Run ended" after an automation run, null after the agent's reply
+   * (the next step is the person's), else "Stopped". Null otherwise.
    */
   paused: PausedLabel | null;
   /**
@@ -90,7 +90,8 @@ export function useSessionTasks(
   );
   // A question the agent asked and the person hasn't answered, including a workflow
   // question whose journal status arrives after the turn ends. Until then the turn
-  // reads as stopped, so the question must count as the reason it's waiting.
+  // reads as stopped, so the question must count as the reason it's waiting. A
+  // question the person skipped is resolved, so it doesn't hold the pill.
   const questionPending = useConversationEntryValue(conversationId ?? null, (state) =>
     hasPendingOwnElicitation(state.blocks, conversationId ?? null),
   );
@@ -124,7 +125,7 @@ export function useSessionTasks(
           entries,
           sessionWorking,
           undefined,
-          endedWithReply || questionPending,
+          questionPending ? "question" : endedWithReply ? "reply" : null,
         ),
     finishedEarlier:
       messagedSinceMarker &&
