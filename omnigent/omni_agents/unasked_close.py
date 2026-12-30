@@ -54,7 +54,11 @@ def _words(text: str) -> set[str]:
 def names_ticket(text: str, ticket: Ticket) -> bool:
     """Whether *text* names *ticket*: its number, or at least two of its title's words
     (all of them, for a title with fewer)."""
-    if re.search(rf"(?<![\w-])T-{ticket.number}(?!\d)", text, re.IGNORECASE):
+    if ticket.number is not None and re.search(
+        rf"(?<![\w-])(?:T-?|#|(?:ticket|task|number)\s+#?){ticket.number}(?!\d)",
+        text,
+        re.IGNORECASE,
+    ):
         return True
     title = _words(ticket.title)
     if not title:
@@ -62,9 +66,33 @@ def names_ticket(text: str, ticket: Ticket) -> bool:
     return len(title & _words(text)) >= min(2, len(title))
 
 
+#: A question that offers a close, for the sentence after one that names the ticket.
+_OFFERS_CLOSE = re.compile(r"\b(?:close|cancel|archive|drop|tidy|remove|mark|finish)", re.I)
+
+
+def asked_about(reply: str, ticket: Ticket) -> bool:
+    """Whether *reply* asked about closing *ticket*: a question that names it, or a
+    sentence naming it followed by a question offering to close it."""
+    sentences = [part for part in re.split(r"(?<=[.?!])\s+|\n+", reply) if part.strip()]
+    for index, sentence in enumerate(sentences):
+        if not names_ticket(sentence, ticket):
+            continue
+        if "?" in sentence:
+            return True
+        after = sentences[index + 1] if index + 1 < len(sentences) else ""
+        if "?" in after and _OFFERS_CLOSE.search(after):
+            return True
+    return False
+
+
 def _recent_texts(factory: FactoryRuntime, conversation_id: str) -> tuple[str, str] | None:
-    """The person's latest message, and the chat's reply just before it, or ``None``."""
+    """The person's latest message, and the chat's reply just before it, or ``None``.
+
+    ``None`` too when the latest message is an automation's brief: its run acts on the
+    owner's standing instructions, not on a reply in the chat.
+    """
     from omnigent.entities.conversation import MessageData
+    from omnigent.omni_agents.automations import AGENT_RUN_BRIEF_MARKER
     from omnigent.server.routes._sessions.helpers import _message_text
 
     store = factory.conversation_store
@@ -81,6 +109,8 @@ def _recent_texts(factory: FactoryRuntime, conversation_id: str) -> tuple[str, s
         if data.role == "user":
             if person is not None:
                 break
+            if AGENT_RUN_BRIEF_MARKER in text:
+                return None
             person = text
         elif person is not None:
             replies.append(text)
@@ -119,7 +149,7 @@ def unasked_close_refusal(
     if texts is None:
         return None
     person, reply = texts
-    if names_ticket(person, ticket) or ("?" in reply and names_ticket(reply, ticket)):
+    if names_ticket(person, ticket) or asked_about(reply, ticket):
         return None
     _logger.info("Refused an unasked close of %s from chat %s", ticket_id, conversation.id)
     return UNASKED_CLOSE_MESSAGE

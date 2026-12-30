@@ -15,6 +15,7 @@ from omnigent.entities.conversation import MessageData, NewConversationItem
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
+from omnigent.omni_agents.automations import AGENT_RUN_BRIEF_MARKER
 from omnigent.omni_agents.unasked_close import UNASKED_CLOSE_MESSAGE
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -96,6 +97,12 @@ async def test_a_status_question_cancels_nothing_and_a_named_ticket_still_cancel
     )
     assert not failed, text
 
+    # A reply that names the ticket but asks about something else isn't a question about it.
+    _say(db_uri, chat, "assistant", f"T-{number(environment)} is still open. Anything else?")
+    _say(db_uri, chat, "user", "Thanks")
+    failed, text = await cancel(environment)
+    assert failed and text == UNASKED_CLOSE_MESSAGE, text
+
     # The chat asked, naming the ticket, and the person said yes.
     _say(
         db_uri,
@@ -116,3 +123,10 @@ async def test_a_status_question_cancels_nothing_and_a_named_ticket_still_cancel
     failed, text = await cancel(review)
     assert not failed, text
     assert stage(review) == cancelled
+
+    # An automation's run acts on its brief, not on a reply in the chat.
+    certificate = await _task(client, chat, "Renew the certificate")
+    _say(db_uri, chat, "user", f"{AGENT_RUN_BRIEF_MARKER}\nTidy the board each morning.")
+    failed, text = await cancel(certificate)
+    assert not failed, text
+    assert stage(certificate) == cancelled
