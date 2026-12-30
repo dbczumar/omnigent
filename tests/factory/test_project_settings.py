@@ -28,6 +28,7 @@ from omnigent.factory.helper_limit import (
 )
 from omnigent.factory.identity_store import (
     EXTRA_REVIEWERS_SETTING,
+    IDENTITY_MAX_COUNT,
     LEAD_IDENTITY_UUID,
     REVIEWER_CHOICE_OPEN_SETTING,
     REVIEWER_SETTING,
@@ -240,7 +241,10 @@ def test_identity_settings_name_the_projects_identities_and_stay_bounded(
     refused(ErrorCode.INVALID_INPUT, router_identity="x")
     refused(ErrorCode.INVALID_INPUT, retired_roles={role.id: {"retired_at": 1}})
     refused(ErrorCode.INVALID_INPUT, retired_roles={role.id: {**retired, "reason": "x" * 201}})
-    refused(ErrorCode.INVALID_INPUT, retired_roles={uuid.uuid4().hex: retired for _ in range(21)})
+    refused(
+        ErrorCode.INVALID_INPUT,
+        retired_roles={uuid.uuid4().hex: retired for _ in range(IDENTITY_MAX_COUNT + 1)},
+    )
     refused(ErrorCode.INVALID_INPUT, retired_roles={LEAD_IDENTITY_UUID: retired})
     refused(ErrorCode.NOT_FOUND, router_identity=uuid.uuid4().hex)
     refused(ErrorCode.NOT_FOUND, retired_roles={uuid.uuid4().hex: retired})
