@@ -1298,7 +1298,7 @@ class OmniTaskTools:
             )
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": ticket.get("id"),
             "number": ticket["number"],
             "title": recorded_title,
@@ -2279,7 +2279,7 @@ class OmniTaskTools:
             except Exception:
                 _logger.exception("Couldn't remove half-made agent %s", project.id)
             raise
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": agent.id,
             "name": project.name,
             "kind": spec.kind or specialty_kind(project.name),
