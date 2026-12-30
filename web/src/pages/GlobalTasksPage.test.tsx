@@ -362,7 +362,7 @@ describe("GlobalTasksPage", () => {
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
-  it("folds a task nobody has picked up into In progress, with no Not started group", async () => {
+  it("shows a task nobody has picked up as To do in every grouping, apart from started work", async () => {
     renderPage({
       list: {
         ...listing,
@@ -373,23 +373,48 @@ describe("GlobalTasksPage", () => {
             stage: { id: "open", name: "To do", is_complete: false, outcome: null },
             started: false,
           }),
+          task({
+            id: "t-handed",
+            title: "Hide the composer's extra row",
+            hand_off: {
+              agent: "Builder",
+              session_id: null,
+              started: false,
+              since: 0,
+              stalled: false,
+            },
+          }),
+          task({ id: "t-working", title: "Draft the plan" }),
         ],
       },
     });
-    const waiting = await screen.findByTestId("global-task-t-waiting");
-    expect(screen.queryByRole("heading", { name: /^Not started/ })).toBeNull();
+    const icon = (id: string) =>
+      within(screen.getByTestId(`global-task-${id}`))
+        .getByRole("img", { name: /^(To do|In progress|Needs you)$/ })
+        .getAttribute("aria-label");
+    await screen.findByTestId("global-task-t-waiting");
+    // Grouped by state, it sits under To do, after the work in progress.
+    const toDo = screen.getByTestId("global-tasks-group-to-do");
+    expect(within(toDo).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    expect(within(toDo).getByTestId("global-task-t-handed")).toBeInTheDocument();
     expect(
       within(screen.getByTestId("global-tasks-group-in-progress")).getByTestId(
-        "global-task-t-waiting",
+        "global-task-t-working",
       ),
-    ).toBe(waiting);
-    expect(waiting).not.toHaveTextContent("Not started");
-    // Grouped by project, it still reads as in progress: no state word on the row.
+    ).toBeInTheDocument();
+    const expected = { "t-waiting": "To do", "t-handed": "To do", "t-working": "In progress" };
+    for (const [id, label] of Object.entries(expected)) expect(icon(id)).toBe(label);
+    // Grouped by project or agent, the row's icon still tells it apart; no state word is added.
     const user = userEvent.setup();
-    await user.click(screen.getByTestId("global-tasks-display"));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(screen.queryByText("Not started")).toBeNull();
-    expect(screen.getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    const groupBy = async (grouping: string) => {
+      await user.click(screen.getByTestId("global-tasks-display"));
+      await user.click(await screen.findByRole("menuitemradio", { name: grouping }));
+      expect(screen.queryByTestId("global-tasks-group-to-do")).toBeNull();
+      for (const [id, label] of Object.entries(expected)) expect(icon(id)).toBe(label);
+      expect(screen.getByTestId("global-task-t-waiting")).not.toHaveTextContent("To do");
+    };
+    await groupBy("Project");
+    await groupBy("Agent");
   });
 
   it("gives every row its title, then its agent and when it last moved in their cells", async () => {

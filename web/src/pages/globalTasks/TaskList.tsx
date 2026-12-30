@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { RunningDot } from "@/components/RunningDot";
@@ -14,6 +14,7 @@ import {
   globalTaskKeys,
   handOffStatus,
   isBoardBookkeeping,
+  isNotStarted,
   listTasks,
   PAUSED_BUDGET_LABEL,
   taskAsks,
@@ -84,7 +85,7 @@ const ROW_INDENT_PX = 28;
 /** Each sub-task level's extra indent. */
 export const SUBTASK_INDENT_PX = 22;
 
-type RowState = "needs-you" | "in-progress" | "done" | "canceled";
+type RowState = "needs-you" | "in-progress" | "to-do" | "done" | "canceled";
 
 /** A row's or group's colored state icon. */
 export function TaskStateIcon({ state, className }: { state: RowState; className?: string }) {
@@ -102,6 +103,15 @@ export function TaskStateIcon({ state, className }: { state: RowState; className
         <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--status-blue)" strokeWidth="1.5" />
         <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="var(--status-blue)" />
       </svg>
+    );
+  if (state === "to-do")
+    // The board's own To do icon, so work nobody has picked up reads the same everywhere.
+    return (
+      <CircleDashedIcon
+        className={cn(icon, "text-muted-foreground")}
+        aria-label="To do"
+        role="img"
+      />
     );
   if (state === "canceled")
     return (
@@ -199,7 +209,7 @@ export function TaskList({
           key={group.key}
           id={`group-${group.key}`}
           title={group.title}
-          state="in-progress"
+          state={group.state}
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
@@ -419,7 +429,8 @@ function AskItem({
 
 function rowState(task: GlobalTask, needsYou: boolean): RowState {
   if (task.state === "done") return task.canceled ? "canceled" : "done";
-  return needsYou ? "needs-you" : "in-progress";
+  if (needsYou) return "needs-you";
+  return isNotStarted(task) ? "to-do" : "in-progress";
 }
 
 /** What a row's hover says about it: the latest update and who's on it, never on the row. */
