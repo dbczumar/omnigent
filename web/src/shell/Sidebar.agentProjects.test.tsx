@@ -12,6 +12,7 @@ import { sidebarConfig } from "@/lib/sidebarConfig";
 import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
 import { sessionRowsPage } from "@/lib/sidebarData";
 import { Sidebar } from "@/shell/Sidebar";
+import { conversation } from "@/test/sidebarMockHelpers";
 import { showWholeSidebarForTests } from "@/test/sidebarNavDefaults";
 
 vi.mock("@/components/PermissionsModal", () => ({ PermissionsModal: () => null }));
@@ -27,20 +28,25 @@ const AGENT_PROJECT = {
   omni_agent_id: AGENT_PROJECT_ID,
 };
 
-function renderSidebarWithSharedAgent(shared: unknown[]) {
+function renderSidebarWithSharedAgent(
+  shared: unknown[],
+  {
+    projects = [PLAIN_PROJECT, AGENT_PROJECT],
+    sessions = [] as ReturnType<typeof conversation>[],
+  } = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const { pathname } = new URL(String(input), "http://localhost");
       if (pathname === "/v1/me") return Response.json({ user_id: "alice" });
-      if (pathname === "/v1/sessions/projects")
-        return Response.json([PLAIN_PROJECT, AGENT_PROJECT]);
+      if (pathname === "/v1/sessions/projects") return Response.json(projects);
       if (pathname === "/v1/factory/shared-projects")
         return Response.json({ object: "list", data: shared, next_cursor: null });
       if (pathname === "/v1/projects/order")
         return Response.json({ sort_mode: "name", ordered_project_ids: [] });
-      if (pathname === "/v1/sessions") return Response.json(sessionRowsPage([]));
+      if (pathname === "/v1/sessions") return Response.json(sessionRowsPage(sessions));
       return Response.json({ object: "list", data: [], next_cursor: null });
     }),
   );
@@ -94,5 +100,24 @@ it("does not list a shared agent's backing project under Projects when it has no
   ]);
 
   expect(await screen.findByText("Alpha")).toBeInTheDocument();
+  expect(screen.queryByText(AGENT_PROJECT_ID)).toBeNull();
+});
+
+// A session filed with an agent's id as its project name made a plain project named
+// after that id; it has no name of its own to list.
+it("does not list a project named with a bare id under Projects, and keeps its sessions", async () => {
+  const stray = {
+    id: "9d800b59aa0c4e1b8f3d2c6e7a5b4d10",
+    name: AGENT_PROJECT_ID,
+    icon: null,
+    muted: false,
+  };
+  renderSidebarWithSharedAgent([], {
+    projects: [PLAIN_PROJECT, AGENT_PROJECT, stray],
+    sessions: [conversation("conv_stray", { title: "Filed in the stray", project_id: stray.id })],
+  });
+
+  expect(await screen.findByText("Alpha")).toBeInTheDocument();
+  expect(await screen.findByText("Filed in the stray")).toBeInTheDocument();
   expect(screen.queryByText(AGENT_PROJECT_ID)).toBeNull();
 });
