@@ -213,7 +213,13 @@ def _own_update(
     latest = (ticket.latest_update or "").strip()
     if full and latest:
         # The board keeps only the start of a comment as the latest update.
-        latest = next((text for text in written if text.startswith(latest)), latest)
+        whole = next((text for text in written if text.startswith(latest)), None)
+        if whole is not None:
+            latest = whole
+        elif for_people and for_people[0] not in latest:
+            # A close by its sub-tasks only sums the result up; what was delivered is the
+            # note the worker left the person here.
+            latest = f"{latest}\n\n{for_people[0]}"
     for text in (*finals[:1], latest, *for_people[:1], *written[:1]):
         if text and not _COUNT_BRIEF.match(text) and not _BOARD_SUMMARY.match(text):
             return text
