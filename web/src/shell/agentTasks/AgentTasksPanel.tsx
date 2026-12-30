@@ -262,10 +262,12 @@ function AgentTaskList({
         ))}
       </div>
     ) : null;
-  const filterBar = (
+  const showTaskFilters =
+    rows.length > 0 || AGENT_PANEL_FILTER_KEYS.some((key) => taskFilters[key].length > 0);
+  const filterBar = (showBar || showTaskFilters) && (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       {showBar}
-      {(rows.length > 0 || AGENT_PANEL_FILTER_KEYS.some((key) => taskFilters[key].length > 0)) && (
+      {showTaskFilters && (
         <>
           <TaskFilterChips
             keys={AGENT_PANEL_FILTER_KEYS}
