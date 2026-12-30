@@ -14,7 +14,7 @@ from omnigent.factory.identities import router_identity
 from omnigent.factory.runtime import SessionTurnEnd
 from omnigent.factory.ticket_store import NOTIFICATION_SKIPPED, Ticket
 from omnigent.omni_agents import budget as omni_budget
-from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME
+from omnigent.omni_agents.guidance import BUDGET_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -834,3 +834,164 @@ async def test_a_persons_answer_to_the_heads_up_wakes_no_router(agent: Any) -> N
     ]
     assert answers and {event.notification_state for event in answers} == {NOTIFICATION_SKIPPED}
     assert [session for session, _ in sent.turns if session == router] == []
+
+
+async def _held_hand_off(agent: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
+    """Alice's chat at the limit hands a task to her agent Deploys.
+
+    No runner runs here to take the request, so sending it is recorded instead.
+    """
+    from omnigent.omni_agents import tools as omni_tools
+    from tests.server.test_omni_task_record_repeats import _deploys
+
+    sent: list[tuple[str, str]] = []
+
+    async def send(_self: Any, *args: Any) -> None:
+        _conversation, _project, ticket, _details, _priority, handed, *_rest = args
+        sent.append((ticket["id"], handed["session_id"]))
+
+    monkeypatch.setattr(omni_tools.OmniTaskTools, "_send_hand_off", send)
+    chat = _session(agent.db_uri, agent.id, ALICE)
+    deploys = await _deploys(agent.client, chat)
+    _spend(agent, chat[ORCHESTRATION_SOURCE_HEADER], 1.5)
+    omni_budget.forget(agent.id)
+    failed, receipt = await _call(
+        agent.client,
+        chat,
+        TASK_TOOL_NAME,
+        title="Compare job queues for Python",
+        handed_to=deploys,
+    )
+    assert not failed, receipt
+    return chat, receipt, sent
+
+
+@pytest.mark.asyncio
+async def test_a_hand_off_at_the_limit_stays_unsent_and_goes_out_once_raised(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that an agent at its limit can't spend through another agent: the task it
+    hands off is paused on its own board, its request isn't sent, and raising the limit
+    sends it, as resuming starts the agent's own paused work."""
+    from omnigent.omni_agents.failure_watch import FailureWatch
+    from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE
+    from omnigent.omni_agents.hand_offs import (
+        HAND_OFF_SENT_AT_LABEL,
+        HAND_OFF_STALL_SECONDS,
+        hand_off_held,
+    )
+    from tests.server.test_omni_failure_watch import _chat_lines, _RecordingDelivery
+
+    chat, receipt, sent = await _held_hand_off(agent, monkeypatch)
+    assert receipt["reply"] == (
+        "It's paused: I've reached my monthly spend limit, so it goes to Deploys once the "
+        "limit is raised or next month starts."
+    )
+    assert receipt["paused"] == BUDGET_PAUSED_NOTE
+    assert "delivered" not in receipt
+    assert sent == []
+    ticket = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert ticket is not None and hand_off_held(ticket)
+    row = (await _tasks(agent))[receipt["id"]]
+    assert row["paused"] == "budget"
+    assert row["stuck"] is False and row["hand_off"]["stalled"] is False
+    conversations = SqlAlchemyConversationStore(agent.db_uri)
+    chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+    paused = [
+        f"{receipt['reference']} is paused: Omni reached its $1 monthly limit. "
+        "Raise the limit, or it waits until next month."
+    ]
+    assert _chat_lines(conversations, chat_id) == paused
+
+    # Asking again gets the same paused task back and sends nothing.
+    failed, again = await _call(
+        agent.client,
+        chat,
+        TASK_TOOL_NAME,
+        title="Compare job queues for Python",
+        handed_to=receipt["handed_to"]["id"],
+    )
+    assert not failed, again
+    assert again["existing"] is True and again["id"] == receipt["id"]
+    assert again["reply"] == receipt["reply"] and again["paused"] == BUDGET_PAUSED_NOTE
+
+    # Long past the stall wait, the failure watch keeps it paused: never sent or Stuck.
+    watch = FailureWatch(
+        agent.factory,
+        conversations,
+        _RecordingDelivery(),
+        budget=agent.watch,
+        clock=lambda: float(ticket.created_at + HAND_OFF_STALL_SECONDS + 240),
+    )
+    await watch.check_once()
+    await watch.check_once()
+    assert sent == []
+    still = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert still is not None and hand_off_held(still)
+    assert "stuck" not in {label["key"] for label in still.labels}
+    assert _chat_lines(conversations, chat_id) == paused
+
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    await _settle(agent)
+    assert sent == [(receipt["id"], receipt["handed_to"]["session_id"])]
+    released = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert released is not None and not hand_off_held(released)
+    assert HAND_OFF_SENT_AT_LABEL in {label["key"] for label in released.labels}
+    lines = [
+        event.payload.get("text")
+        for event in agent.factory.tickets.list_events(agent.id, receipt["id"], limit=50).items
+    ]
+    assert "Sent to Deploys now that the spend limit allows it." in lines
+
+
+@pytest.mark.asyncio
+async def test_the_failure_watch_sends_a_held_hand_off_a_resume_missed(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that a held hand-off still goes out when budget frees up without a resume,
+    and that its stall wait starts when it's sent, not when it was recorded."""
+    from omnigent.omni_agents import tools as omni_tools
+    from omnigent.omni_agents.failure_watch import FailureWatch
+    from omnigent.omni_agents.hand_offs import HAND_OFF_STALL_SECONDS, hand_off_held
+    from tests.server.test_omni_failure_watch import _RecordingDelivery
+
+    _chat, receipt, sent = await _held_hand_off(agent, monkeypatch)
+
+    async def missed(_project: Any, _budget: Any, *, reason: str) -> list[str]:
+        return []
+
+    agent.watch.resume = missed
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": 10_000_000}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    await _settle(agent)
+    assert sent == []
+
+    ticket = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert ticket is not None
+    # The pass runs long after the task was recorded.
+    later = ticket.created_at + HAND_OFF_STALL_SECONDS + 240
+    monkeypatch.setattr(omni_tools, "now_epoch", lambda: later)
+    clock = [float(later)]
+    watch = FailureWatch(
+        agent.factory,
+        SqlAlchemyConversationStore(agent.db_uri),
+        _RecordingDelivery(),
+        budget=agent.watch,
+        clock=lambda: clock[0],
+    )
+    await watch.check_once()
+    assert sent == [(receipt["id"], receipt["handed_to"]["session_id"])]
+    released = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert released is not None and not hand_off_held(released)
+    # Recorded long ago but only just sent, so it isn't flagged as not started yet.
+    clock[0] = later + 60.0
+    await watch.check_once()
+    after = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert after is not None
+    assert "stuck" not in {label["key"] for label in after.labels}
+    assert sent == [(receipt["id"], receipt["handed_to"]["session_id"])]

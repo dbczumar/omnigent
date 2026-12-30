@@ -347,16 +347,19 @@ def test_an_agent_takes_its_purpose_from_its_description_not_the_tools_it_can_re
 
 
 def test_a_task_the_spend_limit_paused_is_never_worked_in_the_chat() -> None:
-    # Doing a paused task's work in the chat would spend past the limit.
+    # Doing a paused task's work in the chat would spend past the limit, and so would a job
+    # as big as a task done here instead of recorded.
     assert BUDGET_PAUSED_RULE in flat(OMNI_GUIDANCE)
+    assert "a paused task or any task-sized job waits" in BUDGET_PAUSED_RULE
     assert "never do its work here or offer to" in BUDGET_PAUSED_RULE
     assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
-    assert_lives_in("skill:omni-budget", "offer to raise the limit", "wait until next month")
-    # "Just do it here" doesn't reach a paused task, and the pause note takes back the
+    assert "Quick answers are fine." in BUDGET_PAUSED_RULE
+    assert_lives_in("skill:omni-budget", BUDGET_PAUSED_NOTE)
+    # "Just do it here" doesn't reach past the limit, and the pause note takes back the
     # stall note's offer to do it here.
     assert_lives_in(
         "skill:omni-hand-off",
-        "isn't a task the spend limit paused",
+        "as long as it needs no approval and you aren't at your spend limit",
         '"[System: Task paused]" note',
     )
 

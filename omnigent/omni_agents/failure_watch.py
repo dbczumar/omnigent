@@ -100,7 +100,9 @@ from omnigent.omni_agents.hand_offs import (
     STUCK_VIA_LABEL,
     URGENT_ASK_LABEL,
     hand_off_failure_reason,
+    hand_off_held,
     hand_off_progress,
+    hand_off_sent_at,
     hand_off_stall_reason,
     own_work_quiet_reason,
     own_work_stall_reason,
@@ -855,8 +857,11 @@ class FailureWatch:
     ) -> None:
         agent = label_value(ticket, HANDED_OFF_LABEL) or "The agent"
         thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
-        waited = self._clock() - ticket.created_at
+        waited = self._clock() - hand_off_sent_at(ticket)
         if thread_id is None:
+            return
+        if hand_off_held(ticket):
+            await self._held_hand_off(workspace, project, ticket, agent, open_stages)
             return
         if waited < HAND_OFF_RETRY_SECONDS:
             self.note_hand_off(workspace, project.id)
@@ -980,6 +985,37 @@ class FailureWatch:
             ),
             seed="omni-hand-off-stalled",
         )
+
+    async def _held_hand_off(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        agent: str,
+        open_stages: list[str],
+    ) -> None:
+        """Keep a hand-off this agent's limit holds paused, or send it once the limit allows.
+
+        It was never sent, so it can't stall; sending it is what resuming does, and this
+        pass sends one a resume missed.
+        """
+        budget = await asyncio.to_thread(omni_budget.read_budget, self._factory, project)
+        if budget is not None and budget.at_limit:
+            await self._budget_paused(
+                workspace,
+                project,
+                ticket,
+                agent=project,
+                budget=budget,
+                flag_prefix=(
+                    hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0],
+                    hand_off_failure_reason(agent, "").rsplit(":", 1)[0],
+                ),
+                applies=lambda locked: locked.stage_id in open_stages and hand_off_held(locked),
+            )
+            return
+        if self._budget is not None:
+            await self._budget.release_hand_off(project, ticket.id)
 
     async def _sub_tasks(self, project: Project, ticket: Ticket) -> bool:
         """Flag *ticket* Stuck while a sub-task of it is, and clear that flag once none is.

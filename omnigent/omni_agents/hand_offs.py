@@ -41,6 +41,11 @@ URGENT_ASK_LABEL = "stuck-urgent"
 ASKED_BY_LABEL = "omni-asked-by"
 #: On that task: the asking chat's ticket the hand-off request named, as ``project:ticket``.
 HAND_OFF_REF_LABEL = "omni-hand-off-ref"
+#: On a hand-off not sent yet because the agent that recorded it is at its monthly spend
+#: limit; the receiving agent's work would spend past it. Sent once the limit allows.
+HAND_OFF_HELD_LABEL = "omni-via-held"
+#: On a held hand-off once sent: when, in epoch seconds, so its stall wait starts then.
+HAND_OFF_SENT_AT_LABEL = "omni-via-sent-at"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -96,6 +101,20 @@ def _label(ticket: Ticket, key: str) -> str | None:
     return next(
         (label.get("value") or None for label in ticket.labels if label.get("key") == key), None
     )
+
+
+def hand_off_held(ticket: Ticket) -> bool:
+    """Whether *ticket* is a hand-off its recording agent's spend limit hasn't let go yet."""
+    return _label(ticket, HAND_OFF_HELD_LABEL) is not None
+
+
+def hand_off_sent_at(ticket: Ticket) -> float:
+    """When *ticket*'s hand-off request was sent: when it was filed, unless it was held."""
+    sent = _label(ticket, HAND_OFF_SENT_AT_LABEL)
+    try:
+        return max(float(ticket.created_at), float(sent)) if sent else float(ticket.created_at)
+    except ValueError:
+        return float(ticket.created_at)
 
 
 #: A chat recording a task with the same title as its own task this soon after is repeating
@@ -506,7 +525,10 @@ def hand_off_view(
         "their_task": acknowledged or None,
         "asking": asking if receiver is not None else None,
         "since": ticket.created_at,
-        "stalled": started is False and now - ticket.created_at >= HAND_OFF_STALL_SECONDS,
+        # One the spend limit holds was never sent, so it can't have stalled.
+        "stalled": started is False
+        and not hand_off_held(ticket)
+        and now - hand_off_sent_at(ticket) >= HAND_OFF_STALL_SECONDS,
     }
 
 
