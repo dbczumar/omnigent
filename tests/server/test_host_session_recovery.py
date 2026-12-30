@@ -238,9 +238,12 @@ async def test_host_recovery_claim_is_shared_between_replicas(
         "survived",
         "other_replica",
         "other_owner",
+        "held_answer_resuming",
     ],
 )
-async def test_ineligible_session_is_not_restarted(recovery: Any, reason: str) -> None:
+async def test_ineligible_session_is_not_restarted(
+    recovery: Any, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     if reason == "idle":
         record_turn(recovery.store, recovery.conv.id, "old", "turn-1", finished=True)
         recovery.store.set_session_live_status(recovery.conv.id, "idle")
@@ -256,6 +259,11 @@ async def test_ineligible_session_is_not_restarted(recovery: Any, reason: str) -
         recovery.store.touch_runner_liveness(["old"], now_epoch())
     elif reason == "other_owner":
         recovery.store.get_session_owner = Mock(return_value="someone-else")
+    elif reason == "held_answer_resuming":
+        from omnigent.server.routes._sessions import orchestration
+
+        resume = asyncio.get_running_loop().create_future()
+        monkeypatch.setitem(orchestration._held_approval_resumes, recovery.conv.id, resume)
     await recovery.service.recover(recovery.connection, [])
     recovery.launch.assert_not_awaited()
     recovery.initializer.initialize.assert_not_awaited()

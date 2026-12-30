@@ -1122,6 +1122,7 @@ def create_omni_agents_router(
             agent_store=request.app.state.agent_store,
             permission_store=permission_store,
             factory=factory,
+            app_state=request.app.state,
         )
 
     # ── Standing approvals ("Don't ask again" on a task worker's prompt) ──

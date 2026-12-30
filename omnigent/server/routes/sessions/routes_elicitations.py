@@ -53,6 +53,8 @@ from omnigent.server.routes._sessions.helpers import (
 )
 from omnigent.server.routes._sessions.orchestration import (
     _resolve_elicitation,
+    held_answer_call,
+    settle_held_answer,
 )
 from omnigent.server.schemas import (
     ElicitationResult,
@@ -83,6 +85,7 @@ async def answer_elicitation(
     agent_store: AgentStore,
     permission_store: PermissionStore | None,
     factory: Any = None,
+    app_state: Any = None,
 ) -> dict[str, bool]:
     """Deliver *user_id*'s verdict on a session's prompt, as its approval card does.
 
@@ -93,6 +96,7 @@ async def answer_elicitation(
     """
     resolve_data = {"elicitation_id": elicitation_id, **body.model_dump(exclude_none=True)}
     card = pending_elicitations.identity_for(session_id, elicitation_id)
+    held_call = held_answer_call(session_id, elicitation_id, card)
     resolution = await _resolve_elicitation(
         session_id,
         resolve_data,
@@ -104,6 +108,14 @@ async def answer_elicitation(
         return {"queued": False, "already_answered": True}
     if resolution in ("stale", "expired"):
         return {"queued": False}
+    settle_held_answer(
+        session_id,
+        held_call,
+        resolve_data,
+        app_state=app_state,
+        conversation_store=conversation_store,
+        runner_router=runner_router,
+    )
     await _persist_approval_card_permission_mode(
         session_id,
         card,
@@ -204,6 +216,7 @@ def register_elicitations_routes(
             agent_store=agent_store,
             permission_store=permission_store,
             factory=getattr(request.app.state, "factory", None),
+            app_state=request.app.state,
         )
 
     @router.post("/sessions/{session_id}/child-question-answer", include_in_schema=False)

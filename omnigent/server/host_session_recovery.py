@@ -386,6 +386,9 @@ class HostSessionRecoverer:
         self, connection: HostConnection, session_id: str, live_runners: list[str]
     ) -> None:
         from omnigent.server.child_session_recovery import _restorable
+        from omnigent.server.routes._sessions.orchestration import (
+            held_approval_resume_in_flight,
+        )
         from omnigent.server.routes.sessions import (
             _launch_runner_on_host,
             _query_host_runner_status,
@@ -394,6 +397,9 @@ class HostSessionRecoverer:
         if self.hosts.get(connection.host_id) is not connection or not await asyncio.to_thread(
             self.enabled, connection.host_id
         ):
+            return
+        if held_approval_resume_in_flight(session_id):
+            # Answering its held prompt is already resuming the worker.
             return
         conv = await asyncio.to_thread(self.store.get_conversation, session_id)
         if (
