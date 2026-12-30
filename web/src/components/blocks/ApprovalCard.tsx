@@ -75,8 +75,9 @@ import {
 import { askUserQuestionSignature } from "@/lib/askUserQuestionDrafts";
 import { splitSentSessionMentions } from "@/lib/composerMentions";
 import { isNativePolicyName, nativePolicyDisplayName } from "@/lib/nativeCodingAgents";
-import { type BashCommandSubject, bashCommandOf } from "@/lib/approvalSubject";
+import { type BashCommandSubject, bashCommandOf, gatedCallSubject } from "@/lib/approvalSubject";
 import { formatPreview } from "@/lib/previewFormat";
+import { scheduledTaskReviewOf } from "@/lib/scheduledTaskReview";
 import type { RenderItem } from "@/lib/renderItems";
 import { Link, useLocation } from "@/lib/routing";
 import { WORKFLOW_QUESTION_PHASE } from "@/lib/sessionJournal";
@@ -99,6 +100,7 @@ import {
   schemaFields,
 } from "./ElicitationSchemaForm";
 import { ExitPlanModeReview } from "./ExitPlanModeReview";
+import { ScheduledTaskChangeReview } from "./ScheduledTaskChangeReview";
 import { FileEditDiffView } from "./FileEditBody";
 import { ToolValueView } from "./ToolValueView";
 import { FilePathAwareMessageResponse, SessionMentionPill } from "./ChatMarkdown";
@@ -275,18 +277,28 @@ function FileEditApproval({
         </p>
       )}
       <FileEditDiffView diff={diff} />
-      <Collapsible className="group text-sm">
-        <CollapsibleTrigger className="flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground">
-          <ChevronRightIcon className="size-3 transition-transform group-data-[state=open]:rotate-90" />
-          Show request
-        </CollapsibleTrigger>
-        <CollapsibleContent className="pt-2">
-          <ToolValueView value={toolInput} />
-        </CollapsibleContent>
-      </Collapsible>
+      <ShowRequest>
+        <ToolValueView value={toolInput} />
+      </ShowRequest>
     </div>
   );
 }
+
+/** A request's arguments, folded behind "Show request". */
+function ShowRequest({ children }: { children: ReactNode }) {
+  return (
+    <Collapsible className="group text-sm">
+      <CollapsibleTrigger className="flex cursor-pointer items-center gap-1 text-muted-foreground hover:text-foreground">
+        <ChevronRightIcon className="size-3 transition-transform group-data-[state=open]:rotate-90" />
+        Show request
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+const PREVIEW_CLASS =
+  "max-h-64 overflow-y-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap break-words";
 
 // The narrow (touch) layout has no hover tooltip, so the label wraps there to show
 // the whole rule; the wide layout keeps one line and relies on the tooltip.
@@ -497,6 +509,8 @@ interface ApprovalCardProps {
   exitPlanMode?: Record<string, unknown> | null;
   /** The full file-edit tool call; when it describes a change, the card shows it as a diff. */
   fileEdit?: FileEditRequest | null;
+  /** The whole gated tool input, for Claude-native calls whose content preview is cut short. */
+  gatedToolInput?: Record<string, unknown> | null;
   /** Working directory the gated tool runs in, when the producer sent one. */
   cwd?: string | null;
   /**
@@ -581,6 +595,7 @@ export function ApprovalCard({
   askUserQuestion,
   exitPlanMode,
   fileEdit,
+  gatedToolInput,
   cwd,
   codexCommand,
   allowAllEdits,
@@ -736,6 +751,10 @@ export function ApprovalCard({
   const fileEditDiff = useMemo(
     () => (fileEdit ? getFileEditDiff(fileEdit.toolName, fileEdit.toolInput) : null),
     [fileEdit],
+  );
+  const scheduledTaskReview = useMemo(
+    () => scheduledTaskReviewOf(policyName, rawMessage),
+    [policyName, rawMessage],
   );
   // Hide the raw JSON preview for AskUserQuestion (the form already
   // renders the questions + options structurally) and for option-
@@ -1012,11 +1031,7 @@ export function ApprovalCard({
               : "This request stays pending until Kiro confirms your decision."}
           </span>
           {readOnly && <ElicitationMessage message={message} className="whitespace-pre-line" />}
-          {formattedPreview && (
-            <pre className="max-h-64 overflow-y-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap break-words">
-              {formattedPreview}
-            </pre>
-          )}
+          {formattedPreview && <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>}
           {fileEditDiff && fileEdit && (
             <FileEditApproval diff={fileEditDiff} toolInput={fileEdit.toolInput} />
           )}
@@ -1150,16 +1165,23 @@ export function ApprovalCard({
     // transcript keeps a record of what was proposed. Cards that carry more than the
     // gated message (a sub-agent requester, a directory list, an Antigravity action
     // description) keep their full body, and so does the inbox, which has its own look.
+    // A directory offer only adds to the body once it is granted (the list shows then), so an
+    // ungranted offer has nothing extra to keep.
     const plainVerdict =
       inChat &&
       !isAskUserQuestion &&
       !isExitPlanMode &&
       !isCodexCommandApproval &&
-      !hasPermissionDirectories &&
+      !acceptedDirectories &&
       !requester &&
       !agyPermission?.actionDescription &&
       (label === "Rejected" || label === "Approved");
     if (plainVerdict) {
+      const subject = gatedCallSubject({
+        message,
+        contentPreview,
+        toolInput: fileEdit?.toolInput ?? gatedToolInput ?? null,
+      });
       return (
         <div
           data-testid="approval-card"
@@ -1171,7 +1193,17 @@ export function ApprovalCard({
           )}
         >
           <span>{label === "Rejected" ? "Declined:" : "Approved:"}</span>{" "}
-          <ElicitationMessage message={message} className="whitespace-pre-line" />
+          {subject === null ? (
+            <ElicitationMessage message={message} className="whitespace-pre-line" />
+          ) : subject.isToolName ? (
+            <strong className="wrap-anywhere font-semibold">{subject.text}</strong>
+          ) : (
+            // pre-wrap keeps the command verbatim (runs of spaces, indentation); the cap keeps
+            // a huge command from flooding the transcript, as on the pending card.
+            <span className="inline-block max-h-64 overflow-y-auto align-top wrap-anywhere whitespace-pre-wrap">
+              {subject.text}
+            </span>
+          )}
           {policyLabel && <span> · {policyLabel}</span>}
         </div>
       );
@@ -1233,7 +1265,11 @@ export function ApprovalCard({
               </>
             ) : showGatingMessage ? (
               <>
-                <ElicitationMessage message={message} className="whitespace-pre-line" />
+                {scheduledTaskReview ? (
+                  <ScheduledTaskChangeReview review={scheduledTaskReview} pending={false} />
+                ) : (
+                  <ElicitationMessage message={message} className="whitespace-pre-line" />
+                )}
                 {agyPermission?.actionDescription && (
                   <span
                     className="text-sm text-muted-foreground"
@@ -1366,8 +1402,14 @@ export function ApprovalCard({
                 data-testid="automation-review-message"
                 className="max-h-[35vh] overflow-y-auto overscroll-contain"
               >
-                <ElicitationMessage message={message} className="whitespace-pre-line" />
+                {scheduledTaskReview ? (
+                  <ScheduledTaskChangeReview review={scheduledTaskReview} pending />
+                ) : (
+                  <ElicitationMessage message={message} className="whitespace-pre-line" />
+                )}
               </div>
+            ) : scheduledTaskReview ? (
+              <ScheduledTaskChangeReview review={scheduledTaskReview} pending />
             ) : (
               <ElicitationMessage message={message} className="whitespace-pre-line" />
             )}
@@ -1384,14 +1426,15 @@ export function ApprovalCard({
             )}
             {shellCommand !== null ? (
               <ShellCommandView subject={shellCommand} preview={formattedPreview} />
+            ) : scheduledTaskReview && formattedPreview ? (
+              // The review cuts long settings; the request holds them whole.
+              <ShowRequest>
+                <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
+              </ShowRequest>
             ) : isAutomationReview ? (
               formattedPreview && <AutomationDetails preview={formattedPreview} />
             ) : (
-              formattedPreview && (
-                <pre className="max-h-64 overflow-y-auto rounded bg-muted px-2 py-1 font-mono text-sm text-foreground whitespace-pre-wrap break-words">
-                  {formattedPreview}
-                </pre>
-              )
+              formattedPreview && <pre className={PREVIEW_CLASS}>{formattedPreview}</pre>
             )}
             {cwd && <WorkingDirectory cwd={cwd} />}
             {fileEditDiff && fileEdit && (
@@ -1515,6 +1558,7 @@ export function ElicitationCard({
       askUserQuestion={item.askUserQuestion}
       exitPlanMode={item.exitPlanMode}
       fileEdit={item.fileEdit}
+      gatedToolInput={item.gatedToolInput}
       cwd={item.cwd}
       codexCommand={item.codexCommand}
       allowAllEdits={item.allowAllEdits}

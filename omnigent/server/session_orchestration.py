@@ -466,7 +466,12 @@ def orchestration_message(
 
 
 def peer_message_context(
-    state: Any, source: Conversation, target_id: str, *, input_available: bool = True
+    state: Any,
+    source: Conversation,
+    target_id: str,
+    *,
+    input_available: bool = True,
+    message: object = None,
 ) -> "ForwardingDestination | None":
     """Apply the associated manager's restriction after ordinary source verification."""
     from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL, forwarding_context
@@ -483,6 +488,7 @@ def peer_message_context(
         source,
         target_id,
         input_available=input_available,
+        message=message,
     )
 
 
