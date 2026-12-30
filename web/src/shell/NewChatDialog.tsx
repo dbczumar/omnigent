@@ -7792,10 +7792,11 @@ function NewChatLandingContent({
       // from the marker; no upload happens. Folders carry a trailing "/".
       // Computed BEFORE the create so `smart_routing_message` classifies the
       // prompt the agent actually receives, not the raw textarea value.
-      // A task the agent's thread is about to open focused on rides in the first message.
+      // A task the agent's thread is about to open focused on rides in the first message, but
+      // only once its tray has shown it, so nothing goes out the person couldn't see or clear.
       const initialPrompt = withTaskFocusHint(
         outgoingPrompt(),
-        landingAgentId ? peekNextAgentThreadFocus(landingAgentId) : null,
+        landingAgent !== null ? peekNextAgentThreadFocus(landingAgent.id) : null,
       );
       // Native terminal agents open terminal-first: `omnigent.ui: terminal`
       // tells the UI to render the terminal wrapper, and `omnigent.wrapper`

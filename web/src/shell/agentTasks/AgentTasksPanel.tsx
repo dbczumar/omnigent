@@ -106,6 +106,7 @@ export function useAgentTasksWaitingCount(projectId: string | null): number {
 export function AgentTasksPanel({
   projectId,
   conversationId,
+  shown = true,
 }: {
   projectId: string;
   /**
@@ -113,13 +114,15 @@ export function AgentTasksPanel({
    * its agent, as from the Tasks page; a task on a board with no agent opens on that board.
    */
   conversationId: string | null;
+  /** False while the panel is mounted but out of sight, as in a collapsed or phone-hidden rail. */
+  shown?: boolean;
 }) {
   const focused = useFocusedTask(conversationId);
   const detailShown = useTaskDetailShown(conversationId);
-  // The panel shows the detail itself while it is mounted, so the chat's tray dialog stands down.
+  // The panel shows the detail itself while it is on screen, so the chat's tray dialog stands down.
   useEffect(
-    () => (conversationId ? hostTaskDetailInPanel(conversationId) : undefined),
-    [conversationId],
+    () => (conversationId && shown ? hostTaskDetailInPanel(conversationId) : undefined),
+    [conversationId, shown],
   );
   // Kept here, above the list, so the filter survives opening a task and coming back.
   const [picked, setPicked] = useState<AgentTaskFilter>("mine");

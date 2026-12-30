@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  useTaskDetailHostedByPanel,
+} from "@/store/taskFocus";
 import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
@@ -118,6 +122,7 @@ function renderPanel(
   conversationId: string | null = "conv_1",
   spend?: object,
   agent: Record<string, unknown> = {},
+  shown = true,
 ) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
@@ -177,11 +182,17 @@ function renderPanel(
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>
-        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} />
+        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} shown={shown} />
+        <DetailHost conversationId={conversationId} />
         <Location />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function DetailHost({ conversationId }: { conversationId: string | null }) {
+  const hosted = useTaskDetailHostedByPanel(conversationId);
+  return <output aria-label="Detail host">{hosted ? "panel" : "dialog"}</output>;
 }
 
 function Location() {
@@ -1157,5 +1168,15 @@ describe("AgentTasksPanel", () => {
     const cell = await screen.findByTestId("task-row-agent-t-handed");
     expect(cell).toHaveAttribute("title", "Builder");
     expect(cell.firstElementChild).not.toBeNull();
+  });
+
+  it("hosts the task detail only while it is on screen", async () => {
+    renderPanel(board, "conv_1", undefined, {}, false);
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("dialog");
+  });
+
+  it("hosts the task detail for its chat while shown", async () => {
+    renderPanel();
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
   });
 });
