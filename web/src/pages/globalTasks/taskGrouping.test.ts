@@ -123,6 +123,9 @@ describe("taskGrouping", () => {
     expect(groupTasks(tasks, "state").active.map((g) => g.title)).toEqual(["In progress", "To do"]);
     // Grouped by project or agent, groups stay as they are; the row's icon tells to-do apart.
     expect(groupTasks(tasks, "project").active.map((g) => g.state)).toEqual(["in-progress"]);
+    expect(groupTasks(tasks, "state").active.map((g) => g.kind)).toEqual(["state", "state"]);
+    expect(groupTasks(tasks, "project").active.map((g) => g.kind)).toEqual(["project"]);
+    expect(groupTasks(tasks, "agent").active.map((g) => g.kind)).toEqual(["agent"]);
   });
 
   it("has no Stuck group or filter, even for an older server's flagged task", () => {

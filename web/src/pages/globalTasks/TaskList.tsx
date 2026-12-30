@@ -41,6 +41,7 @@ import {
 } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
+import { ProjectRowIcon } from "@/shell/ProjectPicker";
 
 /** Refetch often enough that a new question shows up while the list is open. */
 const TASK_LIST_REFETCH_MS = 30_000;
@@ -211,6 +212,14 @@ export function TaskList({
           id={`group-${group.key}`}
           title={group.title}
           state={group.state}
+          icon={
+            group.kind === "project" ? (
+              <ProjectRowIcon className="size-[15px]" />
+            ) : group.kind === "agent" ? (
+              // Keeps the title in line with the other groups' titles.
+              <span aria-hidden="true" className="size-[15px] shrink-0" />
+            ) : undefined
+          }
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
@@ -249,12 +258,13 @@ export function TaskList({
   );
 }
 
-/** A group: a quiet bar with its state icon and count, which folds the rows under it. */
+/** A group: a quiet bar with its icon and count, which folds the rows under it. */
 function TaskGroup({
   id,
   testId = `global-tasks-${id}`,
   title,
   state,
+  icon,
   count,
   muted = false,
   open: controlledOpen,
@@ -265,6 +275,8 @@ function TaskGroup({
   testId?: string;
   title: string;
   state: RowState;
+  /** Replaces the state icon, for a project or agent group, which mixes states. */
+  icon?: ReactNode;
   count: number;
   /** Done's bar: no fill, gray text. */
   muted?: boolean;
@@ -291,7 +303,7 @@ function TaskGroup({
           onClick={() => setOpen(!open)}
         >
           <Chevron className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <TaskStateIcon state={state} />
+          {icon === undefined ? <TaskStateIcon state={state} /> : icon}
           <span>{title}</span>
           <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
         </button>
