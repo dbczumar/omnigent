@@ -38,7 +38,14 @@ const shortDay = (date: Date) =>
 const PROJECT_ID = "proj1";
 const TICKET_ID = "tick1";
 const PROJECT = `/v1/projects/${PROJECT_ID}`;
+/** The project a task was realized through, which its `project` label names by id. */
 const TICKET = `${PROJECT}/tickets/${TICKET_ID}`;
+let taskProjectReads = 0;
+const TASK_PROJECT = {
+  id: "c6641b79ce434a56934e449c6b7d788a",
+  name: "New build",
+  config: { omni_task: { board: "proj1", ticket_id: "tick1" } } as Record<string, unknown>,
+};
 const BUILDER_ID = "role_builder";
 const PULL_REQUESTS = [
   "https://github.com/example/repo/pull/41",
@@ -51,6 +58,8 @@ interface FakeServer {
   boardListHangs?: boolean;
   /** The board's own task list answers without this task. */
   boardListOmits?: boolean;
+  /** Every task list answers without this task, so the detail has no row to read its state from. */
+  listOmits?: boolean;
   events: TicketEvent[];
   permissionLevel: number;
   comments: string[];
@@ -186,9 +195,15 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     if (path === "/v1/me") return json({ user_id: VIEWER });
+    if (path === `/v1/projects/${TASK_PROJECT.id}`) {
+      taskProjectReads += 1;
+      return json(TASK_PROJECT);
+    }
     if (path === "/v1/factory/tasks" && server.boardListHangs && url.searchParams.has("project"))
       return new Promise<Response>(() => {});
     if (path === "/v1/factory/tasks" && server.boardListOmits && url.searchParams.has("project"))
+      return json({ truncated: false, projects: [], agents: [], data: [] });
+    if (path === "/v1/factory/tasks" && server.listOmits)
       return json({ truncated: false, projects: [], agents: [], data: [] });
     if (path === "/v1/factory/tasks")
       return json({
@@ -204,7 +219,9 @@ beforeEach(() => {
                 ? { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" }
                 : server.ticket.stage_id === "shipped"
                   ? { id: "shipped", name: "Shipped", is_complete: true, outcome: "done" }
-                  : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
+                  : server.ticket.stage_id === "review"
+                    ? { id: "review", name: "Review", is_complete: false, outcome: null }
+                    : { id: "in_progress", name: "Build", is_complete: false, outcome: null },
             needs_you: server.needsYou ?? false,
             started: server.started,
             stuck: server.stuck ?? false,
@@ -246,6 +263,7 @@ beforeEach(() => {
         stages: {
           stages: [
             { id: "in_progress", name: "Build" },
+            { id: "review", name: "Review" },
             { id: "dropped", name: "Won't do", is_complete: true, outcome: "cancelled" },
             { id: "shipped", name: "Shipped", is_complete: true, outcome: "done" },
           ],
@@ -651,6 +669,41 @@ it("hides the board's routing labels in the agent's chat and keeps the person's"
   expect(labels).toHaveTextContent("category: Reviews");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const key of ROUTING_LABEL_KEYS) expect(panel).not.toHaveTextContent(key);
+});
+
+it("shows the project a task was realized through by name, linked, without its id chip", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [...server.ticket.labels, { key: "project", value: TASK_PROJECT.id }],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const link = await screen.findByTestId("factory-ticket-task-project");
+  expect(link).toHaveTextContent("New build");
+  expect(link.getAttribute("href")).toContain(TASK_PROJECT.id);
+  const panel = screen.getByTestId("factory-ticket-panel");
+  expect(panel).not.toHaveTextContent(TASK_PROJECT.id);
+  expect(panel).not.toHaveTextContent("project:");
+});
+
+it("names no project whose config doesn't name the task back", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [...server.ticket.labels, { key: "project", value: TASK_PROJECT.id }],
+  };
+  const elsewhere = { omni_task: { board: PROJECT_ID, ticket_id: "other" } };
+  const saved = TASK_PROJECT.config;
+  TASK_PROJECT.config = elsewhere;
+  taskProjectReads = 0;
+  try {
+    mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+    expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+    await waitFor(() => expect(taskProjectReads).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByTestId("factory-ticket-task-project")).toBeNull();
+    expect(screen.getByTestId("factory-ticket-panel")).not.toHaveTextContent(TASK_PROJECT.id);
+  } finally {
+    TASK_PROJECT.config = saved;
+  }
 });
 
 it.each(["Updated the ticket", "Moved to Some Old Stage"])(
@@ -1448,6 +1501,16 @@ it("says To do when the Tasks list says nobody has picked the task up", async ()
   );
 });
 
+it("reads a To do task's picker as To do when no Tasks list has its row", async () => {
+  // The ticket is in the board's first stage ("Build" in this fixture), where tasks wait.
+  server.ticket = { ...server.ticket, ask: null };
+  server.listOmits = true;
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const picker = await screen.findByRole("combobox", { name: "State" });
+  expect(picker).toHaveTextContent("To do");
+  expect(picker).not.toHaveTextContent("In progress");
+});
+
 const seedTasksPageRow = (client: QueryClient) =>
   client.setQueryData(globalTaskKeys.list("mine", 365), {
     truncated: false,
@@ -1481,7 +1544,8 @@ it("says To do from the Tasks page's row while the board's own list is still loa
 });
 
 it("trusts the ticket over a cached Tasks page row once the board's own list answers", async () => {
-  server.ticket = { ...server.ticket, ask: null };
+  // Past the board's first stage, so the ticket reads In progress and the cached row's To do loses.
+  server.ticket = { ...server.ticket, ask: null, stage_id: "review" };
   server.onAgentBoard = true;
   server.boardListOmits = true;
   mount(
