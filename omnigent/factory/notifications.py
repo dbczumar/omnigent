@@ -154,7 +154,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, release_waits
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import hand_off_link, task_outcomes
+from omnigent.omni_agents import filed_reports, hand_off_link, task_outcomes
 from omnigent.omni_agents.budget import is_budget_item
 from omnigent.omni_agents.wakes import coordinator_wake, is_agent_board, wakes_now
 from omnigent.planes.api import TurnDeliveryRequest
@@ -2492,6 +2492,10 @@ class FactoryNotifications:
             await asyncio.to_thread(task_outcomes.post_outcome, self._runtime, project, event)
             # A chat's task follows the agent ticket it was handed to, as that ticket moves.
             await asyncio.to_thread(hand_off_link.sync_from_event, self._runtime, project, event)
+            # The task a request was filed for hears how it ended, unasked.
+            await asyncio.to_thread(
+                filed_reports.report_filed_finish, self._runtime, project, event
+            )
         if isinstance(plan, int):
             return event, NOTIFICATION_QUEUED if any(route.get("done", {}).values()) else plan
         actor = TurnActor(event.actor.user_id)
