@@ -76,6 +76,10 @@ from omnigent.factory.identity_store import (
     reviewer_identities,
 )
 from omnigent.factory.redaction import log_stored_redactions, scan_text
+from omnigent.factory.repo_attribution import (
+    REPO_ATTRIBUTION_SETTING,
+    validate_repo_attribution,
+)
 from omnigent.factory.session_ids import UUID_SESSION_IDS, SessionIdCodec
 from omnigent.factory.stages import (
     REVIEW_STAGE_SETTING,
@@ -167,6 +171,7 @@ SETTINGS_KEYS: frozenset[str] = frozenset(
         HOME_SPACE_SUGGESTION_SETTING,
         HOME_SPACE_SUGGESTION_DISMISSED_SETTING,
         WORK_RULES_SETTING,
+        REPO_ATTRIBUTION_SETTING,
         ROUTER_SETTING,
         REVIEWER_SETTING,
         EXTRA_REVIEWERS_SETTING,
@@ -370,6 +375,8 @@ def _checked(key: str, value: object, project_id: str) -> object:
         raise _invalid(f"{key} can only be set to true")
     if key == MAX_CONCURRENT_HELPERS_SETTING:
         return validate_max_concurrent_helpers(value)
+    if key == REPO_ATTRIBUTION_SETTING:
+        return validate_repo_attribution(value).document()
     return value
 
 
