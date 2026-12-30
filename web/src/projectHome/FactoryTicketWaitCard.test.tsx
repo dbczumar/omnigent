@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it } from "vitest";
-import { FactoryTicketWaitCard, recordedTicketWait } from "./FactoryTicketWaitCard";
+import { deployWaitText, FactoryTicketWaitCard, recordedTicketWait } from "./FactoryTicketWaitCard";
 
 const PROJECT_ID = "project with spaces";
 
@@ -116,4 +116,21 @@ it.each([
   }
   fireEvent.click(showMore);
   expect(content.textContent).toBe(`Waiting: ${waiting}`);
+});
+
+it.each([
+  ["on a deployed check of dbczumar/omnigent@3569deef5d23 (#817)", "#817"],
+  // A wait stored before the server named its pull request reads by the commit.
+  ["on a deployed check of dbczumar/omnigent@3569deef5d23", "3569deef5d23"],
+])("names a deploy wait by its pull request, else its commit", (waiting, shown) => {
+  expect(deployWaitText(waiting)).toBe(`Waiting for the deploy that includes ${shown}`);
+  render(<WaitCard waiting={waiting} />);
+  const card = screen.getByRole("region", { name: "Recorded wait" });
+  expect(card.textContent).toBe(`Waiting for the deploy that includes ${shown}`);
+  expect(card).not.toHaveTextContent("dbczumar/omnigent");
+});
+
+it("leaves other waits to their recorded text", () => {
+  expect(deployWaitText("on owner/repo@main past 1a2b3c4")).toBeNull();
+  expect(deployWaitText("on a deployed check of the release")).toBeNull();
 });

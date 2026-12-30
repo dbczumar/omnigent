@@ -263,7 +263,7 @@ def _carried_launch_args(
         return None
     mode = _current_permission_mode(conv, source)
     carried = inherited_permission_mode(source, mode, destination) if mode else None
-    if carried not in _RESTORABLE_PERMISSION_MODES[destination]:
+    if carried is None or carried not in _RESTORABLE_PERMISSION_MODES[destination]:
         return None
     return list(PERMISSION_LAUNCH_ARGS[destination][carried]) or None
 

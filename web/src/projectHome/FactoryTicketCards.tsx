@@ -38,6 +38,7 @@ import { askAttentionText, askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { CARD_TOOLTIP_GUARDS, TicketLabelChips } from "./FactoryTicketLabelControls";
 import { FactoryTicketNumberLabel } from "./FactoryTicketNumber";
+import { recordedTicketWait } from "./FactoryTicketWaitCard";
 import {
   ASSIGNEE_LABEL,
   AGENT_BOOKKEEPING_LABELS,
@@ -298,6 +299,7 @@ export const TicketCard = memo(function TicketCard({
   const needsYou = statusContext.enabled && askNeedsViewer(ticket.ask, statusContext.viewerId);
   const chipAsk = statusContext.enabled ? ticket.ask : undefined;
   const handOff = handOffWait(ticket, statusContext.enabled);
+  const recordedWait = recordedCardWait(ticket, statusContext.enabled, handOff);
   const targetDate = ticket.labels.find((label) => label.key === TARGET_DATE_LABEL)?.value?.trim();
   // On an agent's board people show only as the person a ticket escalates to.
   const showOwner = Boolean(ticket.owner_id) && !ticket.escalation;
@@ -343,6 +345,7 @@ export const TicketCard = memo(function TicketCard({
         ticket={ticket}
         activityMark={!needsYou}
         handOff={handOff}
+        recordedWait={recordedWait}
         linkRef={linkRef}
         to={projectTicketPanelSearch(ticket.id, searchParams)}
         aria-label={ticket.title}
@@ -357,7 +360,7 @@ export const TicketCard = memo(function TicketCard({
           chipAsk && "ask",
           ticket.labels.some((label) => label.key === "kind") && "kind",
           !chipAsk && ticket.labels.some((label) => label.key === NEEDS_HUMAN_LABEL) && "needs",
-          ticket.labels.some((label) => cardChipLabel(ticket, label, handOff)) && "labels",
+          ticket.labels.some((label) => cardChipLabel(ticket, label)) && "labels",
           "updated",
           targetDate && "target",
           (ticket.comment_count > 0 || unread) && "comments",
@@ -409,13 +412,13 @@ export const TicketCard = memo(function TicketCard({
           // The attention badge already names the question's audience on every pointer type.
           waitChip={chipAsk ? "shown" : undefined}
           handedTo={handOff}
+          recordedWait={recordedWait}
         />
       </span>
       <TicketCardChips
         ticket={ticket}
         kinds={kinds}
         askShown={Boolean(chipAsk)}
-        handOff={handOff}
         descriptionId={descriptionId}
         chipLinkProps={overlayLinkProps}
       />
@@ -511,6 +514,7 @@ function TicketCardLink({
   ticket,
   activityMark,
   handOff,
+  recordedWait,
   linkRef,
   descriptionId,
   descriptionParts,
@@ -519,6 +523,7 @@ function TicketCardLink({
   ticket: Ticket;
   activityMark: boolean;
   handOff: string | undefined;
+  recordedWait: string | undefined;
   linkRef: TicketCardProps["linkRef"];
   descriptionId: string;
   descriptionParts: string[];
@@ -529,6 +534,7 @@ function TicketCardLink({
     activityMark,
     ticket.ask,
     handOff,
+    recordedWait,
   );
   return (
     <Link
@@ -547,14 +553,12 @@ function TicketCardChips({
   ticket,
   kinds,
   askShown,
-  handOff,
   descriptionId,
   chipLinkProps,
 }: {
   ticket: Ticket;
   kinds: FactoryWorkRules["kinds"] | undefined;
   askShown: boolean;
-  handOff: string | undefined;
   descriptionId: string;
   chipLinkProps: TicketCardChipLinkProps | undefined;
 }) {
@@ -562,11 +566,9 @@ function TicketCardChips({
     const kind = ticket.labels.find((label) => label.key === "kind");
     return [
       ...(kind ? [kind] : []),
-      ...ticket.labels.filter(
-        (label) => label.key !== "kind" && cardChipLabel(ticket, label, handOff),
-      ),
+      ...ticket.labels.filter((label) => label.key !== "kind" && cardChipLabel(ticket, label)),
     ].map((label) => labelWithKindName(label, kinds));
-  }, [ticket, kinds, handOff]);
+  }, [ticket, kinds]);
   const kind = labels[0]?.key === "kind" ? labels[0] : undefined;
   const labelCount = labels.length - (kind ? 1 : 0);
   const needsHuman = ticket.labels.find((label) => label.key === NEEDS_HUMAN_LABEL);
@@ -821,12 +823,12 @@ function TicketCardLabels({ labels }: { labels: TicketLabel[] }) {
  * board the agent and the person it escalates to show as icons, so their labels don't
  * repeat as chips. Neither does an agent's own bookkeeping.
  */
-function cardChipLabel(ticket: Ticket, label: TicketLabel, handOff?: string): boolean {
+function cardChipLabel(ticket: Ticket, label: TicketLabel): boolean {
   if (label.key === "kind" || label.key === NEEDS_HUMAN_LABEL) return false;
   if (label.key === TARGET_DATE_LABEL && label.value?.trim()) return false;
   if (AGENT_BOOKKEEPING_LABELS.has(label.key)) return false;
-  // A handed-off task's wait is the status line's "Waiting on <agent>".
-  if (label.key === WAITING_LABEL && handOff) return false;
+  // A recorded wait reads on the status line and in the ticket panel, never as a raw chip.
+  if (label.key === WAITING_LABEL) return false;
   return !ticket.escalation || (label.key !== ASSIGNEE_LABEL && label.key !== ESCALATES_TO_LABEL);
 }
 
@@ -840,6 +842,27 @@ function handOffWait(ticket: Ticket, statusShown: boolean): string | undefined {
   const wait = ticket.labels.find((label) => label.key === WAITING_LABEL)?.value?.trim();
   if (!agent || !wait) return undefined;
   return wait === `on ${agent}` || wait.startsWith(`on ${agent},`) ? agent : undefined;
+}
+
+/**
+ * The wait a ticket's `waiting` label records, for a status line that otherwise says only
+ * "Waiting": statuses show, no one is asked anything, and it isn't a hand-off's wait.
+ */
+function recordedCardWait(ticket: Ticket, statusShown: boolean, handOff: string | undefined) {
+  const wait = ticket.card_status?.wait;
+  if (!statusShown || handOff || ticket.ask || !wait || !waitSaysOnlyWaiting(wait))
+    return undefined;
+  return recordedTicketWait(ticket.labels)?.trim() || undefined;
+}
+
+/** Whether the status line has nothing to say about *wait* beyond "Waiting". */
+function waitSaysOnlyWaiting(wait: NonNullable<NonNullable<Ticket["card_status"]>["wait"]>) {
+  if (wait.kind === "unknown") return true;
+  if (wait.kind === "until") return wait.until === null || !Number.isFinite(wait.until);
+  if (wait.kind === "sign_off") {
+    return !["product-ok", "risk-ok", "owner-ok"].includes(wait.reason ?? "");
+  }
+  return false;
 }
 
 /** What the card says about who a ticket escalates to. */

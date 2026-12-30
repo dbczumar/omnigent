@@ -1569,6 +1569,23 @@ it("still shows what a handed-off task waits on once that's more than the hand-o
   );
 });
 
+it("shows a deploy wait once, by its pull request, with no waiting chip", async () => {
+  server.ticket = {
+    ...server.ticket,
+    ask: null,
+    labels: [
+      ...server.ticket.labels,
+      { key: "waiting", value: "on a deployed check of dbczumar/omnigent@3569deef5d23 (#817)" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const wait = await screen.findByTestId("factory-ticket-recorded-wait");
+  expect(wait).toHaveTextContent("Waiting for the deploy that includes #817");
+  const panel = screen.getByTestId("factory-ticket-panel");
+  expect(panel).not.toHaveTextContent("waiting:");
+  expect(panel).not.toHaveTextContent("3569deef5d23");
+});
+
 it("says Waiting on you when its row does, for a question asked on a sub-task", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.needsYou = true;

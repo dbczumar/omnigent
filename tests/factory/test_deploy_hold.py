@@ -71,11 +71,20 @@ def _stage(board, project, ticket) -> str:
     return stored.stage_id
 
 
-def test_a_deploy_wait_is_stored() -> None:
-    value = "on a deployed check of dbczumar/omnigent@9f8e7d6c5b11"
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("on a deployed check of dbczumar/omnigent@9f8e7d6c5b11 (#781)", "#781"),
+        # A wait stored before it named its pull request reads by its short commit.
+        ("on a deployed check of dbczumar/omnigent@9f8e7d6c5b11", "9f8e7d6c5b11"),
+    ],
+)
+def test_a_deploy_wait_is_stored(value: str, shown: str) -> None:
     assert check_wait_value(value) == value
     wait = wait_deploy(value)
     assert wait is not None and wait.value == value
+    assert wait.merge == "dbczumar/omnigent@9f8e7d6c5b11"
+    assert wait.shown == shown
 
 
 @pytest.mark.asyncio
@@ -118,8 +127,10 @@ async def test_done_is_held_until_the_deploy_with_the_merge_is_live(
     # Merged, but the app still runs the build from before the merge: Done is held.
     held = await done()
     assert "waiting on a deployed check" in held["held"]
+    # The agent checks the commit itself, so its note names the merge, not the PR.
+    assert f"dbczumar/omnigent@{MERGE[:12]}" in held["held"]
     assert _stage(board, project, ticket) == "in_progress"
-    wait = f"on a deployed check of dbczumar/omnigent@{MERGE[:12]}"
+    wait = f"on a deployed check of dbczumar/omnigent@{MERGE[:12]} (#781)"
     assert _labels(board, project, ticket)[WAITING_LABEL] == wait
 
     # A board scan on that build keeps the wait, and a second try at Done is held again.
@@ -144,10 +155,7 @@ async def test_done_is_held_until_the_deploy_with_the_merge_is_live(
         str(event.payload.get("text"))
         for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
     ]
-    assert (
-        f"No longer waiting: the deploy that includes dbczumar/omnigent@{MERGE[:12]} is live"
-        in texts
-    )
+    assert "No longer waiting: the deploy with #781 is live" in texts
     moved = await done()
     assert "held" not in moved
     assert _stage(board, project, ticket) == "done"
@@ -221,3 +229,36 @@ async def test_a_done_that_sets_its_own_wait_keeps_it(
     assert not called["isError"], called
     assert _stage(board, project, ticket) == "done"
     assert _labels(board, project, ticket)[WAITING_LABEL] == own
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_wait_without_its_pull_request_clears_by_its_commit(
+    scan_board, github, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[
+            {
+                "key": WAITING_LABEL,
+                "value": f"on a deployed check of dbczumar/omnigent@{MERGE[:12]}",
+            }
+        ],
+    )
+    monkeypatch.setattr(test_board_scan.board_scan, "running_build_commit", lambda: MERGE)
+    scanner = _worker(board, clock)
+    scanner._board_scan._github_transport = httpx.MockTransport(_GitHub())
+    scanner._board_scan._github_credential = _owner_account
+    clock.now += 61
+    await scanner._board_scan.maybe_scan(leased=False)
+    assert WAITING_LABEL not in _labels(board, project, ticket)
+    texts = [
+        str(event.payload.get("text"))
+        for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
+    ]
+    assert f"No longer waiting: the deploy with {MERGE[:12]} is live" in texts

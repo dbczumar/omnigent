@@ -32,7 +32,8 @@ import { factoryKeys } from "@/lib/factoryApi";
 import { resolveIdentity } from "@/lib/identity";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
-import { visibleTranscriptBubbles } from "./Transcript";
+import { stoppedResponseIds, visibleTranscriptBubbles } from "./Transcript";
+import { BRIDGE_WAKE_TRANSCRIPT_ITEMS } from "./finishedBackgroundWake.fixture";
 import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import {
   BubbleView,
@@ -3009,7 +3010,7 @@ describe("system-injected user items", () => {
     agent.unmount();
   });
 
-  it("hides a finished background task's wake in an agent chat, keeping a failed one", () => {
+  it("hides a finished background task's wake in every chat, keeping a failed one", () => {
     const user = (
       itemId: string,
       content: Extract<Bubble, { kind: "user" }>["content"],
@@ -3041,14 +3042,51 @@ describe("system-injected user items", () => {
         text: "[Message from session s_src]\n[System: background task bg1 completed]",
       },
     ]);
-    const all = [done, failed, pasted, withFile, fromPeer];
-    expect(visibleTranscriptBubbles(all, false, true)).toEqual([
-      failed,
-      pasted,
-      withFile,
-      fromPeer,
-    ]);
-    expect(visibleTranscriptBubbles(all, false, false)).toEqual(all);
+    // A person's own message that reads like the marker stays, as does a message from a session.
+    const typed: Bubble = { ...done, itemId: "bg_typed", createdBy: "human-author" };
+    const all = [done, failed, pasted, withFile, fromPeer, typed];
+    const visible = [failed, pasted, withFile, fromPeer, typed];
+    expect(visibleTranscriptBubbles(all, false, true)).toEqual(visible);
+    expect(visibleTranscriptBubbles(all, false, false)).toEqual(visible);
+  });
+
+  it("hides a finished background wake from the bridge's own transcript output", () => {
+    // The items mirror the claude-native bridge's output shape for this transcript.
+    const items = BRIDGE_WAKE_TRANSCRIPT_ITEMS;
+    const blocks = itemsToBlocks(items);
+    const built = buildBubbles(blocks, null);
+    // The wake block still splits the narration from the follow-up answer.
+    const userKinds = built.map((bubble) => bubble.kind);
+    expect(userKinds).toEqual(["user", "assistant", "user", "assistant"]);
+    const visible = visibleTranscriptBubbles(built, false, false);
+    expect(visible.map((bubble) => bubble.kind)).toEqual(["user", "assistant", "assistant"]);
+    const narration = visible[1];
+    const answer = visible[2];
+    if (narration?.kind !== "assistant" || answer?.kind !== "assistant") {
+      throw new Error("expected two assistant bubbles");
+    }
+    expect(JSON.stringify(narration.items)).toContain("Meanwhile I'll write the project.");
+    expect(JSON.stringify(answer.items)).toContain("The CLI and its tests are done.");
+    expect(JSON.stringify(visible)).not.toContain("Background task completed");
+  });
+
+  it("reads a stop that lands after a wake against the wake, not the answer before it", () => {
+    const [, narration, wake] = BRIDGE_WAKE_TRANSCRIPT_ITEMS;
+    const interrupt = {
+      id: "int1",
+      response_id: "resp_claude_interrupt",
+      type: "message",
+      status: "completed",
+      role: "user",
+      content: [{ type: "input_text", text: "[Request interrupted by user]" }],
+    } as unknown as ConversationItem;
+    // Stop-source lookup must see the wake, so the answer before it is not treated as stopped.
+    // Filtering the wake out first would make the narration the stop's predecessor.
+    const stopped = buildBubbles(itemsToBlocks([narration!, wake!, interrupt]), null);
+    expect(stoppedResponseIds(stopped)).toEqual([]);
+    // Control: a stop straight after the narration still marks it.
+    const direct = buildBubbles(itemsToBlocks([narration!, interrupt]), null);
+    expect(stoppedResponseIds(direct)).toEqual([narration!.response_id]);
   });
 
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {

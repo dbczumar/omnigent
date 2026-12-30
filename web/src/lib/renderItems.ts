@@ -309,6 +309,18 @@ export type Bubble =
       resolved?: string;
     }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
+  /** A task a watch filed on the agent's board, as a line in the agent's chat. */
+  | {
+      kind: "filed_task";
+      itemId: string;
+      ticketId: string;
+      projectId: string;
+      title: string;
+      /** The source the watch reads, e.g. "Gmail". */
+      source: string;
+      /** Epoch seconds the run that filed the task was scheduled. */
+      filedAt: number;
+    }
   | {
       kind: "routing_decision";
       itemId: string;
@@ -2330,6 +2342,15 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "filed_task" && b.kind === "filed_task") {
+    return (
+      a.itemId === b.itemId &&
+      a.title === b.title &&
+      a.source === b.source &&
+      a.filedAt === b.filedAt &&
+      a.projectId === b.projectId
+    );
   }
   if (a.kind === "subagent_activity" && b.kind === "subagent_activity") {
     return a.itemId === b.itemId && a.data === b.data;

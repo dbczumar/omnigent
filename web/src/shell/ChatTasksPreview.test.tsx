@@ -16,6 +16,7 @@ function view(todos: NativeTask[], extra: Partial<SessionTasksView> = {}): Sessi
     loading: false,
     sessionWorking: true,
     paused: null,
+    continuable: false,
     finishedEarlier: false,
     ...extra,
   };

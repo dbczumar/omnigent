@@ -273,11 +273,10 @@ async def release_deploy_waits(
         relation = relations.get((wait.owner, wait.repo, wait.sha, running))
         if relation is None or relation == "behind":
             continue
-        merge = f"{wait.owner}/{wait.repo}@{wait.sha}"
         reason = (
-            f"the deploy that includes {merge} is live"
+            f"the deploy with {wait.shown} is live"
             if relation in _DEPLOYED
-            else f"the app isn't built from the line {merge} merged into"
+            else f"the app isn't built from the line {wait.shown} merged into"
         )
         written = await asyncio.to_thread(_clear_wait, factory, project, ticket, reason)
         if written is not None:

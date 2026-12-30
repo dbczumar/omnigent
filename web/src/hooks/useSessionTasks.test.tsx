@@ -8,7 +8,7 @@ import { useChildSessions } from "@/hooks/useChildSessions";
 import { useSessionJournal } from "@/hooks/useSessionJournal";
 import type { AnyBlock } from "@/lib/blocks";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
-import type { JournalEntry } from "@/lib/sessionJournal";
+import { taskPreviewText, type JournalEntry } from "@/lib/sessionJournal";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { journalEntry, journalPlan } from "@/test/journalFixtures";
 import { useSessionTasks } from "./useSessionTasks";
@@ -174,7 +174,8 @@ describe("useSessionTasks paused label", () => {
     seen.push(result.current.paused);
     act(() => state.setState({ blocks: [marker, persistedReply] }));
     seen.push(result.current.paused);
-    expect(seen).toEqual([null, "Waiting on you"]);
+    // A reply with no question open leaves the next step to the person, not a wait.
+    expect(seen).toEqual([null, null]);
   });
 
   it("keeps an interrupted live reply at idle Stopped", () => {
@@ -320,5 +321,60 @@ describe("useSessionTasks paused label", () => {
     expect(pausedWith([...blocks, sent, failedEnd])).toBe("Stopped");
     const run = { pendingUserMessages: [queued], failedInputs: [{ pendingId: "pending-1" }] };
     expect(pausedWith(blocks, run)).toBe("Stopped");
+  });
+
+  it("shows the next step, not Waiting on you, after a skipped question and the agent's reply", () => {
+    // The plan is idle after step a; b is the next step.
+    const planEntries = [plan, status(1, "a", "done")];
+    const asked = {
+      type: "elicitation",
+      ctx,
+      elicitationId: "question-2",
+      status: "pending",
+      message: "Which one?",
+      targetSessionId: null,
+    } as unknown as AnyBlock;
+    // The person sent another message instead: the server resolved the question.
+    const skipped = {
+      ...(asked as object),
+      status: "responded",
+      response: { action: "auto_resolved", reason: "unanswered" },
+    } as unknown as AnyBlock;
+    const newMessage = userSaid("Skip that, carry on.", { stableKey: "skip-1" });
+    const reply = {
+      type: "text_done",
+      ctx: { ...ctx, itemId: "msg-2" },
+      fullText: "Skipping the question.",
+      phase: "final_answer",
+    } as unknown as AnyBlock;
+    const turnDone = { type: "response_end", ctx, status: "completed" } as unknown as AnyBlock;
+    vi.mocked(useSessionJournal).mockReturnValue({
+      entries: planEntries,
+      isLoading: false,
+      error: null,
+      hasOlder: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      retry: vi.fn(),
+    });
+    const state = conversationRegistry.acquire("conv");
+    state.setState({
+      sessionStatus: "idle",
+      backgroundTaskCount: 0,
+      todos: [],
+      blocks: [marker, asked],
+    });
+    const { result } = renderHook(() => useSessionTasks("conv", true));
+    expect(result.current.paused).toBe("Waiting on you");
+
+    act(() => state.setState({ sessionStatus: "running", blocks: [marker, skipped, newMessage] }));
+    act(() =>
+      state.setState({
+        sessionStatus: "idle",
+        blocks: [marker, skipped, newMessage, reply, turnDone],
+      }),
+    );
+    expect(result.current.paused).toBeNull();
+    expect(taskPreviewText(result.current.progress, result.current.paused)).toBe("Next: b");
   });
 });
