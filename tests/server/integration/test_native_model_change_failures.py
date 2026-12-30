@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.harnesses.claude_native import bridge as claude_bridge
 from omnigent.harnesses.claude_native import main as claude_native
 from omnigent.harnesses.codex_native import app_server
@@ -34,6 +35,7 @@ from omnigent.runner.transports.ws_tunnel.registry import RunnerSession, TunnelR
 from omnigent.runner.transports.ws_tunnel.serve import dispatch_via_asgi
 from omnigent.runner.transports.ws_tunnel.transport import WSTunnelTransport
 from omnigent.runtime import session_stream
+from omnigent.server.routes._sessions import helpers as session_helpers
 from omnigent.server.routes.sessions import routes_core
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.host_store import HostStore
@@ -625,7 +627,89 @@ async def test_repeated_blocked_switches_leave_one_notice(
     assert [(item.data.code, item.data.message) for item in persisted] == [
         ("model_change_not_applied", "Answer the question first, then switch models.")
     ]
+
+    # Once the chat moves on, a later refusal shows again where the person is looking.
+    session.store.append(
+        session.session_id,
+        [
+            NewConversationItem(
+                type="message",
+                response_id="resp_later",
+                data=MessageData(
+                    role="assistant",
+                    agent="claude-native-ui",
+                    content=[{"type": "output_text", "text": "Next step"}],
+                ),
+            )
+        ],
+    )
+    response = await _pick_model(client, session)
+    assert response.status_code == 503, response.text
+    assert len(session.notices) == 2
+    later = [
+        item for item in session.store.list_items(session.session_id).data if item.type == "error"
+    ]
+    assert len(later) == 2
     assert session.tunnel.dispatch_errors == []
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            {"waiting_on_person": True, "blocked_on": "sign_in"},
+            "Finish signing in first, then switch models.",
+        ),
+        (
+            {"waiting_on_person": True, "blocked_on": "dialog"},
+            "Answer or close the prompt in the terminal first, then switch models.",
+        ),
+        (
+            {"waiting_on_person": True},
+            "Answer what Claude is waiting on first, then switch models.",
+        ),
+    ],
+    ids=["sign-in", "dialog", "unnamed-wait"],
+)
+async def test_a_wait_names_its_own_next_step(
+    native_session: _NativeSession, body: dict[str, Any], message: str
+) -> None:
+    session = native_session
+    detail = {"detail": "raw runner detail claude-opus-x status", **body}
+    result = session_helpers._RunnerForwardResult(status_code=503, body=json.dumps(detail))
+
+    assert await session_helpers._surface_model_change_forward_failure(
+        session.session_id, session.requested_model, result, session.store
+    )
+
+    assert session.errors == []
+    assert [notice["message"] for notice in session.notices] == [message]
+
+
+@pytest.mark.parametrize(
+    ("blocked_on", "message"),
+    [
+        ("exited", "The terminal has stopped. Relaunch it, then switch models."),
+        ("starting", "The terminal isn't ready yet. Check it, then switch models again."),
+        (None, "The model wasn't switched. It's still running on its previous model."),
+    ],
+    ids=["exited", "starting", "unknown"],
+)
+async def test_a_refusal_names_its_next_step_without_ids(
+    native_session: _NativeSession, blocked_on: str | None, message: str
+) -> None:
+    session = native_session
+    body = {"detail": f"Cannot switch to {session.requested_model}"}
+    if blocked_on is not None:
+        body["blocked_on"] = blocked_on
+    result = session_helpers._RunnerForwardResult(status_code=503, body=json.dumps(body))
+
+    assert await session_helpers._surface_model_change_forward_failure(
+        session.session_id, session.requested_model, result, session.store
+    )
+
+    assert session.notices == []
+    assert [error["message"] for error in session.errors] == [message]
 
 
 @pytest.mark.parametrize("native_session", ["codex-native"], indirect=True)
