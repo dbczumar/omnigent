@@ -259,6 +259,18 @@ it('opens the new-agent chat from "+" with no dialog and no agent created', asyn
   expect(api.createOmniAgent).not.toHaveBeenCalled();
 });
 
+it("anchors an agent row's menu to its button's right edge, inside the screen", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("shared", { access: "viewer" })]);
+  renderSection();
+
+  fireEvent.pointerDown(await screen.findByTestId("sidebar-agent-shared-menu"), {
+    button: 0,
+    ctrlKey: false,
+  });
+  const menu = await screen.findByRole("menu");
+  expect(menu).toHaveAttribute("data-align", "end");
+});
+
 it("gives Omni no menu, since it can only be reset", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("authoring")]);
   renderSection();

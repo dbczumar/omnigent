@@ -437,7 +437,13 @@ function AgentRowMenu({
           <MoreHorizontalIcon className="ui-icon" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className={cn("min-w-44", SIDEBAR_PHONE_MENU)}>
+      {/* Anchored to the button's right edge and kept 8px inside the screen, so a
+          phone's drawer doesn't push it flush against the screen edge. */}
+      <DropdownMenuContent
+        align="end"
+        collisionPadding={8}
+        className={cn("min-w-44", SIDEBAR_PHONE_MENU)}
+      >
         {onPromote && (
           <DropdownMenuItem data-testid={`${testId}-promote`} onSelect={onPromote}>
             <ArrowUpToLineIcon />
