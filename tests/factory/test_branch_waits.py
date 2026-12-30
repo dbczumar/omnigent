@@ -1,0 +1,216 @@
+"""A wait on a GitHub branch's head ends when any merge moves that branch."""
+
+from __future__ import annotations
+
+from collections import Counter
+
+import httpx
+import pytest
+
+from omnigent.factory import tickets
+from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_branch
+from omnigent.factory.ticket_store import NOTIFICATION_QUEUED
+from omnigent.server import github_pr_status
+from tests.factory import test_board_scan
+from tests.factory.test_board_scan import _owner_account, _ticket, _worker
+
+# The board scan's fixtures, shared by name.
+scan_board = test_board_scan.scan_board
+github = test_board_scan.github
+
+OLD = "7d5c73dcd4" + "0" * 30
+NEW = "1a2b3c4d5e" + "f" * 30
+
+
+class _Branches:
+    """GitHub's branch and repository reads, with one head per branch and a failure switch."""
+
+    def __init__(self) -> None:
+        self.heads: dict[str, str | None] = {"omni-agents": OLD}
+        self.failing: int | None = None
+        self.reads: Counter[str] = Counter()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.strip("/").split("/")
+        if len(parts) == 3:  # repos/<owner>/<repo>
+            return httpx.Response(200, json={"full_name": f"{parts[1]}/{parts[2]}"})
+        branch = httpx.URL(request.url).path.split("/branches/", 1)[1]
+        self.reads[branch] += 1
+        if self.failing is not None:
+            return httpx.Response(self.failing, json={"message": "unavailable"})
+        head = self.heads.get(branch)
+        if head is None:
+            return httpx.Response(404, json={"message": "Branch not found"})
+        return httpx.Response(200, json={"name": branch, "commit": {"sha": head}})
+
+
+def _scanner(board, clock, fake: _Branches):
+    worker = _worker(board, clock)
+    worker._board_scan._github_transport = httpx.MockTransport(fake)
+    worker._board_scan._github_credential = _owner_account
+    return worker
+
+
+def _waiting(board, project, role, value: str):
+    ticket = _ticket(board, project, role)
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": WAITING_LABEL, "value": value}],
+    )
+    for event in board.factory.tickets.list_events(project.id, ticket["id"]).items:
+        board.factory.tickets.set_notification_state(event, NOTIFICATION_QUEUED)
+    return ticket
+
+
+def _wait_of(board, project, ticket) -> str | None:
+    stored = board.factory.tickets.get_ticket(project.id, ticket["id"])
+    assert stored is not None
+    return next((x["value"] for x in stored.labels if x["key"] == WAITING_LABEL), None)
+
+
+def _texts(board, project, ticket) -> list[str]:
+    return [
+        str(event.payload.get("text"))
+        for event in board.factory.tickets.list_events(project.id, ticket["id"]).items
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "on dbczumar/omnigent@omni-agents past 7d5c73d",
+        "on owner/repo@feature/nested past " + "A" * 40,
+    ],
+)
+def test_a_wait_on_a_branch_is_stored(value: str) -> None:
+    assert check_wait_value(value) == value
+    wait = wait_branch(value)
+    assert wait is not None and wait.sha == wait.sha.lower()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "on owner/repo@main",
+        "on owner/repo@main past 7d5c7",
+        "on owner/repo@main past " + "a" * 41,
+        "on owner/repo@main past nothex1",
+        "on repo@main past 7d5c73d",
+    ],
+)
+def test_a_branch_wait_without_a_commit_is_refused(value: str) -> None:
+    with pytest.raises(ValueError) as refused:
+        check_wait_value(value)
+    assert "on owner/repo@branch past" in str(refused.value)
+
+
+def test_the_head_matches_the_waits_commit_by_prefix() -> None:
+    wait = wait_branch("on o/r@main past 7D5C73D")
+    assert wait is not None
+    assert wait.is_head(OLD) and wait.is_head(OLD.upper())
+    assert not wait.is_head(NEW)
+
+
+@pytest.mark.asyncio
+async def test_a_merge_on_the_branch_ends_the_wait_and_wakes_the_worker(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    fake = _Branches()
+    worker = _scanner(board, clock, fake)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    first, second = (_waiting(board, project, role, value) for _ in range(2))
+    board.sent.turns.clear()
+
+    # The head is still the commit the worker saw: nothing ends, and nobody is woken.
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    await worker.run_pass()
+    assert _wait_of(board, project, first) == value
+    assert _wait_of(board, project, second) == value
+    assert fake.reads["omni-agents"] == 1  # Both waits share one read.
+    assert not board.sent.turns
+
+    # Another PR's merge moves the branch: both waits end, and their worker hears at once.
+    fake.heads["omni-agents"] = NEW
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    await worker.run_pass()
+    assert fake.reads["omni-agents"] == 2
+    for ticket in (first, second):
+        assert _wait_of(board, project, ticket) is None
+        moved = f"No longer waiting: dbczumar/omnigent@omni-agents moved to {NEW[:12]}"
+        assert moved in _texts(board, project, ticket)
+    assert any(
+        "no longer waiting" in turn.text.lower()
+        for turn in board.sent.turns
+        if turn.session_id == role.active_session_id
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 403, 401])
+async def test_a_failed_branch_read_keeps_the_wait(scan_board, github, status):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    fake = _Branches()
+    fake.failing = status
+    worker = _scanner(board, clock, fake)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, role, value)
+    board.sent.turns.clear()
+
+    for _ in range(2):
+        clock.now += 61
+        await worker._board_scan.maybe_scan(leased=False)
+    await worker.run_pass()
+    assert _wait_of(board, project, ticket) == value
+    assert not any(text.startswith("No longer waiting") for text in _texts(board, project, ticket))
+    assert not board.sent.turns
+    # A failed read isn't reused: the next tick reads again.
+    assert fake.reads["omni-agents"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_branch_ends_the_wait_saying_so(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    fake = _Branches()
+    worker = _scanner(board, clock, fake)
+    ticket = _waiting(board, project, role, "on dbczumar/omnigent@gone past 7d5c73d")
+
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    assert _wait_of(board, project, ticket) is None
+    assert "No longer waiting: dbczumar/omnigent@gone was deleted" in _texts(
+        board, project, ticket
+    )
+
+
+@pytest.mark.asyncio
+async def test_branch_heads_tells_a_deleted_branch_from_an_unreadable_one(github):
+    def transport(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/repos/hidden/repo") or "/repos/hidden/" in path:
+            return httpx.Response(404, json={"message": "Not Found"})
+        if path.endswith("/branches/main"):
+            return httpx.Response(200, json={"commit": {"sha": NEW}})
+        if "/branches/" in path:
+            return httpx.Response(404, json={"message": "Branch not found"})
+        return httpx.Response(200, json={})
+
+    heads = await github_pr_status.branch_heads(
+        [("o", "r", "main"), ("o", "r", "gone"), ("hidden", "repo", "main")],
+        scope="account:owner",
+        token="owner-token",
+        transport=httpx.MockTransport(transport),
+    )
+    assert heads == {
+        ("o", "r", "main"): NEW,
+        ("o", "r", "gone"): github_pr_status.BRANCH_DELETED,
+        ("hidden", "repo", "main"): None,
+    }

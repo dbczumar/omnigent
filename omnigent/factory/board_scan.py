@@ -36,6 +36,7 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
+    BranchWait,
     agent_label,
     assignee_person,
     assignee_role,
@@ -52,7 +53,7 @@ from omnigent.factory.stall import (
 )
 from omnigent.factory.ticket_outputs import linked_pull_requests
 from omnigent.factory.ticket_store import EventActor, PendingNotification, ScanEvent, Ticket
-from omnigent.factory.waits import release_waits
+from omnigent.factory.waits import release_branch_waits, release_waits
 from omnigent.planes.api import TurnDeliveryRequest
 from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -293,6 +294,10 @@ class BoardScan:
         )
         # Each project's own rotation through its active tickets.
         self._merge_cursor: dict[tuple[int, str], str | None] = {}
+        # Each branch's last head read by account, so every project waiting on it shares one read.
+        self._branch_read: LRUCache[
+            tuple[str, tuple[str, str, str]], tuple[float, github_pr_status.BranchHead]
+        ] = LRUCache(1024)
 
     async def _seconds_between_scans(self) -> float | None:
         """The scan interval, read off the event loop: ``None`` is off, a failed read is 60 s."""
@@ -414,7 +419,17 @@ class BoardScan:
             configured = await asyncio.to_thread(factory_settings, project.config)
             stage_list = project_stages(configured)
             # Waits on other tickets end on every board the scan reminds on, watched or not.
-            await asyncio.to_thread(release_waits, self._runtime, project, stage_list)
+            on_branches: list[tuple[Ticket, BranchWait]] = []
+            await asyncio.to_thread(release_waits, self._runtime, project, stage_list, on_branches)
+            try:
+                await release_branch_waits(
+                    self._runtime,
+                    project,
+                    on_branches,
+                    lambda keys: self._branch_heads(project.user_id, keys),
+                )
+            except Exception:
+                _logger.warning("Board scan could not check branch waits", exc_info=True)
             board = stage_list.stages
             rules = stall_rules(project.config, board)
             if not rules.enabled:
@@ -1060,6 +1075,42 @@ class BoardScan:
                     self._runtime.tickets.has_event, project.id, ticket.id, event_id
                 ):
                     self._merge_reminded[(*scope, ticket.id, url)] = True
+
+    async def _branch_heads(
+        self, user_id: str | None, keys: Sequence[tuple[str, str, str]]
+    ) -> dict[tuple[str, str, str], github_pr_status.BranchHead]:
+        """Each branch's head as *user_id*'s account reads it, reusing a read from this tick."""
+        credential, token = await self._github_credential(user_id)
+        now = self._monotonic()
+        # Reads without credentials share a small hourly allowance, so they come less often.
+        reuse = (
+            github_pr_status.PUBLIC_CACHE_TTL_S
+            if credential == github_pr_status.PUBLIC_SCOPE
+            else SCAN_SECONDS / 2
+        )
+        heads: dict[tuple[str, str, str], github_pr_status.BranchHead] = {}
+        due = []
+        for key in keys:
+            read = self._branch_read.get((credential, key))
+            if read is not None and now - read[0] < reuse:
+                heads[key] = read[1]
+            else:
+                due.append(key)
+        if due:
+            fetched = await github_pr_status.branch_heads(
+                due,
+                scope=credential,
+                token=token,
+                transport=self._github_transport,
+                now=self._monotonic,
+                deadline_s=MERGE_READ_DEADLINE_S,
+            )
+            for key, head in fetched.items():
+                # A failed read is tried again next tick rather than reused.
+                if head is not None:
+                    self._branch_read[(credential, key)] = (now, head)
+                heads[key] = head
+        return heads
 
     def _recent(self, merged_at: object) -> bool:
         """A merge from the last day, so old merges don't wake every active ticket at once."""
