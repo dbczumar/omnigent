@@ -1,6 +1,7 @@
 import type { ApprovalSendFailure } from "./approvalSendFailure";
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
+import type { TaskProgressCard } from "./taskNotice";
 // Mirrors sdks/python-client/omnigent_client/_blocks.py.
 //
 // Hand-ported. When _blocks.py changes, update this file and the
@@ -635,6 +636,8 @@ export interface TaskNoticeBlock {
   ticketId?: string;
   /** The task's full result, in markdown. */
   detail?: string;
+  /** The task's progress card, shown in place of the line. */
+  card?: TaskProgressCard;
 }
 
 /** A file artifact produced by the agent. */

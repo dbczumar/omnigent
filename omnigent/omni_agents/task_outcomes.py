@@ -40,6 +40,7 @@ from omnigent.omni_agents.hand_offs import (
     same_chat_duplicate,
     sent_hand_offs,
 )
+from omnigent.omni_agents.progress_cards import done_card
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
 
@@ -323,6 +324,13 @@ def _note_under_close(events: list[TicketEvent], latest: str) -> str | None:
     return note if note and note not in latest else None
 
 
+def task_result(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, outcome: Outcome
+) -> str:
+    """What *ticket* delivered, in full, for a report to whoever asked for it."""
+    return _final_update(factory, project, ticket, outcome, full=True)
+
+
 def _final_update(
     factory: FactoryRuntime,
     project: Project,
@@ -496,6 +504,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         outcome_item_id(ticket.id, key),
         outcome=outcome,
         detail=detail,
+        # The task's last completion is its Done card, in place of a progress card.
+        card=done_card(factory, project, chat_id, ticket, reason)
+        if outcome == "done" and part_of is None
+        else None,
     )
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
@@ -750,6 +762,7 @@ def _write_line(
     *,
     outcome: Outcome,
     detail: str = "",
+    card: dict[str, Any] | None = None,
 ) -> None:
     from omnigent.runtime import session_stream
 
@@ -770,6 +783,8 @@ def _write_line(
     if full and _flat(full) != _flat(text.split(": ", 1)[-1]):
         # The whole result, markdown and all, for the chat to expand under the line.
         item_data["resource"]["detail"] = full
+    if card is not None:
+        item_data["resource"]["card"] = card
     persisted = store.append(
         chat_id,
         [
