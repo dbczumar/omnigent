@@ -4,7 +4,7 @@ A worker that checks its change on a local copy can't tell whether the deploy wi
 merge is live, so its Done could come before anyone could see the change on the app. When
 an agent moves a ticket into a done stage and one of its merged pull requests isn't in the
 build this server runs yet, the move is held instead: the ticket keeps its stage and gets
-a ``waiting`` label "on a deployed check of owner/repo@sha", which the board scan ends
+a ``waiting`` label "on a deployed check of owner/repo@sha (#n)", which the board scan ends
 once a server runs a build that includes the merge.
 
 Only a running build that is an older commit on the merge's own line holds a move, so a
@@ -109,21 +109,21 @@ async def undeployed_merge(
         deadline_s=_READ_DEADLINE_S,
         checks=False,
     )
-    merges: list[tuple[str, str, str]] = []
+    merges: list[tuple[str, str, str, int]] = []
     for status in statuses:
         merge = status.get("merge_commit_sha")
         parts = github_pr_status.pull_request_parts(status["url"])
         if status.get("state") == "MERGED" and isinstance(merge, str) and parts is not None:
-            merges.append((parts[0], parts[1], merge))
+            merges.append((parts[0], parts[1], merge, parts[2]))
     if not merges:
         return None
-    pairs = [(owner, repo, merge, running) for owner, repo, merge in merges]
+    pairs = [(owner, repo, merge, running) for owner, repo, merge, _ in merges]
     relations = await github_pr_status.commit_comparisons(
         pairs, scope=scope, token=token, transport=transport, deadline_s=_READ_DEADLINE_S
     )
-    for owner, repo, merge in merges:
+    for owner, repo, merge, number in merges:
         if relations.get((owner, repo, merge, running)) == _NOT_YET_DEPLOYED:
-            return DeployWait(owner, repo, merge[:12])
+            return DeployWait(owner, repo, merge[:12], number)
     return None
 
 
@@ -186,5 +186,4 @@ async def hold_for_deploy(
     held["remove_labels"] = [
         key for key in arguments.get("remove_labels", ()) if key != WAITING_LABEL
     ]
-    merge = f"{found.owner}/{found.repo}@{found.sha}"
-    return held, HELD_NOTE.format(stage=stage, merge=merge)
+    return held, HELD_NOTE.format(stage=stage, merge=found.merge)
