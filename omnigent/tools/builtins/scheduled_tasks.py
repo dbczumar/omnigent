@@ -365,7 +365,8 @@ class SysScheduledTaskCreateTool(Tool):
                             "description": (
                                 "Optional MCP services every run starts with, as the "
                                 "deployment's service names. The owner must already be "
-                                "connected to each one. Omit for none."
+                                "connected to each one. Omit for none, and for the "
+                                "host's own MCP servers: a run on a host already has them."
                             ),
                         },
                         "max_cost_usd": {
