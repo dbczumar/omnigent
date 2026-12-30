@@ -15,7 +15,6 @@
 
 import { Loader2Icon, TerminalIcon, XIcon } from "lucide-react";
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -46,15 +45,12 @@ import {
 } from "@/lib/terminalSplitLayout";
 import type { Session } from "@/lib/types";
 import { TerminalSplitDivider } from "./TerminalSplitDivider";
+import { terminalViewChunk } from "./terminalViewChunk";
 import { updateTerminalSplit, useTerminalSplitPanes } from "./terminalSplitPanesStore";
 import { useTerminalFirst } from "./TerminalFirstContext";
 import { TerminalStatusBadge } from "./terminalStatus";
 import { useTerminalStatuses } from "./useTerminalStatuses";
 import { BELOW_SESSION_HEADER } from "./sessionHeaderInset";
-
-const TerminalView = lazy(() =>
-  import("@/components/blocks/TerminalView").then((m) => ({ default: m.TerminalView })),
-);
 
 type ShownTerminalKeysListener = (keys: readonly string[]) => void;
 
@@ -134,6 +130,7 @@ export function MainTerminalView({
   splittable = false,
   onShownTerminalKeys,
 }: MainTerminalViewProps) {
+  const TerminalView = terminalViewChunk.useComponent();
   const [resumeState, setResumeState] = useState<{
     conversationId: string;
     phase: "idle" | "resuming" | "connecting";

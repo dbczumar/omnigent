@@ -19,7 +19,11 @@ import {
 } from "@/lib/omniAgentsApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
-import { NewSessionFactory, NewSessionGreeting } from "./newSessionHome/NewSessionHome";
+import {
+  newSessionHeadingText,
+  NewSessionFactory,
+  NewSessionGreeting,
+} from "./newSessionHome/NewSessionHome";
 import { AgentChatTitle, NewAgentChatTitle } from "./AgentChatTitle";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentGreeting, AgentNeedsHost } from "./agentLanding/AgentLanding";
@@ -9466,16 +9470,21 @@ function NewChatLandingContent({
             ) : (
               <BrandLogo variant="eyes" className="h-14 w-auto shrink-0" />
             )}
-            {siblingSourceId || isMobileViewport || selectedProject || heading ? (
+            {siblingSourceId ||
+            (isMobileViewport && !(isPlainNewSession && !heading)) ||
+            selectedProject ||
+            heading ? (
               <h1 className="min-w-0 break-words text-center text-[28px] md:text-[2.15em] font-normal tracking-[-0.05em] text-foreground line-clamp-2 sm:text-left">
                 {siblingSourceId
                   ? "Add nested agent"
-                  : isMobileViewport
-                    ? // The folder chip finishes the sentence; without a host there is none.
-                      noExecutionTargetSelected
-                      ? "Start a new session"
-                      : "Start a new session in"
-                    : selectedProject || heading}
+                  : isMobileViewport && isPlainNewSession
+                    ? newSessionHeadingText(heading, branding.heading === null)
+                    : isMobileViewport
+                      ? // The folder chip finishes the sentence; without a host there is none.
+                        noExecutionTargetSelected
+                        ? "Start a new session"
+                        : "Start a new session in"
+                      : selectedProject || heading}
               </h1>
             ) : null}
             {siblingSourceId && (

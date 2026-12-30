@@ -34,7 +34,7 @@ def test_submit_button_resets_native_text_input_when_send_moves_focus(
     expect(composer).to_have_attribute("placeholder", _QUEUED_PLACEHOLDER, timeout=15_000)
 
     composer.fill("disabled")
-    page.get_by_role("button", name="Send").focus()
+    page.get_by_role("button", name="Send", exact=True).focus()
     composer.evaluate("textarea => textarea.form?.requestSubmit()")
     expect(composer).to_have_value("")
     expect(composer).not_to_be_focused()

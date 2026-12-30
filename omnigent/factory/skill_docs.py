@@ -14,6 +14,13 @@ def skill_max_bytes() -> int:
     return AGENT_SKILL_MAX_BYTES
 
 
+def page_max() -> int:
+    """The most documents the beta store returns in one listing page."""
+    from omnigent.factory.beta.store import PAGE_MAX
+
+    return PAGE_MAX
+
+
 def is_store_error(error: BaseException) -> bool:
     """Whether the beta store refused the write, as opposed to an oversized value."""
     from omnigent.factory.beta.store import BetaStoreError
