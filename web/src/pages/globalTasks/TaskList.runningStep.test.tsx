@@ -65,7 +65,9 @@ afterEach(() => {
 
 it("spins a running task's state icon in the In progress blue, named by its step", async () => {
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
-  renderList([task("running", { running: true, step: "Reading the release logs" })]);
+  renderList([
+    task("running", { running: true, spinning: true, step: "Reading the release logs" }),
+  ]);
 
   const icon = screen.getByTestId("task-row-working-running");
   expect(icon.getAttribute("aria-label")).toBe("Working now: Reading the release logs");
@@ -80,7 +82,9 @@ it("spins a running task's state icon in the In progress blue, named by its step
 
 it("shows the running step on hover", async () => {
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
-  renderList([task("stepped", { running: true, step: "Reading the release logs" })]);
+  renderList([
+    task("stepped", { running: true, spinning: true, step: "Reading the release logs" }),
+  ]);
 
   await userEvent.setup().hover(screen.getByTestId("task-row-working-stepped"));
   expect(await screen.findByRole("tooltip", {}, { timeout: 3000 })).toHaveTextContent(
@@ -90,7 +94,7 @@ it("shows the running step on hover", async () => {
 
 it("falls back to the board's Working on hover when the step is empty", async () => {
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
-  renderList([task("plain", { running: true, step: null })]);
+  renderList([task("plain", { running: true, spinning: true, step: null })]);
 
   expect(screen.getByTestId("task-row-working-plain").getAttribute("aria-label")).toBe(
     "Working now",
@@ -102,9 +106,10 @@ it("falls back to the board's Working on hover when the step is empty", async ()
 it("keeps the plain In progress icon on a task with no running worker, and no spinner on a question", async () => {
   api.getOmniAgentsWorking.mockResolvedValue({ agents: [], tasks: [] });
   renderList([
-    task("idle", { running: false, step: "Stale step" }),
+    task("idle", { running: false, spinning: false, step: "Stale step" }),
     task("asking", {
       running: true,
+      spinning: true,
       step: "Waiting on a reply",
       needs_you: true,
       ask: {

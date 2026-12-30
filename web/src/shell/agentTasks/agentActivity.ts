@@ -116,19 +116,15 @@ export function startedAgoLabel(startedAtMs: number, nowMs: number): string {
 }
 
 function isRunningSubTask(sub: GlobalTask): boolean {
-  return sub.running === true && sub.state !== "done";
+  return sub.spinning === true && sub.state !== "done";
 }
 
 /**
- * The tasks the tray shows as running: a task whose own session runs, or one with a running
- * sub-task. A parent that only waits on its sub-tasks still counts as running through them.
+ * The tasks the tray shows as running: the ones the server says spin, a parent among them while
+ * one of its sub-tasks does.
  */
 export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
-  return rows.filter(
-    (row) =>
-      row.state !== "done" &&
-      (row.running === true || (row.sub_tasks ?? []).some(isRunningSubTask)),
-  );
+  return rows.filter((row) => row.state !== "done" && row.spinning === true);
 }
 
 /** A session that may be a worker of a task, and the task it was listed under. */
@@ -151,6 +147,8 @@ export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
       refs.push({ sessionId, ticketId: ticket.id, listedRunning });
     }
   };
+  // A parent's own workers run only while its live worker does; one spinning through a
+  // sub-task has no worker of its own running.
   add(row, row.running === true && row.state !== "done");
   for (const sub of row.sub_tasks ?? []) {
     if (isRunningSubTask(sub)) add(sub, true);

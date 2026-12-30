@@ -403,7 +403,7 @@ function TaskHoverDetail({
       {subtasks.length > 0 && (
         <ul aria-label="Sub-tasks" className="mt-2 flex flex-col gap-1">
           {subtasks.map((sub) => {
-            const state = sub.state === "done" ? "done" : sub.running ? "running" : "not-started";
+            const state = sub.state === "done" ? "done" : sub.spinning ? "running" : "not-started";
             return (
               <li
                 key={sub.id}

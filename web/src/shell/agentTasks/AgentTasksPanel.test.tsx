@@ -572,9 +572,16 @@ describe("AgentTasksPanel", () => {
         id: "t-running",
         title: "Triage the release",
         running: true,
+        spinning: true,
         step: "Reading the release logs",
       }),
-      task({ id: "t-idle", title: "Write the summary", running: false, step: "Stale step" }),
+      task({
+        id: "t-idle",
+        title: "Write the summary",
+        running: false,
+        spinning: false,
+        step: "Stale step",
+      }),
     ]);
     const running = await screen.findByTestId("task-row-working-t-running");
     expect(running.getAttribute("aria-label")).toBe("Working now: Reading the release logs");

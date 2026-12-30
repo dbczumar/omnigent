@@ -53,16 +53,3 @@ export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorking
     return { agentWorking: (agentId) => agents.has(agentId) };
   }, [data, cached]);
 }
-
-/** Whether a worker on a task has a turn running, by its board and ticket ids. */
-export function useWorkingTasks(): (projectId: string, ticketId: string) => boolean {
-  const { data } = useQuery(workingQuery);
-  return useMemo(() => {
-    const tasks = new Set(
-      (data?.tasks ?? []).map((task) => taskKey(task.project_id, task.ticket_id)),
-    );
-    return (projectId, ticketId) => tasks.has(taskKey(projectId, ticketId));
-  }, [data]);
-}
-
-const taskKey = (projectId: string, ticketId: string) => `${projectId}\u0000${ticketId}`;

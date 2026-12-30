@@ -1,17 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { groupTasks } from "./taskGrouping";
 import { TaskList } from "./TaskList";
-
-const api = vi.hoisted(() => ({ getOmniAgentsWorking: vi.fn() }));
-vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  ...api,
-}));
 
 function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
   return {
@@ -36,28 +30,24 @@ function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
     needs_human: null,
     mine: true,
     stuck: false,
+    running: false,
+    spinning: false,
     ...overrides,
   };
 }
 
 afterEach(cleanup);
 
-it("spins only the open tasks a worker has a turn running on", async () => {
-  // The server lists every ticket a running worker is linked to, a finished one included.
-  api.getOmniAgentsWorking.mockResolvedValue({
-    agents: ["p-agent"],
-    tasks: ["running", "done", "asking"].map((id) => ({ project_id: "p-agent", ticket_id: id })),
-  });
+it("spins only the tasks the server marks as spinning, with no worker needed", async () => {
   const tasks = [
-    task("running"),
+    task("running", { spinning: true }),
     task("idle"),
     task("done", {
       state: "done",
+      spinning: true,
       stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
     }),
-    task("asking", { needs_you: true }),
-    // The same ticket id on another board isn't the one running.
-    task("other", { project_id: "p-other" }),
+    task("asking", { spinning: true, needs_you: true }),
   ];
   render(
     <QueryClientProvider
@@ -77,7 +67,7 @@ it("spins only the open tasks a worker has a turn running on", async () => {
   const working = await screen.findByTestId("task-row-working-running");
   expect(working.getAttribute("aria-label")).toBe("Working now");
   expect(screen.getByTestId("global-task-running")).not.toHaveTextContent("In progress");
-  for (const id of ["idle", "done", "asking", "other"]) {
+  for (const id of ["idle", "done", "asking"]) {
     expect(screen.getByTestId(`global-task-${id}`)).toBeTruthy();
     expect(screen.queryByTestId(`task-row-working-${id}`)).toBeNull();
   }

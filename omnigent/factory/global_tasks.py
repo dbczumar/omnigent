@@ -51,6 +51,12 @@ from omnigent.factory.sub_tasks import (
     sub_task_needs,
     sub_task_progress,
 )
+from omnigent.factory.task_spin import (
+    assigned_to_agent,
+    quiet_too_long,
+    spins,
+    started_now,
+)
 from omnigent.factory.ticket_card_status import TicketWorkers, boards_ticket_workers
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block, agent_name
@@ -64,8 +70,6 @@ _logger = logging.getLogger(__name__)
 TASKS_READ_MAX = 500
 #: The built-in agent every person has, whose Tasks list gathers what waits on them.
 OMNI_BUILTIN = "omni"
-#: An in-progress task with no update for this long is flagged stuck.
-STUCK_AFTER_SECONDS = 2 * 24 * 3600
 DAY_SECONDS = 24 * 3600
 
 
@@ -264,15 +268,33 @@ def _task_row(
         "needs_human": None if done else needs_human(ticket.labels),
         "mine": mine,
         # Flagged with its reason (a hand-off that never arrived), or quiet too long.
-        "stuck": not done
-        and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
+        "stuck": not done and (stuck_reason is not None or quiet_too_long(ticket.updated_at, now)),
         "stuck_reason": None if done else stuck_reason,
         # A session working the task right now and what it says it's doing; set for an
         # open task the list read, from the sessions linked to it that the viewer can read.
         "running": False,
         "step": None,
         "worker_session_ids": [],
+        # Whether the task (or one of its sub-tasks) is in hand: see ``task_spin``.
+        "spinning": False,
     }
+
+
+def _row_spins(row: dict[str, Any], ticket: Ticket, project: Project) -> bool:
+    """Whether a task row spins, decided from its own flags by the one rule."""
+    hand_off = row["hand_off"]
+    return spins(
+        open_=row["state"] != "done",
+        started=started_now(row["started"], hand_off),
+        assigned=assigned_to_agent(ticket.labels, agent_block(project.config) is not None),
+        waiting=bool(
+            row["needs_you"]
+            or row["needs_human"] is not None
+            or row["approval"] is not None
+            or (hand_off is not None and hand_off["asking"] is not None)
+        ),
+        stuck=row["stuck"],
+    )
 
 
 def _task_progress(
@@ -329,7 +351,7 @@ def _task_progress(
     return progress, sub_tasks, children
 
 
-def _staffed_tickets(
+def staffed_tickets(
     factory: FactoryRuntime, tickets: list[Ticket], stages: dict[str, Stages]
 ) -> set[tuple[str, str]]:
     """The open tickets in their board's first stage that a session is linked to."""
@@ -502,6 +524,7 @@ def _sub_task_rows(
             approval=None,
             paused=None,
         )
+        row["spinning"] = _row_spins(row, ticket, project)
         rows.append(row)
     return rows
 
@@ -541,6 +564,8 @@ def _receiver_sub_task(
         and (waiting["project_id"], waiting["ticket_id"]) == (ref.project_id, ref.ticket_id)
     ):
         rows[0].update(ask=copy.deepcopy(waiting["ask"]), needs_you=True, mine=True)
+        # Its question is the viewer's to answer, which is waiting on a person.
+        rows[0]["spinning"] = False
     return rows
 
 
@@ -776,7 +801,7 @@ def list_tasks(
     for project_id, ticket_ids in asked.items():
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
-    staffed = _staffed_tickets(factory, tickets, stages)
+    staffed = staffed_tickets(factory, tickets, stages)
     progress, sub_tasks, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
@@ -939,6 +964,10 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
+    for ticket in tickets:
+        if (ticket.project_id, ticket.id) in built:
+            row = built[(ticket.project_id, ticket.id)]
+            row["spinning"] = _row_spins(row, ticket, projects[ticket.project_id][0])
     # Read over every row, shown or not, so each answer covers what the viewer may act on.
     parents = {}
     for key in children:
@@ -1068,6 +1097,10 @@ def list_tasks(
             settings,
             stages,
             roles,
+        )
+        # A task spins while any of its sub-tasks does, whichever board the sub-task is on.
+        row["spinning"] = row["state"] != "done" and (
+            row["spinning"] or any(sub["spinning"] for sub in row["sub_tasks"])
         )
         target = receiver_of.get((row["project_id"], row["id"]))
         if target is not None and target in folded and target not in attached:
