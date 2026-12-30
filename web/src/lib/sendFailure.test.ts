@@ -1,6 +1,6 @@
 // How a failed send reads, including a 429's calm "not sent" text with or without a wait.
 import { describe, expect, it } from "vitest";
-import { describeSendFailure, isServerOutage } from "./sendFailure";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "./sendFailure";
 import { ApiError, ServerUnreachableError } from "./sessionsApi";
 
 describe("describeSendFailure", () => {
@@ -59,5 +59,14 @@ describe("isServerOutage", () => {
       false,
     );
     expect(isServerOutage(new TypeError("Cannot read properties of undefined"))).toBe(false);
+  });
+});
+
+describe("isRunnerReattaching", () => {
+  it("counts only a wrong_replica refusal, the server asking for a retry", () => {
+    expect(isRunnerReattaching(new ApiError("retry", 400, "wrong_replica"))).toBe(true);
+    expect(isRunnerReattaching(new ApiError("host is offline", 409, "host_offline"))).toBe(false);
+    expect(isRunnerReattaching(new ServerUnreachableError())).toBe(false);
+    expect(isRunnerReattaching(new ApiError("Session not found", 404, "not_found"))).toBe(false);
   });
 });

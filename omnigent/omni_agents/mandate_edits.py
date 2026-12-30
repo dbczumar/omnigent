@@ -5,15 +5,17 @@ about :data:`MANDATE_TARGET_TOKENS` tokens of standing rules. That is a soft tar
 hard limit is still :data:`~omnigent.factory.project_settings.PROJECT_MANDATE_MAX_BYTES`,
 and past the target an edit reports it so the agent tidies before adding more.
 
-Edits address one section, by its Markdown heading, or one bullet, by its text, and
-leave every other line as it was. There is deliberately no whole-text write, so a
-change to one rule can't silently drop the others.
+Edits address one section, by its Markdown heading, one bullet, by its text, or the
+unheaded paragraph the mandate opens with, and leave every other line as it was. There
+is deliberately no whole-text write, so a change to one rule can't silently drop the
+others.
 """
 
 from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -45,18 +47,26 @@ EditOperation = Literal[
     "replace_bullet",
     "add_bullet",
     "remove_bullet",
+    "replace_opening",
+    "remove_opening",
 ]
+
+#: The heading a new agent's starting instructions are seeded under.
+SEEDED_INSTRUCTIONS_HEADING = "Instructions"
 
 
 class MandateEdit(BaseModel):
-    """One change to the mandate: a section by its heading, or a bullet by its text."""
+    """One change to the mandate: a section by its heading, a bullet by its text, or the
+    unheaded paragraph it opens with."""
 
     model_config = ConfigDict(extra="forbid")
 
     operation: EditOperation = Field(
         description=(
             "replace_section, add_section or remove_section change the section under "
-            "`section`; replace_bullet, add_bullet or remove_bullet change one bullet."
+            "`section`; replace_bullet, add_bullet or remove_bullet change one bullet; "
+            "replace_opening or remove_opening change the unheaded paragraph the mandate "
+            "opens with, before any heading."
         )
     )
     section: str | None = Field(
@@ -79,8 +89,9 @@ class MandateEdit(BaseModel):
         default=None,
         max_length=PROJECT_MANDATE_MAX_BYTES,
         description=(
-            "The new section body (replace_section, add_section) or bullet text, without "
-            "its leading '- ' (replace_bullet, add_bullet)."
+            "The new section body (replace_section, add_section), bullet text without its "
+            "leading '- ' (replace_bullet, add_bullet), or the opening paragraph's "
+            "replacement (replace_opening), which may be headed bullets."
         ),
     )
 
@@ -116,6 +127,43 @@ def over_target_note(mandate: str) -> str | None:
         f"{MANDATE_TARGET_TOKENS:,}-token target. Tidy it before adding more: merge rules "
         "that overlap, and move procedures, reference material and facts into memory."
     )
+
+
+#: A skill name set off as one, next to "skill": `notes` skill, "notes" skill, skill `notes`.
+#: The bounded name keeps the search linear in the text's length.
+_QUOTED_SKILL = re.compile(
+    r"[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}[`\"'\u2019\u201d*]{1,2}\s+skill\b"
+    r"|\bskill\s+(?:named\s+|called\s+)?[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}"
+    r"[`\"'\u2019\u201d*]",
+    re.IGNORECASE,
+)
+_SKILL_WORD = re.compile(r"\bskills?\b", re.IGNORECASE)
+#: Why a rule may not name a skill: the skill list already offers each one.
+SKILL_IN_MANDATE_REFUSAL = (
+    "Refused: don't name a skill in your mandate. Your skills are listed for you with "
+    "when to use each, so no rule is needed to follow one, and a rule naming one goes "
+    "stale once it's discarded or deleted. To have a skill used more often, sharpen its "
+    "description instead."
+)
+
+
+def mentions_skills(text: str) -> bool:
+    """Whether *text* speaks of a skill at all, which :func:`names_a_skill` needs."""
+    return _SKILL_WORD.search(text) is not None
+
+
+def names_a_skill(text: str, skill_names: Iterable[str] = ()) -> bool:
+    """Whether *text*, which speaks of a skill, names one: any name set off as a skill's,
+    or one of *skill_names* in any case, its hyphens also written as spaces or underscores."""
+    if not mentions_skills(text):
+        return False
+    if _QUOTED_SKILL.search(text):
+        return True
+    for name in skill_names:
+        words = r"[-_\s]+".join(re.escape(part) for part in name.split("-") if part)
+        if words and re.search(rf"(?<![\w-]){words}(?![\w-])", text, re.IGNORECASE):
+            return True
+    return False
 
 
 def _invalid(message: str) -> OmnigentError:
@@ -386,15 +434,96 @@ def _edit_bullet(doc: _Doc, edit: MandateEdit) -> list[str]:
     return [*lines[: scope.start], *body, *new, *([doc.eol] if tail else []), *tail]
 
 
+def _opening(doc: _Doc) -> _Span:
+    """The paragraph the mandate opens with: its first lines of text, up to a blank line,
+    when no heading comes first and they aren't a list, which bullet edits address."""
+    start = next((n for n in range(len(doc.lines)) if doc.text(n).strip()), None)
+    if start is None or doc.heading(start):
+        raise _invalid("The mandate doesn't open with an unheaded paragraph")
+    if doc.bullet(start):
+        raise _invalid("The mandate opens with a list; change its bullets instead")
+    end = start + 1
+    while end < len(doc.lines) and doc.text(end).strip() and not doc.heading(end):
+        if doc.bullet(end):
+            break
+        end += 1
+    if any(n in doc.fenced for n in range(start, end + 1)):
+        raise _invalid("The mandate opens with a code block; change the section it's in instead")
+    return _Span(start, end)
+
+
+def _edit_opening(doc: _Doc, edit: MandateEdit) -> list[str]:
+    span = _opening(doc)
+    lines = doc.lines
+    rest = span.end
+    while rest < len(lines) and not doc.text(rest).strip():
+        rest += 1
+    if edit.operation == "remove_opening":
+        return lines[rest:]
+    body = _required(edit.text, "text", edit.operation)
+    new_doc = _Doc(body)
+    taken = {
+        _normalized(match.group(2)) for n in range(rest, len(lines)) if (match := doc.heading(n))
+    }
+    for n in range(len(new_doc.lines)):
+        if (match := new_doc.heading(n)) and _normalized(match.group(2)) in taken:
+            raise _invalid(f"A section is already headed {match.group(2)!r}; edit that one")
+    return _joined(doc.new(body.split("\n")), lines[rest:], blank=doc.eol)
+
+
+def seeded_mandate(instructions: str) -> str:
+    """A new agent's starting *instructions* as a mandate its own edits can address.
+
+    Text that has a heading keeps its shape. Otherwise it goes under
+    :data:`SEEDED_INSTRUCTIONS_HEADING`, and each line of plain prose becomes a bullet, so
+    one rule can later change without the rest. Lists, their continuation lines, code
+    blocks, tables and quotes stay as written.
+    """
+    text = instructions.replace("\r\n", "\n").strip()
+    doc = _Doc(text)
+    if not text or any(doc.heading(n) for n in range(len(doc.lines))):
+        return text
+    body: list[str] = []
+    in_list = False
+    for index, line in enumerate(doc.lines):
+        if not line.strip():
+            in_list = False
+            body.append("")
+        elif index in doc.fenced or line.lstrip().startswith(("|", ">")):
+            body.append(line)
+        elif doc.bullet(index):
+            in_list = True
+            body.append(line)
+        elif in_list and line[:1] in (" ", "\t"):
+            body.append(line)
+        else:
+            in_list = False
+            body.append(f"- {line.strip()}")
+    # Blank lines between prose rules would split them into separate lists.
+    compact = [
+        line
+        for n, line in enumerate(body)
+        if line
+        or n in doc.fenced
+        or not (
+            body[n - 1].startswith("- ") and n + 1 < len(body) and body[n + 1].startswith("- ")
+        )
+    ]
+    return f"## {SEEDED_INSTRUCTIONS_HEADING}\n" + "\n".join(compact)
+
+
 def apply_mandate_edit(mandate: str, edit: MandateEdit) -> str:
     """*mandate* with *edit* applied, every other line unchanged, validated as a mandate.
 
     :raises OmnigentError: ``INVALID_INPUT`` when the target isn't found or is ambiguous,
         an argument is missing, a bullet being added is already there, a bullet being
-        removed has bullets under it, or the result is over the mandate's hard limit.
+        removed has bullets under it, an opening edit finds no unheaded opening paragraph,
+        or the result is over the mandate's hard limit.
     """
     doc = _Doc(mandate)
-    if edit.operation.endswith("_section"):
+    if edit.operation.endswith("_opening"):
+        updated = _edit_opening(doc, edit)
+    elif edit.operation.endswith("_section"):
         updated = _edit_section(doc, edit)
     else:
         updated = _edit_bullet(doc, edit)

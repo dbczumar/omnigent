@@ -46,6 +46,8 @@ export interface OmniAgent {
   parent_id?: string | null;
   /** Made by an agent and not opened yet. */
   is_new?: boolean;
+  /** Still on its placeholder name, which its first turn replaces. */
+  unnamed?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
   /** When the agent was archived, for one in Settings › Archived. */

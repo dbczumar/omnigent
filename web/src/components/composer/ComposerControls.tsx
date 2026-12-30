@@ -121,8 +121,9 @@ export const ComposerWorkspaceTrigger = forwardRef<
         // Icon-only while the bar is collapsed, so the label is the name.
         aria-label={label}
         aria-describedby={describedBy}
+        // Full foreground: muted text on the bar's shade is under 4.5:1.
         className={cn(
-          "relative inline-flex h-6 min-w-10 mobile-touch-target mobile-app:h-auto max-w-full cursor-pointer items-center gap-1 rounded-md border border-transparent bg-transparent px-1 text-xs leading-4 font-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50 md:min-w-11",
+          "relative inline-flex h-6 min-w-10 mobile-touch-target mobile-app:h-auto max-w-full cursor-pointer items-center gap-1 rounded-md border border-transparent bg-transparent px-1 text-xs leading-4 font-normal text-foreground transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-50 md:min-w-11",
           className,
         )}
         {...props}

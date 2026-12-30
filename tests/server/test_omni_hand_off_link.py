@@ -7,6 +7,7 @@ fallback. The Tasks list reads the link for the task's number and its start.
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -38,7 +39,8 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_THREAD_LABEL,
     hand_off_item_id,
 )
-from omnigent.server.auth import LEVEL_MANAGE
+from omnigent.server.auth import LEVEL_MANAGE, LEVEL_READ
+from omnigent.server.omni_agents import agent_icon
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -47,6 +49,7 @@ from tests.server.routes.test_factory_identity_sessions import (
     IDENTITY_AGENT_ID,
     client_for,  # noqa: F401
 )
+from tests.server.routes.test_factory_routes import AS_BOB
 from tests.server.test_omni_agent_sessions import _agent_project
 from tests.server.test_omni_failure_watch import _first_stage, _RecordingDelivery, _say
 from tests.server.test_project_access_provider import BOB
@@ -245,6 +248,7 @@ async def test_a_handed_off_row_carries_the_receiving_agents_avatar(
             await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
         row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+        assert row["hand_off"]["agent_id"] == builder_id
         assert row["hand_off"]["agent_icon"] == builder_row["agent_icon"] is not None
         assert row["hand_off"]["agent_builtin"] is None
         assert row["agent_icon"] != builder_row["agent_icon"]
@@ -298,7 +302,117 @@ async def test_a_hand_off_thread_on_an_agent_the_row_doesnt_name_gives_no_avatar
     listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == ticket.id)
     assert row["hand_off"]["agent"] == "Someone else"
+    assert row["hand_off"]["agent_id"] is None
     assert row["hand_off"]["agent_icon"] is None
+
+
+def _undelivered_named(db_uri: str, omni_id: str, agent: str) -> Ticket:
+    """Omni's chat handed a task to *agent*, which never got it: no thread, no receiving ticket."""
+    return SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        omni_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[{"key": HANDED_OFF_LABEL, "value": agent}],
+    )
+
+
+def _listed_hand_off(factory: Any, omni_id: str, ticket_id: str) -> dict[str, Any]:
+    listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    return next(entry for entry in listed if entry["id"] == ticket_id)["hand_off"]
+
+
+@pytest.mark.asyncio
+async def test_an_undelivered_hand_off_takes_the_avatar_of_its_one_visible_agent_by_name(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    ticket = _undelivered_named(db_uri, omni_id, "Builder")
+
+    hand_off = _listed_hand_off(factory, omni_id, ticket.id)
+    assert hand_off["agent"] == "Builder"
+    assert hand_off["session_id"] is None
+    assert hand_off["agent_id"] == builder_id
+    assert hand_off["agent_icon"] == agent_icon(builder_id, None, None) is not None
+    assert hand_off["agent_builtin"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_undelivered_hand_off_names_no_agent_when_two_visible_agents_share_the_name(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id = await _boards(client, db_uri)
+    # Names are unique within an owner, so the second Builder is Bob's, shared with Alice.
+    twin_id = _agent_project(db_uri, owner=BOB, name="Builder", builtin=None)
+    activated = await client.post(f"/v1/omni-agents/{twin_id}/activate", headers=AS_BOB)
+    assert activated.status_code == 200, activated.text
+    SqlProjectShareProvider(db_uri).grant(
+        SqlAlchemyProjectStore(db_uri).get(twin_id, user_id=BOB), ALICE, LEVEL_MANAGE, actor=BOB
+    )
+    ticket = _undelivered_named(db_uri, omni_id, "Builder")
+
+    hand_off = _listed_hand_off(factory, omni_id, ticket.id)
+    assert hand_off["agent"] == "Builder"
+    assert hand_off["agent_id"] is None
+    assert hand_off["agent_icon"] is None
+    assert hand_off["agent_builtin"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_undelivered_hand_off_names_no_agent_without_a_visible_agent_of_that_name(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id = await _boards(client, db_uri)
+    # An ordinary project named like the hand-off's agent isn't an agent, so it names none.
+    SqlAlchemyProjectStore(db_uri).create(uuid.uuid4().hex, name="Ghost", user_id=ALICE, config={})
+    ticket = _undelivered_named(db_uri, omni_id, "Ghost")
+
+    hand_off = _listed_hand_off(factory, omni_id, ticket.id)
+    assert hand_off["agent"] == "Ghost"
+    assert hand_off["agent_id"] is None
+    assert hand_off["agent_icon"] is None
+    assert hand_off["agent_builtin"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_name_match_never_overrides_a_hand_off_thread_on_another_agent(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id = await _boards(client, db_uri)
+    other_id = _agent_project(db_uri, name="Other", builtin=None)
+    thread = SqlAlchemyConversationStore(db_uri).create_conversation(
+        title="Other", agent_id=IDENTITY_AGENT_ID, project_id=other_id
+    )
+    # Named for the visible Builder agent, but its thread is Other's board, which the row
+    # doesn't name: the thread path decides, and it gives nothing.
+    ticket = SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        omni_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[
+            {"key": HANDED_OFF_LABEL, "value": "Builder"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+        ],
+    )
+
+    hand_off = _listed_hand_off(factory, omni_id, ticket.id)
+    assert hand_off["agent_id"] is None
+    assert hand_off["agent_icon"] is None
 
 
 @pytest.mark.asyncio
@@ -664,6 +778,141 @@ async def test_an_ask_on_a_board_the_viewer_cannot_reach_does_not_need_them(
     assert row["waiting_on"]["ticket_id"] == hand.receiver.id
 
 
+async def _hand_off_ask(
+    client: Any, omni_id: str, ticket_id: str, headers: dict[str, str] = HEADERS
+) -> Any:
+    """The question down the task's hand-off, as its panel reads it with its sub-tasks."""
+    read = await client.get(
+        f"/v1/projects/{omni_id}/tickets/{ticket_id}/sub-tasks", headers=headers
+    )
+    assert read.status_code == 200, read.text
+    return read.json()["hand_off_ask"]
+
+
+async def _asking_hand_off(client: Any, factory: Any, db_uri: str) -> tuple[str, str, Any]:
+    """A linked hand-off whose receiving ticket asks a question; returns both boards and it."""
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            {"key": ASKED_BY_LABEL, "value": hand.chat.id},
+            {"key": NEEDS_HUMAN_LABEL, "value": "Ship to production?"},
+        ],
+    )
+    return omni_id, builder_id, hand
+
+
+@pytest.mark.asyncio
+async def test_a_hand_offs_question_is_read_with_the_tasks_sub_tasks(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) == {
+        "project_id": builder_id,
+        "ticket_id": hand.receiver.id,
+        "number": hand.receiver.number,
+        "title": "Ship the fixes",
+        "project_name": "Builder",
+    }
+
+    # Answered, the receiver asks nothing, so neither does the task.
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[{"key": ASKED_BY_LABEL, "value": hand.chat.id}],
+    )
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_hand_offs_question_on_a_board_the_viewer_cannot_reach_is_not_shown(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+
+    shares.grant(projects.get(omni_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    assert await _hand_off_ask(client, omni_id, hand.sender.id, AS_BOB) is None
+
+    shares.grant(projects.get(builder_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    shown = await _hand_off_ask(client, omni_id, hand.sender.id, AS_BOB)
+    assert shown is not None and shown["ticket_id"] == hand.receiver.id
+
+
+@pytest.mark.asyncio
+async def test_an_unlinked_or_finished_task_reads_no_hand_off_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    plain = tickets.create_ticket(
+        omni_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[],
+    )
+    assert await _hand_off_ask(client, omni_id, plain.id) is None
+
+    tickets.update_ticket(omni_id, hand.sender.id, actor=EventActor(user_id=ALICE), stage_id=DONE)
+    assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_receiver_leaves_the_tasks_sub_tasks_readable(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, _builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+
+    with patch(
+        "omnigent.omni_agents.hand_off_link.linked_receiver", side_effect=RuntimeError("down")
+    ):
+        assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_asking_board_leaves_the_tasks_sub_tasks_readable(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    read_project = factory.project
+    waiting = {"project_id": builder_id, "ticket_id": "t", "number": 1, "title": "x"}
+
+    def project(project_id: str, **kwargs: Any) -> Any:
+        if project_id == builder_id:
+            raise RuntimeError("down")
+        return read_project(project_id, **kwargs)
+
+    with (
+        patch("omnigent.omni_agents.hand_off_link.hand_off_waiting", return_value=waiting),
+        patch.object(factory, "project", side_effect=project),
+    ):
+        assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
 @pytest.mark.asyncio
 async def test_the_receivers_ticket_folds_into_the_handed_off_row_across_boards(
     client_for: Any,  # noqa: F811
@@ -689,6 +938,158 @@ async def test_the_receivers_ticket_folds_into_the_handed_off_row_across_boards(
     assert [sub["id"] for sub in row["sub_tasks"]] == [hand.receiver.id]
     assert row["sub_tasks"][0]["project_id"] == builder_id
     assert row["hand_off"]["their_task"] == f"T-{hand.receiver.number}"
+
+
+def _bobs_list(factory: Any, hand: SimpleNamespace, omni_id: str) -> list[dict[str, Any]]:
+    """Omni's board as Bob, a Manager there who isn't its owner, lists every task on it."""
+    with patch(
+        "omnigent.factory.global_tasks.now_epoch", return_value=hand.sender.created_at + 60
+    ):
+        return list_tasks(factory, BOB, show="all", project_id=omni_id)["data"]
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_the_list_does_not_show_is_the_hand_off_rows_one_sub_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    shares.grant(projects.get(omni_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+
+    # The agent's board isn't Bob's to read, so its ticket isn't shown to him.
+    row = next(
+        entry for entry in _bobs_list(factory, hand, omni_id) if entry["id"] == hand.sender.id
+    )
+    assert row["hand_off"]["their_task"] == f"T-{hand.receiver.number}"
+    assert row["sub_tasks"] == []
+
+    shares.grant(projects.get(builder_id, user_id=ALICE), BOB, LEVEL_READ, actor=ALICE)
+    listed = _bobs_list(factory, hand, omni_id)
+    assert hand.receiver.id not in [entry["id"] for entry in listed]
+    row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+    assert [
+        (sub["id"], sub["number"], sub["title"], sub["project_id"], sub["stage"]["id"])
+        for sub in row["sub_tasks"]
+    ] == [
+        (
+            hand.receiver.id,
+            hand.receiver.number,
+            "Ship the fixes",
+            builder_id,
+            _first_stage(db_uri, builder_id),
+        )
+    ]
+    assert row["sub_tasks"][0]["agent"] == "Builder"
+    assert row["sub_tasks"][0]["ask"] is None
+    # Progress counts the ticket's own sub-tasks; the hand-off's sync is what closes it.
+    assert row["progress"] is None
+
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id, hand.receiver.id, actor=EventActor(user_id=ALICE), stage_id="in_progress"
+    )
+    row = next(
+        entry for entry in _bobs_list(factory, hand, omni_id) if entry["id"] == hand.sender.id
+    )
+    assert row["sub_tasks"][0]["stage"]["id"] == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_a_receivers_question_shows_on_its_sub_task_and_waits_once(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            {"key": ASKED_BY_LABEL, "value": hand.chat.id},
+            {"key": NEEDS_HUMAN_LABEL, "value": "Ship to production?"},
+        ],
+    )
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    for project_id in (omni_id, builder_id):
+        shares.grant(projects.get(project_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+
+    row = next(
+        entry for entry in _bobs_list(factory, hand, omni_id) if entry["id"] == hand.sender.id
+    )
+    assert [entry["ticket_id"] for entry in row["waiting_on_all"]] == [hand.receiver.id]
+    (sub,) = row["sub_tasks"]
+    assert sub["id"] == hand.receiver.id
+    assert sub["ask"] == row["waiting_on"]["ask"]
+    assert sub["needs_you"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_already_under_its_own_task_is_not_listed_twice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    store = SqlAlchemyProjectTicketStore(db_uri)
+    plan = store.create_ticket(
+        omni_id,
+        title="Plan the release",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+    )
+    store.place_child(
+        TicketRef(omni_id, plan.id),
+        TicketRef(builder_id, hand.receiver.id),
+        position=None,
+        actor=EventActor(user_id=ALICE),
+    )
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    for project_id in (omni_id, builder_id):
+        shares.grant(projects.get(project_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+
+    listed = _bobs_list(factory, hand, omni_id)
+    shown = [sub["id"] for entry in listed for sub in entry["sub_tasks"]]
+    assert shown.count(hand.receiver.id) == 1
+    plan_row = next(entry for entry in listed if entry["id"] == plan.id)
+    assert [sub["id"] for sub in plan_row["sub_tasks"]] == [hand.receiver.id]
+
+
+@pytest.mark.asyncio
+async def test_an_unlinked_hand_off_has_no_sub_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id, acknowledged=False, fillers=0)
+    # A second hand-off from the chat, so the receiver can't be guessed without an answer.
+    _record(db_uri, omni_id, hand.chat.id, hand.thread.id, builder_id, "Something else")
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+    for project_id in (omni_id, builder_id):
+        shares.grant(projects.get(project_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+
+    row = next(
+        entry for entry in _bobs_list(factory, hand, omni_id) if entry["id"] == hand.sender.id
+    )
+    assert HAND_OFF_TASK_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
+    assert row["sub_tasks"] == []
 
 
 def _receiver(db_uri: str, builder_id: str, chat_id: str, title: str) -> Ticket:
@@ -746,6 +1147,32 @@ async def test_unacknowledged_hand_offs_link_by_title_and_a_wrong_guess_is_undon
     assert _labels(db_uri, omni_id, menu.id)[HAND_OFF_TASK_LABEL] == (
         f"{builder_id}:{menu_ticket.id}"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_retyped_with_curly_quotes_is_the_request_by_its_title(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni_id
+    )
+    thread = conversations.create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    _record(db_uri, omni_id, chat.id, thread.id, builder_id, "Keep the menu on screen")
+    steps = _record(
+        db_uri, omni_id, chat.id, thread.id, builder_id, 'Call a plan\'s items "steps"'
+    )
+    filed = _receiver(db_uri, builder_id, chat.id, "Call a plan’s items “steps”")
+
+    await _watch(factory, db_uri, filed.created_at + 60).check_once()
+
+    assert _labels(db_uri, omni_id, steps.id)[HAND_OFF_TASK_LABEL] == f"{builder_id}:{filed.id}"
 
 
 @pytest.mark.asyncio

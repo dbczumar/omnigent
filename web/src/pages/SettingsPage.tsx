@@ -83,6 +83,7 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { useTheme } from "next-themes";
+import { PAGE_COLUMN_MAX_WIDTH, PAGE_COLUMN_PADDING, PageHeader } from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { SettingsNotificationsSection } from "./settings/SettingsNotificationsSection";
@@ -624,8 +625,8 @@ export function SettingsPage() {
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
-      contentClassName="px-4 md:px-8"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
+      contentClassName={PAGE_COLUMN_PADDING}
       extraBottom="2.5rem"
       // Reserve the scrollbar's width so the centered column doesn't shift when
       // switching between a page or tab that scrolls and one that doesn't.
@@ -682,11 +683,9 @@ function Section({
 }) {
   return (
     <section className={className}>
-      <h1 className="text-2xl font-medium">{title}</h1>
-      {description && (
-        <p className="mt-1 text-sm text-muted-foreground max-md:hidden">{description}</p>
-      )}
-      <div className="mt-6">{children}</div>
+      {/* A phone hides the description: several run to a few lines and push the settings down. */}
+      <PageHeader title={title} subtitle={description} subtitleClassName="max-md:hidden" />
+      <div>{children}</div>
     </section>
   );
 }

@@ -155,6 +155,10 @@ async def test_a_persons_chat_reads_only_their_tasks_and_sub_tasks(
             ("ticket_link_session", {"ticket_id": alice_task}),
             ("ticket_create", {"title": "Peek", "related_ids": [alice_task]}),
             ("ticket_create", {"title": "Peek", "source_ticket_id": alice_task}),
+            (
+                "ticket_create",
+                {"title": "Peek", "related_ids": [bob_task], "parent_ticket_id": alice_task},
+            ),
         ]:
             failed, text = await _call(client, bob, tool, parse_json=False, **arguments)
             assert failed and text == OUT_OF_SCOPE, (tool, text)

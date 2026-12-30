@@ -39,6 +39,8 @@ STUCK_VIA_LABEL = "stuck-via"
 URGENT_ASK_LABEL = "stuck-urgent"
 #: On a task one agent's thread recorded for another agent's chat: that asking chat.
 ASKED_BY_LABEL = "omni-asked-by"
+#: On that task: the asking chat's ticket the hand-off request named, as ``project:ticket``.
+HAND_OFF_REF_LABEL = "omni-hand-off-ref"
 #: A hand-off whose agent hasn't taken a turn on it this long after it was sent is stalled.
 HAND_OFF_STALL_SECONDS = 5 * 60
 #: A task for the agent's own workers with no worker this long after it's recorded gets
@@ -96,11 +98,74 @@ def _label(ticket: Ticket, key: str) -> str | None:
     )
 
 
+#: A chat recording a task with the same title as its own task this soon after is repeating
+#: the request, not asking for a second one.
+DUPLICATE_TASK_SECONDS = 5 * 60
+#: Pages of tickets read around that moment; each holds up to 100.
+_DUPLICATE_PAGES = 3
+#: What a repeat must share with the task it repeats: who does it and who asked for it, so
+#: a hand-off to another agent, or another asker's request, is never folded into it.
+DUPLICATE_MATCH_LABELS = (HAND_OFF_THREAD_LABEL, ASKED_BY_LABEL, HAND_OFF_REF_LABEL)
+
+
+def same_chat_duplicate(
+    factory: Any,
+    project: Any,
+    *,
+    title: str,
+    chat_id: str,
+    at: int,
+    labels: dict[str, str | None],
+    exclude_id: str | None = None,
+    open_only: bool = False,
+) -> Ticket | None:
+    """The chat's own not-cancelled task on *project* that *title* repeats, if any.
+
+    It was recorded within :data:`DUPLICATE_TASK_SECONDS` of *at* (epoch seconds, as a
+    ticket's ``created_at``) and carries the values *labels* gives for
+    :data:`DUPLICATE_MATCH_LABELS`, ``None`` meaning absent. With *open_only*, one that
+    ended or is flagged Stuck doesn't count either: asking again is then a new request.
+    """
+    from omnigent.factory.stages import CANCELLED, project_stages
+    from omnigent.factory.sub_tasks import STUCK_LABEL
+    from omnigent.planes.project_records import factory_settings
+
+    wanted = title.strip().casefold()
+    stages = project_stages(factory_settings(project.config))
+    # Newest first from just after the window, so a busy board's later tickets aren't read.
+    after: str | None = f"{at + DUPLICATE_TASK_SECONDS + 1}:{'0' * 32}"
+    for _ in range(_DUPLICATE_PAGES):
+        page = factory.tickets.list_tickets(project.id, after=after)
+        for ticket in page.items:
+            if ticket.created_at < at - DUPLICATE_TASK_SECONDS:
+                return None
+            if (
+                ticket.id == exclude_id
+                or ticket.number is None
+                or abs(ticket.created_at - at) > DUPLICATE_TASK_SECONDS
+                or _label(ticket, HAND_OFF_CHAT_LABEL) != chat_id
+                or ticket.title.strip().casefold() != wanted
+                or any(_label(ticket, key) != labels.get(key) for key in DUPLICATE_MATCH_LABELS)
+            ):
+                continue
+            stage = stages.get(ticket.stage_id)
+            if stage is not None and stage.is_complete:
+                if open_only or stage.outcome == CANCELLED:
+                    continue
+            if open_only and _label(ticket, STUCK_LABEL) is not None:
+                continue
+            return ticket
+        after = page.next_cursor
+        if after is None:
+            return None
+    return None
+
+
 #: Items read after the request when looking for the receiving agent's own output.
 _ITEMS_READ = 20
 
 
-def _agent_wrote(item: Any) -> bool:
+def agent_wrote(item: Any) -> bool:
     """An item the session's own agent produced: not an input, a notice or an error."""
     if item.type in NON_CONTENT_ITEM_TYPES:
         return False
@@ -123,6 +188,16 @@ def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -
     :returns: ``False`` while the request isn't in the thread, as for a delivery that
         failed; ``None`` when the thread can't be read.
     """
+    readable, reply = hand_off_reply(store, ticket_id, thread_id)
+    return reply is not None if readable else None
+
+
+def hand_off_reply(store: ConversationStore, ticket_id: str, thread_id: str) -> tuple[bool, Any]:
+    """The receiving agent's first item after the hand-off's request, if it has written one.
+
+    :returns: ``(readable, reply)``: *reply* is ``None`` while the request isn't in the
+        thread or has no reply yet; *readable* is ``False`` when the thread can't be read.
+    """
     request_id = hand_off_item_id(ticket_id, thread_id)
     try:
         try:
@@ -130,13 +205,13 @@ def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -
         except StaleCursorError:
             echo = hand_off_echo(store, ticket_id, thread_id)
             if echo is None:
-                return False
+                return True, None
             after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
-        return None
+        return False, None
     # Another chat's hand-off or a re-send lands in the same thread; only a reply counts.
-    return any(_agent_wrote(item) for item in after.data)
+    return True, next((item for item in after.data if agent_wrote(item)), None)
 
 
 #: How a message another session sent into a chat starts; the server writes it.
@@ -147,7 +222,7 @@ _CHAT_MESSAGE_PAGES = 5
 _TASK_NUMBER = re.compile(r"\bT-(\d+)\b")
 
 
-def _message_text(item: Any) -> str:
+def message_text(item: Any) -> str:
     content = getattr(item.data, "content", None) or []
     return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
 
@@ -227,7 +302,7 @@ def _batch_numbers(
                 if not after < item.created_at <= until:
                     past = True
                     break
-                text = _message_text(item)
+                text = message_text(item)
                 if getattr(item.data, "role", None) == "user" and text.startswith(header):
                     found.update(int(n) for n in _REQUEST_NUMBER.findall(text))
             if past or not page.data or not page.has_more:
@@ -281,7 +356,7 @@ def hand_off_requested(
                 break
             if item.created_at > since + _REQUEST_SENT_WITHIN_SECONDS:
                 continue
-            text = _message_text(item)
+            text = message_text(item)
             if getattr(item.data, "role", None) != "user" or not text.startswith(header):
                 continue
             match = _REQUEST_NUMBER.search(text[len(header) :])
@@ -326,7 +401,7 @@ def hand_off_acknowledgement(
         for item in _chat_messages(store, chat_id):
             if item.created_at < since - _REQUESTS_WINDOW_SECONDS:
                 break
-            if getattr(item.data, "role", None) == "user" and _message_text(item).startswith(
+            if getattr(item.data, "role", None) == "user" and message_text(item).startswith(
                 header
             ):
                 replies.append(item)
@@ -336,7 +411,7 @@ def hand_off_acknowledgement(
     answers = [
         i
         for i, item in enumerate(replies)
-        if item.created_at >= since and number in _numbers(_message_text(item)[len(header) :])
+        if item.created_at >= since and number in _numbers(message_text(item)[len(header) :])
     ]
     if not answers:
         return None
@@ -353,7 +428,7 @@ def hand_off_acknowledgement(
     )
     if requested is None:
         return ""
-    theirs = _their_number(_message_text(reply)[len(header) :], number, requested)
+    theirs = _their_number(message_text(reply)[len(header) :], number, requested)
     return f"T-{theirs}" if theirs is not None else ""
 
 
@@ -364,7 +439,7 @@ def worker_started(store: ConversationStore, session_id: str) -> bool | None:
     except Exception:
         _logger.warning("Couldn't read worker session %s", session_id, exc_info=True)
         return None
-    return any(_agent_wrote(item) for item in items.data)
+    return any(agent_wrote(item) for item in items.data)
 
 
 def worker_last_active(store: ConversationStore, session_id: str) -> int | None:

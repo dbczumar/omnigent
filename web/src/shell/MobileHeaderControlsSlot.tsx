@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { cn } from "@/lib/utils";
 
 type HeaderControlsTarget = { element: HTMLDivElement; sessionId: string | null } | null;
@@ -69,6 +70,25 @@ const HeaderHarnessEntryContext = createContext<{
   setEntry: (update: (current: HeaderHarnessEntry | null) => HeaderHarnessEntry | null) => void;
 } | null>(null);
 
+/** How wide an agent's empty chat sets its Tasks beside the greeting, in px. */
+export const AGENT_LANDING_TASKS_WIDTH_PX = 360;
+
+/**
+ * An agent's empty chat, as it offers itself to the header: there's no thread yet, so the
+ * header takes the agent and its Tasks from the page.
+ */
+export interface HeaderLandingAgent {
+  agent: OmniAgent;
+  /** Whether the page shows its Tasks beside the greeting. */
+  tasksOpen: boolean;
+  onToggleTasks: () => void;
+}
+
+const HeaderLandingAgentContext = createContext<{
+  landing: HeaderLandingAgent | null;
+  setLanding: (update: (current: HeaderLandingAgent | null) => HeaderLandingAgent | null) => void;
+} | null>(null);
+
 export function MobileHeaderControlsProvider({ children }: { children: ReactNode }) {
   const [harnessEntry, setHarnessEntry] = useState<HeaderHarnessEntry | null>(null);
   const harnessValue = useMemo(
@@ -87,6 +107,8 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
     () => ({ target: actionsTarget, setTarget: setActionsTarget }),
     [actionsTarget],
   );
+  const [landing, setLanding] = useState<HeaderLandingAgent | null>(null);
+  const landingValue = useMemo(() => ({ landing, setLanding }), [landing]);
   const [slotTarget, setSlotTarget] = useState<SessionControlSlots>(null);
   const setSlot = useCallback(
     (sessionId: string | null, slot: SessionControlSlot, element: HTMLElement | null) =>
@@ -109,7 +131,9 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
         <MobileHeaderTitleContext.Provider value={titleValue}>
           <MobileHeaderActionsContext.Provider value={actionsValue}>
             <HeaderHarnessEntryContext.Provider value={harnessValue}>
-              {children}
+              <HeaderLandingAgentContext.Provider value={landingValue}>
+                {children}
+              </HeaderLandingAgentContext.Provider>
             </HeaderHarnessEntryContext.Provider>
           </MobileHeaderActionsContext.Provider>
         </MobileHeaderTitleContext.Provider>
@@ -287,4 +311,30 @@ export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
 export function useHeaderHarnessEntry(sessionId: string | null): HeaderHarnessEntry | null {
   const entry = useContext(HeaderHarnessEntryContext)?.entry ?? null;
   return entry !== null && entry.sessionId === sessionId ? entry : null;
+}
+
+/** Offers an agent's empty chat to the header while mounted; `null` offers nothing. */
+export function useOfferHeaderLandingAgent(
+  agent: OmniAgent | null,
+  tasksOpen: boolean,
+  onToggleTasks: () => void,
+) {
+  const setLanding = useContext(HeaderLandingAgentContext)?.setLanding;
+  const toggle = useRef(onToggleTasks);
+  toggle.current = onToggleTasks;
+  useEffect(() => {
+    if (!setLanding || agent === null) return;
+    const offered: HeaderLandingAgent = {
+      agent,
+      tasksOpen,
+      onToggleTasks: () => toggle.current(),
+    };
+    setLanding(() => offered);
+    return () => setLanding((current) => (current === offered ? null : current));
+  }, [setLanding, agent, tasksOpen]);
+}
+
+/** The agent's empty chat the header stands in for, if one is on screen. */
+export function useHeaderLandingAgent(): HeaderLandingAgent | null {
+  return useContext(HeaderLandingAgentContext)?.landing ?? null;
 }

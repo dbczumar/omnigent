@@ -60,6 +60,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -154,7 +155,14 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
 // A spent budget, and the compaction it blocks, is an account limit rather than a failure.
-const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_CODE]);
+// The server writes a model switch the terminal didn't take as one plain next step, so the
+// message is the card's whole line rather than a body behind a generic "Notice".
+const MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied";
+const NEUTRAL_TONE_CODES = new Set([
+  "budget_exhausted",
+  COMPACTION_MODEL_FAILED_CODE,
+  MODEL_CHANGE_NOT_APPLIED_CODE,
+]);
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
@@ -212,6 +220,9 @@ const UNAVAILABLE_OUTPUT =
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
 function errorHeadline(error: RenderErrorDetails): string {
+  if (!error.title && error.code === MODEL_CHANGE_NOT_APPLIED_CODE && error.message.trim()) {
+    return error.message.trim();
+  }
   return (
     error.title ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
@@ -427,7 +438,9 @@ export function ErrorBanner({
   // The hint already shows this card's error and cause, so its Message section would repeat them.
   // A budget refusal is its one-line headline; the gateway's raw text is never shown.
   const inlineMessage =
-    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) ||
+    code === "budget_exhausted" ||
+    (code === MODEL_CHANGE_NOT_APPLIED_CODE && !title);
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -1153,7 +1166,17 @@ const NOTICE_QUERY_CLIENT = new QueryClient();
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
+export function TaskNotice({
+  text,
+  detail,
+  resolved,
+}: {
+  text: string;
+  detail?: string;
+  resolved?: string;
+}) {
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1196,6 +1219,31 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
           <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
             {resolved}
           </span>
+        )}
+        {detail && (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto shrink-0 p-0 text-xs"
+              aria-expanded={showDetail}
+              aria-controls={showDetail ? detailId : undefined}
+              data-testid="task-notice-detail-toggle"
+              onClick={() => setShowDetail((value) => !value)}
+            >
+              {showDetail ? "Hide result" : "Show result"}
+            </Button>
+            {showDetail && (
+              <div
+                id={detailId}
+                className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
+                data-testid="task-notice-detail"
+              >
+                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+              </div>
+            )}
+          </>
         )}
       </span>
     </div>

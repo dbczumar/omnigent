@@ -4664,8 +4664,11 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    # Session start and each prompt's instruction update carry a binding hook and a rest hook.
-    assert len(python_commands) == 25
+    # Session start and each prompt's instruction update carry one hook per piece of their
+    # binding and rest parts.
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    assert len(python_commands) == 21 + 4 * HOOK_CONTEXT_CHUNKS
     elicitation_command = settings["hooks"]["Elicitation"][0]["hooks"][0]["command"]
     assert elicitation_command in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"
@@ -9150,6 +9153,171 @@ async def test_channel_server_relays_active_omnigent_tools(
         if relay is not None:
             relay.close()
         terminate_process(proc, timeout_s=5)
+
+
+@pytest.mark.asyncio
+async def test_tools_changed_waits_until_claude_lists_the_tools_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subprocess_bridge_root: Path,
+) -> None:
+    """
+    A tools-changed POST can hold its answer until Claude lists the tools again.
+
+    The runner holds a new agent's first turn on this, so Claude sees the
+    Factory tools in its list instead of searching for them mid-turn.
+    """
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._TRUSTED_PARENT",
+        subprocess_bridge_root.parent.parent,
+    )
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._BRIDGE_ROOT", subprocess_bridge_root
+    )
+    bridge_dir = prepare_bridge_dir("conv_relist", workspace=tmp_path)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "omnigent.harnesses.claude_native.bridge",
+            "serve-mcp",
+            "--bridge-dir",
+            str(bridge_dir),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    async def tool_executor(name: str, arguments: dict[str, object]) -> object:
+        """
+        Answer a relayed tool call; this test never makes one.
+
+        :param name: Tool name, e.g. ``"omni_agent_introduce"``.
+        :param arguments: Tool arguments from Claude.
+        :returns: An empty result.
+        """
+        return {}
+
+    relay = None
+    try:
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        initialize = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert initialize["id"] == 1
+        relay = start_tool_relay(
+            bridge_dir=bridge_dir,
+            tools=[
+                {
+                    "name": "omni_agent_introduce",
+                    "description": "Test-only Factory tool.",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+            tool_executor=tool_executor,
+            loop=asyncio.get_running_loop(),
+        )
+
+        # Nobody lists the tools again, so a short wait reports that.
+        assert not await asyncio.to_thread(post_tools_changed, bridge_dir, await_relist_s=0.3)
+        changed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert changed["method"] == "notifications/tools/list_changed"
+
+        notified = asyncio.create_task(
+            asyncio.to_thread(post_tools_changed, bridge_dir, await_relist_s=5.0)
+        )
+        changed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert changed["method"] == "notifications/tools/list_changed"
+        await asyncio.sleep(0.3)
+        assert not notified.done()
+
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        listed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert "omni_agent_introduce" in {tool["name"] for tool in listed["result"]["tools"]}
+        assert await asyncio.wait_for(notified, timeout=5.0) is True
+    finally:
+        if relay is not None:
+            relay.close()
+        terminate_process(proc, timeout_s=5)
+
+
+@pytest.mark.asyncio
+async def test_serve_mcp_marks_claude_connected_after_its_first_tools_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    subprocess_bridge_root: Path,
+) -> None:
+    """The runner can tell when Claude has connected to serve-mcp.
+
+    Claude Code takes a first prompt while its MCP servers still connect; a turn
+    waits on this so the prompt doesn't reach a Claude that can't see the tools.
+    """
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._TRUSTED_PARENT",
+        subprocess_bridge_root.parent.parent,
+    )
+    monkeypatch.setattr(
+        "omnigent.harnesses.claude_native.bridge._BRIDGE_ROOT", subprocess_bridge_root
+    )
+    bridge_dir = prepare_bridge_dir("conv_connected", workspace=tmp_path)
+    # A marker left by an earlier serve-mcp does not count for the next one.
+    (bridge_dir / "tools_listed.json").write_text("{}")
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "omnigent.harnesses.claude_native.bridge",
+            "serve-mcp",
+            "--bridge-dir",
+            str(bridge_dir),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        initialize = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert initialize["id"] == 1
+        assert claude_native_bridge.serve_mcp_started_ns(bridge_dir) is not None
+        assert not claude_native_bridge.claude_connected_to_bridge(bridge_dir)
+
+        write_json_line(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        listed = await asyncio.to_thread(read_json_line, proc.stdout, timeout_s=5.0)
+        assert listed["id"] == 2
+        for _ in range(100):
+            if claude_native_bridge.claude_connected_to_bridge(bridge_dir):
+                break
+            await asyncio.sleep(0.02)
+        assert claude_native_bridge.claude_connected_to_bridge(bridge_dir)
+    finally:
+        terminate_process(proc, timeout_s=5)
+
+
+def test_a_marker_from_another_serve_mcp_does_not_count_as_connected(tmp_path: Path) -> None:
+    """A marker newer than ``server.json`` but written by another process isn't this server's."""
+    (tmp_path / "server.json").write_text('{"pid": 101}')
+    (tmp_path / "tools_listed.json").write_text('{"pid": 202}')
+    assert not claude_native_bridge.claude_connected_to_bridge(tmp_path)
+    (tmp_path / "tools_listed.json").write_text('{"pid": 101}')
+    assert claude_native_bridge.claude_connected_to_bridge(tmp_path)
 
 
 @pytest.mark.asyncio

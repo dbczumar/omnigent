@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from omnigent.server.host_session_recovery import with_reask
 from tests.e2e.resilience.lab.lab import MAIN_LOOP_TOOL, Harness, Lab, message_text, wait_for
 
 _TURN_TIMEOUT_S = 120.0
@@ -94,14 +95,37 @@ class SessionDriver:
         self._script(turn, [{"text": turn.reply}])
         return turn
 
-    def start_tool_turn(self, seconds: float) -> Turn:
+    def start_tool_turn(self, seconds: float, *, earlier_steps: int = 0) -> Turn:
         """Start a turn whose shell tool runs for *seconds*; return once it is running.
 
         Any approval prompt for the tool is accepted, as a user would.
+
+        :param earlier_steps: Claude only: short shell calls the turn finishes first.
         """
-        turn = self._tool_turn(seconds)
+        assert earlier_steps == 0 or self.harness == "claude"
+        turn = self._tool_turn(seconds, earlier_steps=earlier_steps)
         self.send(turn)
         self.approve_until(turn, lambda: turn.started is not None and turn.started.exists())
+        return turn
+
+    def background_command_round_trip(self, seconds: float = 3.0) -> Turn:
+        """Claude only: run a turn that starts a background shell command and ends.
+
+        The command's completion wakes the agent for a turn of its own, with no
+        user prompt; this returns once that turn has replied.
+        """
+        assert self.harness == "claude"
+        turn = self._turn()
+        call = self._shell_call(turn.marker, 0, f"sleep {seconds:g} && echo {turn.marker}")
+        arguments = json.loads(call["arguments"])
+        arguments["run_in_background"] = True
+        call["arguments"] = json.dumps(arguments)
+        self._script(
+            turn,
+            [{"tool_calls": [call]}, {"text": "It runs in the background."}, {"text": turn.reply}],
+        )
+        self.send(turn)
+        self.wait_done(turn)
         return turn
 
     def start_approval_turn(self) -> tuple[Turn, str]:
@@ -121,6 +145,47 @@ class SessionDriver:
             what=f"the approval prompt for {turn.marker}",
         )
         return turn, str(approval["elicitation_id"])
+
+    def start_question_turn(self) -> tuple[Turn, str]:
+        """Claude only: start a turn that stops on an AskUserQuestion card.
+
+        Answered, the turn replies with its marker. The scripted agent asks again
+        only when its continuation says the question was cut, as a real one would.
+
+        :returns: The waiting turn and the pending question's id.
+        """
+        assert self.harness == "claude"
+        turn = self._turn()
+        question = {
+            "question": f"Which color for {turn.marker}?",
+            "header": "Color",
+            "multiSelect": False,
+            "options": [
+                {"label": "Red", "description": "Pick red."},
+                {"label": "Blue", "description": "Pick blue."},
+            ],
+        }
+        call = {
+            "call_id": f"call_{turn.marker.lower()}_q",
+            "name": "AskUserQuestion",
+            "arguments": json.dumps({"questions": [question]}),
+        }
+        self._script(turn, [{"tool_calls": [call]}, {"text": turn.reply}])
+        # Only a continuation that tells the agent to ask again draws the second card.
+        again = {**call, "call_id": f"{call['call_id']}_again"}
+        assert self.lab.model is not None
+        self.lab.model.reply(
+            [{"tool_calls": [again]}, {"text": turn.reply}],
+            match=with_reask("", [question["question"]]).strip(),
+            required_tools=[MAIN_LOOP_TOOL[self.harness]],
+        )
+        self.send(turn)
+        pending = wait_for(
+            lambda: self.pending_question(turn),
+            timeout=_TURN_TIMEOUT_S,
+            what=f"the question card for {turn.marker}",
+        )
+        return turn, str(pending["elicitation_id"])
 
     def start_streaming_turn(self, seconds: float, *, retries: int = 3) -> Turn:
         """Start a text turn whose reply streams for about *seconds*; return once it streams.
@@ -176,6 +241,24 @@ class SessionDriver:
             if turn.marker in json.dumps(pending.get("params", {})):
                 return dict(pending)
         return None
+
+    def pending_question(self, turn: Turn) -> dict[str, Any] | None:
+        """The pending question card for *turn*, read directly from the server."""
+        snapshot = self.lab.snapshot(self.session_id)
+        for pending in snapshot.get("pending_elicitations") or []:
+            params = pending.get("params") or {}
+            if params.get("tool_name") == "AskUserQuestion" and turn.marker in json.dumps(params):
+                return dict(pending)
+        return None
+
+    def answer(self, elicitation_id: str, question: str, label: str) -> httpx.Response:
+        """Pick *label* on a question card through the client link, as the web UI does."""
+        assert self.lab.client is not None
+        self.lab.events.emit("user", "answer", action=f"picks {label}")
+        return self.lab.client.post(
+            f"/v1/sessions/{self.session_id}/elicitations/{elicitation_id}/resolve",
+            json={"action": "accept", "content": {question: label}},
+        )
 
     def approve(self, elicitation_id: str) -> httpx.Response:
         """Accept an approval prompt through the client link, as the web UI does."""
@@ -236,12 +319,13 @@ class SessionDriver:
 
     # ── scripting ────────────────────────────────────────────────
 
-    def _tool_turn(self, seconds: float) -> Turn:
+    def _tool_turn(self, seconds: float, *, earlier_steps: int = 0) -> Turn:
         marker = self._marker()
         started = self.lab.workspace / f"started-{marker}"
         done = self.lab.workspace / f"done-{marker}"
         if self.harness == "claude":
-            commands = [f"touch {started.name} && sleep {seconds:g} && touch {done.name}"]
+            commands = [f"echo step {index}" for index in range(earlier_steps)]
+            commands.append(f"touch {started.name} && sleep {seconds:g} && touch {done.name}")
         else:
             steps = max(1, math.ceil(seconds / _CODEX_STEP_S))
             step_s = seconds / steps

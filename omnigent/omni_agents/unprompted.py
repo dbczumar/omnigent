@@ -108,6 +108,7 @@ FRONT_LEAD_HAND_OFF_MESSAGE = (
 READ_ONLY_FACTORY_TOOLS = frozenset(
     {
         AGENT_LIST_TOOL_NAME,
+        "identity_list",
         "project_board_read",
         "project_get",
         "ticket_children",

@@ -556,6 +556,7 @@ from omnigent.server.routes._sessions.helpers import (
     _validated_harness_override as _validated_harness_override,
     _validated_harness_override_executor_type as _validated_harness_override_executor_type,
     _wait_for_managed_runner_tunnel as _wait_for_managed_runner_tunnel,
+    announce_automations_changed as announce_automations_changed,
     announce_hosts_changed as announce_hosts_changed,
     announce_projects_changed as announce_projects_changed,
     cancel_managed_launch_tasks as cancel_managed_launch_tasks,

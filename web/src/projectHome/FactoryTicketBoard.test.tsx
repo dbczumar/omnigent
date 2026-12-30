@@ -1689,7 +1689,7 @@ describe("Factory project home gate", () => {
       recorded.some(
         (request) =>
           request.method === "GET" &&
-          request.path === `/v1/factory/tasks?show=all&done_days=7&project=${PROJECT_ID}`,
+          request.path === `/v1/factory/tasks?show=all&done_days=365&project=${PROJECT_ID}`,
       ),
     ).toBe(true);
     cleanup();
@@ -6727,7 +6727,7 @@ describe("Factory team session panel", () => {
       fireEvent.click(screen.getByRole("link", { name: "Back to project" }));
 
       await screen.findByRole("button", {
-        name: viewport.phone ? "Open Lead chat" : "Lead chat",
+        name: viewport.phone ? "Chat" : "Lead chat",
       });
       expect(screen.queryByTestId("factory-ticket-panel")).toBeNull();
       expect(screen.queryByTestId("project-session-panel")).toBeNull();
@@ -7618,10 +7618,7 @@ describe("Factory team session panel", () => {
     expect(panel).toHaveClass("w-full", "flex-1");
     expect(panel).toHaveFocus();
     expect(screen.getByTestId("factory-ticket-board")).not.toBeVisible();
-    expect(screen.getByRole("button", { name: "Close Lead chat" })).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.click(within(panel).getByRole("link", { name: "Open full session" }));
     expect(await screen.findByText("Full session page")).toBeVisible();
@@ -12676,7 +12673,7 @@ describe("Factory end stages", () => {
     const cancelled = await screen.findByRole("region", { name: "Cancelled" });
     const card = await within(cancelled).findByRole("link", { name: /Fix the login redirect/ });
     expect(card).toHaveAttribute("data-cancelled");
-    expect(card).toHaveAccessibleDescription(/Cancelled/);
+    expect(card).toHaveAccessibleDescription(/Canceled/);
     const merged = screen.getByRole("region", { name: "Merged" });
     // One control folds the group, and focus moves to it from the strip it replaced.
     const fold = within(merged).getByRole("button", { name: "Fold finished stages" });

@@ -1,0 +1,419 @@
+import { describe, expect, it } from "vitest";
+import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
+import {
+  emptyTriggerFields,
+  encodeTriggerPrompt,
+  type TriggerSource,
+} from "@/components/scheduled/triggerTemplates";
+import {
+  agentBoardOfSession,
+  checkedAgeLabel,
+  isTicketWorkerOf,
+  isWatchAutomation,
+  isWorkingSession,
+  JUST_FILED_MS,
+  runningTasksOf,
+  runningWorkStartedAt,
+  startedAgoLabel,
+  tasksFiledByWatches,
+  watchesOfAgent,
+  watchAccessibleName,
+  watchSourceLabel,
+  watchSourceOf,
+  workerSessionIds,
+  workerSessionsOf,
+  workersToStop,
+} from "./agentActivity";
+
+const NOW_MS = Date.UTC(2026, 11, 30, 12, 0, 0);
+const NOW_S = NOW_MS / 1000;
+
+const GMAIL = "This automation watches Gmail and starts one Omnigent session for each new email.";
+
+function task(overrides: Partial<ScheduledTask>): ScheduledTask {
+  return {
+    id: "t",
+    name: "t",
+    prompt: "Do the thing.",
+    sessionMode: "new",
+    ...overrides,
+  } as ScheduledTask;
+}
+
+function row(overrides: Partial<GlobalTask> & { id: string }): GlobalTask {
+  return { title: overrides.id, state: "in_progress", ...overrides } as GlobalTask;
+}
+
+describe("checkedAgeLabel", () => {
+  it("shows the short age of the last check", () => {
+    expect(checkedAgeLabel(NOW_S - 120, NOW_MS)).toBe("2m");
+    expect(checkedAgeLabel(NOW_S - 3 * 3600, NOW_MS)).toBe("3h");
+  });
+
+  it("shows nothing before the first check", () => {
+    expect(checkedAgeLabel(null, NOW_MS)).toBeNull();
+    expect(checkedAgeLabel(undefined, NOW_MS)).toBeNull();
+  });
+});
+
+describe("startedAgoLabel", () => {
+  it("reads a start time as a plain phrase", () => {
+    expect(startedAgoLabel(NOW_MS - 30_000, NOW_MS)).toBe("just now");
+    expect(startedAgoLabel(NOW_MS - 12 * 60_000, NOW_MS)).toBe("12 min ago");
+    expect(startedAgoLabel(NOW_MS - 3 * 3_600_000, NOW_MS)).toBe("3 h ago");
+    expect(startedAgoLabel(NOW_MS - 2 * 86_400_000, NOW_MS)).toBe("2 d ago");
+  });
+});
+
+describe("watches", () => {
+  it("counts an automation from a trigger template that continues one session", () => {
+    expect(isWatchAutomation(task({ prompt: GMAIL, sessionMode: "continue" }))).toBe(true);
+    expect(isWatchAutomation(task({ prompt: GMAIL, sessionMode: "new" }))).toBe(false);
+    expect(isWatchAutomation(task({ prompt: "Plain prompt.", sessionMode: "continue" }))).toBe(
+      false,
+    );
+  });
+
+  it("keeps only the watches aimed at the agent's board", () => {
+    const mine = task({ id: "mine", prompt: GMAIL, sessionMode: "continue", omniAgentId: "b" });
+    const other = task({ id: "other", prompt: GMAIL, sessionMode: "continue", omniAgentId: "x" });
+    expect(watchesOfAgent("b", [mine, other]).map((t) => t.id)).toEqual(["mine"]);
+  });
+
+  it("finds the source template a watch reads", () => {
+    expect(watchSourceOf(task({ prompt: GMAIL }))?.source).toBe("gmail");
+    expect(watchSourceOf(task({ prompt: "Plain prompt." }))).toBeNull();
+  });
+});
+
+describe("agentBoardOfSession", () => {
+  it("is the agent's board for an agent's thread", () => {
+    expect(
+      agentBoardOfSession({ projectId: "board-1", labels: { omni_agent_thread: "agent-1" } }),
+    ).toBe("board-1");
+    expect(agentBoardOfSession({ projectId: null, labels: { omni_agent_thread: "agent-1" } })).toBe(
+      "agent-1",
+    );
+  });
+
+  it("is null for a chat that isn't an agent's thread, so it shows no tray", () => {
+    expect(agentBoardOfSession({ projectId: "board-1", labels: {} })).toBeNull();
+    expect(agentBoardOfSession({ projectId: "board-1", labels: null })).toBeNull();
+    expect(agentBoardOfSession(undefined)).toBeNull();
+  });
+});
+
+describe("running tasks", () => {
+  it("counts a task whose own session runs", () => {
+    expect(runningTasksOf([row({ id: "a", running: true })]).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  it("counts a parent with a running sub-task, though the parent itself isn't running", () => {
+    const parent = row({
+      id: "parent",
+      running: false,
+      sub_tasks: [row({ id: "sub", running: true })],
+    });
+    expect(runningTasksOf([parent]).map((t) => t.id)).toEqual(["parent"]);
+  });
+
+  it("ignores a done task, and a sub-task that is done though flagged running", () => {
+    const finished = row({ id: "done", state: "done", running: true });
+    const parent = row({
+      id: "parent",
+      sub_tasks: [row({ id: "sub", running: true, state: "done" })],
+    });
+    expect(runningTasksOf([finished, parent])).toEqual([]);
+  });
+});
+
+describe("worker sessions", () => {
+  it("lists the parent's workers and a running sub-task's, each with the task it's listed under", () => {
+    const parent = row({
+      id: "parent",
+      worker_session_ids: ["p1"],
+      sub_tasks: [
+        row({ id: "idle-sub", worker_session_ids: ["i1"] }),
+        row({ id: "run-sub", running: true, worker_session_ids: ["s1", "p1"] }),
+      ],
+    });
+    const refs = workerSessionsOf(parent);
+    expect(refs).toEqual([
+      { sessionId: "p1", ticketId: "parent", listedRunning: false },
+      { sessionId: "s1", ticketId: "run-sub", listedRunning: true },
+      { sessionId: "p1", ticketId: "run-sub", listedRunning: true },
+    ]);
+    expect(workerSessionIds(refs)).toEqual(["p1", "s1"]);
+  });
+
+  it("accepts a session only when the server labels it as that task's worker", () => {
+    const labels = { "omnigent.factory_ticket_worker": "t-1" };
+    expect(isTicketWorkerOf({ labels }, "t-1")).toBe(true);
+    expect(isTicketWorkerOf({ labels }, "t-2")).toBe(false);
+    expect(isTicketWorkerOf({ labels: {} }, "t-1")).toBe(false);
+    expect(isTicketWorkerOf({ labels: null }, "t-1")).toBe(false);
+  });
+});
+
+describe("working sessions", () => {
+  interface Read {
+    status: string;
+    backgroundWorkRunning?: boolean;
+    archived?: boolean;
+    createdAt: number;
+    labels: Record<string, string>;
+  }
+  const session = (
+    status: string,
+    options: { bg?: boolean; ticket?: string; ageS?: number; archived?: boolean } = {},
+  ): Read => ({
+    status,
+    backgroundWorkRunning: options.bg,
+    archived: options.archived,
+    createdAt: NOW_S - (options.ageS ?? 0),
+    labels: { "omnigent.factory_ticket_worker": options.ticket ?? "sub" },
+  });
+  const ref = (sessionId: string, ticketId = "sub", listedRunning = true) => ({
+    sessionId,
+    ticketId,
+    listedRunning,
+  });
+  const reads = (entries: Record<string, Read | undefined>) => new Map(Object.entries(entries));
+
+  it("counts a turn, a wait on agents, and background work after an idle turn", () => {
+    expect(isWorkingSession(session("running"))).toBe(true);
+    expect(isWorkingSession(session("waiting"))).toBe(true);
+    expect(isWorkingSession(session("idle", { bg: true }))).toBe(true);
+    expect(isWorkingSession(session("idle", { bg: false }))).toBe(false);
+    expect(isWorkingSession(session("idle"))).toBe(false);
+    expect(isWorkingSession(session("failed"))).toBe(false);
+  });
+
+  it("takes a running sub-task's idle-status worker with background work as its running work", () => {
+    const refs = [ref("bg"), ref("idle"), ref("parent", "parent", false)];
+    const sessions = reads({
+      bg: session("idle", { bg: true, ageS: 600 }),
+      idle: session("idle", { ageS: 3600 }),
+      parent: session("idle", { ticket: "parent", ageS: 7200 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["bg"]);
+  });
+
+  it("takes only the newest labelled worker when none of a running task's sessions works", () => {
+    // The list reports the sub-task running, but its sessions' snapshots all read idle. w-old
+    // was replaced by w-new; the chat isn't a worker.
+    const refs = [ref("chat"), ref("w-new"), ref("w-old"), ref("parent", "parent", false)];
+    const sessions = reads({
+      chat: session("idle", { ticket: "other-task", ageS: 60 }),
+      "w-new": session("idle", { ageS: 300 }),
+      "w-old": session("idle", { ageS: 3600 }),
+      parent: session("idle", { ticket: "parent", ageS: 7200 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 300) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w-new"]);
+  });
+
+  it("skips archived sessions, as working ones and as the newest worker", () => {
+    const refs = [ref("archived-bg"), ref("archived-new"), ref("w")];
+    const sessions = reads({
+      "archived-bg": session("idle", { bg: true, archived: true, ageS: 60 }),
+      "archived-new": session("idle", { archived: true, ageS: 120 }),
+      w: session("idle", { ageS: 900 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 900) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
+  });
+
+  it("waits for every session of a running task before taking its newest worker", () => {
+    const refs = [ref("w1"), ref("w2")];
+    const sessions = reads({ w1: session("idle"), w2: undefined });
+    expect(runningWorkStartedAt(refs, sessions)).toBeNull();
+    expect(workersToStop(refs, sessions)).toEqual([]);
+  });
+
+  it("stops only labelled workers, and a working chat leaves the idle worker alone", () => {
+    const refs = [ref("chat"), ref("w1")];
+    const sessions = reads({
+      chat: session("running", { ticket: "other-task" }),
+      w1: session("idle"),
+    });
+    expect(workersToStop(refs, sessions)).toEqual([]);
+  });
+
+  it("never stops a working coordinator of a task the list doesn't report running", () => {
+    const refs = [ref("coordinator", "parent", false), ref("w", "sub")];
+    const sessions = reads({
+      coordinator: session("waiting", { ticket: "parent", ageS: 7200 }),
+      w: session("idle", { bg: true, ageS: 60 }),
+    });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 60) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
+  });
+
+  it("counts a working chat under every running task it's listed under", () => {
+    // The chat runs, unlabelled, under both the running parent and the running sub-task, so
+    // neither task falls back to taking the sub-task's idle worker.
+    const refs = [ref("chat", "parent"), ref("chat", "sub"), ref("w", "sub")];
+    const sessions = reads({
+      chat: session("running", { ticket: "other-task", ageS: 60 }),
+      w: session("idle", { ageS: 600 }),
+    });
+    expect(workersToStop(refs, sessions)).toEqual([]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 60) * 1000);
+  });
+
+  it("takes the newest worker in the sub-task's own link order", () => {
+    // w-old is also linked to the parent, which lists it first.
+    const refs = [ref("w-old", "parent", false), ref("w-new", "sub"), ref("w-old", "sub")];
+    const sessions = reads({
+      "w-old": session("idle", { ageS: 3600 }),
+      "w-new": session("idle", { ageS: 300 }),
+    });
+    expect(workersToStop(refs, sessions)).toEqual(["w-new"]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 300) * 1000);
+  });
+
+  it("takes no idle worker when the fallback is off", () => {
+    const refs = [ref("w"), ref("bg")];
+    const sessions = reads({ w: session("idle"), bg: session("idle", { bg: true }) });
+    expect(workersToStop(refs, sessions, { fallback: false })).toEqual(["bg"]);
+    expect(workersToStop([ref("w")], reads({ w: session("idle") }), { fallback: false })).toEqual(
+      [],
+    );
+  });
+
+  it("takes a session linked under both a task and its sub-task as its labelled one's", () => {
+    // Listed under the parent first, labelled as the sub-task's worker.
+    const refs = [ref("w", "parent", false), ref("w", "sub")];
+    const sessions = reads({ w: session("idle", { bg: true, ageS: 600 }) });
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 600) * 1000);
+    expect(workersToStop(refs, sessions)).toEqual(["w"]);
+  });
+});
+
+describe("just-filed tasks", () => {
+  const run = (id: string, agoS: number, added = false, projectId = "b") =>
+    ({
+      scheduledAt: NOW_S - agoS,
+      agentTicket: { id, added, projectId, number: 1, title: id },
+    }) as unknown as ScheduledTaskRun;
+
+  it("counts a task filed within the last day, and not one filed earlier", () => {
+    const filed = tasksFiledByWatches(
+      [[run("recent", 3600), run("old", JUST_FILED_MS / 1000 + 60)]],
+      "b",
+      NOW_MS,
+    );
+    expect([...filed]).toEqual(["recent"]);
+  });
+
+  it("does not count a run that only added to an open task, or one on another board", () => {
+    const filed = tasksFiledByWatches(
+      [[run("added", 60, true), run("elsewhere", 60, false, "other")]],
+      "b",
+      NOW_MS,
+    );
+    expect(filed.size).toBe(0);
+  });
+});
+
+/** A watch prompt encoded the way the automation form saves it, with its trigger header. */
+function triggerPrompt(
+  source: TriggerSource,
+  event: string,
+  scope: string,
+  extra: { scopeOperator?: "contains" } = {},
+): string {
+  return encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields(source),
+      source,
+      event,
+      scope,
+      ...extra,
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+}
+
+describe("watchSourceLabel", () => {
+  it("names a Gmail watch by its service", () => {
+    expect(watchSourceLabel(task({ name: "Inbound mail", prompt: GMAIL }))).toBe("Gmail");
+  });
+
+  it("names a PagerDuty watch by its service, not its automation name", () => {
+    const prompt = triggerPrompt("pagerduty", "triggered", "Omnigent", {
+      scopeOperator: "contains",
+    });
+    expect(
+      watchSourceLabel(task({ name: "Omnigent PagerDuty on-call investigator", prompt })),
+    ).toBe("PagerDuty");
+  });
+
+  it("names a Slack channel watch by the channel", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general");
+  });
+
+  it("names a Slack watch with no named channel by the service", () => {
+    const direct = triggerPrompt("slack", "dm", "@teammate");
+    expect(watchSourceLabel(task({ name: "Direct messages", prompt: direct }))).toBe("Slack");
+    const byId = triggerPrompt("slack", "posted", "C0123ABCD");
+    expect(watchSourceLabel(task({ name: "By channel ID", prompt: byId }))).toBe("Slack");
+  });
+
+  it("falls back to the automation's name, cut short, for a prompt with no known source", () => {
+    expect(
+      watchSourceLabel(
+        task({ name: "Watch the vendor invoices inbox for overdue payments", prompt: "Plain." }),
+      ),
+    ).toBe("Watch the vendor invoic…");
+    expect(watchSourceLabel(task({ name: "Short", prompt: "Plain." }))).toBe("Short");
+  });
+
+  it("adds the count of the other named Slack channels, and skips channel IDs", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general, #random, C0123ABCD");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general +1");
+  });
+
+  it("caps a long Slack channel name with the same ellipsis as a fallback name", () => {
+    const prompt = triggerPrompt("slack", "posted", "#release-notification-updates-archive");
+    expect(watchSourceLabel(task({ name: "Release notes", prompt }))).toBe(
+      "#release-notification-u…",
+    );
+    const several = triggerPrompt("slack", "posted", "#release-notification-updates, #random");
+    const label = watchSourceLabel(task({ name: "Release notes", prompt: several }));
+    expect(label).toBe("#release-notificatio… +1");
+    expect(Array.from(label)).toHaveLength(24);
+  });
+
+  it("cuts a fallback name by code points, so an emoji is never split", () => {
+    const name = "🚀".repeat(30);
+    expect(watchSourceLabel(task({ name, prompt: "Plain." }))).toBe(`${"🚀".repeat(23)}…`);
+  });
+});
+
+describe("watchAccessibleName", () => {
+  it("says a running check is checking, whatever its last age", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", true)).toBe("Gmail emails, checking");
+  });
+
+  it("says a check that just finished was checked just now", () => {
+    expect(watchAccessibleName("Gmail emails", "now", false)).toBe(
+      "Gmail emails, checked just now",
+    );
+  });
+
+  it("says how long ago a watch was checked", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", false)).toBe("Gmail emails, checked 4m ago");
+  });
+
+  it("leaves the bare name before the first check, and for an empty age", () => {
+    expect(watchAccessibleName("Gmail emails", null, false)).toBe("Gmail emails");
+    expect(watchAccessibleName("Gmail emails", "", false)).toBe("Gmail emails");
+  });
+});

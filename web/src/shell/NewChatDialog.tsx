@@ -66,10 +66,12 @@ import { CANVAS_QUERY_PARAM, canvasLocation } from "@/canvas/canvasNavigation";
 import { projectHomePath, projectLeadHomePath } from "@/projectHome/projectHomeNavigation";
 import { identityPermissionModes } from "@/projectHome/FactoryIdentitySettings";
 import {
+  AGENT_LANDING_TASKS_WIDTH_PX,
   MobileHeaderControlPortal,
   HeaderTitlePortal,
   SessionControlPortal,
   useOfferHeaderHarnessEntry,
+  useOfferHeaderLandingAgent,
 } from "./MobileHeaderControlsSlot";
 import { OmniGlassSurface } from "@/components/OmniGlassSurface";
 import {
@@ -384,6 +386,7 @@ import {
   CLAUDE_NATIVE_DEFAULT_PERMISSION_MODE,
   CLAUDE_NATIVE_PERMISSION_MODES,
 } from "@/lib/claudePermissionMode";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import {
   AGY_NATIVE_DEFAULT_SKIP_MODE,
   AGY_NATIVE_SKIP_MODES,
@@ -3834,6 +3837,13 @@ function NewChatLandingContent({
     landingAgentId === null
       ? null
       : (omniAgents?.find((agent) => agent.id === landingAgentId) ?? null);
+  // Its Tasks show and hide from the header's panel toggle, as a thread's right panel does.
+  const [landingTasksOpen, setLandingTasksOpen] = useState(true);
+  useOfferHeaderLandingAgent(
+    isMobileViewport ? null : landingAgent,
+    landingTasksOpen,
+    useCallback(() => setLandingTasksOpen((open) => !open), []),
+  );
   // With nowhere to run, the thread shows the connect-a-host steps until a host
   // comes online; the default-host effect then picks it. Only a loaded list can
   // say no host is online: a failed or not-yet-run fetch has no data, not zero hosts.
@@ -6974,6 +6984,8 @@ function NewChatLandingContent({
       ? storedWorkspacePreview
       : null;
   const visibleWorkspace = cachedWorkspace?.workspace ?? workspaceTrimmed;
+  // An agent's own folder keeps the name the agent had when it was made, so show its name now.
+  const visibleAgentFolderName = useAgentFolderName(visibleWorkspace || null);
   const visibleWorktreeHeader = cachedWorkspace ?? worktreeHeader;
 
   const pickerSelectionError =
@@ -8595,7 +8607,11 @@ function NewChatLandingContent({
   const workspaceChip = (
     <ComposerWorkspaceTrigger
       kind="directory"
-      label={noExecutionTargetSelected ? "No host selected" : visibleWorktreeHeader.repositoryLabel}
+      label={
+        noExecutionTargetSelected
+          ? "No host selected"
+          : (visibleAgentFolderName ?? visibleWorktreeHeader.repositoryLabel)
+      }
       iconOnly={noExecutionTargetSelected}
       icon={
         workspaceIsGit ? (
@@ -10503,15 +10519,18 @@ function NewChatLandingContent({
   // An agent's page reads beside its Tasks, as its thread does, before the thread exists.
   // The wrapper stays in place whether or not the Tasks show: swapping the root element
   // once the agent list loads would remount the landing and drop what was typed into it.
-  const showAgentTasks = landingAgent !== null && !isMobileViewport;
+  const besideTasks = landingAgent !== null && !isMobileViewport;
   return (
-    <div className={showAgentTasks ? "flex min-h-0 flex-1" : "contents"}>
+    <div className={besideTasks ? "flex min-h-0 flex-1" : "contents"}>
       {landing}
-      {showAgentTasks && (
+      {besideTasks && (
+        // Hidden rather than unmounted, so the list keeps its place while closed.
         <aside
           aria-label="Tasks"
           data-testid="agent-landing-tasks"
-          className="flex w-[360px] shrink-0 flex-col border-l border-border"
+          hidden={!landingTasksOpen}
+          style={{ width: AGENT_LANDING_TASKS_WIDTH_PX }}
+          className="flex shrink-0 flex-col border-l border-border [&[hidden]]:hidden"
         >
           <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-4 text-ui font-medium">
             <ListChecksIcon className="ui-icon" aria-hidden />

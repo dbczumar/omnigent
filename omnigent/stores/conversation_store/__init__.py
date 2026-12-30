@@ -1144,6 +1144,10 @@ class ConversationStore(ABC):
         """Page the sessions assigned to a host, including not-yet-launched sessions."""
         return []
 
+    def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:  # noqa: ARG002
+        """Count each host's running or waiting sessions; a store without them reports none."""
+        return {}
+
     def list_host_startup_work_page(
         self,
         host_id: str,

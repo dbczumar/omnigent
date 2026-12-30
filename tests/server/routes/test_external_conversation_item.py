@@ -87,3 +87,43 @@ def test_cancelled_tool_output_survives_snapshot_serialization() -> None:
         data=parsed.data,
     )
     assert persisted.to_api_dict()["cancelled"] is True
+
+
+def _forwarded_message(**data: object) -> SessionEventInput:
+    return SessionEventInput(
+        type="external_conversation_item",
+        data={
+            "item_type": "message",
+            "item_data": {
+                "role": "assistant",
+                "agent": "claude",
+                "content": [{"type": "output_text", "text": "done"}],
+            },
+            "response_id": "turn_1",
+            "source_id": "record-1",
+            **data,
+        },
+    )
+
+
+def test_forwarded_record_keeps_the_time_it_was_written() -> None:
+    """A record that reaches the server late keeps its own time, not the arrival time."""
+    from omnigent.server.routes._sessions.orchestration import _new_external_conversation_item
+
+    item = _new_external_conversation_item("conv_1", _forwarded_message(created_at=1_700_000_100))
+    assert item.created_at == 1_700_000_100
+
+
+def test_forwarded_record_time_is_clamped_to_now_and_ignores_junk() -> None:
+    import time
+
+    from omnigent.server.routes._sessions.orchestration import _new_external_conversation_item
+
+    future = _new_external_conversation_item(
+        "conv_1", _forwarded_message(created_at=int(time.time()) + 3600)
+    )
+    assert future.created_at is not None and future.created_at <= int(time.time()) + 1
+    for junk in (True, 0, -5, "1700000100"):
+        item = _new_external_conversation_item("conv_1", _forwarded_message(created_at=junk))
+        assert item.created_at is None
+    assert _new_external_conversation_item("conv_1", _forwarded_message()).created_at is None

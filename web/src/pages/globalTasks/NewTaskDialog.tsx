@@ -165,8 +165,9 @@ export function NewTaskDialog({
             Files a task on the board of the agent or project you assign it to.
           </DialogDescription>
         </DialogHeader>
-        {/* A phone stacks the pickers so each reads in full. */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {/* Priority is a compact chip at the row's end; a phone gives Assign to its own row so
+            the name reads in full, and Target date shares the next with Priority. */}
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
           <Popover
             open={picking}
             onOpenChange={(next) => {
@@ -179,7 +180,7 @@ export function NewTaskDialog({
                 type="button"
                 aria-label="Assign to"
                 data-testid="new-task-assign"
-                className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11"
+                className="col-span-2 flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11 md:col-span-1"
               >
                 <span className="text-muted-foreground">Assign to</span>
                 {chosenAgent && <AgentMark icon={chosenAgent.icon} builtin={chosenAgent.builtin} />}
@@ -288,7 +289,8 @@ export function NewTaskDialog({
           <PrioritySelect
             value={priority}
             data-testid="new-task-priority"
-            className="mobile-touch-target max-md:w-full max-md:*:data-[slot=select-value]:flex-1"
+            // As tall as the pickers it sits beside.
+            className="mobile-touch-target data-[size=default]:h-9"
             opaqueMenu
             onChange={(next) => {
               setPriority(next);

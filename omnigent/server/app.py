@@ -226,6 +226,7 @@ from omnigent.server.routes.session_policies import create_session_policies_rout
 from omnigent.server.routes.sessions import (
     CLIENT_SESSION_EVENT_TYPES,
     SessionLiveness,
+    announce_automations_changed,
     announce_hosts_changed,
     announce_projects_changed,
     create_sessions_router,
@@ -292,6 +293,7 @@ from omnigent.stores.project_store.access import (
 )
 from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 from omnigent.stores.scheduled_task_store.dispatch import ScheduledTaskDispatchStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import set_automation_change_listener
 from omnigent.stores.space_store import SpaceStore
 from omnigent.stores.user_settings_store import (
     open_user_settings_store,
@@ -4019,6 +4021,9 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                replace_worker=(
+                    ticket_workers.replace_worker if ticket_workers is not None else None
+                ),
                 start_role=ticket_workers.start_role if ticket_workers is not None else None,
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
@@ -4619,6 +4624,8 @@ def create_app(
     )
 
     app.state.scheduled_task_store = scheduled_task_store
+    # Every automation write flushes through the store, so this one listener announces them all.
+    set_automation_change_listener(announce_automations_changed)
     # Read when a run's session launches another, which gets the automation's policies.
     app.state.policy_store = policy_store
     app.state.proactive_provisioner = ProactiveProvisioner()
@@ -4995,6 +5002,7 @@ def create_app(
                 get_task=scheduled_task_store.get,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         session_live_state.add_turn_ended_hook(
@@ -5003,6 +5011,7 @@ def create_app(
                 get_run=scheduled_task_store.get_run,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         from omnigent.omni_agents.launch_defaults import (
@@ -5013,7 +5022,12 @@ def create_app(
         reset_answered_models()
         # An agent's new sessions start on the model its sessions are answering on.
         session_live_state.add_turn_ended_hook(
-            lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
+            # Only an answered turn says which model the agent's sessions answer on.
+            lambda conversation_id, run_status, _error_code: (
+                note_answered_turn(conversation_store, conversation_id)
+                if run_status == "succeeded"
+                else None
+            )
         )
 
         def _note_run_answered(run: Any) -> None:
@@ -8005,13 +8019,11 @@ def create_app(
                 move_host_sessions_off_budget_exhausted_models,
             )
 
-            # Off the connect path: it lists every session on the host's owner's hosts.
+            # Off the connect path: it lists every session on the host.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
                     host_id,
-                    owner,
                     conversation_store,
-                    host_store,
                     host_registry,
                     agent_store=app.state.agent_store,
                 ),
