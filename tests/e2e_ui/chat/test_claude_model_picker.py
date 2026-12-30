@@ -296,8 +296,6 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     page.add_init_script(_LABEL_RECORDER)
     page.add_init_script("window.localStorage.setItem('omnigent.picker.model', 'opus')")
     page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
-    # Below the md breakpoint the menu keeps its config row; desktop lists models at the top level.
-    mobile = viewport[0] < 1181
 
     page.goto(f"{base_url}/c/{session_id}")
 
@@ -309,8 +307,6 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     gear = page.get_by_test_id("composer-config-gear")
     expect(gear).to_be_enabled()
     gear.click()
-    if mobile:
-        page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
     expect(page.get_by_test_id("composer-agent-config-menu")).not_to_contain_text("system.ai.")
 
@@ -341,13 +337,8 @@ def test_claude_native_picker_updates_after_delayed_catalog(
     log = page.evaluate("window.__modelLabelLog")
     assert not any(entry["loading"] or "system.ai." in entry["text"] for entry in log), log
     gear.click()
-    if mobile:
-        expect(page.get_by_test_id("composer-agent-model-summary")).to_have_text("Sonnet 5")
-    else:
-        expect(page.locator(_CURRENT_MODEL_ROW)).to_contain_text("Sonnet 5")
+    expect(page.locator(_CURRENT_MODEL_ROW)).to_contain_text("Sonnet 5")
     page.screenshot(path=str(tmp_path / "session-model-cached-menu.png"))
-    if mobile:
-        page.get_by_test_id("composer-agent-edit").click()
     expect(page.get_by_test_id("composer-agent-config-menu")).to_be_visible()
 
     new_tab = page.context.new_page()
