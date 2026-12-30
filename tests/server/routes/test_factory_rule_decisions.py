@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.factory.beta import memory as memory_module
 from omnigent.factory.beta.memory import (
     SCAN_PAGE,
     MemoryList,
@@ -324,13 +325,28 @@ async def test_every_session_in_a_pass_gets_the_decisions_even_past_one_memory_p
                 for _ in range(2)
             ]
 
-    assert all(answer in text for text in pass_texts())
+    # Counted, not replaced, so the test knows which path found the decision.
+    fallbacks: list[str] = []
+    read_decisions = memory_module._decisions_or_none
 
-    # The write limit is lifted only while seeding: it's per second, and months of notes
-    # aren't.
-    memory = ProjectMemory(app.state.factory.beta, board)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(app.state.factory.beta, "_take_write", lambda *_: None)
-        for index in range(SCAN_PAGE + 1):
-            memory.write(f"/project/notes/note-{index}", f"Note {index}.")
-    assert all(answer in text and "memory index" in text for text in pass_texts())
+    def counted(runtime: Any, project: Any) -> str | None:
+        fallbacks.append(project.id)
+        return read_decisions(runtime, project)
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(memory_module, "_decisions_or_none", counted)
+    try:
+        assert all(answer in text for text in pass_texts())
+        assert fallbacks == []
+
+        # The write limit is lifted only while seeding: it's per second, and months of notes
+        # aren't.
+        memory = ProjectMemory(app.state.factory.beta, board)
+        with pytest.MonkeyPatch.context() as seeding:
+            seeding.setattr(app.state.factory.beta, "_take_write", lambda *_: None)
+            for index in range(SCAN_PAGE + 1):
+                memory.write(f"/project/notes/note-{index}", f"Note {index}.")
+        assert all(answer in text and "memory index" in text for text in pass_texts())
+        assert fallbacks == [board]
+    finally:
+        patch.undo()

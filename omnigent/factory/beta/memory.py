@@ -196,11 +196,20 @@ def _shared_memory_or_none(
         )
         return None, _decisions_or_none(runtime, project)
     listed.update((doc.key, doc) for doc in page.items)
-    if page.next_cursor is not None or page.unreadable:
-        return memory_index(page.items), _decisions_or_none(runtime, project)
+    try:
+        index = memory_index(page.items)
+    except Exception as error:  # noqa: BLE001 - A failed index must not drop the checkpoint.
+        _logger.warning(
+            "Couldn't build the shared memory index for project %s (%s)",
+            project.id,
+            type(error).__name__,
+        )
+        index = None
+    if index is None or page.next_cursor is not None or page.unreadable:
+        return index, _decisions_or_none(runtime, project)
     entries = [entry for entry in map(_entry, page.items) if entry is not None]
     decided = [entry for entry in entries if in_prefix(entry["path"], PROJECT_DECISIONS_PREFIX)]
-    return memory_index(page.items), decisions_guidance(decided[:DECISIONS_MAX])
+    return index, decisions_guidance(decided[:DECISIONS_MAX])
 
 
 def memory_index(docs: Iterable[Doc]) -> str:
