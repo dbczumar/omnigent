@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef } from "react";
 import { useNowSelector } from "@/hooks/useNow";
 import { invalidateSessionGrants } from "@/hooks/usePermissions";
+import { isRetryableRequestError } from "@/lib/queryRetry";
 import { LIST_ROW_QUERY_ROOTS } from "@/lib/sessionListCache";
 import {
   cloneScheduledTask,
@@ -161,7 +162,8 @@ export function useLiveScheduledTask(id: string, pollMs: number) {
     queryFn: () => getScheduledTask(id),
     enabled: id !== "",
     staleTime: 30_000,
-    retry: (failureCount, error) => failureCount < 3 && !isScheduledTaskMissing(error),
+    retry: (failureCount, error) =>
+      failureCount < 3 && isRetryableRequestError(error) && !isScheduledTaskMissing(error),
     refetchInterval: (query) => (isScheduledTaskMissing(query.state.error) ? false : pollMs),
   });
 }
