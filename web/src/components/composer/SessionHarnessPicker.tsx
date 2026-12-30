@@ -216,11 +216,26 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     modelLabelOptions,
     modelLabelHostId,
   );
+  // Before the harness reports (e.g. right after a harness switch), the chip names the
+  // model the menu checks, so the two never disagree.
+  const checkedModelOption =
+    showModels && pickerSelectedModel !== null
+      ? isFusionModelUid(pickerSelectedModel)
+        ? fusionOption(modelOptions)
+        : modelOptions.find((model) => model.id === pickerSelectedModel)
+      : undefined;
+  const checkedModelName = checkedModelOption
+    ? nativeModelLabel(checkedModelOption)
+    : showModels
+      ? pickerSelectedModel
+      : null;
   const modelSummary = modelLabelLoading
     ? "Loading model…"
     : modelLabelUnavailable
       ? "Model name unavailable"
-      : (modelLabel ?? (runsHarnessDefaultModel && showModels ? "Default" : null));
+      : (modelLabel ??
+        checkedModelName ??
+        (runsHarnessDefaultModel && showModels ? "Default" : null));
   const nativeAgent =
     nativeCodingAgentForHarness(sessionHarness) ??
     (modelPickerKind ? nativeCodingAgentForHarness(modelPickerKind + "-native") : undefined);
