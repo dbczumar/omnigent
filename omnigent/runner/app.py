@@ -7485,6 +7485,7 @@ def create_runner_app(
         effective_spec_entry: _SpecEntry | None = None,
         memory_suppressed: bool | None = None,
         bridge_owner_session_ids: frozenset[str] | None = None,
+        relist_failed_mcp: bool = False,
     ) -> None:
         import json as _json
 
@@ -7567,6 +7568,7 @@ def create_runner_app(
             and current.child_questions_available == child_questions_stamp()
             and current.host_chrome == host_chrome
             and current.memory_suppressed == memory_suppressed
+            and not (relist_failed_mcp and current.mcp_discovery_failed)
             and known_bridge_dir is None
         ):
             return
@@ -7593,6 +7595,7 @@ def create_runner_app(
             and current.child_questions_available == child_questions_stamp()
             and current.host_chrome == host_chrome
             and current.memory_suppressed == memory_suppressed
+            and not (relist_failed_mcp and current.mcp_discovery_failed)
             and current.bridge_dir == bridge_dir
         ):
             return
@@ -7634,6 +7637,7 @@ def create_runner_app(
         builtin_schemas = list(relay_schemas)
         managed_memory_tools = frozenset(builtin_memory_tools)
         remaining_mcp: asyncio.Future[McpSchemasResult] | None = None
+        mcp_discovery_failed = False
 
         def _with_mcp(mcp: McpSchemasResult) -> tuple[list[_JsonObject], frozenset[str]]:
             for service, error in mcp.failures.items():
@@ -7656,6 +7660,7 @@ def create_runner_app(
                 relay_spec
             )
             relay_schemas, managed_memory_tools = _with_mcp(mcp)
+            mcp_discovery_failed = bool(mcp.failures)
             current = _session_comment_relays.get(session_id)
             if (
                 current is not None
@@ -7665,6 +7670,7 @@ def create_runner_app(
                 and current.child_questions_available == child_questions_stamp()
                 and current.host_chrome == host_chrome
                 and current.memory_suppressed == memory_suppressed
+                and not (relist_failed_mcp and current.mcp_discovery_failed)
                 and current.bridge_dir == bridge_dir
             ):
                 if remaining_mcp is not None:
@@ -7853,6 +7859,7 @@ def create_runner_app(
             routing_available=relay_routing,
             child_questions_available=relay_child_questions,
             host_chrome=host_chrome,
+            mcp_discovery_failed=mcp_discovery_failed,
         )
         # Close last: the new advertisement is already written, and
         # ClaudeNativeToolRelay.close only unlinks a tool_relay.json that
@@ -7953,6 +7960,10 @@ def create_runner_app(
                         extra={"session_id": session_id},
                     )
                     return
+                if full.failures and _session_comment_relays.get(session_id) is published:
+                    _session_comment_relays[session_id] = dataclasses.replace(
+                        published, mcp_discovery_failed=True
+                    )
                 await _notify_tools_changed()
 
             with scheduled_run_scope(None, session_id=session_id):
@@ -8479,6 +8490,7 @@ def create_runner_app(
             await _ensure_comment_relay_started(
                 conv,
                 await_notify=False,
+                relist_failed_mcp=True,
                 session_labels=startup_labels,
             )
             await _wait_for_claude_mcp_connect(conv)
@@ -8505,7 +8517,7 @@ def create_runner_app(
             codex_bdir = codex_bridge_dir_for_id(codex_bid or conv)
             write_mcp_bridge_config(codex_bdir)
             await _ensure_comment_relay_started(
-                conv, explicit_bridge_dir=codex_bdir, await_notify=False
+                conv, explicit_bridge_dir=codex_bdir, await_notify=False, relist_failed_mcp=True
             )
         elif harness_name == "antigravity-native":
             from omnigent.harnesses.antigravity_native.bridge import (
@@ -8527,6 +8539,7 @@ def create_runner_app(
                 conv,
                 explicit_bridge_dir=antigravity_bdir,
                 await_notify=False,
+                relist_failed_mcp=True,
                 session_labels=antigravity_labels,
             )
         elif harness_name == "hermes":
@@ -8538,10 +8551,14 @@ def create_runner_app(
                 conv,
                 explicit_bridge_dir=hermes_bridge_dir_for_session(conv),
                 await_notify=False,
+                relist_failed_mcp=True,
             )
         elif binding := _session_comment_relays.get(conv):
             await _ensure_comment_relay_started(
-                conv, explicit_bridge_dir=binding.bridge_dir, await_notify=False
+                conv,
+                explicit_bridge_dir=binding.bridge_dir,
+                await_notify=False,
+                relist_failed_mcp=True,
             )
 
         try:
@@ -8903,7 +8920,13 @@ def create_runner_app(
         _mcp_schemas: list[_JsonObject] = []
         _mcp_tool_names: set[str] = set()
         _eager_spec_error: tuple[str, str] | None = None
-        if _has_mcp_hint is True and _turn_agent_id:
+        # Claude Code reaches MCP tools through the session's tool relay and ignores
+        # per-turn schemas, so listing them here would only delay its prompt.
+        if (
+            _has_mcp_hint is True
+            and _turn_agent_id
+            and canonicalize_harness(harness_name) != "claude-native"
+        ):
             if _turn_spec_entry is None:
                 _turn_spec_entry = _session_spec_cache.get(
                     conv_id
