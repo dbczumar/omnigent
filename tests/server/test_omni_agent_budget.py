@@ -204,6 +204,16 @@ async def test_crossing_80_percent_files_one_question_for_the_owner_and_managers
     assert set(row["ask"]["responders"]) == {ALICE, BOB}
     assert item.title == "This agent is near its monthly spend limit"
     assert item.description.startswith("This agent is close to its monthly spend limit.")
+    # The agent's own rule is in its guidance; the description people read leaves it out.
+    assert "Agents leave it alone" not in item.description
+    # The server wrote it, so its activity names the system rather than a person.
+    events = await agent.client.get(
+        f"/v1/projects/{agent.id}/tickets/{item.id}/events", headers=HEADERS
+    )
+    assert events.status_code == 200, events.text
+    (created,) = [e for e in events.json()["data"] if e["kind"] == "created"]
+    assert created["system"] is True
+    assert created["user_id"] is None and created["session_id"] is None
     # The board is shared more widely than spend, so the question names no amounts.
     assert "near its monthly spend limit" in row["ask"]["question"]
     assert "$" not in row["ask"]["question"]
