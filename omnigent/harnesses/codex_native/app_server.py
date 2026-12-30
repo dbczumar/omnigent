@@ -2111,7 +2111,9 @@ def _probe_codex_home(config_overrides: Sequence[str]) -> Path:
     return home
 
 
-def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> list[_JsonObject]:
+def mark_launch_default(
+    rows: list[_JsonObject], pinned_model: str | None, *, configured: bool = False
+) -> list[_JsonObject]:
     """
     Reduce ``model/list`` rows to exactly one ``isDefault`` marker.
 
@@ -2124,16 +2126,27 @@ def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> li
 
     :param rows: Raw ``model/list`` rows.
     :param pinned_model: The model the session runs, or ``None``.
+    :param configured: *pinned_model* is one the user configured (``config.toml``), so the
+        marked row carries ``CONFIGURED_DEFAULT_KEY``, or every row names it under
+        ``CONFIGURED_HIDDEN_DEFAULT_KEY`` when none lists it.
     :returns: The rows with a single default marked.
     """
     from omnigent.models.codex_model_vocabulary import comparable_model_id
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
 
     codex_default_index: int | None = None
     pinned_index: int | None = None
     pinned_key = comparable_model_id(pinned_model) if pinned_model else None
     marked: list[_JsonObject] = []
     for index, row in enumerate(rows):
-        cleaned = {key: value for key, value in row.items() if key != "isDefault"}
+        cleaned = {
+            key: value
+            for key, value in row.items()
+            if key not in ("isDefault", CONFIGURED_DEFAULT_KEY, CONFIGURED_HIDDEN_DEFAULT_KEY)
+        }
         marked.append(cleaned)
         if codex_default_index is None and row.get("isDefault") is True:
             codex_default_index = index
@@ -2150,6 +2163,11 @@ def mark_launch_default(rows: list[_JsonObject], pinned_model: str | None) -> li
         default_index = codex_default_index
     if default_index is not None:
         marked[default_index]["isDefault"] = True
+        if configured and pinned_key is not None:
+            marked[default_index][CONFIGURED_DEFAULT_KEY] = True
+    elif configured and pinned_model:
+        for row in marked:
+            row[CONFIGURED_HIDDEN_DEFAULT_KEY] = pinned_model
     return marked
 
 
@@ -2200,9 +2218,13 @@ async def probe_codex_model_options(
         config_overrides=config_overrides,
     ) as client:
         rows = await list_codex_model_options(client)
+        configured = False
         if pinned_model is None:
+            # Only config.toml's model is the user's; a launch shape's model is the one
+            # Omnigent picked for the provider or workspace.
             pinned_model = await _read_codex_probe_default(client)
-    return mark_launch_default(rows, pinned_model)
+            configured = pinned_model is not None
+    return mark_launch_default(rows, pinned_model, configured=configured)
 
 
 async def prepare_codex_provider_config(

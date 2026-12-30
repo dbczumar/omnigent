@@ -953,6 +953,96 @@ async def test_a_plain_chat_reads_the_strongest_model_at_medium_on_its_own_host(
         assert refused.status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("harness", "rows"),
+    [
+        pytest.param(
+            "codex-native",
+            [
+                {"id": "gpt-5.5", "model": "gpt-5.5"},
+                {
+                    "id": "gpt-5.2",
+                    "model": "gpt-5.2",
+                    "isDefault": True,
+                    "configuredDefault": True,
+                },
+            ],
+            id="codex-config-default",
+        ),
+        pytest.param(
+            "codex-native",
+            [
+                {"id": "gpt-5.5", "model": "gpt-5.5", "configuredHiddenDefault": "gpt-5.1"},
+                {"id": "gpt-5.2", "model": "gpt-5.2", "configuredHiddenDefault": "gpt-5.1"},
+            ],
+            id="codex-hidden-pin",
+        ),
+        pytest.param(
+            "claude-native",
+            [
+                {"id": "opus", "model": "claude-opus-4-1"},
+                {
+                    "id": "haiku",
+                    "model": "claude-haiku-4-5",
+                    "isDefault": True,
+                    "configuredDefault": True,
+                },
+            ],
+            id="claude-settings-pin",
+        ),
+    ],
+)
+async def test_a_plain_chat_keeps_a_default_the_user_configured(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    harness: str,
+    rows: list[dict[str, Any]],
+) -> None:
+    client = client_for("factory")
+    app, _project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    async with _claude_host(app, db_uri, rows=rows) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/{harness}/chat-defaults"
+        shown = await client.get(url, headers={"X-Forwarded-Email": ALICE})
+        assert shown.status_code == 200, shown.text
+        # Nothing to pin: the chat shows and runs the CLI's own Default.
+        assert shown.json() == {"model": None, "effort": None}
+
+
+@pytest.mark.parametrize(
+    ("harness", "rows", "expected"),
+    [
+        pytest.param(
+            "claude-native",
+            [
+                {"id": "opus", "model": "claude-opus-4-1"},
+                {"id": "haiku", "model": "claude-haiku-4-5", "isDefault": True},
+            ],
+            "opus",
+            id="claude-built-in-default",
+        ),
+        pytest.param(
+            "codex-native",
+            [{"id": "gpt-5.5", "model": "gpt-5.5"}, {"id": "gpt-5.2", "model": "gpt-5.2"}],
+            "gpt-5.5",
+            id="codex-none-marked",
+        ),
+    ],
+)
+async def test_a_plain_chat_starts_stronger_than_a_default_nobody_configured(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    harness: str,
+    rows: list[dict[str, Any]],
+    expected: str,
+) -> None:
+    client = client_for("factory")
+    app, _project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    async with _claude_host(app, db_uri, rows=rows) as (host_id, _launched):
+        url = f"/v1/hosts/{host_id}/harnesses/{harness}/chat-defaults"
+        shown = await client.get(url, headers={"X-Forwarded-Email": ALICE})
+        assert shown.json() == {"model": expected, "effort": "medium"}
+
+
 async def test_an_agent_on_a_managed_picker_starts_on_its_default_and_old_pins_move(
     client_for: Any,  # noqa: F811
     db_uri: str,

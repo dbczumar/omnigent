@@ -533,6 +533,26 @@ def _lists(rows: list[Any], model: str) -> bool:
     )
 
 
+def cli_states_configured_default(rows: Iterable[Any]) -> bool:
+    """Whether the host's CLI runs a default the user configured, per its catalog rows.
+
+    :param rows: The host's model-options rows for one harness.
+    """
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
+
+    return any(
+        isinstance(row, Mapping)
+        and (
+            row.get(CONFIGURED_DEFAULT_KEY) is True
+            or isinstance(row.get(CONFIGURED_HIDDEN_DEFAULT_KEY), str)
+        )
+        for row in rows
+    )
+
+
 async def default_model(
     harness: str,
     model_options: Callable[[str], Any],

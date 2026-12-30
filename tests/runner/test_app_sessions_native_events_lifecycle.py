@@ -1751,7 +1751,9 @@ async def test_codex_native_model_options_query_model_list(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["default", "other", "missing-spec", "invalid-config"])
+@pytest.mark.parametrize(
+    "case", ["default", "other", "missing-spec", "invalid-config", "hidden-pin"]
+)
 async def test_codex_model_catalog_writeback_uses_session_provider(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
@@ -1772,7 +1774,7 @@ async def test_codex_model_catalog_writeback_uses_session_provider(
     monkeypatch.setenv("CODEX_HOME", str(source_home))
     monkeypatch.setattr(codex, "_find_codex_cli", lambda: sys.executable)
     monkeypatch.setattr(codex_native_bridge, "_BRIDGE_ROOT", tmp_path / "bridges")
-    profile = "default" if case == "default" else "other"
+    profile = "default" if case in {"default", "hidden-pin"} else "other"
     spec = AgentSpec(
         spec_version=1,
         name="codex",
@@ -1812,9 +1814,20 @@ async def test_codex_model_catalog_writeback_uses_session_provider(
             {"id": "second-picker", "model": f"{provider}.schema.second"},
         ]
         fingerprint = codex.codex_catalog_fingerprint(codex.NativeCodexLaunch([], None, provider))
+        live = [dict(row, displayName="Live model") for row in rows]
+        if case == "hidden-pin" and provider == profile:
+            # config.toml pins a model the listing hides: the catalog has no default row.
+            rows = codex.mark_launch_default(rows, "hidden-model", configured=True)
         model_catalog_store.write_catalog("codex-native", fingerprint, rows)
         catalogs[provider], fingerprints[provider] = rows, fingerprint
-    live_rows = [dict(row, displayName="Live model") for row in catalogs[profile]]
+        if provider == profile:
+            live_rows = live
+    # A write-back keeps the hidden pin rather than crown Codex's own default.
+    written = (
+        codex.mark_launch_default(live_rows, "hidden-model", configured=True)
+        if case == "hidden-pin"
+        else live_rows
+    )
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     (codex_home / "config.toml").write_text('model = "second-picker"\n')
@@ -1885,8 +1898,8 @@ async def test_codex_model_catalog_writeback_uses_session_provider(
             )
             for provider in ("default", "other"):
                 expected = (
-                    live_rows
-                    if provider == profile and case in {"default", "other"}
+                    written
+                    if provider == profile and case in {"default", "other", "hidden-pin"}
                     else catalogs[provider]
                 )
                 assert (
