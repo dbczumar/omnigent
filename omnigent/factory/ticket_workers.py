@@ -1221,8 +1221,8 @@ class TicketWorkers:
                     and identity_key(_assigned_role(ticket)) == identity_key(role.id)
                     else None
                 )
-                text, key = brief or (COORDINATOR_RESTART_TEXT, "coordinator")
-                await self._deliver(project, session_id, text, key, owned)
+                text, brief_key = brief or (COORDINATOR_RESTART_TEXT, "coordinator")
+                await self._deliver(project, session_id, text, brief_key, owned)
                 _logger.info("Started coordinator %s for %s", session_id, project.id)
                 return session_id
         finally:
