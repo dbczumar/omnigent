@@ -132,6 +132,7 @@ import {
   hasServerQueuedInputs,
   holdsInitialDraft,
   isRateLimitHeld,
+  isServerOutageNotice,
   isStaleTempConvId,
   onPendingInitialPrompt,
   returnPendingInitialPrompt,
@@ -846,16 +847,21 @@ export function ChatPage() {
   // copy. A normal terminal runner launch keeps the standard Working shimmer
   // so startup does not introduce a second, special chat state.
   const spinUpInFlight = sandboxLaunching;
-  const showsWorking = computeShowsWorking(sessionStatus, {
-    hasPendingElicitation,
-    runnerOnline,
-    backgroundTaskCount,
-    // Optimistic: light up the moment this client dispatches, without waiting
-    // for the server's ``running``. The sidebar row already reads this same
-    // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
-    // server confirmed; now they agree immediately.
-    localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
-  });
+  // A send held for a server outage shows only its waiting line: no Working row, even while
+  // its resend is in flight, until the server accepts it.
+  const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
+  const showsWorking =
+    !outageWaiting &&
+    computeShowsWorking(sessionStatus, {
+      hasPendingElicitation,
+      runnerOnline,
+      backgroundTaskCount,
+      // Optimistic: light up the moment this client dispatches, without waiting
+      // for the server's ``running``. The sidebar row already reads this same
+      // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
+      // server confirmed; now they agree immediately.
+      localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
+    });
 
   // A fork of a coding session carries the source id in this label (set by
   // fork_conversation). It is provenance — it persists after the clone is

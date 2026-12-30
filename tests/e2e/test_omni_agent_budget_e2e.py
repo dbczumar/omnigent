@@ -128,12 +128,26 @@ async def test_a_tiny_limit_asks_once_pauses_the_team_and_resumes_when_raised(
     await _report_cost(client, worker, 1.2)
     await _turn_ends(client, worker)
     new = await file("Write the changelog", priority="urgent")
-    rows = await _tasks_when(
-        client,
-        agent_id,
-        lambda rows: rows[running]["paused"] == "budget" and rows[new]["paused"] == "budget",
-    )
-    assert len(_questions(rows)) == 1
+
+    def paused_and_reworded(rows: dict[str, Any]) -> bool:
+        # Pausing reads the spend at once; the reword lands when the turn's end is handled.
+        questions = _questions(rows)
+        return (
+            rows[running]["paused"] == "budget"
+            and rows[new]["paused"] == "budget"
+            and len(questions) == 1
+            and "has reached" in questions[0]["ask"]["question"]
+            and questions[0]["title"] == "This agent has reached its monthly spend limit"
+        )
+
+    rows = await _tasks_when(client, agent_id, paused_and_reworded)
+    # The 80% heads-up is reworded in place, never a second item, and still names no dollars.
+    (reached,) = _questions(rows)
+    assert reached["id"] == question["id"]
+    assert reached["title"] == "This agent has reached its monthly spend limit"
+    reworded = reached["ask"]["question"]
+    assert "has reached its monthly spend limit, so its new work is paused" in reworded
+    assert "$" not in reworded
 
     # No role session starts on the agent's board.
     identities = await client.get(f"/v1/projects/{agent_id}/identities", headers=HEADERS)

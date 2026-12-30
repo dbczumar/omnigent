@@ -85,14 +85,33 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> Non
     )
 
 
-def test_a_job_with_several_steps_is_handed_off_not_run_in_the_chat() -> None:
-    # Only a recorded task shows in the agent's Tasks tab and on the Tasks page.
-    assert "load the `omni-hand-off` skill" in OMNI_GUIDANCE
+def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
+    # A task is for work that needs tracking; a few minutes of local work needs none.
+    assert "a small change you can make and check here" in flat(OMNI_GUIDANCE)
     assert_lives_in(
-        "skill:omni-hand-off",
-        "that has several steps",
-        "never planned or worked through in this chat",
+        "skill:omni-quick-answers",
+        "A small change only the person sees, that you can make and check here in a few minutes",
+        "so don't record one",
     )
+    hand_off = skill_text("omni-hand-off")
+    assert "longer than a few minutes or has to wait on someone" in hand_off
+    assert "several steps" not in hand_off + flat(OMNI_GUIDANCE)
+    assert "never planned or worked through in this chat" not in hand_off
+
+
+def test_a_follow_up_goes_on_its_task_or_the_chat_not_a_new_task() -> None:
+    assert "A change to work you did here is done here too" in skill_text("omni-quick-answers")
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert "a change to work you did here is done here, with nothing recorded" in follow_up
+    assert "goes on that task" in follow_up
+    assert "Only new work is recorded as a new task" in follow_up
+
+
+def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
+    # The person doesn't know the word; a task's whereabouts is its own Tasks view.
+    for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
+        assert re.search(r"\btray\b", text, re.IGNORECASE) is None
+    assert "It'll report back when it's done." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:

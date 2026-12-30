@@ -41,6 +41,7 @@ import {
 } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
+import { ProjectRowIcon } from "@/shell/ProjectPicker";
 
 /** Refetch often enough that a new question shows up while the list is open. */
 const TASK_LIST_REFETCH_MS = 30_000;
@@ -74,12 +75,13 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, agent and date. Every row, group and sub-task row uses the same
- * widths, and empty cells keep their place, so nothing shifts with the text. A narrow list
- * moves category, agent and date to a second line under the title.
+ * stretches), category, agent and date. Agent and date keep fixed widths at the right edge,
+ * so they line up on every row; the category takes only its chip's width, up to 132px, and
+ * gives the rest to the title. A narrow list moves category, agent and date to a second line
+ * under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_132px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
@@ -211,6 +213,14 @@ export function TaskList({
           id={`group-${group.key}`}
           title={group.title}
           state={group.state}
+          icon={
+            group.kind === "project" ? (
+              <ProjectRowIcon className="size-[15px]" />
+            ) : group.kind === "agent" ? (
+              // Keeps the title in line with the other groups' titles.
+              <span aria-hidden="true" className="size-[15px] shrink-0" />
+            ) : undefined
+          }
           count={group.tasks.length}
         >
           {group.tasks.map((task) => (
@@ -249,12 +259,13 @@ export function TaskList({
   );
 }
 
-/** A group: a quiet bar with its state icon and count, which folds the rows under it. */
+/** A group: a quiet bar with its icon and count, which folds the rows under it. */
 function TaskGroup({
   id,
   testId = `global-tasks-${id}`,
   title,
   state,
+  icon,
   count,
   muted = false,
   open: controlledOpen,
@@ -265,6 +276,8 @@ function TaskGroup({
   testId?: string;
   title: string;
   state: RowState;
+  /** Replaces the state icon, for a project or agent group, which mixes states. */
+  icon?: ReactNode;
   count: number;
   /** Done's bar: no fill, gray text. */
   muted?: boolean;
@@ -291,7 +304,7 @@ function TaskGroup({
           onClick={() => setOpen(!open)}
         >
           <Chevron className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <TaskStateIcon state={state} />
+          {icon === undefined ? <TaskStateIcon state={state} /> : icon}
           <span>{title}</span>
           <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
         </button>

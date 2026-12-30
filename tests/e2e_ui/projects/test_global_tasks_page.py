@@ -149,7 +149,7 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     expect(row).to_be_visible(timeout=60_000)
     row.tap()
 
-    # The first open starts the viewer's chat with the agent about the task.
+    # Before the agent has a thread, the new-chat page carries the task in its tray.
     tray = page.get_by_test_id("composer-task-tray")
     expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
@@ -159,6 +159,18 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     page.go_back()
     expect(page).to_have_url(re.compile(r"/inbox$"), timeout=30_000)
     expect(row).to_be_visible(timeout=30_000)
+
+    # Opening it again and sending a first message creates the thread, which opens focused on
+    # the task with its detail, and the message carries the task.
+    row.tap()
+    expect(tray).to_have_text(re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=30_000)
+    page.get_by_placeholder(re.compile(rf"Ask Helper {suffix} anything")).fill("Start on this.")
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/c/"), timeout=60_000)
+    expect(page.get_by_test_id("composer-task-tray")).to_have_text(
+        re.compile(rf"Chatting about\s*{re.escape(title)}"), timeout=60_000
+    )
+    expect(page.get_by_test_id("task-detail")).to_be_visible(timeout=60_000)
 
 
 @_DESKTOP
@@ -314,3 +326,64 @@ def test_phone_a_long_token_wraps_and_reply_and_send_keep_a_full_hit_area(
     _desktop_sized_with_a_full_hit_area(send)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-long-token.png"), full_page=True)
+
+
+_WIDE = pytest.mark.browser_context_args(viewport={"width": 1500, "height": 900})
+# The row's fixed columns and gaps: state icon, agent, date, and four 10px gaps.
+_ROW_FIXED_PX = 15 + 18 + 58 + 4 * 10
+
+
+@_WIDE
+@pytest.mark.timeout(300)
+def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"room-{uuid.uuid4().hex[:6]}")
+    plain = _post(
+        base_url,
+        f"/v1/projects/{board}/tickets",
+        {
+            "title": "Write the migration guide for the new storage layout, covering every "
+            "step from the first backup through the final cut-over and the rollback plan"
+        },
+    )
+    tagged = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Rotate the keys"})
+    me = str(tagged["requested_by"])
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(tagged["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "category", "value": "Incidents"}],
+        ),
+    )
+    page.goto(f"{base_url}/inbox")
+    plain_id, tagged_id = str(plain["id"]), str(tagged["id"])
+    expect(page.get_by_test_id(f"task-row-category-{tagged_id}")).to_have_text(
+        "Incidents", timeout=60_000
+    )
+    expect(page.get_by_test_id(f"task-row-line-{plain_id}")).to_be_visible()
+
+    def box(test_id: str) -> dict[str, float]:
+        found = page.get_by_test_id(test_id).bounding_box()
+        assert found is not None, test_id
+        return found
+
+    # An empty category cell takes no width, so the title gets all but the fixed columns.
+    line = box(f"task-row-line-{plain_id}")
+    title = box(f"task-row-title-{plain_id}")
+    assert title["width"] >= line["width"] - _ROW_FIXED_PX - 2, (title, line)
+    # With or without a category, every row's agent and date sit in the same place.
+    for cell in ("agent", "when"):
+        assert (
+            abs(box(f"task-row-{cell}-{plain_id}")["x"] - box(f"task-row-{cell}-{tagged_id}")["x"])
+            < 1
+        )
+    # A category sits just before the agent, at its chip's width.
+    chip = box(f"task-row-category-{tagged_id}")
+    agent = box(f"task-row-agent-{tagged_id}")
+    assert 0 < chip["width"] <= 132, chip
+    assert abs(chip["x"] + chip["width"] + 10 - agent["x"]) < 1.5, (chip, agent)
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))

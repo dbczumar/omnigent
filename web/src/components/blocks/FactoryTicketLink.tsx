@@ -26,7 +26,7 @@ import { openTasksTab } from "@/store/sessionTasksActions";
 import { openTask, showTaskDetail, type FocusedTaskRef } from "@/store/taskFocus";
 import { ticketAssignee } from "@/projectHome/factoryTicketLabels";
 import { readFactorySettings, useFactoryFeature } from "@/projectHome/useFactoryProject";
-import { openAgentTaskChat } from "@/pages/globalTasks/openGlobalTask";
+import { openAgentTask } from "@/pages/globalTasks/openGlobalTask";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 const SUMMARY_QUERY_OPTIONS = {
@@ -149,7 +149,7 @@ async function openAgentChatTask(
     title: ticket.title,
   };
   try {
-    await openAgentTaskChat({ id: projectId }, task, navigate, conversationId);
+    await openAgentTask({ id: projectId }, task, navigate, conversationId);
   } catch {
     openTask(conversationId, task);
     showTaskDetail(conversationId);

@@ -16,6 +16,7 @@ import pytest
 from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import HANDED_OFF_LABEL, NEEDS_HUMAN_LABEL, WAITING_LABEL
 from omnigent.factory.ticket_store import (
@@ -37,6 +38,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_THREAD_LABEL,
     hand_off_item_id,
 )
+from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -47,6 +49,7 @@ from tests.server.routes.test_factory_identity_sessions import (
 )
 from tests.server.test_omni_agent_sessions import _agent_project
 from tests.server.test_omni_failure_watch import _first_stage, _RecordingDelivery, _say
+from tests.server.test_project_access_provider import BOB
 
 
 async def _boards(client: Any, db_uri: str) -> tuple[str, str]:
@@ -542,6 +545,8 @@ async def test_a_receivers_ask_is_pointed_at_not_copied_onto_the_chats_ticket(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == hand.sender.id)
     assert row["hand_off"]["asking"] == {"project_id": builder_id, "ticket_id": hand.receiver.id}
+    assert row["needs_you"] is True
+    assert row["waiting_on"]["ticket_id"] == hand.receiver.id
 
     tickets.update_ticket(
         builder_id,
@@ -555,6 +560,8 @@ async def test_a_receivers_ask_is_pointed_at_not_copied_onto_the_chats_ticket(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == hand.sender.id)
     assert row["hand_off"]["asking"] is None
+    assert row["needs_you"] is False
+    assert row["waiting_on"] is None
 
 
 @pytest.mark.asyncio
@@ -580,6 +587,81 @@ async def test_two_records_of_one_request_show_one_row(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     shown = [entry["id"] for entry in listed if entry["id"] in (hand.sender.id, hand.twin.id)]
     assert len(shown) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_records_of_one_request_that_asks_show_one_row_with_the_ask(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id, fillers=2, twin=True)
+    assert hand.twin is not None
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            {"key": ASKED_BY_LABEL, "value": hand.chat.id},
+            {"key": NEEDS_HUMAN_LABEL, "value": "Ship to production?"},
+        ],
+    )
+
+    with patch(
+        "omnigent.factory.global_tasks.now_epoch", return_value=hand.sender.created_at + 60
+    ):
+        listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    shown = [entry for entry in listed if entry["id"] in (hand.sender.id, hand.twin.id)]
+    assert len(shown) == 1
+    assert shown[0]["needs_you"] is True
+    assert [entry["ticket_id"] for entry in shown[0]["waiting_on_all"]] == [hand.receiver.id]
+
+
+@pytest.mark.asyncio
+async def test_an_ask_on_a_board_the_viewer_cannot_reach_does_not_need_them(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id,
+        hand.receiver.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[
+            {"key": ASKED_BY_LABEL, "value": hand.chat.id},
+            {"key": NEEDS_HUMAN_LABEL, "value": "Ship to production?"},
+        ],
+    )
+    shares = SqlProjectShareProvider(db_uri)
+    projects = SqlAlchemyProjectStore(db_uri)
+
+    def bobs_row() -> dict[str, Any]:
+        with patch(
+            "omnigent.factory.global_tasks.now_epoch", return_value=hand.sender.created_at + 60
+        ):
+            listed = list_tasks(factory, BOB, show="all", project_id=omni_id)["data"]
+        return next(entry for entry in listed if entry["id"] == hand.sender.id)
+
+    # A Manager of the chat's board only: the ask is on a board Bob can't answer on.
+    shares.grant(projects.get(omni_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    row = bobs_row()
+    assert row["hand_off"]["asking"] is not None
+    assert row["needs_you"] is False
+    assert row["waiting_on"] is None
+    assert row["waiting_on_all"] == []
+
+    # Once he manages the agent's board too, the question is his.
+    shares.grant(projects.get(builder_id, user_id=ALICE), BOB, LEVEL_MANAGE, actor=ALICE)
+    row = bobs_row()
+    assert row["needs_you"] is True
+    assert row["waiting_on"]["ticket_id"] == hand.receiver.id
 
 
 @pytest.mark.asyncio
@@ -895,6 +977,12 @@ async def test_a_question_on_the_receivers_sub_task_is_pointed_at(
         listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
     row = next(entry for entry in listed if entry["id"] == hand.sender.id)
     assert row["hand_off"]["asking"] == {"project_id": builder_id, "ticket_id": sub_task.id}
+    # The person's own task needs them, with the question, answered on the sub-task.
+    assert row["needs_you"] is True
+    assert row["waiting_on"]["project_id"] == builder_id
+    assert row["waiting_on"]["ticket_id"] == sub_task.id
+    assert row["waiting_on"]["needs_human"] == "OK to run npm install?"
+    assert row["waiting_on_all"] == [row["waiting_on"]]
 
 
 def _older_request(

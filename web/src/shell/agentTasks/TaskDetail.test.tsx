@@ -871,7 +871,7 @@ it("on a phone, the tray opens an agent chat's task over the chat", async () => 
   expect(await within(dialog).findByTestId("factory-ticket-agent-assignee")).toHaveTextContent(
     "Omni",
   );
-  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("false");
+  expect(screen.getByLabelText("Detail shown")).toHaveTextContent("true");
 });
 
 function LinkedChat() {
@@ -1071,12 +1071,12 @@ it("reads the task's state as the Tasks page does, never its board stage", async
   expect(panel).not.toHaveTextContent("Build");
 });
 
-it("says Not started when the Tasks list says nobody has picked the task up", async () => {
+it("says To do when the Tasks list says nobody has picked the task up", async () => {
   server.ticket = { ...server.ticket, ask: null };
   server.started = false;
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await waitFor(() =>
-    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started"),
+    expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do"),
   );
 });
 
@@ -1108,7 +1108,7 @@ it("names who a handed-off task went to, not its raw labels, and never says Stuc
       "Builder · not started yet",
     ),
   );
-  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("Not started");
+  expect(screen.getByTestId("factory-ticket-task-state")).toHaveTextContent("To do");
   const panel = screen.getByTestId("factory-ticket-panel");
   for (const raw of ["omni-via", "conv_thread", "conv_chat", "which does it"])
     expect(panel).not.toHaveTextContent(raw);

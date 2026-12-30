@@ -2532,6 +2532,129 @@ async def test_a_board_role_that_keeps_stopping_is_capped_and_flagged_once(
 
 
 @pytest.mark.asyncio
+async def test_a_board_role_s_revive_cap_and_flag_hold_across_restarts_of_the_server(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    # Each deploy starts a new watch: the cap and the one flag come from the board, not memory.
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+
+    def new_watch() -> FailureWatch:
+        return FailureWatch(
+            board.factory,
+            board.conversations,
+            _RecordingDelivery(),
+            start_role=starts,
+            clock=lambda: clock[0],
+        )
+
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 2):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await new_watch().check_once()
+        if starts.started:
+            board.conversations.archive_conversation_if_project(
+                starts.started[-1], expected_project_id=board.project_id
+            )
+    assert len(starts.calls) == BOARD_REVIVES_PER_WINDOW
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    revives = [event for event in lines if event.payload[MARKER_KEY]["kind"] == "revive"]
+    assert {event.payload[MARKER_KEY]["identity"] for event in revives} == {board.roles.router}
+    stuck = [event for event in lines if event.payload[MARKER_KEY]["kind"] == "stuck"]
+    assert len(stuck) == 1
+
+
+_RUNNER_NOT_STARTED = {
+    LATEST_ACTIVITY_ERROR_LABEL_KEY: "error",
+    "omnigent.last_task_error_code": "runner_failed_to_start",
+    "omnigent.last_task_error_message": (
+        "The runner on laptop didn't start within 2 minutes. Restart it, or pick another host."
+    ),
+}
+
+
+@pytest.mark.asyncio
+async def test_a_board_role_whose_runner_never_started_is_started_afresh_then_flagged(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(board.coordinator, _RUNNER_NOT_STARTED)
+    starts = _RoleStarts(db_uri)
+    delivery = _RecordingDelivery()
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    # A brief to a session whose runner never started fails at once: it's started afresh.
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+    assert board.coordinator not in [target for target, _ in delivery.sent]
+
+    # Every fresh start fails the same way: the cap holds, then one flag names the cause.
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 1):
+        board.conversations.set_labels(starts.started[-1], _RUNNER_NOT_STARTED)
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert len(starts.calls) == BOARD_REVIVES_PER_WINDOW
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    stuck = [event for event in lines if event.payload[MARKER_KEY]["kind"] == "stuck"]
+    assert [event.payload["text"] for event in stuck] == [
+        "Flagged Stuck: the coordinator has been started again 3 times in an hour and its "
+        "runner never started: The runner on laptop didn't start within 2 minutes. Restart it, "
+        "or pick another host.."
+    ]
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None and "needs-human" in [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
+async def test_a_board_role_no_host_can_run_is_flagged_at_once_and_not_started(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    board.conversations.set_labels(
+        board.coordinator,
+        {
+            **_RUNNER_NOT_STARTED,
+            "omnigent.last_task_error_message": (
+                "No online host of yours has Codex set up. Set it up on a host, then restart "
+                "the task."
+            ),
+        },
+    )
+    starts = _RoleStarts(db_uri)
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    for _ in range(3):
+        clock[0] += RESTART_COOLDOWN_S + 1
+        await watch.check_once()
+    assert starts.calls == []
+    lines = _watch_events(board.tickets, board.project_id, board.ticket.id)
+    assert [event.payload["text"] for event in lines] == [
+        "Flagged Stuck: the coordinator can't start: no host can run this harness. No online "
+        "host of yours has Codex set up. Set it up on a host, then restart the task.."
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_board_flag_clears_itself_once_the_role_runs_again_and_leaves_other_work_alone(
     client_for: Any,  # noqa: F811
     db_uri: str,
