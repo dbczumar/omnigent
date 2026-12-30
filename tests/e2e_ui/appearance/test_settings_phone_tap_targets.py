@@ -24,7 +24,8 @@ from tests.e2e_ui.collaboration._multi_user_server import (
 _OWNER = {"X-Forwarded-Email": ADMIN_EMAIL}
 _TAP_PX = 44
 
-# Every visible control in the touch scope: its name, its box, and its ::after hit area.
+# Every visible control in the touch scope: its name, its box, and its hit area (its ::after,
+# or for a native checkbox the label that wraps it).
 _MEASURE_CONTROLS = """root => [...root.querySelectorAll(
     'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"],'
     + ' [role="combobox"], [role="switch"], [role="checkbox"]'
@@ -33,13 +34,17 @@ _MEASURE_CONTROLS = """root => [...root.querySelectorAll(
   .map(el => {
     const box = el.getBoundingClientRect();
     const after = getComputedStyle(el, '::after');
+    const native = el.matches('input[type="checkbox"], input[type="radio"]');
+    const label = native ? el.closest('label')?.getBoundingClientRect() : null;
     return {
       name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 40) || el.tagName,
-      role: el.getAttribute('role') || el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || (native ? 'checkbox' : el.tagName.toLowerCase()),
       width: box.width,
       height: box.height,
-      hitWidth: after.content === 'none' ? 0 : parseFloat(after.width) || 0,
-      hitHeight: after.content === 'none' ? 0 : parseFloat(after.height) || 0,
+      hitWidth: native ? label?.width ?? 0
+        : after.content === 'none' ? 0 : parseFloat(after.width) || 0,
+      hitHeight: native ? label?.height ?? 0
+        : after.content === 'none' ? 0 : parseFloat(after.height) || 0,
     };
   })"""
 

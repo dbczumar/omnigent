@@ -580,7 +580,8 @@
 }
 
 /* Settings pages: every control is a tap target on a phone, including a Retry inside an alert.
-   Switches and checkboxes keep their size and get the same 44px as an invisible hit area. */
+   Switches and checkboxes keep their size and get the same 44px as an invisible hit area, or,
+   for a native checkbox, from its label. */
 .settings-touch
   :is(
     button,
@@ -590,8 +591,21 @@
     textarea,
     [role="button"],
     [role="combobox"]
-  ):not([role="switch"], [role="checkbox"], [data-streamdown], [data-streamdown] *) {
+  ):not(
+    [role="switch"],
+    [role="checkbox"],
+    [type="checkbox"],
+    [type="radio"],
+    [data-streamdown],
+    [data-streamdown] *
+  ) {
   @apply mobile-touch-target;
+}
+
+.settings-touch label:has(> input:is([type="checkbox"], [type="radio"])) {
+  @variant max-md {
+    min-height: 44px;
+  }
 }
 
 .settings-touch :is([role="switch"], [role="checkbox"]) {
