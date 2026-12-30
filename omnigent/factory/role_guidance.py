@@ -195,8 +195,10 @@ the event author or permission to act as that owner. Read the current source bef
 Move a ticket to a `done` end stage only when the agreed outcome is delivered and checked,
 or to a `cancelled` one when the work is dropped, a duplicate or no longer wanted. Either
 way, post its final update: one plain-language comment for people, with `final` set to
-true, saying what was delivered or decided, what it means for them, any caveats or
-follow-ups, and links to the key evidence."""
+true, leading with what was delivered or decided, then what it means for them, any caveats
+or follow-ups, and links to the key evidence. A delivery problem the person can fix is one
+plain sentence; one only engineers can fix goes in a comment for agents. Never name a
+session id or quote a raw error."""
 
 _BOARD_BASICS += (
     "\n\n### Shared project memory\n"

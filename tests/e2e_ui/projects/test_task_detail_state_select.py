@@ -61,15 +61,14 @@ def _agent_task(base_url: str, title: str) -> tuple[str, str]:
     project_id = str(agent["project_id"])
     task = _post(base_url, f"/v1/projects/{project_id}/tickets", {"title": title})
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": project_id, "labels": {"omni_agent_thread": agent["id"]}},
+        timeout=30.0,
     )
     created.raise_for_status()
     thread_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{thread_id}",
-        json={"project_id": project_id, "labels": {"omni_agent_thread": agent["id"]}},
-        timeout=20.0,
-    ).raise_for_status()
     httpx.put(
         f"{base_url}/v1/omni-agents/{agent['id']}/thread",
         json={"conversation_id": thread_id},

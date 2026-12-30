@@ -483,6 +483,9 @@ async def test_probe_codex_model_options_probes_every_launch_shape(
 
     expected_rows = [{"id": "gpt-5.6-sol"}, {"id": "gpt-5.5"}]
     expected_rows[0 if config_model is None else 1]["isDefault"] = True
+    if config_model is not None:
+        # config.toml's model is the user's own default.
+        expected_rows[1][model_catalog_store.CONFIGURED_DEFAULT_KEY] = True
     assert rows == expected_rows
     expected_launch = spec_launch if supplied else ambient
     assert captured["config_overrides"] == expected_launch.config_overrides

@@ -88,6 +88,8 @@ _TRANSCRIPT_POLL_S = 1.0
 RESOLVING_CLAIM_STALE_S = 10 * 60
 # How far back the startup sweep looks for runs whose outcome was never recorded.
 _SWEEP_LOOKBACK_S = 24 * 60 * 60
+#: After the startup sweep, how often runs whose recording failed or gave up are retried.
+SWEEP_EVERY_S = 5 * 60
 _SWEEP_RUNS_PER_TASK = 20
 
 # A fire opens a slot; the session it creates on an agent's project fills it with the
@@ -695,6 +697,7 @@ def resolve_run_outcome(
     require_reply: bool = False,
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
+    require_outcome_line: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
@@ -703,6 +706,8 @@ def resolve_run_outcome(
         prompt, which a later turn's end can still bring.
     :param error_code: The turn's failure code, when it failed; a budget refusal ends the run.
     :param task_store: Where a run the budget ended is marked failed.
+    :param require_outcome_line: Record nothing until the reply carries the line the brief
+        asks for, so a turn still running isn't closed on an intermediate message.
     :returns: Whether this call recorded the outcome.
     """
     conversation_id = run.conversation_id
@@ -745,7 +750,14 @@ def resolve_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
-        if require_reply and reply is None:
+        # A later sweep reads whatever turn the session is on, which may be a person's own.
+        if (
+            (require_reply and reply is None)
+            or (require_outcome_line and not has_outcome_line(reply))
+            or (
+                require_outcome_line and not is_agent_run_turn(conversation_store, conversation_id)
+            )
+        ):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
         source = match_source(run.trigger_key)
@@ -770,8 +782,12 @@ def resolve_run_outcome(
         thread = run_thread(run, reply)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
+        # A ticket named by an attempt that failed before recording its outcome.
+        named = conversation_store.get_labels(conversation_id, (ticket_key,)).get(ticket_key)
         open_task = _find_open_task(factory, project, task, thread, title)
-        if open_task is not None and _added_to_task(
+        if named is not None and (open_task is None or open_task.id != named):
+            labels[ticket_key] = named
+        elif open_task is not None and _added_to_task(
             factory,
             project,
             open_task,
@@ -792,6 +808,8 @@ def resolve_run_outcome(
                 labels[ticket_key] = _file_task(
                     factory, project, task, outcome, conversation_id, thread
                 )
+                # Named at once, so a retry after a failed write below doesn't file it again.
+                conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
@@ -929,12 +947,16 @@ def sweep_unrecorded_outcomes(
     conversation_store: ConversationStore,
     factory: FactoryRuntime | None,
     now: float | None = None,
+    require_outcome_line: bool = False,
 ) -> int:
     """Record the outcome of recent agent runs that finished without one.
 
     A restart can stop a recording midway, leaving its claim behind, or before it
-    starts. Run once claims from before the restart are stale.
+    starts; first run once claims from before the restart are stale. A recording can
+    also fail, or give up waiting for a slow reply, while the server runs, so it's
+    run again on a timer, then recording only replies that end the way the brief asks.
 
+    :param require_outcome_line: Passed to :func:`resolve_run_outcome`.
     :returns: How many outcomes it recorded.
     """
     from omnigent.db.db_models import workspace_scope
@@ -967,6 +989,7 @@ def sweep_unrecorded_outcomes(
                             project=project,
                             require_reply=True,
                             task_store=task_store,
+                            require_outcome_line=require_outcome_line,
                         )
                     ):
                         recorded += 1
@@ -975,29 +998,57 @@ def sweep_unrecorded_outcomes(
     return recorded
 
 
+class OutcomeSweep:
+    """The outcome sweep's thread: once after startup, then every :data:`SWEEP_EVERY_S`."""
+
+    def __init__(self, sweep: Callable[[bool], None], *, first_s: float, every_s: float) -> None:
+        self._sweep = sweep
+        self._first_s = first_s
+        self._every_s = every_s
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="omni-agent-outcome-sweep", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def cancel(self) -> None:
+        self._stopped.set()
+
+    def _run(self) -> None:
+        if self._stopped.wait(self._first_s):
+            return
+        self._sweep(False)
+        while not self._stopped.wait(self._every_s):
+            self._sweep(True)
+
+
 def start_outcome_sweep(
     *,
     task_store: ScheduledTaskStore,
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
-) -> threading.Timer:
-    """Run :func:`sweep_unrecorded_outcomes` once, after claims from before startup go stale."""
+    every_s: float = SWEEP_EVERY_S,
+) -> OutcomeSweep:
+    """Run :func:`sweep_unrecorded_outcomes` after claims from before startup go stale, then
+    again every *every_s*.
+    """
 
-    def sweep() -> None:
+    def sweep(require_outcome_line: bool) -> None:
         try:
             sweep_unrecorded_outcomes(
                 task_store=task_store,
                 conversation_store=conversation_store,
                 factory=factory_getter(),
+                require_outcome_line=require_outcome_line,
             )
         except Exception:
             _logger.exception("omni agent: the run outcome sweep failed")
 
-    timer = threading.Timer(RESOLVING_CLAIM_STALE_S, sweep)
-    timer.name = "omni-agent-outcome-sweep"
-    timer.daemon = True
-    timer.start()
-    return timer
+    outcome_sweep = OutcomeSweep(sweep, first_s=RESOLVING_CLAIM_STALE_S, every_s=every_s)
+    outcome_sweep.start()
+    return outcome_sweep
 
 
 def run_finished_hook(

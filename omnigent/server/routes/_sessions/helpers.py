@@ -13849,6 +13849,18 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
+
+    for key in list(labels):
+        if key.casefold() == INLINE_JOB_GUARD_LABEL_KEY:
+            # The scorecard reads it as what the long-turn guard did in this session.
+            if not at_creation:
+                raise OmnigentError(
+                    "The long-turn guard's counts are server-owned",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            # A /clear copies its predecessor's labels; a new session counts its own.
+            del labels[key]
     if AUTO_COMPACT_WINDOW_LABEL_KEY in labels:
         if not at_creation:
             raise OmnigentError(

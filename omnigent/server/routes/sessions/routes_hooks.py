@@ -40,7 +40,8 @@ from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACH
 from omnigent.omni_agents.inline_jobs import (
     INLINE_JOB_MESSAGE,
     allow_window,
-    inline_job_verdict,
+    inline_job_check,
+    record_inline_job_verdict,
     writes_files,
 )
 from omnigent.omni_agents.inline_jobs import REFUSED as INLINE_JOB_REFUSED
@@ -1478,15 +1479,22 @@ def register_hooks_routes(
             and isinstance(data, dict)
             and writes_files(str(data.get("name") or ""), data.get("arguments"))
         ):
-            verdict = await asyncio.to_thread(
-                inline_job_verdict,
+            verdict, turn_started = await asyncio.to_thread(
+                inline_job_check,
                 conversation_store,
                 session_id,
                 data.get("name"),
                 data.get("arguments"),
             )
-            if verdict is not None:
+            if verdict is not None and turn_started is not None:
                 observe_inline_job_guard(session_id, verdict, str(data.get("name")))
+                await asyncio.to_thread(
+                    record_inline_job_verdict,
+                    conversation_store,
+                    session_id,
+                    verdict,
+                    turn_started,
+                )
             if verdict == INLINE_JOB_REFUSED:
                 return Response(
                     content=json.dumps(

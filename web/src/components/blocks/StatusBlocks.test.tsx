@@ -1949,12 +1949,24 @@ describe("TaskNotice", () => {
     fireEvent.click(toggle);
 
     const detail = screen.getByTestId("task-notice-detail");
+    // Expanded, the line drops its preview: the result below says it in full.
+    expect(screen.getByRole("note")).toHaveTextContent(/^The export task is done Hide result/);
     expect(detail.querySelector("h2")).toHaveTextContent("What changed");
     expect(detail).toHaveTextContent("Each writer gets its own folder.");
     expect(detail.querySelectorAll("li")).toHaveLength(2);
     expect(detail).not.toHaveTextContent("**");
     fireEvent.click(screen.getByRole("button", { name: "Hide result" }));
     expect(screen.queryByTestId("task-notice-detail")).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "The export task is done: What changed Each writer gets its own folder…",
+    );
+  });
+
+  it("keeps a stuck line whole while its result is expanded", () => {
+    const text = "The import task is stuck: the copy is done: the check still fails.";
+    render(<TaskNotice text={text} detail="The check fails on row 3." />);
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByRole("note")).toHaveTextContent(text);
   });
 
   it("offers no result toggle on a line without one", () => {

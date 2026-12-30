@@ -125,6 +125,7 @@ def test_claude_terminal_request_pins_launch_cwd(tmp_path, monkeypatch) -> None:
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("API_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("MCP_SERVER_CONNECTION_BATCH_SIZE", raising=False)
     bridge_dir = _test_bridge_dir(tmp_path, monkeypatch)
     body = claude_native._claude_terminal_request(
         ("--resume", "claude-session", "-p", "hi"),
@@ -147,6 +148,7 @@ def test_claude_terminal_request_pins_launch_cwd(tmp_path, monkeypatch) -> None:
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_ENV_FILE": claude_native.claude_tool_env_file(),
         "API_TIMEOUT_MS": "120000",
+        "MCP_SERVER_CONNECTION_BATCH_SIZE": "64",
     }
     assert spec["os_env_type"] == "caller_process"
     # Claude Code emits long interactive transcripts; this value is
@@ -464,6 +466,7 @@ def test_claude_terminal_request_injects_claude_config(tmp_path, monkeypatch) ->
     )
 
     monkeypatch.delenv("API_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("MCP_SERVER_CONNECTION_BATCH_SIZE", raising=False)
     body = claude_native._claude_terminal_request(
         ("--print", "hi"),
         command="claude",
@@ -484,6 +487,7 @@ def test_claude_terminal_request_injects_claude_config(tmp_path, monkeypatch) ->
         "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_ENV_FILE": claude_native.claude_tool_env_file(),
         "API_TIMEOUT_MS": "120000",
+        "MCP_SERVER_CONNECTION_BATCH_SIZE": "64",
         "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
     }
     args = spec["args"]
@@ -11086,6 +11090,20 @@ def test_auto_compact_window_yields_to_an_explicit_launch_env(
     window_kwargs = {} if window is None else {"auto_compact_window": window}
     terminal_env = claude_native.build_native_claude_terminal_env(None, **window_kwargs)
     assert terminal_env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") == expected
+
+
+@pytest.mark.parametrize(("inherited", "expected"), [(None, "64"), ("4", None)])
+def test_mcp_servers_start_together_unless_the_launch_env_sets_a_batch_size(
+    inherited: str | None,
+    expected: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Omnigent's MCP server isn't queued behind the user's; an explicit batch size wins."""
+    monkeypatch.delenv("MCP_SERVER_CONNECTION_BATCH_SIZE", raising=False)
+    if inherited is not None:
+        monkeypatch.setenv("MCP_SERVER_CONNECTION_BATCH_SIZE", inherited)
+    terminal_env = claude_native.build_native_claude_terminal_env(None)
+    assert terminal_env.get("MCP_SERVER_CONNECTION_BATCH_SIZE") == expected
 
 
 def test_a_legacy_window_label_without_the_identity_binding_sets_no_env(
