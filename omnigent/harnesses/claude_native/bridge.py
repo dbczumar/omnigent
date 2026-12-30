@@ -427,10 +427,12 @@ _TOOLS_CHANGED_POST_TIMEOUT_S = 10.0
 _TOOLS_CHANGED_BODY_MAX_BYTES = 4096
 # Longest a tools-changed POST may wait for Claude to list the tools again.
 TOOLS_RELIST_MAX_WAIT_S = 10.0
-# Counts tools/list answers this serve-mcp process has sent, so a tools-changed
-# POST can wait until Claude has listed the tools it announced.
+# Numbers the tools/list requests this serve-mcp process has begun, and keeps the
+# newest number answered, so a tools-changed POST waits only for a list built after
+# it arrived: an answer begun earlier may still carry the old relay's tools.
 _TOOLS_LISTED = threading.Condition()
-_tools_listed_count = 0
+_tools_lists_begun = 0
+_newest_tools_list_served = 0
 # Active dispatch budget; each call excludes its own bounded approval waits.
 _TOOL_CALL_TIMEOUT_S = 300.0
 # A tool's own longer timeout raises its budget, plus time for the result to
@@ -11616,7 +11618,7 @@ def _handler_factory(
                 else 0.0
             )
             with _TOOLS_LISTED:
-                listed_before = _tools_listed_count
+                begun_before = _tools_lists_begun
             notification_queue.put(
                 {
                     "jsonrpc": "2.0",
@@ -11628,7 +11630,7 @@ def _handler_factory(
             if wait_s > 0:
                 with _TOOLS_LISTED:
                     relisted = _TOOLS_LISTED.wait_for(
-                        lambda: _tools_listed_count > listed_before, timeout=wait_s
+                        lambda: _newest_tools_list_served > begun_before, timeout=wait_s
                     )
             self._send_json({"ok": True, "relisted": relisted})
 
@@ -12672,6 +12674,7 @@ def _handle_and_write_mcp_request(
     heartbeat = _McpProgressHeartbeat(progress_token, stdout_lock, framed=framed)
     if method == "initialize":
         _startup_trace.record("initialize_received")
+    list_number = _begin_tools_list() if method == "tools/list" else 0
     try:
         with heartbeat:
             result = _handle_mcp_request(method, params, bridge_dir)
@@ -12695,16 +12698,32 @@ def _handle_and_write_mcp_request(
                 _startup_trace.record("initialize_answered")
             elif method == "tools/list":
                 _startup_trace.record("tools_list_served")
-                _record_tools_listed()
+                _record_tools_listed(list_number)
     finally:
         request_slots.release()
 
 
-def _record_tools_listed() -> None:
-    """Count one tools/list answer and wake any tools-changed POST waiting for it."""
-    global _tools_listed_count
+def _begin_tools_list() -> int:
+    """
+    Number one tools/list request before it reads the relay.
+
+    :returns: The request's number, e.g. ``3``.
+    """
+    global _tools_lists_begun
     with _TOOLS_LISTED:
-        _tools_listed_count += 1
+        _tools_lists_begun += 1
+        return _tools_lists_begun
+
+
+def _record_tools_listed(list_number: int) -> None:
+    """
+    Mark a tools/list answer sent and wake any tools-changed POST waiting for it.
+
+    :param list_number: The number ``_begin_tools_list`` gave the request.
+    """
+    global _newest_tools_list_served
+    with _TOOLS_LISTED:
+        _newest_tools_list_served = max(_newest_tools_list_served, list_number)
         _TOOLS_LISTED.notify_all()
 
 

@@ -7783,15 +7783,22 @@ def create_runner_app(
         if await_notify:
             await _notify_tools_changed()
         else:
-            tools_listed = asyncio.Event()
+            # Only a Claude-native turn waits for the relist. Other harnesses pass
+            # their own bridge dir and would hold a shared notification worker
+            # for nothing.
+            await_relist = explicit_bridge_dir is None
+            tools_listed = asyncio.Event() if await_relist else None
             with scheduled_run_scope(None, session_id=session_id):
                 _notify_task = asyncio.create_task(
-                    _notify_tools_changed(RELAY_TOOLS_LISTED_WAIT_S, tools_listed),
+                    _notify_tools_changed(
+                        RELAY_TOOLS_LISTED_WAIT_S if await_relist else 0.0, tools_listed
+                    ),
                     name=f"tools-changed:{session_id}",
                 )
             _background_tasks.add(_notify_task)
             _notify_task.add_done_callback(_background_tasks.discard)
-            _relay_tools_listed[session_id] = tools_listed
+            if tools_listed is not None:
+                _relay_tools_listed[session_id] = tools_listed
 
         if remaining_mcp is not None:
             pending_mcp = remaining_mcp
