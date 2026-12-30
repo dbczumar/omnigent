@@ -7967,7 +7967,12 @@ def create_app(
             # Off the connect path: it lists every session on the host's owner's hosts.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
-                    host_id, owner, conversation_store, host_store, host_registry
+                    host_id,
+                    owner,
+                    conversation_store,
+                    host_store,
+                    host_registry,
+                    agent_store=app.state.agent_store,
                 ),
                 name=f"budget-sweep-{host_id}",
             )

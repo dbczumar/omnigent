@@ -15,7 +15,8 @@ import httpx
 import pytest
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory import project_settings
+from omnigent.factory import project_settings, tickets
+from omnigent.factory.access import FactoryCaller
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_SETTING
 from omnigent.factory.identity_store import (
     LEAD_IDENTITY_UUID,
@@ -43,6 +44,7 @@ from omnigent.native.native_coding_agents import (
     CLAUDE_NATIVE_CODING_AGENT,
     CODEX_NATIVE_AGENT_NAME,
 )
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.planes.session_harness import (
     resolve_continuation_harness,
@@ -471,6 +473,7 @@ async def test_tools_call_the_board_in_process_as_the_session(
         ("in_progress", None),
         ("review", None),
         ("done", "done"),
+        ("canceled", "cancelled"),
     ]
     # An unset limit reads as ten, and the owner's next change shows on the same session's
     # next read, without a restart.
@@ -770,6 +773,50 @@ async def test_write_tools_return_a_receipt_without_the_ticket_body(
             assert receipt["ask"] == {key: full["ask"][key] for key in ("reason", "responders")}
         else:
             assert receipt["ask"] is None
+
+
+async def test_reading_or_writing_an_uncategorized_task_asks_for_a_category(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    _with_tools(client, db_uri)
+    project_id, _identity = await _project_with_identity(client, db_uri, factory_on=True)
+    projects = SqlAlchemyProjectStore(db_uri)
+    project = projects.get(project_id, user_id=ALICE)
+    assert project is not None
+    projects.update(
+        project_id,
+        config={**project.config, "omni_agent": {"v": 1, "instructions": "Help"}},
+        user_id=ALICE,
+    )
+    agent = _agent_in(db_uri, project_id)
+    factory = client._transport.app.state.factory
+    caller = FactoryCaller(ALICE, factory.project(project_id), LEVEL_MANAGE)
+    task = [{"key": TASK_LABEL_KEY, "value": ""}]
+    made = {}
+    for name, labels in {
+        "filed": [*task, {"key": "category", "value": "Certificates"}],
+        "bare": task,
+    }.items():
+        # Agents in a person's chat file tasks through the record tool; file them directly.
+        made[name] = tickets.create_ticket(factory, caller, title=name, labels=labels)
+    bare = made["bare"]
+    calls = [
+        ("ticket_get", {}),
+        ("ticket_update", {"title": "Book the room"}),
+        ("ticket_comment", {"text": "Booked."}),
+    ]
+    for tool, arguments in calls:
+        failed, result = await _call(client, agent, tool, ticket_id=bare["id"], **arguments)
+        assert not failed, result
+        ask = result["category_needed"]
+        assert ask.startswith(f"T-{bare['number']} has no category yet"), ask
+        assert "Certificates" in ask and "at most 14 characters" in ask, ask
+        failed, result = await _call(
+            client, agent, tool, ticket_id=made["filed"]["id"], **arguments
+        )
+        assert not failed and "category_needed" not in result, result
 
 
 @pytest.mark.parametrize(

@@ -6087,7 +6087,8 @@ async def test_outbox_election_statement_budget(
         queries = [s for s in statements if not s.lstrip().upper().startswith(("PRAGMA", "BEGIN"))]
         outbox = [s for s in queries if "project_ticket_events" in s]
         lease = [s for s in queries if "beta_factory_queue" in s]
-        boards = [s for s in queries if "FROM projects" in s]
+        # The board keys are read off the tickets table.
+        boards = [s for s in queries if "GROUP BY project_tickets.workspace_id" in s]
         assert len(outbox) == (0 if background_closed or state == "loser" else scans)
         renewal = int(digests and state in {"holder", "flip-off"})
         assert (
@@ -6148,7 +6149,7 @@ async def test_outbox_election_statement_budget(
                 for s in loop_statements
                 if not s.lstrip().upper().startswith(("PRAGMA", "BEGIN"))
                 and "beta_factory_queue" not in s
-                and "FROM projects" not in s
+                and "GROUP BY project_tickets.workspace_id" not in s
             ]
             assert loop_queries == baseline_queries
         if state == "off":
