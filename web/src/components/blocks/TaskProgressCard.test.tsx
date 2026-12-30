@@ -69,7 +69,10 @@ const ANSWERED: Card = {
 
 afterEach(cleanup);
 
-function renderCard(card: Card, { agentChat = true } = {}) {
+function renderCard(
+  card: Card,
+  { agentChat = true, detail }: { agentChat?: boolean; detail?: string } = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["session", CHAT], {
     projectId: "project-1",
@@ -79,7 +82,7 @@ function renderCard(card: Card, { agentChat = true } = {}) {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ConversationScopeContext.Provider value={CHAT}>
-          <TaskProgressCard card={card} />
+          <TaskProgressCard card={card} detail={detail} />
         </ConversationScopeContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -94,6 +97,7 @@ describe("taskProgressStatus", () => {
     expect(taskProgressStatus(DONE)).toBe("Done");
     expect(taskProgressStatus(WAITING)).toBe("Waiting on you");
     expect(taskProgressStatus(ANSWERED)).toBe("Answered");
+    expect(taskProgressStatus({ ...WAITING, state: "retired" })).toBe("No longer needed");
   });
 });
 
@@ -165,5 +169,25 @@ describe("TaskProgressCard", () => {
     );
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
+  });
+
+  it("reads No longer needed, with no reply, for a question nothing answered", () => {
+    renderCard({ ...WAITING, state: "retired" });
+    expect(screen.getByTestId("task-progress-status").textContent).toBe("· No longer needed");
+    expect(screen.getByTestId("task-progress-answer").textContent).toBe("No longer needed");
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+  });
+
+  it("keeps a Done card's full result a click away", () => {
+    renderCard(DONE, { detail: "The export runs **twice as fast** now." });
+    expect(screen.queryByTestId("task-progress-detail")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByTestId("task-progress-detail").textContent).toContain("twice as fast");
+    expect(screen.getByRole("button", { name: "Hide result" })).toBeTruthy();
+  });
+
+  it("lists two parts with the same title", () => {
+    renderCard({ ...NEW, planned: ["Check it", "Check it"] });
+    expect(screen.getAllByText("Check it")).toHaveLength(2);
   });
 });

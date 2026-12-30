@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.asks import Ask, needs_human
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
+from omnigent.factory.stages import project_stages
 from omnigent.factory.sub_tasks import SubTask, task_ask, task_progress
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
+from omnigent.planes.project_records import factory_settings
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -35,9 +37,11 @@ PROGRESS_CARD_EVENT_TYPE = "omni.task.progress_update"
 #: The outcome line's ``event_type``; a Done card rides on it.
 _OUTCOME_EVENT_TYPE = "omni.task.outcome_notice"
 
-CardState = Literal["new", "progress", "done", "waiting", "answered"]
+CardState = Literal["new", "progress", "done", "waiting", "answered", "retired"]
 #: The cards that say how far a task got, as against a question's.
 _PROGRESS_STATES = ("new", "progress", "done")
+#: A question's cards: open, answered, and no longer asked with no answer given.
+_ASK_STATES = ("waiting", "answered", "retired")
 
 TAKE_MAX_CHARS = 600
 NEXT_MAX_CHARS = 200
@@ -138,6 +142,11 @@ def build_card(
         "next": upcoming,
         "questions": questions,
         "done_ids": sorted(sub_task.ref.ticket_id for sub_task in done),
+        **(
+            {"plan_ids": sorted(sub_task.ref.ticket_id for sub_task in counted)}
+            if state == "new"
+            else {}
+        ),
         **({"ask": ask} if ask is not None else {}),
     }
 
@@ -148,9 +157,11 @@ def card_line(card: dict[str, Any]) -> str:
     count = f"{card['done']} of {card['total']} done" if card["total"] else ""
     if card["state"] == "done":
         return f"{subject} is done."
-    if card["state"] in ("waiting", "answered"):
+    if card["state"] in _ASK_STATES:
         ask = card.get("ask") or {}
-        head = "Waiting on you" if card["state"] == "waiting" else "Answered"
+        head = {"waiting": "Waiting on you", "answered": "Answered"}.get(
+            card["state"], "No longer needed"
+        )
         return f"{subject}: {head}. {ask.get('title', '')}: {ask.get('question') or ''}".strip()
     head = "New" if card["state"] == "new" else ""
     parts = [part for part in (head, count) if part]
@@ -165,7 +176,7 @@ def post_card(
 ) -> bool:
     """Write *card* into *chat_id* once; returns whether it was written now.
 
-    Its id is derived from the task and the sub-tasks done, so a repeat finds it there.
+    Its id comes from the task and what the card says, so a repeat finds it there.
     """
     from omnigent.runtime import session_stream
 
@@ -176,8 +187,14 @@ def post_card(
     # The label is writable from the board, so only a chat in this project takes a card.
     if chat is None or chat.project_id != project.id:
         return False
-    ask_key = (card.get("ask") or {}).get("key", "")
-    seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}:{ask_key}"
+    if card["state"] in _ASK_STATES:
+        # One card per question and state, however the task's count moves between reads.
+        seed = f"{card['ticket_id']}:{card['state']}:{card['ask']['key']}"
+    elif card["state"] == "new":
+        # The New card follows the plan until the first part finishes.
+        seed = f"{card['ticket_id']}:new:{','.join(card.get('plan_ids', []))}"
+    else:
+        seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}"
     stable_id = hashlib.sha256(f"progress:{seed}".encode()).hexdigest()[:32]
     item_data: dict[str, Any] = {
         "event_type": PROGRESS_CARD_EVENT_TYPE,
@@ -315,7 +332,9 @@ def _ask_view(project: Project, ticket: Ticket, ask: Ask, title: str) -> dict[st
 def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[dict[str, Any]]:
     """The questions *task* and its readable sub-tasks wait on the person for, now."""
     asks: list[dict[str, Any]] = []
-    own = task_ask(factory, project, task)
+    stage = project_stages(factory_settings(project.config)).get(task.stage_id)
+    # A finished task's leftover label asks nothing anymore.
+    own = None if stage is not None and stage.is_complete else task_ask(factory, project, task)
     if own is not None:
         asks.append(_ask_view(project, task, own, task.title))
     _derived, sub_tasks = task_progress(factory, project, task)
@@ -339,77 +358,119 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
     return asks
 
 
-def _waiting_cards(
+def _task_cards(
     store: ConversationStore, chat_id: str, ticket_id: str
-) -> tuple[dict[str, dict[str, Any]], set[str]]:
-    """The chat's Waiting cards for the task by question, and the questions marked answered."""
+) -> tuple[dict[str, dict[str, Any]], set[str], dict[str, Any] | None, bool]:
+    """The chat's cards for the task: Waiting cards by question, the questions settled, the
+    newest New card, and whether any other progress card followed it."""
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     waiting: dict[str, dict[str, Any]] = {}
-    answered: set[str] = set()
+    settled: set[str] = set()
+    newest: dict[str, Any] | None = None
+    progressed = False
     for item in page.data:
         data = item.data
-        if (
-            getattr(data, "resource_id", None) != ticket_id
-            or getattr(data, "event_type", None) != PROGRESS_CARD_EVENT_TYPE
-        ):
+        if getattr(data, "resource_id", None) != ticket_id or getattr(
+            data, "event_type", None
+        ) not in (PROGRESS_CARD_EVENT_TYPE, _OUTCOME_EVENT_TYPE):
             continue
         resource = getattr(data, "resource", None)
         card = resource.get("card") if isinstance(resource, dict) else None
-        ask = card.get("ask") if isinstance(card, dict) else None
+        if not isinstance(card, dict):
+            continue
+        state = card.get("state")
+        if state in ("progress", "done") and newest is None:
+            progressed = True
+        if state == "new" and newest is None:
+            newest = card
+        ask = card.get("ask")
         if not isinstance(ask, dict) or not isinstance(ask.get("key"), str):
             continue
-        if card.get("state") == "answered":
-            answered.add(ask["key"])
-        elif card.get("state") == "waiting":
+        if state in ("answered", "retired"):
+            settled.add(ask["key"])
+        elif state == "waiting":
             waiting.setdefault(ask["key"], card)
-    return waiting, answered
+    return waiting, settled, newest, progressed
 
 
-def _answer_text(factory: FactoryRuntime, ask: dict[str, Any]) -> str | None:
-    """The reply that settled *ask*, when a comment did."""
+#: Pages of an asking ticket's activity read for what settled its question.
+_ANSWER_PAGES = 5
+
+
+def _settled_by(factory: FactoryRuntime, ask: dict[str, Any]) -> tuple[bool, str | None]:
+    """Whether something answered *ask* after it was raised, and the reply, when one did.
+
+    A question that only went away, its task dropped, moved on or unlinked, wasn't answered.
+    """
     from omnigent.omni_agents.task_briefs import clears_ask
 
     position = ask.get("position")
     if not isinstance(position, int):
-        return None
-    page = factory.tickets.list_events(
-        ask["project_id"], ask["ticket_id"], since_position=position, limit=_ANSWER_LOOKBACK
-    )
-    event: TicketEvent
-    for event in page.items:
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        if event.position <= position or not clears_ask(payload):
-            continue
-        if event.kind == "comment":
-            text = payload.get("text")
-            return _clip(text, ANSWER_MAX_CHARS) if isinstance(text, str) else None
-        # A comment's answer clears the label in its own event, beside the comment.
-        if payload.get("cleared_by") != "comment":
-            return None
-    return None
+        return False, None
+    cursor: str | None = None
+    for _ in range(_ANSWER_PAGES):
+        page = factory.tickets.list_events(
+            ask["project_id"],
+            ask["ticket_id"],
+            after=cursor,
+            since_position=position,
+            limit=_ANSWER_LOOKBACK,
+        )
+        event: TicketEvent
+        for event in page.items:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if event.position <= position or not clears_ask(payload):
+                continue
+            if event.kind == "comment":
+                text = payload.get("text")
+                return True, _clip(text, ANSWER_MAX_CHARS) if isinstance(text, str) else None
+            # A comment's answer clears the label in its own event, beside the comment.
+            if payload.get("cleared_by") != "comment":
+                return True, None
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    return False, None
 
 
-def sync_ask_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> int:
-    """Post a Waiting card for each new question of *task* in the chat that recorded it, and
-    mark answered each one whose question has closed since; returns how many it wrote.
+def wake_saved(factory: FactoryRuntime, chat_id: str, stable_id: str) -> bool:
+    """Whether the chat holds the wake turn *stable_id* for its host to run."""
+    store = factory.conversation_store
+    return store is not None and store.get_item(chat_id, stable_id) is not None
 
-    Ids come from the task and the question, so a repeat finds its item already there.
+
+def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> int:
+    """Bring the task's cards in the chat that recorded it in line with the board; returns
+    how many items it wrote.
+
+    - The New card follows the plan until a part finishes, so the sub-tasks filed after the
+      task was recorded show on it.
+    - Each new question gets a Waiting card, and each one asked no more is marked answered,
+      or no longer needed when nothing answered it.
+
+    Ids come from the task and what each item says, so a repeat finds its item already there.
     """
     chat_id = recording_chat(task)
     store = factory.conversation_store
     if not chat_id or store is None:
         return 0
-    asks = open_asks(factory, project, task)
-    waiting, answered = _waiting_cards(store, chat_id, task.id)
+    waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
+    if newest is not None and not progressed:
+        card = build_card(factory, project, task, "new")
+        if card["done"] == 0 and card.get("plan_ids") != newest.get("plan_ids", []):
+            written += post_card(factory, project, chat_id, card)
+    asks = open_asks(factory, project, task)
     for ask in asks:
-        if ask["key"] not in waiting:
+        if ask["key"] not in waiting and ask["key"] not in settled:
             card = build_card(factory, project, task, "waiting", ask=ask)
             written += post_card(factory, project, chat_id, card)
     still_open = {ask["key"] for ask in asks}
     for key, card in waiting.items():
-        if key in answered or key in still_open:
+        if key in settled or key in still_open:
             continue
-        ask = {**card["ask"], "answer": _answer_text(factory, card["ask"])}
-        written += post_card(factory, project, chat_id, {**card, "state": "answered", "ask": ask})
+        answered, answer = _settled_by(factory, card["ask"])
+        state = "answered" if answered else "retired"
+        ask = {**card["ask"], **({"answer": answer} if answered else {})}
+        written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
     return written

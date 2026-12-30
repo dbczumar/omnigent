@@ -289,6 +289,50 @@ describe("a progress card", () => {
   });
 });
 
+describe("a new task's card", () => {
+  const newItem = (id: string, planned: string[]) => ({
+    id,
+    type: "resource_event",
+    response_id: `task_progress_${id}`,
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: New.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "new",
+        done: 0,
+        total: planned.length,
+        planned,
+        questions: 0,
+      },
+    },
+  });
+
+  it("shows the plan filed since on the first New card, and folds the later ones", () => {
+    const bubbles = buildBubbles(
+      itemsToBlocks([
+        newItem("n", []),
+        newItem("n2", ["Merge the fix"]),
+        newItem("n3", ["Merge the fix", "Tag the release"]),
+      ] as unknown as ConversationItem[]),
+      null,
+    ).filter((bubble) => bubble.kind === "task_notice");
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "n",
+        card: expect.objectContaining({ total: 2, planned: ["Merge the fix", "Tag the release"] }),
+      }),
+      expect.objectContaining({ itemId: "n2", folded: true }),
+      expect.objectContaining({ itemId: "n3", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+});
+
 describe("a question's card", () => {
   const ASK = {
     key: "ticket_10:4",
@@ -379,6 +423,27 @@ describe("a question's card", () => {
     ).toEqual([
       ["waiting", undefined],
       ["answered", undefined],
+    ]);
+  });
+
+  it("shows one card for a question posted twice, and retires it when nothing answered", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      cardItem("w2", "waiting", ASK),
+      cardItem("w3", "waiting", ASK),
+      cardItem("r", "retired", ASK),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { itemId?: string }).itemId,
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["w", "retired", undefined],
+      ["w2", "waiting", true],
+      ["w3", "waiting", true],
+      ["r", "retired", true],
     ]);
   });
 

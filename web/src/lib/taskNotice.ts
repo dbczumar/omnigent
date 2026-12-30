@@ -37,7 +37,7 @@ export interface TaskProgressAsk {
   answer?: string | null;
 }
 
-const CARD_STATES = ["new", "progress", "done", "waiting", "answered"] as const;
+const CARD_STATES = ["new", "progress", "done", "waiting", "answered", "retired"] as const;
 
 const isCardState = (value: unknown): value is (typeof CARD_STATES)[number] =>
   (CARD_STATES as readonly unknown[]).includes(value);
@@ -59,7 +59,7 @@ export interface TaskProgressCard {
   next: string | null;
   /** Questions waiting on the person. */
   questions: number;
-  /** A Waiting or Answered card's question. */
+  /** A question's card's question: waiting, answered, or no longer needed. */
   ask?: TaskProgressAsk;
 }
 
@@ -87,7 +87,8 @@ export function readTaskProgressCard(value: unknown): TaskProgressCard | undefin
   if (typeof done !== "number" || typeof total !== "number") return undefined;
   const ask = readAsk(card.ask);
   // A question's card is nothing without its question.
-  if ((state === "waiting" || state === "answered") && !ask) return undefined;
+  if ((state === "waiting" || state === "answered" || state === "retired") && !ask)
+    return undefined;
   return {
     ticketId: ticket_id,
     number: typeof card.number === "number" ? card.number : null,
@@ -195,29 +196,40 @@ interface FoldableNotice {
 }
 
 /**
- * Turn each Waiting card whose question a later item answered into its Answered card, in
- * place, and fold that later item away; one whose Waiting card isn't loaded shows as is.
- * Returns the same array when nothing changes; changed entries are copies.
+ * Show each task's New card and each question's card once, where it was first posted, as
+ * the latest item says: a New card the plan reached since, a question answered or no
+ * longer needed. The later items fold away; a card whose first item isn't loaded shows as
+ * is. Returns the same array when nothing changes; changed entries are copies.
  */
 export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   const first = new Map<string, number>();
   let out: T[] | null = null;
   entries.forEach((entry, index) => {
     const card = entry.kind === "task_notice" ? entry.card : undefined;
-    if (!card?.ask) return;
-    const question = `${card.ticketId}:${card.ask.key}`;
-    const at = first.get(question);
+    if (!card) return;
+    const key = card.ask
+      ? `ask:${card.ticketId}:${card.ask.key}`
+      : card.state === "new"
+        ? `new:${card.ticketId}`
+        : undefined;
+    if (key === undefined) return;
+    const at = first.get(key);
     if (at === undefined) {
-      first.set(question, index);
+      first.set(key, index);
       return;
     }
-    if (card.state !== "answered") return;
-    out ??= entries.slice();
-    const head = out[at]!;
-    if (head.card && (head.card.state !== "answered" || head.card.ask !== card.ask)) {
-      out[at] = { ...head, card: { ...head.card, state: "answered", ask: card.ask } };
+    const head = (out ?? entries)[at]!;
+    if (head.card && card.state !== "waiting") {
+      const same =
+        head.card === card ||
+        (card.state !== "new" && head.card.state === card.state && head.card.ask === card.ask);
+      if (!same) {
+        const latest =
+          card.state === "new" ? card : { ...head.card, state: card.state, ask: card.ask };
+        (out ??= entries.slice())[at] = { ...head, card: latest };
+      }
     }
-    if (!entry.folded) out[index] = { ...entry, folded: true };
+    if (!entry.folded) (out ??= entries.slice())[index] = { ...entry, folded: true };
   });
   return out ?? entries;
 }

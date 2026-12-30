@@ -8,7 +8,7 @@ import {
   ListTodoIcon,
   MessageCircleQuestionMarkIcon,
 } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { Button } from "@/components/ui/button";
 import { sessionQueryOptions } from "@/hooks/useSession";
@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { AnswerOnTicket } from "@/pages/globalTasks/AnswerInPlace";
 import { openTasksTab } from "@/store/sessionTasksActions";
 import { FilePathAwareMessageResponse } from "./ChatMarkdown";
+import { TaskNoticeResult } from "./StatusBlocks";
 import { AgentTaskLink, openAgentChatTask, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -30,30 +31,53 @@ export function taskProgressStatus(card: TaskProgressCardFields): string {
   if (card.state === "done") return "Done";
   if (card.state === "waiting") return "Waiting on you";
   if (card.state === "answered") return "Answered";
+  if (card.state === "retired") return "No longer needed";
   const count = card.total > 0 ? `${card.done} of ${card.total} done` : "";
   if (card.state === "new") return count ? `New · ${count}` : "New";
   return count;
 }
 
-/** The chat and agent a card's task opens in, when the chat is an agent's. */
-function useAgentChat(): { conversationId: string; projectId: string } | null {
+interface CardChat {
+  /** The chat and agent the card's task opens in, when the chat is an agent's. */
+  chat: { conversationId: string; projectId: string } | null;
+  /** The project whose files the task's result links, in any chat of it. */
+  resultProjectId: string | null;
+  queryClient: QueryClient;
+}
+
+function useCardChat(): CardChat {
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   const queryClient = useContext(QueryClientContext) ?? CARD_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
+  const resultProjectId = session.data?.projectId ?? scope?.projectId ?? null;
   if (scope?.agentSessionId)
-    return { conversationId: scope.agentSessionId, projectId: scope.projectId };
+    return {
+      chat: { conversationId: scope.agentSessionId, projectId: scope.projectId },
+      resultProjectId,
+      queryClient,
+    };
   const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL] ? session.data.projectId : null;
-  return conversationId && projectId ? { conversationId, projectId } : null;
+  const chat = conversationId && projectId ? { conversationId, projectId } : null;
+  return { chat, resultProjectId, queryClient };
 }
 
-export function TaskProgressCard({ card }: { card: TaskProgressCardFields }) {
-  const chat = useAgentChat();
+export function TaskProgressCard({
+  card,
+  detail,
+}: {
+  card: TaskProgressCardFields;
+  /** A Done card's full result, in markdown, from its outcome line. */
+  detail?: string;
+}) {
+  const { chat, resultProjectId, queryClient } = useCardChat();
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const navigate = useNavigate();
   const [replying, setReplying] = useState(false);
   const status = taskProgressStatus(card);
   const rows = card.state === "new" ? card.planned : card.finished;
-  const ask = card.state === "waiting" || card.state === "answered" ? card.ask : undefined;
+  const ask = card.ask;
   const waiting = card.state === "waiting" && ask !== undefined;
   const open = () => {
     if (!chat) return;
@@ -107,8 +131,10 @@ export function TaskProgressCard({ card }: { card: TaskProgressCardFields }) {
       </div>
       {rows.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-5">
-          {rows.map((title) => (
-            <li key={title} className="flex min-w-0 items-start gap-1.5">
+          {rows.map((title, index) => (
+            // Two parts may share a title, and the list never reorders in place.
+            // oxlint-disable-next-line no-array-index-key
+            <li key={`${index}:${title}`} className="flex min-w-0 items-start gap-1.5">
               {card.state === "new" ? (
                 <CircleIcon
                   className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
@@ -147,6 +173,11 @@ export function TaskProgressCard({ card }: { card: TaskProgressCardFields }) {
               </FilePathAwareMessageResponse>
             </div>
           )}
+          {card.state === "retired" && (
+            <div className="min-w-0 text-muted-foreground" data-testid="task-progress-answer">
+              No longer needed
+            </div>
+          )}
           {card.state === "answered" && (
             <div
               className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
@@ -166,6 +197,36 @@ export function TaskProgressCard({ card }: { card: TaskProgressCardFields }) {
         </div>
       )}
       {card.next && <p className="m-0 min-w-0 pl-5 text-muted-foreground">Next: {card.next}</p>}
+      {card.state === "done" && detail && (
+        <div className="min-w-0 pl-5">
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto p-0"
+            aria-expanded={showDetail}
+            aria-controls={showDetail ? detailId : undefined}
+            data-testid="task-progress-detail-toggle"
+            onClick={() => setShowDetail((value) => !value)}
+          >
+            {showDetail ? "Hide result" : "Show result"}
+          </Button>
+          {showDetail && (
+            <div
+              id={detailId}
+              className="mt-1 min-w-0 wrap-anywhere"
+              data-testid="task-progress-detail"
+            >
+              <TaskNoticeResult
+                text={card.title}
+                detail={detail}
+                projectId={resultProjectId}
+                ticketId={card.ticketId}
+                queryClient={queryClient}
+              />
+            </div>
+          )}
+        </div>
+      )}
       {(chat || waiting) && (
         <div className={cn("flex flex-wrap items-center gap-2", !ask && "pl-5")}>
           {waiting && (

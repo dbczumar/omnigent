@@ -115,6 +115,14 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
         )
         assert placed.status_code == 200, placed.text
         steps.append(step["id"])
+    # The New card follows the plan until a part finishes: "0 of 2", listing both.
+    cards = await _once(
+        lambda: _cards(db_uri, chat_id), lambda cards: cards[-1]["card"]["total"] == 2
+    )
+    planned = cards[-1]["card"]
+    assert planned["state"] == "new", cards
+    assert (planned["done"], planned["total"]) == (0, 2)
+    assert planned["planned"] == ["Merge the ramp to 0%", "Check new exports skip the old queue"]
 
     # The first part finishes: the server wakes the chat to say so.
     failed, done = await _call(
@@ -181,7 +189,9 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
     assert answered["state"] == "answered", cards
     assert answered["ask"]["key"] == waiting["ask"]["key"]
     assert answered["ask"]["answer"] == "The old one"
-    assert [card["card"]["state"] for card in cards] == ["new", "progress", "waiting", "answered"]
+    states = [card["card"]["state"] for card in cards]
+    assert [state for state in states if state != "new"] == ["progress", "waiting", "answered"]
+    assert set(states[: states.index("progress")]) == {"new"}
 
     # The last part finishes the task; its Done card is the chat's outcome line.
     failed, done = await _call(
