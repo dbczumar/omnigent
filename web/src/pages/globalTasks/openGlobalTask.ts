@@ -44,10 +44,11 @@ async function startTaskChat(agentId: string, threadId: string, task: FocusedTas
  * Open the viewer's own chat with an agent about one of its tasks, with the task's detail
  * shown: the first open starts it, later ones bring it back. Before the viewer has a thread
  * with the agent, a new chat with the agent starts that thread, and the shell focuses it on
- * the task once it's created. From the chat itself (*from*) it opens in place.
+ * the task once it's created. A task that can't have a chat of its own, or whose chat can't
+ * start, opens in that thread. From the chat itself (*from*) it opens in place.
  *
  * :param agent: The agent, with its name when the caller has it.
- * :raises: When the viewer can't read the agent's thread or the task.
+ * :raises: When the viewer can't read the agent's thread.
  */
 export async function openAgentTask(
   agent: { id: string; name?: string | null },
@@ -56,7 +57,13 @@ export async function openAgentTask(
   from?: string | null,
 ): Promise<void> {
   markTaskOpened(task.ticketId);
-  let { conversation_id: chatId } = await getOmniAgentTaskChat(agent.id, task.ticketId);
+  // Undefined when the task can't have a chat of its own, such as a ticket the viewer
+  // didn't ask for: it opens in their thread with the agent instead.
+  const ownChat = await getOmniAgentTaskChat(agent.id, task.ticketId).then(
+    ({ conversation_id }) => conversation_id,
+    () => undefined,
+  );
+  let chatId = ownChat;
   if (!chatId) {
     const { conversation_id: threadId } = await getOmniAgentThread(agent.id);
     if (!threadId) {
@@ -66,7 +73,10 @@ export async function openAgentTask(
       navigate(`/?project=${encodeURIComponent(name)}&agent=${encodeURIComponent(agent.id)}`);
       return;
     }
-    chatId = await startTaskChat(agent.id, threadId, task);
+    chatId =
+      ownChat === undefined
+        ? threadId
+        : await startTaskChat(agent.id, threadId, task).catch(() => threadId);
   }
   focusTask(chatId, task);
   showTaskDetail(chatId);

@@ -141,8 +141,30 @@ describe("openGlobalTask", () => {
     expect(navigate).toHaveBeenCalledWith(`/projects/p-board/T-${TASK.number}`);
   });
 
-  it("opens the task on its board when its chat can't be read", async () => {
+  it("opens a task that can't have a chat of its own in the agent's thread", async () => {
     vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new Error("not found"));
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    const navigate = vi.fn();
+    await openGlobalTask(TASK, navigate);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(getFocusedTask("thread_1")).toEqual(FOCUSED);
+    expect(navigate).toHaveBeenCalledWith("/c/thread_1");
+  });
+
+  it("opens the task in the agent's thread when its chat can't start", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "thread_1" } as never);
+    vi.mocked(getSession).mockResolvedValue(THREAD as never);
+    vi.mocked(createSession).mockRejectedValue(new Error("no host"));
+    const navigate = vi.fn();
+    await openGlobalTask(TASK, navigate);
+    expect(claimOmniAgentTaskChat).not.toHaveBeenCalled();
+    expect(getFocusedTask("thread_1")).toEqual(FOCUSED);
+    expect(navigate).toHaveBeenCalledWith("/c/thread_1");
+  });
+
+  it("opens the task on its board when neither its chat nor the thread can be read", async () => {
+    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new Error("not found"));
+    vi.mocked(getOmniAgentThread).mockRejectedValue(new Error("not found"));
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith(`/projects/p-board/T-${TASK.number}`);

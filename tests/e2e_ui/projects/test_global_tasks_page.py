@@ -152,13 +152,22 @@ def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
 @_DESKTOP
 @pytest.mark.timeout(360)
 def test_an_agent_task_opens_its_own_chat_on_the_agents_host_and_reopens_it(
-    page: Page, board_server: tuple[str, str], tmp_path: Path
+    page: Page, board_server: tuple[str, str], tmp_path: Path, mock_llm_server_url: str
 ) -> None:
     base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
     with (
         httpx.Client(base_url=base_url) as client,
-        isolated_host(tmp_path / "host", base_url) as host,
+        # Signed in to Claude through the mock, so the host can take the Claude chat the
+        # first message starts.
+        isolated_host(
+            tmp_path / "host",
+            base_url,
+            env={
+                "ANTHROPIC_BASE_URL": mock_llm_server_url,
+                "ANTHROPIC_AUTH_TOKEN": "mock-key",
+            },
+        ) as host,
     ):
         host.wait_online(client, timeout=60)
         agent_id, task_id, title = _open_task_and_send(page, base_url, db_uri, suffix, touch=False)
