@@ -412,7 +412,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const modelSection: ComposerConfigSection | undefined = showModels
     ? {
         testId: "composer-agent-models",
-        header: "Models",
+        header: "Model",
         leading:
           (inferenceConfigured && inferenceError) || modelOptions.length === 0 ? (
             <div
@@ -497,7 +497,6 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     !isMobile && modelSection && effortSection
       ? {
           ...modelSection,
-          header: "Model",
           choices: modelSection.choices.map((choice) => {
             if (!choice.onSelect || choice.key === composerFusionOption?.id) return choice;
             const modelId = modelValueForKey(choice.key);
@@ -798,7 +797,10 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
           {/* A phone sets effort in one tap from the top; the model list below it scrolls. */}
           {isMobile && effortSection && <EffortSegments section={effortSection} />}
           {/* Only the models scroll; the Harness row stays pinned below them. */}
-          <div className="min-h-0 shrink overflow-y-auto" data-testid="composer-agent-config-menu">
+          <div
+            className="flex min-h-0 shrink flex-col overflow-y-auto"
+            data-testid="composer-agent-config-menu"
+          >
             {renderConfigContent(!isMobile)}
           </div>
           <DropdownMenuSeparator className="shrink-0" />

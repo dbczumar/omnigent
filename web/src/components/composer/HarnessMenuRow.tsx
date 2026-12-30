@@ -105,7 +105,10 @@ export function HarnessMenuRowContent({
             data-testid={summaryTestId}
             title={summary}
             className={cn(
-              "ml-auto min-w-0 flex-1 truncate text-right text-xs leading-4 text-muted-foreground",
+              "ml-auto text-right text-xs leading-4 text-muted-foreground",
+              // The active row's summary names its model, so the harness label gives way
+              // first; the summary truncates only once the label is gone, never under "Edit".
+              active ? "min-w-0 max-w-full shrink-0 truncate" : "min-w-0 flex-1 truncate",
               summaryVisibility,
             )}
           >

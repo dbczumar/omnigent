@@ -29,8 +29,10 @@ function PickerFixture({
   active = true,
   editable = true,
   modal,
+  summary = "Opus 4.8 (1M)",
 }: {
   modal?: boolean;
+  summary?: string;
   mobile?: boolean;
   disabled?: boolean;
   tooltipVariant?: "default" | "session-info";
@@ -49,7 +51,7 @@ function PickerFixture({
     <HarnessPickerEntry
       icon={<span>Icon</span>}
       label="Claude Code"
-      summary="Opus 4.8 (1M)"
+      summary={summary}
       active={active}
       editable={editable}
       isMobile={mobile}
@@ -415,6 +417,22 @@ describe("HarnessPicker", () => {
     fireEvent.keyDown(sibling, { key: "ArrowRight" });
     await waitFor(() => expect(screen.getByText("Model configuration")).toHaveFocus());
   });
+
+  it.each(["Claude Opus 5.5", "Claude Opus 5.6"])(
+    "keeps an active row's whole model name %s and lets the harness label truncate",
+    (summary) => {
+      render(<PickerFixture summary={summary} />);
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Harness" }), { button: 0 });
+      const row = screen.getByTestId("entry");
+      const label = row.querySelector("[data-harness-menu-choice-label]");
+      expect(label).toHaveTextContent("Claude Code");
+      expect(label).toHaveClass("truncate");
+      expect(screen.getByTestId("model")).toHaveTextContent(summary);
+      expect(screen.getByTestId("model")).toHaveClass("shrink-0", "max-w-full", "truncate");
+      // It doesn't take the row's spare width, so the harness label is what shrinks first.
+      expect(screen.getByTestId("model")).not.toHaveClass("flex-1");
+    },
+  );
 
   it.each([false, true])("shares row geometry and config navigation on mobile=%s", (mobile) => {
     render(<PickerFixture mobile={mobile} />);

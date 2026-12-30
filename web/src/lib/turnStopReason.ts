@@ -1,4 +1,4 @@
-import type { AnyBlock } from "./blocks";
+import { type AnyBlock, LIVE_ITEM_PREFIX } from "./blocks";
 import { isFinishedText } from "./factoryReply";
 import type { RenderItem } from "./renderItems";
 
@@ -86,6 +86,42 @@ const AFTER_REPLY_BLOCK_TYPES: ReadonlySet<AnyBlock["type"]> = new Set([
   "slash_command",
   "terminal_command",
 ]);
+
+/** The run state a reply's settling depends on: how the session and its turn ended. */
+export interface ReplyRunState {
+  sessionStatus: string;
+  activeResponse: { state: string } | null;
+  interruptedResponseIds: readonly string[];
+}
+
+/**
+ * Whether the latest turn's reply is still a live preview that the persisted
+ * text hasn't replaced yet: the turn is settling, not stopped. A cut-off run
+ * can leave its preview live without a response end, so a failed session, a
+ * cancelled turn or a turn named as interrupted counts as a stop.
+ */
+export function turnReplyStillSettling(blocks: readonly AnyBlock[], run: ReplyRunState): boolean {
+  if (run.sessionStatus === "failed") return false;
+  if (run.activeResponse?.state === "cancelled" || run.activeResponse?.state === "failed") {
+    return false;
+  }
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (block.type === "response_end") {
+      if (block.status !== "completed") return false;
+      continue;
+    }
+    if (AFTER_REPLY_BLOCK_TYPES.has(block.type)) continue;
+    return (
+      block.type === "text_done" &&
+      block.ctx.itemId?.startsWith(LIVE_ITEM_PREFIX) === true &&
+      !run.interruptedResponseIds.includes(block.ctx.responseId) &&
+      block.previewInterrupted !== true &&
+      block.interrupted !== true
+    );
+  }
+  return false;
+}
 
 /**
  * Whether the latest turn finished on a reply, leaving the next move to the
