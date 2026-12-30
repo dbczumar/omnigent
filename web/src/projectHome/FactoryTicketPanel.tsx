@@ -95,13 +95,20 @@ import { FactoryTicketAttachments } from "./FactoryTicketAttachments";
 import { FactoryTaskCost } from "./FactoryTaskCost";
 import { FactoryAvatar, PHONE_AVATAR_CLASS } from "./FactoryAvatar";
 import { FactoryTicketDecision } from "./FactoryTicketDecisionPanel";
+import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
 import { useLoadedTicketEvents } from "./useFactoryTicketActivity";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import { globalTaskKeys, type Subtask, type TaskHandOff } from "@/lib/globalTasksApi";
+import {
+  getTaskSubtasks,
+  globalTaskKeys,
+  type Subtask,
+  type TaskHandOff,
+  taskSubtaskKeys,
+} from "@/lib/globalTasksApi";
 import type { FocusedTaskRef } from "@/lib/taskFocusHint";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import { FactoryTicketSignOffs } from "./FactoryTicketSignOffs";
@@ -970,6 +977,15 @@ function FactoryTicketPanelBody({
           )}
           <div className="flex w-full flex-col gap-2 empty:hidden">
             {ticket.ask?.reason === "question" && renderAsk()}
+            {!ticket.ask && (
+              <SubtaskAskDecision
+                projectId={projectId}
+                ticketId={ticketId}
+                viewerId={viewerId}
+                onOpen={openSubtask}
+                canOpen={canOpenSubtask}
+              />
+            )}
             <FactoryTicketSignOffs
               key={`${projectId}:${ticketId}:${viewerId}`}
               projectId={projectId}
@@ -1139,6 +1155,73 @@ function AgentTaskSessionsLink({
     >
       Sessions <span className="text-xs">(Managers)</span>
     </Link>
+  );
+}
+
+/**
+ * A sub-task's open question for the viewer, shown in its parent's panel while the parent
+ * asks nothing itself, so it isn't left in a cut-off row preview where a Reply would answer
+ * the parent. With several, the first in the task's order shows, as in the Tasks list.
+ */
+function SubtaskAskDecision({
+  projectId,
+  ticketId,
+  ...rest
+}: {
+  projectId: string;
+  ticketId: string;
+  viewerId: string | null;
+  onOpen: (subtask: Subtask) => void;
+  canOpen: (subtask: Subtask) => boolean;
+}) {
+  // The Sub-tasks section reads the same list, so this adds no request.
+  const subtasks = useQuery({
+    queryKey: taskSubtaskKeys.task(projectId, ticketId),
+    queryFn: ({ signal }) => getTaskSubtasks(projectId, ticketId, signal),
+  });
+  const asking = subtasks.data?.data.find((subtask) => subtask.needs_you && !subtask.hidden);
+  if (!asking) return null;
+  return <SubtaskAsk key={`${asking.project_id}:${asking.ticket_id}`} subtask={asking} {...rest} />;
+}
+
+function SubtaskAsk({
+  subtask,
+  viewerId,
+  onOpen,
+  canOpen,
+}: {
+  subtask: Subtask;
+  viewerId: string | null;
+  onOpen: (subtask: Subtask) => void;
+  canOpen: (subtask: Subtask) => boolean;
+}) {
+  const client = useQueryClient();
+  const { project_id: subProjectId, ticket_id: subTicketId } = subtask;
+  // The sub-task's own ticket carries the whole ask: its options, asker and audience.
+  const ticket = useQuery(factoryTicketQuery(client, subProjectId, subTicketId));
+  const identities = useFactoryIdentities(subProjectId);
+  const loadedEvents = useLoadedTicketEvents(subProjectId, subTicketId);
+  const answer = useTicketWrite(subProjectId, subTicketId, (text: string) =>
+    commentOnTicket(subProjectId, subTicketId, text),
+  );
+  const ask = ticket.data?.ask;
+  if (!ask || ask.reason !== "question" || !askNeedsViewer(ask, viewerId)) return null;
+  const reference = subtask.number ? `T-${subtask.number}` : null;
+  const open = canOpen(subtask) ? () => onOpen(subtask) : undefined;
+  return (
+    <FactoryTicketDecision
+      ask={ask}
+      viewerId={viewerId}
+      identities={identities.data}
+      // The server counts the question as the viewer's only when they may answer it.
+      canAnswer
+      answer={answer}
+      // A reply in the viewer's own words belongs on the sub-task, in its comment box.
+      onReply={open}
+      askText={typeof ask.position === "number" ? askCommentText(loadedEvents, ask.position) : null}
+      onShowAsk={open && (() => open())}
+      askedOn={`On sub-task ${reference ? `${reference} ` : ""}${subtask.title ?? ""}`}
+    />
   );
 }
 

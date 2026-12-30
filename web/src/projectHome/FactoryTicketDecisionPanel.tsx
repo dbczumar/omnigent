@@ -151,6 +151,7 @@ export function FactoryTicketDecision({
   askText = null,
   onShowAsk,
   linkedPullRequests = NO_PULL_REQUESTS,
+  askedOn,
 }: {
   ask: TicketAsk;
   linkedPullRequests?: LoadedTicketPullRequests;
@@ -169,6 +170,8 @@ export function FactoryTicketDecision({
   askText?: string | null;
   /** Scrolls the timeline to the ask's comment and highlights it. */
   onShowAsk?: (position: number) => void;
+  /** Names the sub-task an ask comes from when its parent's panel shows it. */
+  askedOn?: ReactNode;
 }) {
   // The ask a one-click answer went to; its buttons stay off until the ticket shows the next one.
   // An ask is known by where it was raised, when and what it asks; any of them may be absent.
@@ -203,6 +206,11 @@ export function FactoryTicketDecision({
         needsViewer || hasSignableApproval ? "factory-ticket-decision" : "factory-ticket-waiting"
       }
     >
+      {askedOn && (
+        <p data-testid="factory-ticket-decision-asked-on" className="text-xs text-muted-foreground">
+          {askedOn}
+        </p>
+      )}
       <p className="text-xs text-muted-foreground">
         {asker && `From ${asker}`}
         {forWhom && `${asker ? ", for" : "For"} ${forWhom}`}

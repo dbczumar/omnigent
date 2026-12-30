@@ -78,6 +78,10 @@ interface FakeServer {
   madeFiles: Record<string, unknown>[];
   /** How many times the agent's spend was read for the task's cost row. */
   spendReads: number;
+  /** Sub-tasks' own tickets, by their path. */
+  subtaskTickets?: Record<string, Ticket>;
+  /** Comments posted on those sub-tasks, with the path they went to. */
+  subtaskComments?: { path: string; text: string }[];
 }
 
 const OMNI = {
@@ -207,6 +211,13 @@ beforeEach(() => {
     if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
     if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
     if (path === TICKET && method === "GET") return json(server.ticket);
+    const subtaskTicket = server.subtaskTickets?.[path.replace(/\/comments$/, "")];
+    if (subtaskTicket && method === "GET" && !path.endsWith("/comments"))
+      return json(subtaskTicket);
+    if (subtaskTicket && path.endsWith("/comments") && method === "POST") {
+      (server.subtaskComments ??= []).push({ path, text: body.text });
+      return json({ ticket: subtaskTicket, comment: event(1, body.text) });
+    }
     if (path === `${PROJECT}/factory` && server.settingsFail)
       return new Response("{}", { status: 500 });
     if (path === `${PROJECT}/factory`)
@@ -984,6 +995,93 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
     number: 21,
     title: "Released",
   });
+});
+
+const LONG_SUBTASK_QUESTION =
+  "Should the retry worker keep the old idempotency keys for a week after the migration, " +
+  "so in-flight payments that started before it still deduplicate, or drop them at once " +
+  "and accept a short window of possible double charges?";
+
+function askingSubtask(): Ticket {
+  return {
+    ...ticket(),
+    id: "m2",
+    number: 21,
+    title: "Released",
+    ask: {
+      reason: "question",
+      question: LONG_SUBTASK_QUESTION,
+      responders: [VIEWER],
+      options: ["Keep them a week", "Drop them now"],
+    },
+  };
+}
+
+function withAskingSubtask() {
+  server.subtasks = {
+    task_id: TICKET_ID,
+    progress: { done: 0, total: 2, state: "waiting" },
+    data: [
+      subtask("m1", "Fix merged", { status: "in_progress" }),
+      subtask("m2", "Released", {
+        status: "waiting",
+        needs_you: true,
+        question: LONG_SUBTASK_QUESTION,
+        project_id: "agent2",
+        number: 21,
+      }),
+    ],
+  };
+  server.subtaskTickets = { "/v1/projects/agent2/tickets/m2": askingSubtask() };
+}
+
+it("shows a sub-task's question in full on a task that asks nothing itself, and answers the sub-task", async () => {
+  server.ticket = { ...server.ticket, ask: null };
+  withAskingSubtask();
+  const onOpenTask = vi.fn();
+  mount(
+    <TaskDetail
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      onBack={() => undefined}
+      onOpenTask={onOpenTask}
+    />,
+  );
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(card).toHaveAccessibleName("Question for you");
+  expect(within(card).getByTestId("factory-ticket-decision-asked-on")).toHaveTextContent(
+    "On sub-task T-21 Released",
+  );
+  expect(card).toHaveTextContent(LONG_SUBTASK_QUESTION);
+  expect(within(card).queryByRole("button", { name: "Show more" })).toBeNull();
+
+  const user = userEvent.setup();
+  // A reply in the viewer's own words is written on the sub-task, so Reply opens it.
+  await user.click(within(card).getByRole("button", { name: "Reply" }));
+  expect(onOpenTask).toHaveBeenCalledWith({
+    projectId: "agent2",
+    ticketId: "m2",
+    number: 21,
+    title: "Released",
+  });
+  await user.click(within(card).getByRole("button", { name: "Drop them now" }));
+  await waitFor(() =>
+    expect(server.subtaskComments).toEqual([
+      { path: "/v1/projects/agent2/tickets/m2/comments", text: "Decision: Drop them now" },
+    ]),
+  );
+  expect(server.comments).toEqual([]);
+  expect(await within(card).findByRole("status")).toHaveTextContent("Answer posted.");
+});
+
+it("keeps the task's own question over a sub-task's", async () => {
+  withAskingSubtask();
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const card = await screen.findByTestId("factory-ticket-decision");
+  expect(card).toHaveTextContent("Approve #42?");
+  expect(within(card).queryByTestId("factory-ticket-decision-asked-on")).toBeNull();
+  expect(card).not.toHaveTextContent(LONG_SUBTASK_QUESTION);
+  expect(screen.getAllByTestId("factory-ticket-decision")).toHaveLength(1);
 });
 
 it("shows sub-tasks read-only to a viewer who can't edit the task", async () => {
