@@ -24,6 +24,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from omnigent.codex_approval_modes import codex_permission_preset_from_launch_args
 from omnigent.entities import Agent, Conversation
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
@@ -37,6 +38,7 @@ from omnigent.server.routes._auth_helpers import (
 from omnigent.server.routes._sessions.common import (
     _CLAUDE_NATIVE_LAUNCH_PERMISSION_MODE_LABEL_KEY,
     _CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY,
+    _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY,
     _logger,
 )
 from omnigent.server.routes._sessions.helpers import (
@@ -545,6 +547,14 @@ def register_harness_switch_routes(
                 presentation_labels[_CLAUDE_NATIVE_PERMISSION_MODE_LABEL_KEY] = (
                     restored_claude_mode
                 )
+            restored_codex_mode = (
+                codex_permission_preset_from_launch_args(restored_settings.terminal_launch_args)
+                if restored_settings is not None and _restorable_harness(target) == "codex-native"
+                else None
+            )
+            if restored_codex_mode:
+                # Codex reports its preset only once it emits thread settings.
+                presentation_labels[_CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY] = restored_codex_mode
             try:
                 await asyncio.to_thread(
                     conversation_store.switch_conversation_harness,

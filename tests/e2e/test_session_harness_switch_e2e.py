@@ -260,6 +260,9 @@ def test_switching_back_to_claude_code_restores_its_model_effort_and_auto(
             "-c",
             'approvals_reviewer="auto_review"',
         ]
+        # The composer names that mode before Codex reports it.
+        codex_labels = on_codex.get("labels") or {}
+        assert codex_labels.get("omnigent.codex_native.approval_mode") == "approve-for-me"
         _run_turn(client, mock_llm_server_url, session_id, f"ON_CODEX_TURN_{marker}")
 
         back = client.post(

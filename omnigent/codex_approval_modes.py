@@ -20,8 +20,10 @@ all agree on the same list.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+
+from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,28 @@ CODEX_NATIVE_PERMISSION_PRESETS: tuple[CodexPermissionPreset, ...] = (
 CODEX_NATIVE_PERMISSION_VALUES: frozenset[str] = frozenset(
     preset.value for preset in CODEX_NATIVE_PERMISSION_PRESETS
 )
+
+
+def codex_permission_preset_from_launch_args(args: Sequence[str] | None) -> str | None:
+    """
+    The ``/permissions`` preset a Codex launch with *args* starts in.
+
+    Codex reports its preset only once it emits thread settings, so this is what
+    a freshly launched session shows until then.
+
+    :param args: The session's ``terminal_launch_args``.
+    :returns: A value from :data:`CODEX_NATIVE_PERMISSION_VALUES`, or ``None`` when
+        the args aren't exactly one preset's.
+    """
+    options = list(args or ())
+    return next(
+        (
+            mode
+            for mode, canonical in PERMISSION_LAUNCH_ARGS["codex-native"].items()
+            if canonical and canonical == options and mode in CODEX_NATIVE_PERMISSION_VALUES
+        ),
+        None,
+    )
 
 
 def codex_permission_preset(value: str) -> CodexPermissionPreset | None:
