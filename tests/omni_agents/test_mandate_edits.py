@@ -349,3 +349,7 @@ def test_seeding_bullets_only_plain_prose_lines() -> None:
         "## Instructions\n- Review PRs.\n- Never merge.\n- Run tests\n  even small ones"
     )
     assert seeded_mandate("> Quoted.\n| a | b |") == "## Instructions\n> Quoted.\n| a | b |"
+    # A code block keeps its blank lines.
+    assert seeded_mandate("Example:\n```\n- a\n\n- b\n```") == (
+        "## Instructions\n- Example:\n```\n- a\n\n- b\n```"
+    )

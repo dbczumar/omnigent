@@ -466,6 +466,7 @@ def seeded_mandate(instructions: str) -> str:
         line
         for n, line in enumerate(body)
         if line
+        or n in doc.fenced
         or not (
             body[n - 1].startswith("- ") and n + 1 < len(body) and body[n + 1].startswith("- ")
         )
