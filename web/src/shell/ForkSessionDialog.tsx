@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { isImeCompositionKeyEvent } from "@/lib/ime";
+import { defaultOnlineHost } from "@/lib/defaultHost";
 import { managedSandboxHostId } from "@/lib/managedSandboxHost";
 import { useNavigate } from "@/lib/routing";
 import { useQueryClient } from "@tanstack/react-query";
@@ -1324,13 +1325,14 @@ function SupportedForkSessionForm({
     // source's default; a connected host chosen first would stick.
     if (sourceHostId && sourceHostLoading) return;
     if (sourceSandboxProvider !== null && !workspaceRecovery && info === "loading") return;
+    const defaultHost = defaultOnlineHost(onlineHosts);
     if (managedSandboxesEnabled && sourceProviderRow !== undefined) {
       setSandboxSelected(true);
       setSandboxProvider(sourceProviderRow);
     } else if (sourceHostId && sourceHostOnline) {
       setSelectedHostId(sourceHostId);
-    } else if (onlineHosts.length > 0) {
-      setSelectedHostId(onlineHosts[0].host_id);
+    } else if (defaultHost !== undefined) {
+      setSelectedHostId(defaultHost.host_id);
     } else if (managedSandboxesEnabled && sandboxProviderRows.length > 0) {
       setSandboxSelected(true);
       setSandboxProvider(sandboxProviderRows[0]);

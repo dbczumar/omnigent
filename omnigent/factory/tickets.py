@@ -115,7 +115,12 @@ from omnigent.factory.stages import (
     project_stages,
     stage_settings_fingerprint,
 )
-from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
+from omnigent.factory.stall import (
+    WAITING_LABEL,
+    check_wait_value,
+    wait_ticket_number,
+    without_wait,
+)
 from omnigent.factory.system_actors import BUDGET_AGENT_ID, TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
@@ -1554,7 +1559,14 @@ def update_ticket(
             settled = replace(settled, raised=replace(settled.raised, options=options))
         comment_payload = _marked(posted, settled, audience, caller)
         decided[:] = [settled.decided] if settled.decided is not None else []
-        labels = settled.labels if settled.labels != ticket.labels else None
+        # A wait the closing edit sets itself is the one it means to keep.
+        sets_wait = any(label["key"] == WAITING_LABEL for label in added)
+        after = (
+            without_wait(settled.labels)
+            if moved_to is not None and moved_to.is_complete and not sets_wait
+            else settled.labels
+        )
+        labels = after if after != ticket.labels else None
         # A refreshed ask can be the only write when sanitized labels are unchanged.
         ask_redacted = [
             entry

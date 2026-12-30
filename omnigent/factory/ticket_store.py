@@ -2411,7 +2411,7 @@ class SqlAlchemyProjectTicketStore:
             )
             if row is None:
                 return None
-            moves = set(changes) == {"stage_id"} and stage_id != row.stage_id
+            moves = stage_id != row.stage_id and _moves_alone(row.labels, changes)
             routine = "labels" in changes and _label_edit_routine(row.labels, changes["labels"])
             raised = "labels" in changes and _raises_needs_human(row.labels, changes["labels"])
             for name, value in changes.items():
@@ -2641,7 +2641,7 @@ class SqlAlchemyProjectTicketStore:
             _check_kinds(kind for kind, _ in change.events)
             changed = _changed_fields(row, change)
             events: list[SqlProjectTicketEvent] = []
-            stage_move = set(changed) == {"stage_id"}
+            stage_move = _moves_alone(row.labels, changed)
             if changed:
                 routine = "labels" in changed and _label_edit_routine(
                     row.labels, changed["labels"]
@@ -4663,6 +4663,27 @@ def _raises_needs_human(
     from omnigent.factory.asks import raises_ask
 
     return raises_ask(before, after)
+
+
+def _moves_alone(labels: Sequence[Mapping[str, Any]], changed: Mapping[str, Any]) -> bool:
+    """Whether *changed* is a stage move on its own, so it may use the reserved events.
+
+    A close also drops the ticket's wait, since a closed ticket waits on nothing; that
+    must not cost a full ticket its last move.
+    """
+    # Imported here: stall's imports reach this store.
+    from omnigent.factory.stall import WAITING_LABEL
+
+    if "stage_id" not in changed or not set(changed) <= {"stage_id", "labels"}:
+        return False
+    if "labels" not in changed:
+        return True
+
+    def pairs(items: Sequence[Mapping[str, Any]]) -> list[tuple[Any, Any]]:
+        return [(label.get("key"), label.get("value")) for label in items]
+
+    kept = [label for label in labels if label.get("key") != WAITING_LABEL]
+    return len(kept) < len(labels) and pairs(changed["labels"]) == pairs(kept)
 
 
 def _label_edit_routine(
