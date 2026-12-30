@@ -8,7 +8,6 @@ from omnigent.omni_agents.guidance import (
     DESCRIBE_TOOL_NAME,
     EMPTY_DESCRIPTION_NOTE,
     MANDATE_TOOL_NAME,
-    STANDING_JOB_GUIDANCE,
     empty_description_note,
     has_description,
 )
@@ -21,6 +20,7 @@ from omnigent.omni_agents.mandate_edits import (
 from omnigent.omni_agents.scope import ActingFor
 from omnigent.omni_agents.tools import AgentDescribe
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
+from tests._helpers.omni_guidance import assert_lives_in
 
 
 def test_a_session_that_is_not_a_worker_is_not_refused_here() -> None:
@@ -60,10 +60,13 @@ def test_an_empty_description_is_noted_in_the_prompt(block: dict | None, expecte
     assert has_description(block) is expected
 
 
-def test_the_standing_job_guidance_limits_the_mandate_and_names_both_tools() -> None:
-    assert DESCRIBE_TOOL_NAME in STANDING_JOB_GUIDANCE
-    assert MANDATE_TOOL_NAME in STANDING_JOB_GUIDANCE
-    assert "never widens" in STANDING_JOB_GUIDANCE
+def test_the_standing_job_skill_limits_the_mandate_and_names_both_tools() -> None:
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        f"`{DESCRIBE_TOOL_NAME}`",
+        f"`{MANDATE_TOOL_NAME}`",
+        "never widens",
+    )
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "Triages alerts.\nAlso deploys.", "Triages\r\nalerts"])

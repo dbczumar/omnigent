@@ -142,3 +142,19 @@ it("opens a link in the question without opening the task", () => {
   fireEvent.click(question);
   expect(onOpen).toHaveBeenCalled();
 });
+
+it("on a narrow list, clamps a closed question to three lines and moves the count to the date", () => {
+  render(wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />));
+  const root = screen.getByTestId("task-row-question-t-1").querySelector(".message-markdown");
+  expect(root).toHaveClass("@max-[640px]:line-clamp-3");
+  expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveClass("@max-[640px]:hidden");
+  const meta = screen.getByTestId("task-row-more-questions-meta-t-1");
+  expect(meta).toHaveTextContent(/^· \+1 more$/);
+  expect(meta).toHaveClass("hidden", "@max-[640px]:inline");
+  expect(screen.getByTestId("task-row-when-t-1")).toContainElement(meta);
+
+  fireEvent.click(screen.getByTestId("task-row-reply-t-1"));
+  expect(screen.queryByTestId("task-row-more-questions-meta-t-1")).toBeNull();
+  const open = screen.getByTestId("task-row-question-t-1").querySelector(".message-markdown");
+  expect(open).not.toHaveClass("@max-[640px]:line-clamp-3");
+});

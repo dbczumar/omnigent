@@ -43,6 +43,24 @@ export function useAutomationAgents(enabled: boolean) {
   });
 }
 
+/**
+ * The agents with the caller's most recently made or changed automations first, newest
+ * first, then the rest in the server's order (Omni first, then the caller's agents).
+ */
+export function recentFirstAgents<Agent extends Pick<AutomationAgent, "id">>(
+  agents: readonly Agent[],
+  tasks: readonly Pick<ScheduledTask, "omniAgentId" | "createdAt" | "updatedAt">[] | undefined,
+): Agent[] {
+  const lastUsed = new Map<string, number>();
+  for (const task of tasks ?? []) {
+    if (!task.omniAgentId) continue;
+    const at = Math.max(task.createdAt, task.updatedAt);
+    lastUsed.set(task.omniAgentId, Math.max(at, lastUsed.get(task.omniAgentId) ?? at));
+  }
+  // Array.prototype.sort is stable, so agents without automations keep the server's order.
+  return [...agents].sort((a, b) => (lastUsed.get(b.id) ?? -1) - (lastUsed.get(a.id) ?? -1));
+}
+
 /** The agent's mark, as in the sidebar: Omni's starfish, else a plain bot. */
 export function AutomationAgentIcon({
   agent,

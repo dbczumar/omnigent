@@ -201,6 +201,8 @@ export interface ActiveTaskGroup {
   key: string;
   title: string;
   state: "in-progress" | "to-do";
+  /** What the group gathers: only a state group's header shows a state icon. */
+  kind: "state" | "project" | "agent";
   tasks: GlobalTask[];
 }
 
@@ -336,9 +338,11 @@ export function groupTasks(
         key: "in-progress",
         title: "In progress",
         state: "in-progress",
+        kind: "state",
         tasks: started,
       });
-    if (toDo.length) active.push({ key: "to-do", title: "To do", state: "to-do", tasks: toDo });
+    if (toDo.length)
+      active.push({ key: "to-do", title: "To do", state: "to-do", kind: "state", tasks: toDo });
     return { recoveries, needsYou, active, done };
   }
   const byKey = new Map<string, ActiveTaskGroup>();
@@ -350,7 +354,13 @@ export function groupTasks(
         : key === NO_PROJECT
           ? NO_PROJECT_GROUP_TITLE
           : filterLabel(task, "project");
-    const group = byKey.get(key) ?? { key, title, state: "in-progress" as const, tasks: [] };
+    const group = byKey.get(key) ?? {
+      key,
+      title,
+      state: "in-progress" as const,
+      kind: groupBy === "project" ? ("project" as const) : ("agent" as const),
+      tasks: [],
+    };
     group.tasks.push(task);
     byKey.set(key, group);
   }

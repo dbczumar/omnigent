@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -1085,6 +1086,103 @@ async def test_every_session_on_a_model_out_of_budget_moves_when_its_host_connec
         assert budget_moved_model(conv) is None
 
 
+async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out_of_budget(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    """A restart forgets the in-process record; the persisted failure still steers picks."""
+    from omnigent.server.routes._sessions.helpers import (
+        _LAST_TASK_ERROR_AT_LABEL_KEY,
+        move_host_sessions_off_budget_exhausted_models,
+    )
+
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    store = SqlAlchemyConversationStore(db_uri)
+
+    async def model_options(harness: str) -> list[dict[str, str]]:
+        return MANAGED_ROWS
+
+    async with _claude_host(app, db_uri, rows=MANAGED_ROWS) as (host_id, _launched):
+        conv = store.create_conversation(
+            title="Run",
+            agent_id=NATIVE_AGENT_ID,
+            host_id=host_id,
+            workspace=str(workspace),
+            project_id=project_id,
+        )
+        # The host's default model ran out of budget in a run before the restart.
+        store.update_conversation_with_changes(
+            conv.id,
+            model_override=DEFAULT_OPUS,
+            label_updates={**_BUDGET_ERROR, _LAST_TASK_ERROR_AT_LABEL_KEY: str(int(time.time()))},
+        )
+        launch_defaults._budget_exhausted.clear()
+        sweep = (host_id, ALICE, store, HostStore(db_uri), app.state.host_registry)
+        assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 1
+
+        assert await default_model("claude-native", model_options, host_id=host_id) == NEWER_OPUS
+
+
+def test_a_budget_failure_expires_on_its_own_clock_not_on_the_reconnect() -> None:
+    """A failure hours old keeps only the rest of its window, however late it is noted."""
+    from omnigent.omni_agents import launch_defaults as ld
+
+    clock = [1000.0]
+    original = ld.time.monotonic
+    ld.time.monotonic = lambda: clock[0]  # type: ignore[assignment]
+    ld._budget_exhausted.clear()
+    try:
+        host = uuid.uuid4().hex
+        ld.note_budget_exhausted(
+            host, "claude-native", "old-model", failed_ago_s=ld.BUDGET_EXHAUSTED_SKIP_S - 60
+        )
+        assert ld.is_budget_exhausted(host, "claude-native", "old-model")
+        clock[0] += 61
+        assert not ld.is_budget_exhausted(host, "claude-native", "old-model")
+    finally:
+        ld.time.monotonic = original  # type: ignore[assignment]
+        ld._budget_exhausted.clear()
+
+
+def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> None:
+    """An old failure already expired, so a reconnect must not restart its six hours."""
+    import time
+    from types import SimpleNamespace
+
+    from omnigent.server.routes._sessions.helpers import (
+        _LAST_TASK_ERROR_AT_LABEL_KEY,
+        _note_persisted_budget_exhaustion,
+    )
+
+    launch_defaults._budget_exhausted.clear()
+    host = uuid.uuid4().hex
+
+    def failed(model: str, at: float) -> Any:
+        return SimpleNamespace(
+            id=f"session-{model}",
+            labels={_LAST_TASK_ERROR_AT_LABEL_KEY: str(int(at))},
+            model_override=model,
+            harness_override="claude-native",
+            agent_id=None,
+        )
+
+    now = time.time()
+    stale = failed("stale-model", now - launch_defaults.BUDGET_EXHAUSTED_SKIP_S - 60)
+    recent = failed("recent-model", now - 60)
+    store = SimpleNamespace(get_conversation=lambda _id: None)
+    _note_persisted_budget_exhaustion(store, host, [stale, recent], None)
+    try:
+        assert launch_defaults.budget_exhausted_models(host, "claude-native") == frozenset(
+            {"recent-model"}
+        )
+    finally:
+        launch_defaults._budget_exhausted.clear()
+
+
 async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -1617,7 +1715,7 @@ async def test_a_turn_failed_on_an_unserved_model_skips_it_on_the_host(
                 },
             )
             assert status.status_code == 202, status.text
-            skip = launch_defaults._skipped_models(host_id, "claude-native")
+            skip = launch_defaults.skipped_models(host_id, "claude-native")
             assert skip == ({NEWER_OPUS.lower()} if skipped else frozenset())
     finally:
         launch_defaults._unresponsive.clear()

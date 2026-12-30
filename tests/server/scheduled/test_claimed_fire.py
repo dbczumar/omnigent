@@ -1762,6 +1762,54 @@ async def test_revoked_identity_of_a_deleted_owner_disables_the_task(store, monk
     assert store.get(claimed.task.id) is None
 
 
+async def test_a_managed_run_whose_session_never_streams_output_fails_visibly(
+    store, monkeypatch
+) -> None:
+    from omnigent.server.routes import sessions
+
+    claimed = _claim(
+        store,
+        execution_target="managed_sandbox",
+        host_id=None,
+        workspace=None,
+        max_retries=1,
+    )
+    conversations = _ConversationStore()
+
+    async def launch(**kwargs: Any) -> None:
+        # Bound and started, but the sandbox's model never answers.
+        session_id, tracker = kwargs["session_id"], kwargs["tracker"]
+        conversations.hosts[session_id] = kwargs["host_id"]
+        tracker.get(session_id).bound.set()
+        tracker.finish(session_id)
+
+    monkeypatch.setattr(sessions, "_run_managed_launch", AsyncMock(side_effect=launch))
+    monkeypatch.setattr(fire_mod, "FIRST_OUTPUT_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(fire_mod, "FIRST_OUTPUT_CHECK_INTERVAL_S", 0.01)
+    executor = ClaimedRunExecutor(
+        _deps(
+            store,
+            conversation_store=conversations,
+            sandbox_config=_managed_sandbox_config(),
+            managed_launches=ManagedLaunchTracker(),
+            startup_inputs=FakeStartupInputs(),
+        )
+    )
+    try:
+        await asyncio.wait_for(executor.fire(claimed.task, claimed.lease), 10)
+        trigger = scheduled_trigger_key(claimed.task.next_run_at)
+        deadline = time.monotonic() + 5
+        while True:
+            run = next(r for r in _runs(store, claimed.task) if r.trigger_key == trigger)
+            if run.status != "running" or time.monotonic() > deadline:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        await _drain_managed_launches()
+
+    assert (run.status, run.error_code) == ("failed", "no_first_output")
+
+
 @pytest.mark.parametrize(
     "outcome",
     [

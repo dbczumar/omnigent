@@ -110,7 +110,10 @@ async def test_a_task_its_router_cant_start_is_asked_about_once_and_starting_it_
 
         ask = _ask_for(listed, agent)
         assert ask is not None
-        assert [option["label"] for option in ask["options"]] == ["Start it now", "Cancel the task"]
+        assert [option["label"] for option in ask["options"]] == [
+            "Start it now",
+            "Cancel the task",
+        ]
         assert ask["ticket_ids"] == [{"project_id": agent["project_id"], "ticket_id": task["id"]}]
         assert ask["question"] == "Scout isn't running, so 1 task can't start."
         # Stable across reads, so the row's answers don't flicker.
