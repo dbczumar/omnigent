@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import signal
 import time
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -58,15 +59,27 @@ def _stop_server(base_url: str) -> None:
     poll_until(lambda: not _server_reachable(base_url), timeout_s=60)
 
 
+@pytest.fixture
+def server_comes_back(seeded_agent_thread: tuple[str, str]) -> Iterator[tuple[str, str]]:
+    """The seeded thread, with the server restarted afterwards if a failure left it down.
+
+    The server is shared by the shard, so one left stopped fails every later test in it.
+    """
+    yield seeded_agent_thread
+    restart_server = _server_state.get("restart_server")
+    if callable(restart_server) and not _server_reachable(seeded_agent_thread[0]):
+        restart_server()
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_message_sent_during_a_server_restart_is_answered_once(
     page: Page,
-    seeded_agent_thread: tuple[str, str],
+    server_comes_back: tuple[str, str],
     mock_llm_server_url: str,
     viewport: tuple[int, int],
 ) -> None:
-    base_url, session_id = seeded_agent_thread
+    base_url, session_id = server_comes_back
     restart_server = _server_state.get("restart_server")
     if not callable(restart_server):
         pytest.skip("requires the locally spawned restartable server")
@@ -113,11 +126,11 @@ def test_a_message_sent_during_a_server_restart_is_answered_once(
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_message_sent_during_a_long_server_restart_is_answered_once(
     page: Page,
-    seeded_agent_thread: tuple[str, str],
+    server_comes_back: tuple[str, str],
     mock_llm_server_url: str,
     viewport: tuple[int, int],
 ) -> None:
-    base_url, session_id = seeded_agent_thread
+    base_url, session_id = server_comes_back
     restart_server = _server_state.get("restart_server")
     if not callable(restart_server):
         pytest.skip("requires the locally spawned restartable server")
