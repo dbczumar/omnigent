@@ -82,6 +82,18 @@ def linked_task(project: Project) -> tuple[str, str] | None:
     return None
 
 
+def scaled_up_projects(factory: FactoryRuntime, board: Project) -> list[Project]:
+    """The projects scaled up from *board*'s tasks, which the board's owner holds."""
+    store = factory.project_store
+    if store is None:
+        return []
+    return [
+        project
+        for project in store.list(user_id=board.user_id)
+        if (link := linked_task(project)) is not None and link[0] == board.id
+    ]
+
+
 def task_project_id(ticket: Ticket) -> str | None:
     """The project the task's label names, or ``None``."""
     return next(

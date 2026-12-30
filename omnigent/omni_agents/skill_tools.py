@@ -23,9 +23,15 @@ from omnigent.errors import OmnigentError
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import fenced_data
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.mandate_edits import level_role
-from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
+from omnigent.omni_agents.scope import (
+    ActingFor,
+    _linked_requesters,
+    acting_for,
+    front_lead_scope,
+    is_task_worker,
+    is_team_session,
+)
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
     NOT_YOURS_SKILL,
@@ -39,10 +45,12 @@ from omnigent.omni_agents.skills import (
     read_skill,
     read_skills,
     save_block,
+    skills_home,
     skills_index,
     write_skill,
 )
 from omnigent.omni_agents.system_skills import is_system_skill, system_skill, system_skills
+from omnigent.omni_agents.task_projects import linked_task
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
@@ -246,9 +254,15 @@ class OmniSkillTools:
             return _error(error.message)
 
     def _call(self, conversation: Conversation, name: str, arguments: dict[str, Any]) -> Any:
-        project_id = conversation.project_id
-        if not project_id or not agent_project_active(self._factory, project_id):
+        own = (
+            self._factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
+        home = skills_home(self._factory, own)
+        if own is None or home is None or not agent_project_active(self._factory, home.id):
             return _error(NOT_AN_AGENT)
+        project_id = home.id
         if name == LIST_TOOL:
             skills = [
                 skill
@@ -295,12 +309,19 @@ class OmniSkillTools:
                     "how_to_reply": CHAT_REPLY_RULE,
                 }
             )
-        project = self._factory.project(project_id, refresh_gate=False)
-        acting = acting_for(self._factory, project, conversation) if project is not None else None
-        if acting is not None and project is not None:
+        acting = self._acting(own, home, conversation)
+        if (
+            acting is None
+            and own.id != home.id
+            and not is_team_session(self._factory, conversation)
+        ):
+            # A project scaled up from a task takes writes from its task's workers only; a
+            # person's chat there has no task to act for.
+            return _error(NO_REQUESTER)
+        if acting is not None:
             return self._task_change(
                 conversation,
-                project,
+                home,
                 change,
                 delete=delete,
                 source=arguments.get("source"),
@@ -315,10 +336,35 @@ class OmniSkillTools:
         )
         return _result({"status": "created" if created else "updated", **skill_view(skill)})
 
+    def _acting(self, own: Project, home: Project, conversation: Conversation) -> ActingFor | None:
+        """Whose rights a skill write from *conversation* uses; ``None`` for no task.
+
+        On the agent's own project that's its tasks' requesters. On a project scaled up from
+        a task, it's the person the agent's task is for, since the project's own tickets
+        name no one.
+        """
+        if own.id == home.id:
+            return acting_for(self._factory, own, conversation)
+        if not is_task_worker(self._factory, own.id, conversation):
+            return None
+        from omnigent.omni_agents.automations import agent_level
+
+        link = linked_task(own)
+        ticket = self._factory.tickets.get_ticket(home.id, link[1]) if link else None
+        person = ticket.requested_by if ticket is not None else None
+        if person is None:
+            return ActingFor(None, None)
+        # Tickets filed on the scaled-up project can name other people; then no one's rights
+        # cover the write alone, so it takes no shared write.
+        others = _linked_requesters(self._factory, own.id, conversation, strict=False)
+        if others is None or not others <= {person}:
+            return ActingFor(None, None)
+        return ActingFor(person, agent_level(self._factory, home, person))
+
     def _task_change(
         self,
         conversation: Conversation,
-        project: Project,
+        home: Project,
         change: SkillChange,
         *,
         delete: bool,
@@ -330,7 +376,8 @@ class OmniSkillTools:
         The requester must be an Editor, or a Manager, as a shared memory write needs. A
         write citing something everyone can see, or on a Manager's task its ticket, is
         shared at once, and replacing a skill takes a Manager or the person who last wrote
-        it. Otherwise it waits for the requester's OK.
+        it. Otherwise it waits for the requester's OK. The skill is the agent's, so it's
+        saved on *home*, whichever project the worker runs on.
         """
         factory = self._factory
         person = acting.person
@@ -351,9 +398,9 @@ class OmniSkillTools:
         if cited is not None and (
             cited.kind not in _TASK_SOURCE_KINDS or acting.level >= LEVEL_MANAGE
         ):
-            if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
+            if not may_replace(read_skill(factory, home.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
-            skill, created = write_skill(factory, project.id, change, by=person)
+            skill, created = write_skill(factory, home.id, change, by=person)
             return _result(
                 {
                     "status": "created" if created else "updated",
@@ -363,7 +410,7 @@ class OmniSkillTools:
             )
         pending = ask_person(
             factory,
-            project.id,
+            home.id,
             change,
             person=person,
             session_id=conversation.id,
@@ -382,7 +429,7 @@ class OmniSkillTools:
                 "status": "needs_ok",
                 "save": pending.id,
                 "name": change.name,
-                "ask": save_block(project.id, pending.id),
+                "ask": save_block(home.id, pending.id),
                 "reply": shared,
             }
         )
@@ -405,11 +452,10 @@ class OmniSkillsInstructionsProvider:
         assert conversation.project_id is not None
         with background_scope(current_workspace_id()):
             project = self._runtime.project(conversation.project_id, refresh_gate=False)
-            if project is None or agent_block(project.config) is None:
+            home = skills_home(self._runtime, project)
+            if home is None or not self._runtime.project_active(home):
                 return None
-            if not self._runtime.project_active(project):
-                return None
-            skills = read_skills(self._runtime, project.id)
+            skills = read_skills(self._runtime, home.id)
         index = skills_index(skills)
         if skills:
             index = fenced_data("SKILLS", "This agent's skills, by name and description", index)

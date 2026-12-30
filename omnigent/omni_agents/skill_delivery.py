@@ -7,6 +7,9 @@ session's harness watches. After a skill is created, edited or deleted, the stor
 listener pushes the new set to the running sessions the way a mandate edit is pushed, and a
 session launched later reads the current set at its init.
 
+A project scaled up from one of the agent's tasks gets the agent's set too, since the work
+runs there; an agent's own project always uses its own skills.
+
 A person's chat with the agent and its automation runs also get Omnigent's read-only system
 skills (:mod:`omnigent.omni_agents.system_skills`), the procedures for each of the agent's
 modes. Role sessions don't: their own guidance covers their work.
@@ -21,9 +24,14 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
-from omnigent.omni_agents import agent_block
-from omnigent.omni_agents.skills import AgentSkill, add_skills_listener, read_skills
+from omnigent.omni_agents.skills import (
+    AgentSkill,
+    add_skills_listener,
+    read_skills,
+    skills_home,
+)
 from omnigent.omni_agents.system_skills import is_system_skill, system_skills
+from omnigent.omni_agents.task_projects import scaled_up_projects
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -50,13 +58,19 @@ def agent_skills_changed(app: Any, project: Any) -> None:
 
 
 async def agent_skills_changed_in(app: Any, project_id: str) -> None:
-    """:func:`agent_skills_changed` for a project known by id, as the store reports it."""
+    """:func:`agent_skills_changed` for a project known by id, as the store reports it.
+
+    The projects scaled up from the agent's tasks share its skills, so they're pushed too.
+    """
     factory = getattr(app.state, "factory", None)
     if factory is None:
         return
     project = await asyncio.to_thread(factory.project, project_id, refresh_gate=False)
-    if project is not None:
-        agent_skills_changed(app, project)
+    if project is None:
+        return
+    agent_skills_changed(app, project)
+    for scaled in await asyncio.to_thread(scaled_up_projects, factory, project):
+        agent_skills_changed(app, scaled)
 
 
 def push_agent_skill_changes(app: Any, loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
@@ -109,12 +123,13 @@ class AgentSkillsProvider:
         assert conversation.project_id is not None
         with background_scope(current_workspace_id()):
             project = self._runtime.project(conversation.project_id, refresh_gate=False)
-            if project is None or agent_block(project.config) is None:
+            home = skills_home(self._runtime, project)
+            if home is None:
                 return None
-            if not self._runtime.project_active(project):
+            if not self._runtime.project_active(home):
                 # An empty list, not None: the runner then clears skills it still holds.
                 return []
-            skills = read_skills(self._runtime, project.id)
+            skills = read_skills(self._runtime, home.id)
         # A stored skill under a system skill's name, saved before the name was reserved,
         # never stands in for it.
         offered = [skill for skill in skills if not is_system_skill(skill.name)]
