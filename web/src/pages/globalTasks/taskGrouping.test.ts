@@ -52,17 +52,27 @@ describe("taskGrouping", () => {
   });
 
   it("lists first the questions whose answers hold up the most tasks", () => {
+    const waiting = (id: string) => ({
+      project_id: "p-a",
+      ticket_id: id,
+      number: null,
+      title: id,
+      ask: null,
+      needs_human: null,
+    });
     const tasks = [
       task("urgent-alone", { needs_you: true, priority: "urgent" }),
       task("parent", {
         needs_you: true,
         priority: "low",
-        progress: { done: 1, total: 4, state: "waiting" },
+        ask_needs_you: true,
+        waiting_on_all: [waiting("s1"), waiting("s2")],
       }),
-      task("finished-subtasks", {
+      // Sub-tasks still working don't wait on the viewer's answer.
+      task("busy-subtasks", {
         needs_you: true,
         priority: "high",
-        progress: { done: 2, total: 2, state: "waiting" },
+        progress: { done: 0, total: 5, state: "in_progress" },
       }),
       task("old-alone", { needs_you: true, priority: "urgent", created_at: 1 }),
     ];
@@ -70,7 +80,7 @@ describe("taskGrouping", () => {
       "parent",
       "old-alone",
       "urgent-alone",
-      "finished-subtasks",
+      "busy-subtasks",
     ]);
   });
 
@@ -149,14 +159,22 @@ describe("taskGrouping", () => {
       expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual(["a", "low"]);
     });
 
-    it("puts a stall holding up several tasks before a question about one", () => {
+    it("puts a stall holding up several listed tasks before a question about one", () => {
       const tasks = [
         task("urgent", { needs_you: true, priority: "urgent" }),
         task("a", { priority: "low" }),
+        task("b", { project_id: "p-b", priority: "low" }),
       ];
       expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual([
         "a",
+        "b",
         "urgent",
+      ]);
+      // A covered task that's done or not listed holds nothing up.
+      const alone = [tasks[0], tasks[1], task("b", { project_id: "p-b", state: "done" })];
+      expect(groupTasks(alone, "state", [restart]).needsYou.map((t) => t.id)).toEqual([
+        "urgent",
+        "a",
       ]);
     });
 
