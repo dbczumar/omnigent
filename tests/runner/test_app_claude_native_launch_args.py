@@ -1994,11 +1994,9 @@ async def test_auto_create_claude_terminal_logs_stage_timings(
     newest = instructions.claim_instructions_publication(session_id)
     assert newest > 0
     instructions.deliver_in_claim_order(shared, "D", publication=newest)
-    for name in (
-        bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-        bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
-    ):
-        assert (shared / name).read_text().endswith("D")
+    update = json.loads((shared / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text())
+    assert update["binding"].endswith("D")
+    assert (shared / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text().endswith("D")
 
     (record,) = [
         record

@@ -343,11 +343,11 @@ async def test_hidden_update_lifecycle(
                     finally:
                         release.set()
                         await source_turn
-                    for name in (
-                        bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-                        bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
-                    ):
-                        assert (bridge_dir / name).read_text().endswith("Newest mandate.")
+                    assert _update_binding(
+                        bridge_dir / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE
+                    ).endswith("Newest mandate.")
+                    startup = bridge_dir / bridge.CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE
+                    assert startup.read_text().endswith("Newest mandate.")
                     assert instructions._given[source] == old_text
                     assert source not in instructions._pending
                     deleted = await client.delete(f"/v1/sessions/{source}")
