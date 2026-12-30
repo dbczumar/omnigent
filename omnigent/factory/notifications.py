@@ -1618,10 +1618,7 @@ class FactoryNotifications:
         person = event.actor.session_id is None and event.actor.agent_id is None
         if person:
             return PERSON_UPDATE_SECONDS, event.kind == "created"
-        immediate = urgent or (
-            project is not None
-            and wakes_now(coordinator_wake(project, event, factory_settings(project.config)))
-        )
+        immediate = urgent or (project is not None and wakes_now(coordinator_wake(project, event)))
         return BACKGROUND_DIGEST_SECONDS, immediate
 
     def _digest_due(
@@ -1651,7 +1648,6 @@ class FactoryNotifications:
         """
         if not is_agent_board(project):
             return set()
-        settings = factory_settings(project.config)
         tickets: dict[str, Ticket | None] = {}
         urgent: set[str] = set()
         for event in events:
@@ -1669,7 +1665,6 @@ class FactoryNotifications:
             wake = coordinator_wake(
                 project,
                 event,
-                settings,
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,

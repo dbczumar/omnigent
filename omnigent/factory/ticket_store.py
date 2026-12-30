@@ -125,6 +125,10 @@ ACTOR_LEVEL_CAP_PAYLOAD_KEY = "actor_level_cap"
 #: Set by the store alone on a label edit that leaves needs-human and the assignee unchanged.
 #: An event written without it, such as by an older server, is not treated as routine.
 LABEL_ROUTINE_PAYLOAD_KEY = "label_routine"
+#: Set by the store alone on a label edit that raises needs-human (see
+#: :func:`~omnigent.factory.asks.raises_ask`). Editing an already-waiting ticket's assignee
+#: leaves it unset, so such an edit is not a new question for a person.
+NEEDS_HUMAN_RAISED_PAYLOAD_KEY = "needs_human_raised"
 #: Informational owner snapshot in the public event payload, independent of its author.
 TICKET_OWNER_PAYLOAD_KEY = "ticket_owner_id"
 # Readers must hide this key before digest workers begin writing frozen manifests.
@@ -426,6 +430,8 @@ class TicketEvent:
     #: Whether the write recorded this label edit as routine
     #: (see :data:`LABEL_ROUTINE_PAYLOAD_KEY`).
     label_routine: bool = False
+    #: Whether the write raised needs-human (see :data:`NEEDS_HUMAN_RAISED_PAYLOAD_KEY`).
+    needs_human_raised: bool = False
 
 
 def public_event_payload(event: TicketEvent) -> dict[str, Any]:
@@ -951,6 +957,7 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
     payload = dict(row.payload)
     written_cap = payload.pop(ACTOR_LEVEL_CAP_PAYLOAD_KEY, None)
     label_routine = payload.pop(LABEL_ROUTINE_PAYLOAD_KEY, None) is True
+    needs_human_raised = payload.pop(NEEDS_HUMAN_RAISED_PAYLOAD_KEY, None) is True
     return TicketEvent(
         workspace_id=row.workspace_id,
         project_id=row.project_id,
@@ -971,6 +978,7 @@ def _event(row: SqlProjectTicketEvent, session_ids: SessionIdCodec) -> TicketEve
         created_at=row.created_at,
         notification_state=row.notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
     )
 
 
@@ -2257,6 +2265,7 @@ class SqlAlchemyProjectTicketStore:
                 return None
             moves = set(changes) == {"stage_id"} and stage_id != row.stage_id
             routine = "labels" in changes and _label_edit_routine(row.labels, changes["labels"])
+            raised = "labels" in changes and _raises_needs_human(row.labels, changes["labels"])
             for name, value in changes.items():
                 setattr(row, name, value)
             _keep_filter_columns(session, row)
@@ -2269,6 +2278,7 @@ class SqlAlchemyProjectTicketStore:
                 stage_move=moves,
                 session_ids=self._session_ids,
                 label_routine=routine,
+                needs_human_raised=raised,
             )
             flush_envelope_rows(session)
             return _ticket(row)
@@ -2548,6 +2558,7 @@ class SqlAlchemyProjectTicketStore:
                 routine = "labels" in changed and _label_edit_routine(
                     row.labels, changed["labels"]
                 )
+                raised = "labels" in changed and _raises_needs_human(row.labels, changed["labels"])
                 for name, value in changed.items():
                     setattr(row, name, value)
                 events.append(
@@ -2560,6 +2571,7 @@ class SqlAlchemyProjectTicketStore:
                         stage_move=stage_move,
                         session_ids=self._session_ids,
                         label_routine=routine,
+                        needs_human_raised=raised,
                     )
                 )
             if change.comment is not None:
@@ -4534,6 +4546,16 @@ def _lock_project(session: Session, project_id: str) -> Project | None:
     return project_entity(row) if row is not None else None
 
 
+def _raises_needs_human(
+    before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether a label edit raises needs-human, as the ask it opens: a new or changed value."""
+    # Imported here: these modules import this store.
+    from omnigent.factory.asks import raises_ask
+
+    return raises_ask(before, after)
+
+
 def _label_edit_routine(
     before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
 ) -> bool:
@@ -4785,6 +4807,7 @@ def _event_row(
     notification_state: int = NOTIFICATION_PENDING,
     *,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     stored_session = (
@@ -4796,13 +4819,20 @@ def _event_row(
     stored_payload = {
         key: value
         for key, value in payload.items()
-        if key not in (ACTOR_LEVEL_CAP_PAYLOAD_KEY, LABEL_ROUTINE_PAYLOAD_KEY)
+        if key
+        not in (
+            ACTOR_LEVEL_CAP_PAYLOAD_KEY,
+            LABEL_ROUTINE_PAYLOAD_KEY,
+            NEEDS_HUMAN_RAISED_PAYLOAD_KEY,
+        )
     }
     stored_payload[TICKET_OWNER_PAYLOAD_KEY] = ticket.owner_id
     if actor.level_cap is not None:
         stored_payload[ACTOR_LEVEL_CAP_PAYLOAD_KEY] = actor.level_cap
     if label_routine:
         stored_payload[LABEL_ROUTINE_PAYLOAD_KEY] = True
+    if needs_human_raised:
+        stored_payload[NEEDS_HUMAN_RAISED_PAYLOAD_KEY] = True
     return SqlProjectTicketEvent(
         project_id=ticket.project_id,
         ticket_id=ticket.id,
@@ -4834,6 +4864,7 @@ def _append(
     stage_move: bool = False,
     session_ids: SessionIdCodec,
     label_routine: bool = False,
+    needs_human_raised: bool = False,
     event_id: str | None = None,
 ) -> SqlProjectTicketEvent:
     """Add an event at the locked ticket's next position and advance its counters."""
@@ -4855,6 +4886,7 @@ def _append(
         session_ids,
         notification_state,
         label_routine=label_routine,
+        needs_human_raised=needs_human_raised,
         event_id=event_id,
     )
     session.add(event)
