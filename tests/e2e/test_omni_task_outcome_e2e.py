@@ -454,11 +454,16 @@ async def test_a_finished_tasks_whole_result_reaches_its_chat_and_its_final_upda
             # left the person, not only the sub-task's summary of it.
             third = await record("Write a note on what the export job does")
             note = _REPORT.replace("What changed", "What the export job does")
-            left = await client.post(
-                f"/v1/projects/{omni['id']}/tickets/{third['id']}/comments",
-                json={"text": note, "audience": "human"},
+            left = await _call(
+                client, chat, "ticket_comment", ticket_id=third["id"], text=note, audience="human"
             )
-            assert left.status_code in (200, 201), left.text
+            assert not left[0], left[1]
+            # The person's own words afterwards aren't the result.
+            asked = await client.post(
+                f"/v1/projects/{omni['id']}/tickets/{third['id']}/comments",
+                json={"text": "Can it cover the retry case too?"},
+            )
+            assert asked.status_code in (200, 201), asked.text
             made_part = await client.post(
                 f"/v1/projects/{omni['id']}/tickets", json={"title": "Write the note"}
             )
