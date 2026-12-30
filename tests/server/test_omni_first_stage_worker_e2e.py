@@ -20,6 +20,7 @@ from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
+from omnigent.factory.ticket_workers import _ENDED, _MOVED, _REPLACED
 from omnigent.omni_agents.failure_watch import (
     MAX_RESTARTS,
     STUCK_LABEL,
@@ -118,3 +119,54 @@ async def test_a_worker_that_dies_while_its_task_is_in_to_do_is_restarted(
     untouched = tickets.get_ticket(project_id, waiting)
     assert untouched is not None
     assert not {STUCK_LABEL, URGENT_ASK_LABEL} & {label["key"] for label in untouched.labels}
+
+
+@pytest.mark.parametrize(
+    ("involvement", "restarted"), [(_MOVED, True), (_REPLACED, True), (_ENDED, False)]
+)
+async def test_a_to_do_task_whose_replacement_failed_to_start_is_started_again(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    involvement: str,
+    restarted: bool,
+) -> None:
+    """A worker archived to be moved or replaced is still the task's, since the new one never
+    started; one that ended with its ticket isn't."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    project_id = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    conversations = SqlAlchemyConversationStore(db_uri)
+    builder = SqlAlchemyProjectIdentityStore(db_uri).create_identity(
+        project_id, actor_user_id=ALICE, name="Builder", agent_id=IDENTITY_AGENT_ID
+    )
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    roles = project_roles(factory.identities, project)
+    assert roles.router is not None
+    _role_session(db_uri, project_id, roles.router)
+    to_do = project_stages(factory_settings(project.config)).initial
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    ticket = tickets.create_ticket(
+        project_id,
+        title="Rotate the signing key",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=to_do.id,
+        labels=[{"key": "assignee", "value": identity_assignee(builder.id)}],
+        priority=PRIORITY_URGENT,
+    ).id
+    worker = _ticket_worker(db_uri, project_id, ticket, builder.id)
+    tickets.link_session(project_id, ticket, worker, involvement=involvement)
+    assert conversations.archive_conversation_if_project(worker, expected_project_id=project_id)
+    started: list[tuple[str, str]] = []
+
+    async def reconcile(project_id: str, ticket_id: str) -> None:
+        started.append((project_id, ticket_id))
+
+    watch = FailureWatch(factory, conversations, _RecordingDelivery(), reconcile=reconcile)
+    await watch.check_once()
+
+    assert started == ([(project_id, ticket)] if restarted else [])
+    assert bool(_watch_events(tickets, project_id, ticket)) is restarted

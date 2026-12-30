@@ -202,13 +202,14 @@ def worker_still_on(
 ) -> bool:
     """Whether the role's newest worker for the ticket was started on it and never let go.
 
-    Archived or not: a worker that died is still on its ticket until the ticket ends it.
+    Archived or not: a worker that died is still on its ticket until the ticket ends it. One
+    archived to be replaced or moved still counts, since its replacement's start failed.
     """
     for session, involvement in _workers(factory, project, ticket_id):
         if session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == identity_id and not _reviews(
             involvement
         ):
-            return involvement not in (_ENDED, _REPLACED, _MOVED)
+            return involvement != _ENDED
     return False
 
 

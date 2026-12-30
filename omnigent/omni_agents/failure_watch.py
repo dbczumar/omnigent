@@ -756,8 +756,6 @@ class FailureWatch:
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
-            if not rules.enabled or not in_flight:
-                return
             initial = stages.initial.id
             # An agent's first stage is where its tasks are worked, not a backlog.
             scanned = (
@@ -765,6 +763,8 @@ class FailureWatch:
                 if ticket_workers_on(project.config) and initial not in in_flight
                 else in_flight
             )
+            if not rules.enabled or not scanned:
+                return
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
                 page = await asyncio.to_thread(
