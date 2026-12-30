@@ -5269,6 +5269,11 @@ def _new_external_conversation_item(
         item = item.model_copy(
             update={"stable_id": external_item_id(session_id, source_id.strip())}
         )
+    # The harness forwards a record when it reaches the server, which can be after a
+    # restart. The record's own time is the turn's time; the append time is not.
+    produced_at = body.data.get("created_at")
+    if isinstance(produced_at, int) and not isinstance(produced_at, bool) and produced_at > 0:
+        item = item.model_copy(update={"created_at": min(produced_at, int(time.time()))})
     return item
 
 
