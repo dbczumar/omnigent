@@ -459,7 +459,7 @@ async def test_memory_edit_tool_role_permissions(make: Any, lead: bool) -> None:
         assert bool(result.get("isError")) is not permitted, result
         assert memory.read(path)["text"] == ("Status: done" if permitted else "Status: pending")
         if permitted:
-            assert result["result"]["output"] == "Memory edited (12 bytes)."
+            assert result["result"]["output"] == f"Memory edited at {path} (12 bytes)."
         else:
             assert (
                 "Only the Lead" in result["result"]["output"]
@@ -688,7 +688,7 @@ async def test_role_working_state_survives_a_session_replacement(
                 {"path": resolved_path, "text": "Updated notes."} if operation == "write" else None
             )
             if operation == "write":
-                expected = "Memory saved."
+                expected = f"Memory saved at {resolved_path}."
                 if resolved_path.startswith("/project/") and path != "/project/gotchas/api":
                     expected += (
                         "\nSuggested /project/ folders: key_design_docs, "
@@ -700,7 +700,8 @@ async def test_role_working_state_survives_a_session_replacement(
     text = "The release is waiting for approval; keep the current review open."
     result = await tools.call(old, "memory_write", {"path": "working-state", "text": text}, None)
     assert not result.get("isError"), result
-    assert result["result"]["output"] == "Memory saved."
+    assert result["result"]["output"].startswith("Memory saved at /identities/"), result
+    assert result["result"]["output"].endswith("/working-state."), result
     replacement = sessions.create_conversation(
         project_id=project_id,
         agent_id=old.agent_id,
