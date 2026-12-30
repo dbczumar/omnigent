@@ -661,7 +661,9 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     offerHeaderEntry && conversationId && !disabled && configurable
       ? {
           sessionId: conversationId,
-          label: label ? `${harnessRowLabel} · ${label}` : harnessRowLabel,
+          // With no model resolved, the label falls back to the harness name: say it once.
+          label:
+            label && label !== harnessRowLabel ? `${harnessRowLabel} · ${label}` : harnessRowLabel,
           icon: <ComposerAgentIcon agent={iconAgent} />,
           open: (returnFocusTo) => {
             harnessReturnFocus.current = returnFocusTo ?? null;

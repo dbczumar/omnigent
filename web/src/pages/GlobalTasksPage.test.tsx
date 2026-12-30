@@ -1121,7 +1121,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
   });
 
-  it("assigns to Omni by default, filing on its board", async () => {
+  it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
@@ -1133,7 +1133,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
-          ([path, init]) => path === "/v1/projects/p-omni/tickets" && init?.method === "POST",
+          ([path, init]) => path === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST",
         ),
       ).toBe(true),
     );
@@ -1273,7 +1273,7 @@ describe("GlobalTasksPage", () => {
       const paths = fetchMock.mock.calls
         .filter(([, init]) => init?.method === "POST")
         .map(([path]) => path);
-      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/projects/p-kv/tickets"]);
+      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/omni-agents/a-kv/tasks"]);
     });
   });
 
@@ -1321,7 +1321,7 @@ describe("GlobalTasksPage", () => {
     });
     fetchMock.mockImplementation(
       ((inner) => async (path: Parameters<typeof authenticatedFetch>[0], init?: RequestInit) => {
-        if (String(path) === "/v1/projects/p-omni/tickets" && init?.method === "POST") {
+        if (String(path) === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST") {
           filed = true;
           return respond({ id: "t-new", number: 9, title: "Plan the offsite" });
         }
