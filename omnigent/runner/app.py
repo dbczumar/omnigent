@@ -307,6 +307,8 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 _logger = logging.getLogger(__name__)
 _CATCH_UP_ACCEPTED_RERUNS = itertools.count(1)
 _BRIDGE_NOTIFICATIONS = DedicatedExecutor(max_workers=2, thread_name_prefix="runner-bridge-notify")
+# How long a Claude-native turn waits for Claude to list a just-published relay's tools.
+RELAY_TOOLS_LISTED_WAIT_S = 5.0
 
 # Allow process termination and forwarder cleanup to finish before DELETE proceeds.
 _SESSION_INIT_CANCEL_TIMEOUT_S = 20.0
@@ -2147,6 +2149,10 @@ def create_runner_app(
     _session_tool_schemas_routing: dict[str, tuple[bool, bool]] = {}
     _session_mcp_spec_hash: dict[str, str] = {}  # session_id → last MCP spec hash
     _session_comment_relays: dict[str, _CommentRelayBinding] = {}
+    # session_id → set once Claude has listed its newly published relay's tools, the
+    # announcement ended, or no bridge was up yet (Claude then lists them at startup).
+    # A turn waits on it before its prompt.
+    _relay_tools_listed: dict[str, asyncio.Event] = {}
 
     # Process-lifetime monotonic fill-generation counter per session id.
     # Incremented (never popped) at delete_session so a fill parked across a
@@ -7342,6 +7348,7 @@ def create_runner_app(
         if binding is None or binding.relay is not relay:
             return
         del _session_comment_relays[session_id]
+        _relay_tools_listed.pop(session_id, None)
         relay.close()
 
     async def _ensure_comment_relay_started(
@@ -7730,7 +7737,9 @@ def create_runner_app(
         if superseded is not None and superseded.relay is not relay:
             superseded.relay.close()
 
-        async def _notify_tools_changed() -> None:
+        async def _notify_tools_changed(
+            await_relist_s: float = 0.0, settled: asyncio.Event | None = None
+        ) -> None:
             from threading import Event
 
             cancelled = Event()
@@ -7740,10 +7749,16 @@ def create_runner_app(
                 while True:
                     try:
                         await _BRIDGE_NOTIFICATIONS.run(
-                            post_tools_changed, bridge_dir, timeout_s=0.0, cancelled=cancelled
+                            post_tools_changed,
+                            bridge_dir,
+                            timeout_s=0.0,
+                            cancelled=cancelled,
+                            await_relist_s=await_relist_s,
                         )
                         break
                     except ClaudeBridgeNotReady:
+                        if settled is not None:
+                            settled.set()
                         remaining = deadline - loop.time()
                         if remaining <= 0:
                             raise
@@ -7762,16 +7777,21 @@ def create_runner_app(
             finally:
                 # Cancelling an executor future does not stop its worker thread.
                 cancelled.set()
+                if settled is not None:
+                    settled.set()
 
         if await_notify:
             await _notify_tools_changed()
         else:
+            tools_listed = asyncio.Event()
             with scheduled_run_scope(None, session_id=session_id):
                 _notify_task = asyncio.create_task(
-                    _notify_tools_changed(), name=f"tools-changed:{session_id}"
+                    _notify_tools_changed(RELAY_TOOLS_LISTED_WAIT_S, tools_listed),
+                    name=f"tools-changed:{session_id}",
                 )
             _background_tasks.add(_notify_task)
             _notify_task.add_done_callback(_background_tasks.discard)
+            _relay_tools_listed[session_id] = tools_listed
 
         if remaining_mcp is not None:
             pending_mcp = remaining_mcp
@@ -8330,6 +8350,12 @@ def create_runner_app(
                 await_notify=False,
                 session_labels=startup_labels,
             )
+            listed = _relay_tools_listed.pop(conv, None)
+            if listed is not None and not listed.is_set():
+                # A prompt Claude reads before it lists the new relay's tools finds
+                # them only by search, so the first turn after a publish waits.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(listed.wait(), timeout=RELAY_TOOLS_LISTED_WAIT_S)
         elif harness_name == "codex-native":
             from omnigent.harnesses.codex_native.bridge import (
                 CODEX_NATIVE_BRIDGE_ID_LABEL_KEY,

@@ -423,8 +423,14 @@ TOOLS_CHANGED_READY_TIMEOUT_S = 30.0
 _RELAY_SESSION_SETTLE_TIMEOUT_S = TOOLS_CHANGED_READY_TIMEOUT_S
 _RELAY_SESSION_SETTLE_POLL_S = 0.1
 _TOOLS_CHANGED_POST_TIMEOUT_S = 10.0
-# The control POST carries an empty JSON object; anything larger is not ours.
+# The control POST carries a small JSON object; anything larger is not ours.
 _TOOLS_CHANGED_BODY_MAX_BYTES = 4096
+# Longest a tools-changed POST may wait for Claude to list the tools again.
+TOOLS_RELIST_MAX_WAIT_S = 10.0
+# Counts tools/list answers this serve-mcp process has sent, so a tools-changed
+# POST can wait until Claude has listed the tools it announced.
+_TOOLS_LISTED = threading.Condition()
+_tools_listed_count = 0
 # Active dispatch budget; each call excludes its own bounded approval waits.
 _TOOL_CALL_TIMEOUT_S = 300.0
 # A tool's own longer timeout raises its budget, plus time for the result to
@@ -9042,7 +9048,8 @@ def post_tools_changed(
     *,
     timeout_s: float = TOOLS_CHANGED_READY_TIMEOUT_S,
     cancelled: threading.Event | None = None,
-) -> None:
+    await_relist_s: float = 0.0,
+) -> bool:
     """
     Notify Claude Code that the MCP tool list changed.
 
@@ -9055,7 +9062,9 @@ def post_tools_changed(
     :param timeout_s: Seconds to wait for the bridge control endpoint
         to publish itself, e.g. ``30.0``; ``0`` probes once without waiting.
     :param cancelled: Stops waiting when the notifying task is cancelled.
-    :returns: None.
+    :param await_relist_s: Also wait up to this many seconds, at most
+        ``TOOLS_RELIST_MAX_WAIT_S``, for Claude to list the tools again.
+    :returns: Whether Claude listed the tools again within *await_relist_s*.
     :raises RuntimeError: If the bridge server is not ready, cannot
         be reached, or rejects the notification.
     """
@@ -9070,24 +9079,35 @@ def post_tools_changed(
     if not isinstance(token, str):
         raise RuntimeError("Claude native bridge server file is missing token")
     try:
+        wait_s = min(max(await_relist_s, 0.0), TOOLS_RELIST_MAX_WAIT_S)
         connection = _control_connection(server)
+        if wait_s:
+            # The server holds its answer while Claude lists the tools again.
+            connection.timeout = _TOOLS_CHANGED_POST_TIMEOUT_S + wait_s
         try:
             connection.request(
                 "POST",
                 "/tools-changed",
-                body=b"{}",
+                body=json.dumps({"await_relist_s": wait_s}).encode() if wait_s else b"{}",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
                 },
             )
-            status = connection.getresponse().status
+            response = connection.getresponse()
+            status = response.status
+            answer = response.read() if wait_s else b"{}"
         finally:
             connection.close()
     except (OSError, HTTPException) as exc:
         raise RuntimeError(f"failed to notify Claude tool list change: {exc}") from exc
     if status >= 400:
         raise RuntimeError(f"tools-changed POST failed with HTTP {status}")
+    try:
+        decoded = json.loads(answer or b"{}")
+    except ValueError:
+        return False
+    return isinstance(decoded, dict) and decoded.get("relisted") is True
 
 
 def _control_connection(server: _JsonObject) -> HTTPConnection:
@@ -11584,7 +11604,19 @@ def _handler_factory(
             # Drain the body before answering: the client writes it after the
             # headers, and closing first turns that write into EPIPE on a Unix
             # socket (TCP only surfaced it as a reset after the response).
-            self.rfile.read(length)
+            raw_body = self.rfile.read(length)
+            try:
+                body = json.loads(raw_body or b"{}")
+            except ValueError:
+                body = {}
+            wait = body.get("await_relist_s") if isinstance(body, dict) else None
+            wait_s = (
+                min(max(float(wait), 0.0), TOOLS_RELIST_MAX_WAIT_S)
+                if isinstance(wait, (int, float)) and not isinstance(wait, bool)
+                else 0.0
+            )
+            with _TOOLS_LISTED:
+                listed_before = _tools_listed_count
             notification_queue.put(
                 {
                     "jsonrpc": "2.0",
@@ -11592,7 +11624,13 @@ def _handler_factory(
                     "params": {},
                 }
             )
-            self._send_json({"ok": True})
+            relisted = False
+            if wait_s > 0:
+                with _TOOLS_LISTED:
+                    relisted = _TOOLS_LISTED.wait_for(
+                        lambda: _tools_listed_count > listed_before, timeout=wait_s
+                    )
+            self._send_json({"ok": True, "relisted": relisted})
 
         def _send_json(self, payload: _JsonObject) -> None:
             """
@@ -12657,8 +12695,17 @@ def _handle_and_write_mcp_request(
                 _startup_trace.record("initialize_answered")
             elif method == "tools/list":
                 _startup_trace.record("tools_list_served")
+                _record_tools_listed()
     finally:
         request_slots.release()
+
+
+def _record_tools_listed() -> None:
+    """Count one tools/list answer and wake any tools-changed POST waiting for it."""
+    global _tools_listed_count
+    with _TOOLS_LISTED:
+        _tools_listed_count += 1
+        _TOOLS_LISTED.notify_all()
 
 
 def _handle_mcp_request(
