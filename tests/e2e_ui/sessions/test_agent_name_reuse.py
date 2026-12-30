@@ -52,8 +52,13 @@ def test_a_deleted_agents_name_can_be_used_again(page: Page, live_server: str) -
     page.get_by_test_id("delete-agent-confirm").click()
     expect(page.get_by_test_id(f"sidebar-agent-{old_id}")).to_have_count(0)
 
+    # Deleted, not archived: it isn't listed among archived agents. Other tests on this shared
+    # server may leave archived agents of their own, so wait for the list, whichever form it takes.
     page.goto(f"{live_server}/settings/archived?tab=agents")
-    expect(page.get_by_text("No archived agents.")).to_be_visible()
+    expect(
+        page.get_by_test_id("archived-agents").or_(page.get_by_text("No archived agents."))
+    ).to_be_visible()
+    expect(page.get_by_test_id("archived-agent-row").filter(has_text=name)).to_have_count(0)
     again = _create_agent(live_server, name)
     again.raise_for_status()
     assert str(again.json()["id"]) != old_id

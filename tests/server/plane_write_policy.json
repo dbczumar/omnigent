@@ -42,7 +42,9 @@
       "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.reset_dispatch_cursors",
       "omnigent.server.accounts_store:",
       "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore.clear_project_id",
-      "omnigent.stores.host_store:HostStore._repoint_rotated_scheduled_tasks"
+      "omnigent.stores.host_store:HostStore._repoint_rotated_scheduled_tasks",
+      "omnigent.omni_agents.deletion:",
+      "omnigent.omni_agents.check_in:"
     ]
   },
   "session_scopes": {
@@ -193,6 +195,12 @@
     },
     "omnigent.server.routes.proactive_agent_admin:_all_tasks": {
       "store": "omnigent.stores.scheduled_task_store.sqlalchemy_store:SqlAlchemyScheduledTaskStore"
+    },
+    "omnigent.factory.beta.agent_memory:agent_memory_change": {
+      "store": "omnigent.stores.memory_store.sqlalchemy_store:SqlAlchemyMemoryStore"
+    },
+    "omnigent.factory.ticket_store:_delete_child_batch": {
+      "model": "omnigent.db.db_models:SqlProjectTicketEvent omnigent.db.db_models:SqlProjectTicketSession"
     }
   },
   "scope_functions": {
