@@ -39,7 +39,8 @@ from tests.server.test_omni_agent_sessions import _register
 
 def test_reply_names_who_does_it_in_plain_words_in_one_line() -> None:
     assert hand_off_line("Fix the export.") == (
-        "I've added \"Fix the export\" to your tasks. It'll report back when it's done."
+        "I've added \"Fix the export\" to your tasks. I'll post an update here as parts of it "
+        "finish."
     )
     # Every hand-off reads the same: no board number, no echo of the request.
     line = hand_off_line("Fix the export", via="Authoring PRs")

@@ -44,7 +44,7 @@ import {
   stripAutomationContext,
 } from "./systemMessage";
 import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
-import { resolveStuckNotices } from "./taskNotice";
+import { foldAnsweredCards, resolveStuckNotices, type TaskProgressCard } from "./taskNotice";
 import type { AgyPermission, CodexPersistMode, FileEditRequest, RememberScope } from "./types";
 import type { ActiveResponse, UploadFailure } from "@/store/types";
 
@@ -305,8 +305,11 @@ export type Bubble =
       outcome?: string;
       ticketId?: string;
       detail?: string;
+      card?: TaskProgressCard;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
+      /** Set on the item that marks a Waiting card answered, which shows on that card. */
+      folded?: boolean;
     }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
   /** A task a watch filed on the agent's board, as a line in the agent's chat. */
@@ -477,18 +480,20 @@ export function buildBubbles(
   const liveTurnId = sessionRunning ? newestAssistantTurnId(blocks) : null;
   if (cache === undefined) {
     return markContinuedTurns(
-      resolveStuckNotices(
-        hideAgentRunTrailers(
-          walkBubbles(
-            blocks,
-            activeResponse,
-            interruptedResponses,
-            0,
-            [],
-            new Map(),
-            supersededRoutingChips(blocks),
-            liveTurnId,
-          ).bubbles,
+      foldAnsweredCards(
+        resolveStuckNotices(
+          hideAgentRunTrailers(
+            walkBubbles(
+              blocks,
+              activeResponse,
+              interruptedResponses,
+              0,
+              [],
+              new Map(),
+              supersededRoutingChips(blocks),
+              liveTurnId,
+            ).bubbles,
+          ),
         ),
       ),
       activeResponse,
@@ -545,7 +550,7 @@ export function buildBubbles(
     cache.interruptedResponseIds = interruptedResponseIds;
     cache.liveTurnId = liveTurnId;
     cache.bubbles = markContinuedTurns(
-      resolveStuckNotices(hideAgentRunTrailers(rest.bubbles)),
+      foldAnsweredCards(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
       activeResponse,
     );
     cache.lastBubbleStart = rest.lastBubbleStart;
@@ -570,7 +575,7 @@ export function buildBubbles(
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
   cache.bubbles = markContinuedTurns(
-    resolveStuckNotices(hideAgentRunTrailers(full.bubbles)),
+    foldAnsweredCards(resolveStuckNotices(hideAgentRunTrailers(full.bubbles))),
     activeResponse,
   );
   cache.lastBubbleStart = full.lastBubbleStart;
@@ -1147,6 +1152,7 @@ function walkBubbles(
         outcome: b.outcome,
         ticketId: b.ticketId,
         detail: b.detail,
+        card: b.card,
       });
       i += 1;
       continue;
@@ -1272,6 +1278,7 @@ function walkBubbles(
           outcome: nb.outcome,
           ticketId: nb.ticketId,
           detail: nb.detail,
+          card: nb.card,
         });
       }
     }
@@ -2336,7 +2343,10 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
       a.itemId === b.itemId &&
       a.text === b.text &&
       a.detail === b.detail &&
-      a.resolved === b.resolved
+      // A card is fixed for its item, but each read parses a new copy of it.
+      JSON.stringify(a.card) === JSON.stringify(b.card) &&
+      a.resolved === b.resolved &&
+      a.folded === b.folded
     );
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {

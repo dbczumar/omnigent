@@ -76,6 +76,7 @@ from omnigent.omni_agents.guidance import (
     HAND_OFF_LINK_TOOL_NAME,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
+    PROGRESS_TOOL_NAME,
     SCALE_UP_TOOL_NAME,
     SESSION_MESSAGE_TOOL_NAME,
     SOURCES_TOOL_NAME,
@@ -113,6 +114,14 @@ from omnigent.omni_agents.mandate_edits import (
 from omnigent.omni_agents.memory import PREFERENCES_LEAF, SHARE_REVIEWED_FLAG
 from omnigent.omni_agents.notice import record_first_task_notice
 from omnigent.omni_agents.preferences import SHARE_REVIEW_TOOL_NAME, share_review_pending
+from omnigent.omni_agents.progress_cards import (
+    NEXT_MAX_CHARS,
+    TAKE_MAX_CHARS,
+    build_card,
+    last_card_done,
+    post_card,
+    post_new_card,
+)
 from omnigent.omni_agents.scope import (
     TASK_LABEL_KEY,
     acting_for,
@@ -588,6 +597,40 @@ _HAND_OFF_LINK_SCHEMA = {
 }
 
 
+class TaskProgressPost(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(
+        pattern=_TASK_NUMBER_PATTERN,
+        description="The task's number on your board, as T- and its number.",
+    )
+    take: str = Field(
+        min_length=1,
+        max_length=TAKE_MAX_CHARS,
+        description=(
+            "Your take in a sentence or two of markdown: what the finished part means for "
+            "the person, linking any files it made."
+        ),
+    )
+    next: str | None = Field(
+        default=None,
+        max_length=NEXT_MAX_CHARS,
+        description="What happens next, when it isn't simply the next sub-task.",
+    )
+
+
+_PROGRESS_SCHEMA = {
+    "name": PROGRESS_TOOL_NAME,
+    "description": (
+        "Post one progress card in this chat for a task it recorded, after a sub-task of it "
+        "finished and that's news to the person. The server fills in the count, what "
+        "finished and what's next; one card can cover several finished parts. The New and "
+        "Done cards are posted for you."
+    ),
+    "inputSchema": TaskProgressPost.model_json_schema(),
+}
+
+
 class TaskScaleUp(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -693,8 +736,8 @@ def hand_off_line(
             return f"{recorded} It's paused for budget, so no work starts yet."
         if waits_for_go:
             return f"{recorded} It won't start until you say go."
-        # Recorded isn't started, so the line promises a report rather than progress.
-        return f"{recorded} It'll report back when it's done."
+        # Recorded isn't started; its cards in this chat say how it goes.
+        return f"{recorded} I'll post an update here as parts of it finish."
     if failure is not None:
         return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
     if held:
@@ -897,6 +940,7 @@ class OmniTaskTools:
             _SCALE_UP_SCHEMA,
             _SOURCES_SCHEMA,
             _HAND_OFF_LINK_SCHEMA,
+            _PROGRESS_SCHEMA,
             _introduce_schema(),
             _describe_schema(),
         ]
@@ -1015,6 +1059,8 @@ class OmniTaskTools:
             return await self._describe(conversation, arguments, actor, request)
         if name == HAND_OFF_LINK_TOOL_NAME:
             return await self._link_hand_off(conversation, arguments, actor)
+        if name == PROGRESS_TOOL_NAME:
+            return await to_thread_joined(self._post_progress, conversation, arguments)
         if name != TASK_TOOL_NAME:
             return _error(f"Unknown Omni tool {name!r}")
         try:
@@ -1246,6 +1292,13 @@ class OmniTaskTools:
         )
         if notice is not None:
             receipt["notice"] = notice
+        if handed is None and back_office and isinstance(receipt["id"], str):
+            # Every new task of its own gets its card at once, which the chat shows as the
+            # task's link.
+            card = await to_thread_joined(
+                post_new_card, self._factory, project, conversation.id, receipt["id"]
+            )
+            receipt["card_posted"] = card is not None
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 
     async def _at_limit(self, project: Project) -> bool:
@@ -1791,6 +1844,58 @@ class OmniTaskTools:
         except OmnigentError as exc:
             return _error(exc.message)
         return {"result": {"output": json.dumps({"summary": summary})}, "isError": False}
+
+    def _post_progress(
+        self, conversation: Conversation, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Post a progress card for one of this chat's tasks, filled in from its board."""
+        try:
+            spec = TaskProgressPost.model_validate(arguments)
+        except ValidationError as exc:
+            return _error(f"Invalid arguments: {exc.errors(include_url=False)}")
+        factory = self._factory
+        project = (
+            factory.project(conversation.project_id, refresh_gate=False)
+            if conversation.project_id
+            else None
+        )
+        store = factory.conversation_store
+        if project is None or agent_block(project.config) is None or store is None:
+            return _error(f"{PROGRESS_TOOL_NAME} only works in an Omni Agent's sessions")
+        ticket = factory.tickets.get_ticket_by_number(project.id, _task_number(spec.task))
+        from omnigent.factory.stages import project_stages
+
+        chat = next(
+            (
+                label.get("value")
+                for label in (ticket.labels if ticket is not None else [])
+                if label.get("key") == HAND_OFF_CHAT_LABEL
+            ),
+            None,
+        )
+        if ticket is None or chat != conversation.id:
+            return _error(f"{spec.task} isn't a task this chat recorded")
+        stages = project_stages(factory_settings(project.config))
+        stage = stages.get(ticket.stage_id)
+        if stage is not None and stage.is_complete:
+            return _error(f"{spec.task} is finished; its Done card is posted for it")
+        shown = last_card_done(store, conversation.id, ticket.id)
+        card = build_card(
+            factory,
+            project,
+            ticket,
+            "progress",
+            take=spec.take,
+            next_step=spec.next,
+            shown_done=shown,
+        )
+        # Only a completion is news: between them, a card would say nothing new.
+        if not card["finished"]:
+            return _error(f"Nothing of {spec.task} finished since its last card; post nothing")
+        if not post_card(factory, project, conversation.id, card):
+            return _error(f"{spec.task}'s card for these parts is already posted")
+        summary = {key: card[key] for key in ("done", "total", "finished", "next")}
+        return {"result": {"output": json.dumps({"posted": True, **summary})}, "isError": False}
 
     def _chat_person(self, conversation: Conversation) -> str | None:
         try:

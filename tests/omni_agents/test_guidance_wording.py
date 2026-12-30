@@ -128,7 +128,7 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     # The person doesn't know the word; a task's whereabouts is its own Tasks view.
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
-    assert "It'll report back when it's done." in skill_text("omni-hand-off")
+    assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:

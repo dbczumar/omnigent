@@ -1,0 +1,214 @@
+// A task's progress card in the chat that recorded it: how far it is, what just finished,
+// the agent's take, and what's next, or the question it waits on the person for. The server
+// fills in everything but the take.
+import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
+import {
+  CircleCheckIcon,
+  CircleIcon,
+  ListTodoIcon,
+  MessageCircleQuestionMarkIcon,
+} from "lucide-react";
+import { useContext, useState } from "react";
+import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { Button } from "@/components/ui/button";
+import { sessionQueryOptions } from "@/hooks/useSession";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { useNavigate } from "@/lib/routing";
+import type { TaskProgressCard as TaskProgressCardFields } from "@/lib/taskNotice";
+import { cn } from "@/lib/utils";
+import { AnswerOnTicket } from "@/pages/globalTasks/AnswerInPlace";
+import { openTasksTab } from "@/store/sessionTasksActions";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
+import { AgentTaskLink, openAgentChatTask, useFactoryTicketLinks } from "./FactoryTicketLink";
+import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
+
+// Read by isolated renders with no QueryClientProvider; it never fetches.
+const CARD_QUERY_CLIENT = new QueryClient();
+
+/** The card's status after its title, e.g. "New · 0 of 4 done" or "2 of 4 done". */
+export function taskProgressStatus(card: TaskProgressCardFields): string {
+  if (card.state === "done") return "Done";
+  if (card.state === "waiting") return "Waiting on you";
+  if (card.state === "answered") return "Answered";
+  const count = card.total > 0 ? `${card.done} of ${card.total} done` : "";
+  if (card.state === "new") return count ? `New · ${count}` : "New";
+  return count;
+}
+
+/** The chat and agent a card's task opens in, when the chat is an agent's. */
+function useAgentChat(): { conversationId: string; projectId: string } | null {
+  const scope = useFactoryTicketLinks();
+  const conversationId = useScopedConversationId();
+  const queryClient = useContext(QueryClientContext) ?? CARD_QUERY_CLIENT;
+  const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
+  if (scope?.agentSessionId)
+    return { conversationId: scope.agentSessionId, projectId: scope.projectId };
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL] ? session.data.projectId : null;
+  return conversationId && projectId ? { conversationId, projectId } : null;
+}
+
+export function TaskProgressCard({ card }: { card: TaskProgressCardFields }) {
+  const chat = useAgentChat();
+  const navigate = useNavigate();
+  const [replying, setReplying] = useState(false);
+  const status = taskProgressStatus(card);
+  const rows = card.state === "new" ? card.planned : card.finished;
+  const ask = card.state === "waiting" || card.state === "answered" ? card.ask : undefined;
+  const waiting = card.state === "waiting" && ask !== undefined;
+  const open = () => {
+    if (!chat) return;
+    void openAgentChatTask(
+      chat.conversationId,
+      chat.projectId,
+      card.ticketId,
+      navigate,
+      card.number,
+    ).catch(() => {
+      // Not readable by this person: the chat stays as it was.
+    });
+  };
+  return (
+    <section
+      aria-label="Task progress"
+      data-testid="task-progress-card"
+      data-state={card.state}
+      className={cn(
+        "not-prose my-1 flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm",
+        TOOL_SURFACE_WIDTH_CLASS,
+      )}
+    >
+      <div className="flex min-w-0 items-start gap-1.5">
+        {card.state === "done" ? (
+          <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0 text-brand-accent" aria-hidden />
+        ) : (
+          <ListTodoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        )}
+        <span className="min-w-0 truncate">
+          {chat ? (
+            <AgentTaskLink
+              conversationId={chat.conversationId}
+              projectId={chat.projectId}
+              ticket={{ ticketId: card.ticketId }}
+            >
+              {card.title}
+            </AgentTaskLink>
+          ) : (
+            <span className="font-medium">{card.title}</span>
+          )}
+        </span>
+        {status && (
+          <span
+            className={cn("shrink-0", waiting ? "text-brand-accent" : "text-muted-foreground")}
+            data-testid="task-progress-status"
+          >
+            · {status}
+          </span>
+        )}
+      </div>
+      {rows.length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-5">
+          {rows.map((title) => (
+            <li key={title} className="flex min-w-0 items-start gap-1.5">
+              {card.state === "new" ? (
+                <CircleIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                  aria-label="Planned"
+                />
+              ) : (
+                <CircleCheckIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-brand-accent"
+                  aria-label="Finished"
+                />
+              )}
+              <span className="min-w-0 break-words">{title}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ask && (
+        <>
+          <div className="flex min-w-0 items-start gap-1.5" data-testid="task-progress-asker">
+            <MessageCircleQuestionMarkIcon
+              className={cn(
+                "mt-0.5 size-3.5 shrink-0",
+                waiting ? "text-brand-accent" : "text-muted-foreground",
+              )}
+              aria-hidden
+            />
+            <span className="min-w-0 text-muted-foreground">{ask.title} needs you</span>
+          </div>
+          {ask.question && (
+            <div
+              className="min-w-0 wrap-anywhere text-foreground"
+              data-testid="task-progress-question"
+            >
+              <FilePathAwareMessageResponse mode="static">
+                {ask.question}
+              </FilePathAwareMessageResponse>
+            </div>
+          )}
+          {card.state === "answered" && (
+            <div
+              className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
+              data-testid="task-progress-answer"
+            >
+              <CircleCheckIcon className="size-3.5 shrink-0 text-brand-accent" aria-hidden />
+              <span className="min-w-0 truncate">
+                {ask.answer ? `You answered: “${ask.answer}”` : "Answered"}
+              </span>
+            </div>
+          )}
+        </>
+      )}
+      {card.take && (
+        <div className="min-w-0 pl-5 wrap-anywhere" data-testid="task-progress-take">
+          <FilePathAwareMessageResponse mode="static">{card.take}</FilePathAwareMessageResponse>
+        </div>
+      )}
+      {card.next && <p className="m-0 min-w-0 pl-5 text-muted-foreground">Next: {card.next}</p>}
+      {(chat || waiting) && (
+        <div className={cn("flex flex-wrap items-center gap-2", !ask && "pl-5")}>
+          {waiting && (
+            <Button
+              size="sm"
+              aria-expanded={replying}
+              componentId="task-progress.reply-open"
+              onClick={() => setReplying(!replying)}
+            >
+              Reply
+            </Button>
+          )}
+          {chat && (
+            <Button variant="outline" size="sm" onClick={open}>
+              Open task
+            </Button>
+          )}
+          {chat && !ask && card.questions > 0 && (
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto p-0"
+              onClick={() => openTasksTab(chat.conversationId)}
+            >
+              {card.questions === 1
+                ? "1 question is waiting for you"
+                : `${card.questions} questions are waiting for you`}
+            </Button>
+          )}
+        </div>
+      )}
+      {waiting && replying && (
+        <AnswerOnTicket
+          task={{
+            id: ask.ticketId,
+            project_id: ask.projectId,
+            title: ask.title,
+            needs_human: ask.needsHuman,
+            ask: { reason: ask.reason, question: ask.question, options: ask.options },
+          }}
+          onAnswered={() => setReplying(false)}
+        />
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,375 @@
+"""A task the chat recorded posts its progress there as cards the server fills in.
+
+A new task gets its card as it's recorded. A finished part wakes the chat, whose agent
+posts one card with ``omni_task_progress`` if it's news. The task's last completion is
+its Done card, on the outcome line. A question the task waits on the person for always gets
+a Waiting card, marked answered once it is.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from omnigent.omni_agents.guidance import PROGRESS_TOOL_NAME, TASK_TOOL_NAME
+from omnigent.omni_agents.progress_cards import (
+    PROGRESS_CARD_EVENT_TYPE,
+    build_card,
+    card_line,
+    sync_ask_cards,
+)
+from omnigent.omni_agents.task_briefs import TaskBriefs
+from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
+from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests.server.routes.test_factory_identity_sessions import (
+    ALICE,
+    HEADERS,
+    _agent_in,
+    client_for,  # noqa: F401
+)
+from tests.server.test_factory_tools import _call
+from tests.server.test_omni_agent_scope import _session
+from tests.server.test_omni_agent_sessions import _agent_project, _register
+
+pytestmark = pytest.mark.asyncio
+
+_FINAL = (
+    "The export is at 0% (merged at 11:43 AM). New exports stop using the old queue over "
+    "the next hour, and exports already running there finish as they are. The merged change "
+    "and the export dashboard show it."
+)
+_CHECKED = (
+    "New exports skip the old queue: the last hour's exports all ran on the new one. The "
+    "export dashboard shows no new jobs on the old queue, and nothing else changed for the "
+    "people using it."
+)
+
+
+class _Delivery:
+    """Records the turns the task watcher sends, in place of starting a model's turn."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, Any]] = []
+
+    async def deliver(self, session_id: str, request: Any) -> bool:
+        self.sent.append((session_id, request))
+        return True
+
+
+def _cards(db_uri: str, chat: str) -> list[dict[str, Any]]:
+    """The cards in *chat*, oldest first: progress cards and the outcome lines' cards."""
+    items = SqlAlchemyConversationStore(db_uri).list_items(chat, limit=200, type="resource_event")
+    cards = []
+    for item in items.data:
+        resource = getattr(item.data, "resource", None) or {}
+        if item.data.event_type in (PROGRESS_CARD_EVENT_TYPE, TASK_OUTCOME_EVENT_TYPE) and (
+            "card" in resource
+        ):
+            cards.append({"event_type": item.data.event_type, **resource})
+    return cards
+
+
+async def _sub_task(
+    client: httpx.AsyncClient, office: dict[str, str], board: str, task: str, title: str
+) -> str:
+    failed, step = await _call(client, office, "ticket_create", title=title)
+    assert not failed, step
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=HEADERS,
+        json={"child_ticket_id": step["id"]},
+    )
+    assert placed.status_code == 200, placed.text
+    return step["id"]
+
+
+async def _finish(
+    client: httpx.AsyncClient, office: dict[str, str], ticket: str, final: str
+) -> None:
+    failed, done = await _call(
+        client,
+        office,
+        "ticket_update",
+        ticket_id=ticket,
+        stage_id="done",
+        comment=final,
+        final=True,
+    )
+    assert not failed, done
+
+
+async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards the cards' content: the New card as it's recorded, a progress card the agent
+    posts only after a part finished, and the Done card in place of the done line."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = _agent_project(db_uri)
+        chat = _agent_in(db_uri, board)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, board, ALICE, role=True)
+
+        failed, receipt = await _call(
+            client, chat, TASK_TOOL_NAME, title="Turn off the export ramp"
+        )
+        assert not failed, receipt
+        assert receipt["reply"] == (
+            'I\'ve added "Turn off the export ramp" to your tasks. '
+            "I'll post an update here as parts of it finish."
+        )
+        task = receipt["id"]
+        # Its New card, with no judgment: nothing is planned yet, so the task starts first.
+        [new] = _cards(db_uri, chat_id)
+        assert new["event_type"] == PROGRESS_CARD_EVENT_TYPE
+        assert new["card"]["state"] == "new"
+        assert (new["card"]["done"], new["card"]["total"]) == (0, 0)
+        assert new["card"]["next"] == "Turn off the export ramp"
+        assert new["card"]["number"] == receipt["number"]
+        assert new["text"] == card_line(new["card"])
+
+        ramp = await _sub_task(client, office, board, task, "Merge the ramp to 0%")
+        check = await _sub_task(
+            client, office, board, task, "Check new exports skip the old queue"
+        )
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, task)
+        planned = build_card(factory, project, ticket, "new")
+        # Planned sub-tasks show on a New card; the first one is what's next.
+        assert planned["planned"] == [
+            "Merge the ramp to 0%",
+            "Check new exports skip the old queue",
+        ]
+        assert (planned["done"], planned["total"], planned["finished"]) == (0, 2, [])
+        assert planned["next"] == "Merge the ramp to 0%"
+
+        # Before anything finishes, a card would say nothing new.
+        failed, refused = await _call(
+            client,
+            chat,
+            PROGRESS_TOOL_NAME,
+            parse_json=False,
+            task=f"T-{receipt['number']}",
+            take="Started.",
+        )
+        assert failed and "Nothing of" in refused, refused
+
+        # A part finishes: the chat is woken and told, and nothing is posted for it.
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+        await _finish(client, office, ramp, _FINAL)
+        await briefs.heard(board, ramp)
+        [(woken, request)] = delivery.sent
+        assert woken == chat_id
+        assert request.text.startswith("[System: Part of a task finished]\n")
+        assert "Finished: Merge the ramp to 0%" in request.text
+        assert PROGRESS_TOOL_NAME in request.text
+        assert len(_cards(db_uri, chat_id)) == 1
+        # Heard again, it isn't told twice.
+        await briefs.heard(board, ramp)
+        assert len(delivery.sent) == 1
+
+        # The agent decides it's news and posts one card; the server fills it in.
+        failed, posted = await _call(
+            client,
+            chat,
+            PROGRESS_TOOL_NAME,
+            task=f"T-{receipt['number']}",
+            take="The ramp is off; see [the change](notes/ramp.md).",
+        )
+        assert not failed, posted
+        assert posted == {
+            "posted": True,
+            "done": 1,
+            "total": 2,
+            "finished": ["Merge the ramp to 0%"],
+            "next": "Check new exports skip the old queue",
+        }
+        progress = _cards(db_uri, chat_id)[-1]["card"]
+        assert progress["state"] == "progress"
+        assert progress["take"] == "The ramp is off; see [the change](notes/ramp.md)."
+        assert progress["questions"] == 0
+        assert progress["planned"] == []
+        # Between completions nothing more posts.
+        failed, again = await _call(
+            client,
+            chat,
+            PROGRESS_TOOL_NAME,
+            parse_json=False,
+            task=f"T-{receipt['number']}",
+            take="Still going.",
+        )
+        assert failed and "Nothing of" in again, again
+        # Another chat can't post on this chat's task.
+        other = _agent_in(db_uri, board)
+        failed, elsewhere = await _call(
+            client,
+            other,
+            PROGRESS_TOOL_NAME,
+            parse_json=False,
+            task=f"T-{receipt['number']}",
+            take="Done.",
+        )
+        assert failed and "isn't a task this chat recorded" in elsewhere, elsewhere
+
+        # The last part finishes the task: its Done card is the outcome line.
+        await _finish(client, office, check, _CHECKED)
+        assert await briefs.reconcile(board, task) == "closed"
+        # The server's notifier says how each task ended; these test apps skip its startup.
+        closed = next(
+            event
+            for event in factory.tickets.list_events(board, task, newest_first=True).items
+            if event.kind == "updated"
+            and (event.payload.get("changes") or {}).get("stage_id") == "done"
+        )
+        post_outcome(factory, project, closed)
+        done = _cards(db_uri, chat_id)[-1]
+        assert done["event_type"] == TASK_OUTCOME_EVENT_TYPE
+        assert done["outcome"] == "done"
+        assert done["card"]["state"] == "done"
+        assert (done["card"]["done"], done["card"]["total"]) == (2, 2)
+        assert done["card"]["finished"] == ["Check new exports skip the old queue"]
+        assert done["card"]["next"] is None
+        assert done["card"]["take"]
+        failed, finished = await _call(
+            client,
+            chat,
+            PROGRESS_TOOL_NAME,
+            parse_json=False,
+            task=f"T-{receipt['number']}",
+            take="All done.",
+        )
+        assert failed and "Done card" in finished, finished
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_new_card_counts_waiting_questions_and_a_given_next(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a card links the questions waiting on the person and takes the agent's
+    own next step over the next sub-task's title."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = _agent_project(db_uri)
+        chat = _agent_in(db_uri, board)
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, board, ALICE, role=True)
+        failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title="Ship the release")
+        assert not failed, receipt
+        notes = await _sub_task(client, office, board, receipt["id"], "Write the notes")
+        await _sub_task(client, office, board, receipt["id"], "Tag the release")
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version?",
+        )
+        assert not failed, asked
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, receipt["id"])
+        card = build_card(
+            factory, project, ticket, "progress", take="Notes drafted.", next_step="Tag it"
+        )
+        assert card["questions"] == 1
+        assert card["next"] == "Tag it"
+        assert card_line(card) == f"T-{receipt['number']}: 0 of 2 done. Next: Tag it."
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answered(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a sub-task's question always gets one Waiting card in the chat that
+    recorded the task, with the asking ticket to answer on, and that the person's reply
+    there adds the item that turns it Answered."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = _agent_project(db_uri)
+        chat = _agent_in(db_uri, board)
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        office = _session(db_uri, board, ALICE, role=True)
+        failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title="Ship the release")
+        assert not failed, receipt
+        task = receipt["id"]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        await _sub_task(client, office, board, task, "Tag the release")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await briefs.heard(board, notes)
+        assert [card["card"]["state"] for card in _cards(db_uri, chat_id)] == ["new"]
+
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version goes in the notes?",
+        )
+        assert not failed, asked
+        await briefs.heard(board, notes)
+        waiting = _cards(db_uri, chat_id)[-1]
+        assert waiting["event_type"] == PROGRESS_CARD_EVENT_TYPE
+        card = waiting["card"]
+        assert card["state"] == "waiting"
+        assert (card["done"], card["total"], card["next"]) == (0, 2, None)
+        ask = card["ask"]
+        assert (ask["ticket_id"], ask["project_id"], ask["title"]) == (
+            notes,
+            board,
+            "Write the notes",
+        )
+        assert ask["reason"] == "question"
+        assert ask["needs_human"] == "Which version?"
+        assert waiting["text"] == (
+            f"T-{receipt['number']}: Waiting on you. Write the notes: {ask['question']}"
+        )
+        # Heard again, or swept again, it isn't posted twice.
+        await briefs.heard(board, notes)
+        project = factory.project(board, refresh_gate=False)
+        assert sync_ask_cards(factory, project, factory.tickets.get_ticket(board, task)) == 0
+        assert len(_cards(db_uri, chat_id)) == 2
+
+        # The person answers on the asking ticket, as the card's Reply and the Tasks row do.
+        answered = await client.post(
+            f"/v1/projects/{board}/tickets/{notes}/comments",
+            headers=HEADERS,
+            json={"text": "Use 2.4"},
+        )
+        assert answered.status_code in (200, 201), answered.text
+        labels = factory.tickets.get_ticket(board, notes).labels
+        assert all(label["key"] != "needs-human" for label in labels), labels
+        await briefs.heard(board, notes)
+        cards = _cards(db_uri, chat_id)
+        assert [entry["card"]["state"] for entry in cards] == ["new", "waiting", "answered"]
+        done = cards[-1]["card"]
+        assert done["ask"]["key"] == ask["key"]
+        assert done["ask"]["answer"] == "Use 2.4"
+        assert cards[-1]["text"].startswith(f"T-{receipt['number']}: Answered.")
+        await briefs.heard(board, notes)
+        assert len(_cards(db_uri, chat_id)) == 3
+    finally:
+        for remove in unregister:
+            remove()

@@ -8,6 +8,8 @@ sub-tasks, :class:`TaskBriefs` reads the task again:
 - Otherwise, when what the brief says changed (the state, the count done, or which
   question is open), it posts one activity line with the new brief, which becomes the
   task's latest update. Nothing is written on a timer, so a quiet task stays quiet.
+- A question the task or a sub-task raises, or one answered since, updates its card in the
+  chat that recorded the task (:func:`~omnigent.omni_agents.progress_cards.sync_ask_cards`).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from omnigent.factory.sub_tasks import (
 )
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.progress_cards import progress_wake, sub_task_title, sync_ask_cards
 from omnigent.planes.project_records import (
     EventActor,
     Ticket,
@@ -51,6 +54,7 @@ from omnigent.planes.project_records import (
 if TYPE_CHECKING:
     from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
+    from omnigent.planes.api import TurnDelivery
     from omnigent.planes.project_records import TicketEvent
 
 _logger = logging.getLogger(__name__)
@@ -142,7 +146,7 @@ def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
         for event in page.items:
             if event.created_at > when:
                 return True
-            if _clears_ask(event.payload if isinstance(event.payload, dict) else {}):
+            if clears_ask(event.payload if isinstance(event.payload, dict) else {}):
                 return False
         cursor = page.next_cursor
         if cursor is None:
@@ -150,7 +154,7 @@ def _asking_at(factory: FactoryRuntime, child: Ticket, when: int) -> bool:
     return False
 
 
-def _clears_ask(payload: dict[str, Any]) -> bool:
+def clears_ask(payload: dict[str, Any]) -> bool:
     if payload.get("cleared_by") is not None or payload.get("cleared_needs_human"):
         return True
     changes = payload.get("changes")
@@ -300,8 +304,10 @@ def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTas
 class TaskBriefs:
     """Reconcile a task's brief and Done with its sub-tasks after each write."""
 
-    def __init__(self, factory: FactoryRuntime) -> None:
+    def __init__(self, factory: FactoryRuntime, delivery: TurnDelivery | None = None) -> None:
+        """*delivery* wakes the chat that recorded a task when a part of it finishes."""
         self._factory = factory
+        self._delivery = delivery
         self._loop: asyncio.AbstractEventLoop | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -370,6 +376,10 @@ class TaskBriefs:
                 targets.append(family.parent)
             for target in targets:
                 await self.reconcile(target.project_id, target.ticket_id, workspace_id=workspace)
+            # A question on the task, or on one of its sub-tasks, is the task's to show.
+            asking = family.parent or TicketRef(project_id, ticket_id)
+            with background_scope(workspace):
+                await asyncio.to_thread(self._ask_cards, asking.project_id, asking.ticket_id)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -386,10 +396,16 @@ class TaskBriefs:
         key = (project_id, ticket_id)
         lock = self._locks.setdefault(key, asyncio.Lock())
         workspace = workspace_id if workspace_id is not None else current_workspace_id()
+        wakes: list[tuple[str, Any]] = []
         try:
             async with lock:
                 with background_scope(workspace):
-                    return await asyncio.to_thread(self._reconcile, project_id, ticket_id)
+                    done = await asyncio.to_thread(
+                        self._reconcile, project_id, ticket_id, wakes, workspace
+                    )
+            with background_scope(workspace):
+                await self._wake(wakes)
+            return done
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -399,7 +415,28 @@ class TaskBriefs:
             if not lock.locked() and self._locks.get(key) is lock:
                 del self._locks[key]
 
-    def _reconcile(self, project_id: str, ticket_id: str) -> str | None:
+    async def _wake(self, wakes: list[tuple[str, Any]]) -> None:
+        for chat_id, request in wakes if self._delivery is not None else ():
+            try:
+                await self._delivery.deliver(chat_id, request)
+            except Exception:  # noqa: BLE001 -- The brief is written either way.
+                _logger.warning("Couldn't tell a chat that part of its task finished")
+
+    def _ask_cards(self, project_id: str, ticket_id: str) -> int:
+        factory = self._factory
+        project = factory.project(project_id, refresh_gate=False)
+        if project is None or agent_block(project.config) is None:
+            return 0
+        task = factory.tickets.get_ticket(project.id, ticket_id)
+        return sync_ask_cards(factory, project, task) if task is not None else 0
+
+    def _reconcile(
+        self,
+        project_id: str,
+        ticket_id: str,
+        wakes: list[tuple[str, Any]] | None = None,
+        workspace_id: int | None = None,
+    ) -> str | None:
         factory = self._factory
         project = factory.project(project_id, refresh_gate=False)
         # Tasks live on agents' boards; elsewhere children are only ordered links.
@@ -521,6 +558,25 @@ class TaskBriefs:
         if event is None:
             return None
         factory.ticket_activity_hinted(project.id, (task.id,))
+        # A part that finished with its result, or one on a board the readers can't see.
+        finished = {
+            sub_task.ref.ticket_id: sub_task_title(sub_task)
+            for sub_task in unreported
+            if sub_task.ref.ticket_id in resulted or not _visible(sub_task)
+        }
+        wake = (
+            progress_wake(
+                workspace_id if workspace_id is not None else current_workspace_id(),
+                project,
+                task,
+                finished,
+                text,
+            )
+            if wakes is not None
+            else None
+        )
+        if wake is not None and wakes is not None:
+            wakes.append(wake)
         return "brief"
 
     def _rebrief_closed(

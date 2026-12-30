@@ -5,11 +5,13 @@ import { buildBubbles } from "./renderItems";
 import { parseEvent } from "./sse";
 import {
   BUDGET_STOP_NOTICE_EVENT_TYPE,
+  foldAnsweredCards,
   readTaskNotice,
   resolveStuckNotices,
   splitTaskReferences,
   STUCK_PAUSED_RESOLUTION,
   TASK_OUTCOME_EVENT_TYPE,
+  TASK_PROGRESS_EVENT_TYPE,
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
 } from "./taskNotice";
 import type { ConversationItem } from "./conversationItems";
@@ -226,5 +228,166 @@ describe("task notice in the thread", () => {
       itemId: "item_notice",
       responseId: "task_notice_abc",
     });
+  });
+});
+
+describe("a progress card", () => {
+  const CARD_ITEM = {
+    id: "item_card",
+    type: "resource_event",
+    response_id: "task_progress_abc",
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: 1 of 2 done. Next: Tag the release.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state: "progress",
+        done: 1,
+        total: 2,
+        finished: ["Merge the fix"],
+        planned: [],
+        take: "Merged; the export is faster.",
+        next: "Tag the release",
+        questions: 1,
+      },
+    },
+  };
+  const CARD = {
+    ticketId: "ticket_9",
+    number: 9,
+    title: "Ship the export",
+    state: "progress",
+    done: 1,
+    total: 2,
+    finished: ["Merge the fix"],
+    planned: [],
+    take: "Merged; the export is faster.",
+    next: "Tag the release",
+    questions: 1,
+  };
+
+  it("reads the card the server filled in", () => {
+    expect(readTaskNotice(CARD_ITEM)).toEqual({ text: CARD_ITEM.resource.text, card: CARD });
+  });
+
+  it("drops a malformed card and keeps the line", () => {
+    const item = { ...CARD_ITEM, resource: { text: "Ship it", card: { state: "later" } } };
+    expect(readTaskNotice(item)).toEqual({ text: "Ship it" });
+  });
+
+  it("carries the card persisted and live", () => {
+    const [bubble] = buildBubbles(itemsToBlocks([CARD_ITEM as unknown as ConversationItem]), null);
+    expect(bubble).toMatchObject({ kind: "task_notice", card: CARD });
+    expect(parseEvent("response.output_item.done", { item: CARD_ITEM })).toMatchObject({
+      type: "task_notice",
+      card: CARD,
+    });
+  });
+});
+
+describe("a question's card", () => {
+  const ASK = {
+    key: "ticket_10:4",
+    ticket_id: "ticket_10",
+    project_id: "project_1",
+    title: "Merge the fix",
+    reason: "question",
+    question: "Which profile should I use?",
+    options: [],
+    needs_human: "Which profile should I use?",
+  };
+  const cardItem = (id: string, state: string, ask: Record<string, unknown>) => ({
+    id,
+    type: "resource_event",
+    response_id: `task_progress_${id}`,
+    event_type: TASK_PROGRESS_EVENT_TYPE,
+    resource_id: "ticket_9",
+    resource_type: "ticket",
+    resource: {
+      text: "Ship the export: Waiting on you.",
+      card: {
+        ticket_id: "ticket_9",
+        number: 9,
+        title: "Ship the export",
+        state,
+        done: 0,
+        total: 2,
+        questions: 1,
+        ask,
+      },
+    },
+  });
+  const REPLY = {
+    id: "reply",
+    type: "message",
+    role: "assistant",
+    response_id: "resp_reply",
+    content: [{ type: "output_text", text: "On it." }],
+  };
+  const notices = (items: Record<string, unknown>[]) =>
+    buildBubbles(itemsToBlocks(items as unknown as ConversationItem[]), null).filter(
+      (bubble) => bubble.kind === "task_notice",
+    );
+
+  it("reads the question, and drops a question's card that has none", () => {
+    expect(readTaskNotice(cardItem("w", "waiting", ASK))?.card?.ask).toEqual({
+      key: "ticket_10:4",
+      ticketId: "ticket_10",
+      projectId: "project_1",
+      title: "Merge the fix",
+      reason: "question",
+      question: "Which profile should I use?",
+      options: [],
+      needsHuman: "Which profile should I use?",
+    });
+    expect(readTaskNotice(cardItem("w", "waiting", {}))?.card).toBeUndefined();
+  });
+
+  it("turns the Waiting card Answered in place and folds the answer's item into it", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", ASK),
+      REPLY,
+      cardItem("a", "answered", { ...ASK, answer: "Use staging" }),
+    ]);
+    expect(bubbles).toEqual([
+      expect.objectContaining({
+        itemId: "w",
+        card: expect.objectContaining({
+          state: "answered",
+          ask: expect.objectContaining({ answer: "Use staging" }),
+        }),
+      }),
+      expect.objectContaining({ itemId: "a", folded: true }),
+    ]);
+    expect(bubbles[0]).not.toHaveProperty("folded");
+  });
+
+  it("leaves another question's card, and an answer whose card isn't loaded, as they are", () => {
+    const bubbles = notices([
+      cardItem("w", "waiting", { ...ASK, key: "ticket_10:9" }),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging" }),
+    ]);
+    expect(
+      bubbles.map((bubble) => [
+        (bubble as { card?: { state: string } }).card?.state,
+        (bubble as { folded?: boolean }).folded,
+      ]),
+    ).toEqual([
+      ["waiting", undefined],
+      ["answered", undefined],
+    ]);
+  });
+
+  it("settles the same way again over cards it already settled", () => {
+    const once = foldAnsweredCards(
+      notices([cardItem("w", "waiting", ASK), cardItem("a", "answered", ASK)]),
+    );
+    expect(
+      foldAnsweredCards(once).map((bubble) => (bubble as { folded?: boolean }).folded),
+    ).toEqual([undefined, true]);
   });
 });

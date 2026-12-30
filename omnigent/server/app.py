@@ -3989,7 +3989,11 @@ def create_app(
         app.state.ticket_workers = ticket_workers
         from omnigent.omni_agents.task_briefs import TaskBriefs
 
-        task_briefs = TaskBriefs(app.state.factory) if app.state.factory is not None else None
+        task_briefs = (
+            TaskBriefs(app.state.factory, app.state.turn_delivery)
+            if app.state.factory is not None
+            else None
+        )
         if task_briefs is not None:
             task_briefs.start()
         app.state.task_briefs = task_briefs
