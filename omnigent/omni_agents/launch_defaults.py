@@ -366,13 +366,13 @@ async def default_model(
     :param host_id: The host, so a model recently out of budget there is skipped.
     :param proven: A concrete model known to answer (see :func:`answered_model`);
         it wins when the host lists it.
-    :param saved: The model the agent's owner saved as its default. It wins when the
-        host lists it, or when the host lists nothing yet; a model it doesn't list
-        is passed over, so a retired pick doesn't fail the launch.
+    :param saved: The model the agent's owner saved as its default. It wins only when
+        the host lists it, so a retired pick or another harness's model doesn't fail
+        the launch; while the host lists nothing yet, the usual retry applies.
     """
     try:
         rows = await _usable_rows(harness, model_options)
-        if saved is not None and (not rows or _lists(rows, saved)):
+        if saved is not None and _lists(rows, saved):
             return saved
         skip = _skipped_models(host_id, harness)
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
@@ -442,7 +442,10 @@ async def _apply(
             saved=saved_model,
         )
     )
-    effort = default_effort(harness, saved=saved_effort)
+    # A saved effort goes with the saved model; on another model it may not be offered.
+    effort = default_effort(
+        harness, saved=saved_effort if saved_model is None or model == saved_model else None
+    )
 
     def write() -> _LaunchDefaultUpdates:
         # Re-read: a pick made while the host listed its models wins.

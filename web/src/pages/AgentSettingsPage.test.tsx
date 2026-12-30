@@ -937,6 +937,26 @@ describe("AgentSettingsPage model", () => {
     );
   });
 
+  it("drops the last start for the agent once a model is saved, so new chats use it", async () => {
+    window.localStorage.setItem(
+      "omnigent:project-launch-defaults",
+      JSON.stringify({ a1: { agentId: "x", hostId: "h", workspace: "/w" } }),
+    );
+    api.getOmniAgent.mockResolvedValue(agent({ model: "sonnet" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("combobox", { name: "Default model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Opus" }));
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem("omnigent:project-launch-defaults") ?? "{}"),
+      ).not.toHaveProperty("a1"),
+    );
+  });
+
   it("saves a picked effort, and the default", async () => {
     api.getOmniAgent.mockResolvedValue(agent({ effort: "high" }));
     api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>

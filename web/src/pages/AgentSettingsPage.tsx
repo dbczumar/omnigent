@@ -71,6 +71,7 @@ import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
 import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
 import { useArchiveAgent } from "@/shell/useArchiveAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { clearProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
 
 function errorStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
@@ -244,6 +245,15 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       await refresh(await updateOmniAgent(agent.id, patch));
       if ("monthly_limit_micros" in patch) {
         await queryClient.invalidateQueries({ queryKey: omniAgentSpendQueryKey(agent.id) });
+      }
+      if ("model" in patch || "effort" in patch) {
+        // The saved pair replaces the last start, as a project settings save does, and
+        // the composer's cached defaults re-read it.
+        clearProjectLaunchDefaults(agent.project_id);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["agent-launch-defaults"] }),
+          queryClient.invalidateQueries({ queryKey: ["project-config", agent.project_id] }),
+        ]);
       }
       return true;
     } catch (err) {

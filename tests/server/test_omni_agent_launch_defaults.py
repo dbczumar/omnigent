@@ -1363,9 +1363,18 @@ class TestAgentSavedModelAndEffort:
         agent_projects["agent"].config.update(model="retired-model", effort="low")
         store = _Store(_Conv())
         await _apply(store)
+        # The saved effort went with the saved model, so the pick runs at Medium.
+        assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "medium")
+
+    async def test_a_saved_effort_alone_applies_to_the_strongest_pick(
+        self, agent_projects: dict[str, _Project]
+    ) -> None:
+        agent_projects["agent"].config.update(effort="low")
+        store = _Store(_Conv())
+        await _apply(store)
         assert (store.conv.model_override, store.conv.reasoning_effort) == ("opus", "low")
 
-    async def test_a_saved_model_is_kept_while_the_host_lists_nothing_yet(
+    async def test_a_saved_model_waits_while_the_host_lists_nothing_yet(
         self, agent_projects: dict[str, _Project]
     ) -> None:
         agent_projects["agent"].config.update(model="sonnet")
@@ -1373,7 +1382,8 @@ class TestAgentSavedModelAndEffort:
         async def cold(_harness: str) -> list[dict[str, Any]]:
             return []
 
-        assert await default_model("claude-native", cold, saved="sonnet") == "sonnet"
+        # Unlisted, it may be another harness's model; the usual retry pins it later.
+        assert await default_model("claude-native", cold, saved="sonnet") is None
 
     async def test_a_saved_effort_the_harness_lacks_falls_back_to_medium(
         self, agent_projects: dict[str, _Project]

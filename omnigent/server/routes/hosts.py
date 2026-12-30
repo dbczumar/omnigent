@@ -1349,11 +1349,15 @@ def create_hosts_router(
             return models if isinstance(models, list) else []
 
         saved_model, saved_effort = saved_launch_defaults(project)
+        model = await default_model(
+            canonical, model_options, host_id=host.host_id, saved=saved_model
+        )
         return {
-            "model": await default_model(
-                canonical, model_options, host_id=host.host_id, saved=saved_model
+            "model": model,
+            "effort": default_effort(
+                canonical,
+                saved=saved_effort if saved_model is None or model == saved_model else None,
             ),
-            "effort": default_effort(canonical, saved=saved_effort),
         }
 
     @router.get("/hosts/{host_id}/harnesses/{harness}/chat-defaults")
