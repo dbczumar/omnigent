@@ -68,6 +68,7 @@ from omnigent.factory.stall import (
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    NoConnectedHostForRole,
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
@@ -1906,6 +1907,19 @@ class FailureWatch:
         if started is None and self._start_role is not None:
             try:
                 started = await self._start_role(project, identity_id)
+            except NoConnectedHostForRole:
+                # Nothing started, so this try doesn't count against the cap, and the role
+                # isn't marked as having failed to start: a person is asked instead.
+                self._revive_times[key].remove(now)
+                await self._flag_stuck(
+                    project,
+                    ticket,
+                    EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+                    reason=f"no connected host can run the {label}",
+                    question=f"No connected host can run {label}; connect one or change its host",
+                    marker={"kind": "stuck", "cycle": "board", "identity": identity_id},
+                )
+                return None
             except Exception:
                 _logger.warning("Failure watch could not start the %s", label, exc_info=True)
         if started is None:

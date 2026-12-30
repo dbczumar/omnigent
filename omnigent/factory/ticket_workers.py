@@ -423,6 +423,47 @@ def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> s
     )
 
 
+class NoConnectedHostForRole(RuntimeError):
+    """A board role's start was refused: no connected host can run its harness.
+
+    Nothing started, so the caller raises the question rather than counting a start.
+    """
+
+
+def _no_connected_host_for_role(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
+) -> bool:
+    """Whether no connected host the role starts on can run *harness*.
+
+    A role naming a host is checked on that host alone; otherwise any of the owner's
+    connected hosts counts. Nothing is ruled out when the harness isn't known, or when the
+    role runs in a sandbox or on a managed host.
+    """
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE, uses_sandbox_placement
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None or harness is None or not project.user_id:
+        return False
+    if not _runs_on_owned_hosts(project):
+        return False
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    if uses_sandbox_placement(overrides, project.config):
+        return False
+    named = overrides.get("host_id") or project.config.get("host_id")
+    if named == SANDBOX_HOST_CHOICE:
+        return False
+    live = [
+        host
+        for host in hosts.list_hosts(project.user_id)
+        if host.sandbox_provider is None and host_is_live(host)
+    ]
+    return not any(
+        _host_runs_harness(host, harness) and (not named or host.host_id == named) for host in live
+    )
+
+
 def _stranded_placement(
     project: Project, session: Conversation, placement: tuple[str, str | None] | None
 ) -> bool:
@@ -952,6 +993,11 @@ class TicketWorkers:
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.server.auth import LEVEL_MANAGE
 
+        harness = await asyncio.to_thread(_worker_harness, self._factory, project, identity_id)
+        if await asyncio.to_thread(
+            _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
+        ):
+            raise NoConnectedHostForRole(identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
