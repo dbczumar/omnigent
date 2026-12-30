@@ -1003,11 +1003,11 @@ def create_omni_agents_router(
         answered already, or no longer stalled, is a conflict.
         """
         from omnigent.factory.global_tasks import list_tasks
-        from omnigent.factory.project_settings import factory_settings
         from omnigent.factory.recovery_asks import board_of_ask, cancel_stage
         from omnigent.factory.stages import project_stages
         from omnigent.factory.ticket_routes import run_write
         from omnigent.factory.tickets import update_ticket
+        from omnigent.planes.project_records import factory_settings
 
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
