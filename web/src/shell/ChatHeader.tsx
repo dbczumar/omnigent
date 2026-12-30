@@ -483,8 +483,9 @@ export function ChatHeader({
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
     chatAgent && chatAgent.builtin !== "omni" && canEditOmniAgent(chatAgent) ? chatAgent : null;
-  // Its owner and Managers rename it, as they share it; Omni keeps its name.
-  const renamableAgent = agentChat ? shareableAgent : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name. A phone's
+  // menu leaves renaming to the agent's settings.
+  const renamableAgent = agentChat && !isMobile ? shareableAgent : null;
   const [sharingAgent, setSharingAgent] = useState(false);
   const canShare = agentChat || landing ? shareableAgent !== null : canShareSession;
   const share = agentChat || landing ? () => setSharingAgent(true) : onShare;
