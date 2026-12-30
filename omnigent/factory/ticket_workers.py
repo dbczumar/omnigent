@@ -48,7 +48,11 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
-from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store import (
+    PROJECT_IDENTITY_LABEL_KEY,
+    SCHEDULED_TASK_ORIGIN_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -425,7 +429,10 @@ def _task_placement(
 
 
 #: Most recently active sessions read on an agent's board to find its own chat's host.
-_AGENT_CHAT_SCAN = 20
+#: Its role sessions list too, so a busy board needs room for a chat among them.
+_AGENT_CHAT_SCAN = 60
+#: Sessions a schedule started: their host was placed for them, as a role session's was.
+_SCHEDULED_SESSION_LABEL_KEYS = (SCHEDULED_TASK_ORIGIN_LABEL_KEY, SCHEDULED_TASK_RUN_LABEL_KEY)
 
 
 def _agent_chat_host(
@@ -433,8 +440,8 @@ def _agent_chat_host(
 ) -> tuple[str, str | None] | None:
     """The host, and folder, of the owner's latest chat with the agent, if it's in *usable*.
 
-    Role sessions, sub-agents and sessions an agent started don't count: their host was
-    itself a placement, not the person's choice.
+    Role sessions, sub-agents and sessions an agent or a schedule started don't count:
+    their host was itself a placement, not the person's choice.
     """
     from omnigent.stores.conversation_store import is_agent_created
 
@@ -460,6 +467,7 @@ def _agent_chat_host(
             and session.parent_conversation_id is None
             and PROJECT_IDENTITY_LABEL_KEY not in labels
             and not is_agent_created(labels)
+            and not any(key in labels for key in _SCHEDULED_SESSION_LABEL_KEYS)
             and session.host_id in usable
         ):
             return session.host_id, session.workspace
