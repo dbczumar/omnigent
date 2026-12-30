@@ -419,7 +419,8 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     assert "keep it to one friendly line" in text
     # Nothing goes out as the person without their OK, even when they asked for it.
     rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
-    assert "stays a draft on its task for their OK. Never send it yourself." in rule
+    assert "happens only in a job the person approved it for" in rule
+    assert "stays a draft on its task for their OK." in rule
     assert "unless" not in rule
 
 
