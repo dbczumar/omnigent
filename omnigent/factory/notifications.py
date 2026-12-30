@@ -1214,7 +1214,9 @@ class FactoryNotifications:
         self, workspace_id: int, project_id: str, events: Sequence[PendingNotification]
     ) -> bool:
         if all(
-            event.notification_state == NOTIFICATION_DIGEST_PENDING and not self._digest_due(event)
+            event.notification_state == NOTIFICATION_DIGEST_PENDING
+            and not self._digest_due(event)
+            and not self._delivery_retry_ready(event)
             for event in events
         ):
             return True
@@ -1416,6 +1418,14 @@ class FactoryNotifications:
             else:
                 self._retry_at.pop(key, None)
         return result
+
+    def _delivery_retry_ready(self, event: PendingNotification) -> bool:
+        """Whether a digest event whose delivery failed has finished its backoff.
+
+        Such an event is judged now, so a wake on an agent's board isn't held for its window.
+        """
+        retry = self._retry_at.get(self._singleton_retry_key(event))
+        return retry is not None and self._clock() >= retry[1]
 
     def _unread_backoff_active(self, retry_key: tuple[int, str, str]) -> bool:
         """Whether a session the lookup couldn't read still waits out its delivery backoff."""
