@@ -215,6 +215,20 @@ describe("mobile side-chats drawer", () => {
     expect(rail()).toHaveAttribute("data-state", "open");
   });
 
+  it("gives its tab strip a phone's touch floor", () => {
+    renderShell();
+    act(() => signal("conv_ws"));
+
+    const drawer = screen.getByTestId("side-chats-panel-drawer");
+    const controls = [
+      within(drawer).getByRole("tab"),
+      within(drawer).getByRole("button", { name: /^Close / }),
+      ...within(drawer).queryAllByRole("button", { name: /^Rename / }),
+      ...within(drawer).queryAllByRole("button", { name: "New side chat" }),
+    ];
+    for (const control of controls) expect(control).toHaveClass("mobile-touch-target");
+  });
+
   it("stays shut for a side chat belonging to another conversation", () => {
     // The user started a side chat in conv_other, then navigated here before
     // the fork resolved. Its signal must not surface over this conversation.
