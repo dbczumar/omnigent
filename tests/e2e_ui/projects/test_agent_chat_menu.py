@@ -75,19 +75,25 @@ def _session(base_url: str, metadata: dict[str, object] | None = None) -> str:
 
 
 def _omni_thread(base_url: str) -> str:
-    """A session made Omni's thread, as opening Omni's chat does."""
+    """Omni's thread, as opening Omni's chat makes it.
+
+    The server keeps one thread per person and agent: a later claim returns the existing
+    thread and archives the chat it was given. The module shares one server, so the
+    thread is whichever chat the claim reports, not the one this call created.
+    """
     agents = httpx.get(f"{base_url}/v1/omni-agents", timeout=20.0).json()["data"]
     omni = next(agent for agent in agents if agent.get("builtin") == "omni")
     thread_id = _session(
         base_url,
         {"project_id": omni["project_id"], "labels": {"omni_agent_thread": omni["id"]}},
     )
-    httpx.put(
+    claim = httpx.put(
         f"{base_url}/v1/omni-agents/{omni['id']}/thread",
         json={"conversation_id": thread_id},
         timeout=20.0,
-    ).raise_for_status()
-    return thread_id
+    )
+    claim.raise_for_status()
+    return str(claim.json()["conversation_id"])
 
 
 def _created_agent_thread(base_url: str, name: str) -> str:
