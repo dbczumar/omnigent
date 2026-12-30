@@ -267,7 +267,7 @@ export function FactoryShareDialog({
   const notice =
     unavailable ??
     (shares.data === undefined && sharingUnsupported(shares.error)
-      ? "This server can’t share Factory projects yet. Update Omnigent to manage who has access here."
+      ? `This server can’t share ${agent ? "agents" : "Factory projects"} yet. Update Omnigent to manage who has access here.`
       : undefined);
   if (notice !== undefined) {
     return (
@@ -362,6 +362,7 @@ export function FactoryShareDialog({
         {selfChange && (
           <SelfChangeAlert
             change={selfChange}
+            agent={agent}
             busy={busy}
             onConfirm={() => apply(selfChange, true)}
             onCancel={() => setSelfChange(null)}
@@ -495,11 +496,13 @@ function listErrorMessage(shares: {
 /** Asks before a change that may end the caller's own Manager access. */
 function SelfChangeAlert({
   change,
+  agent,
   busy,
   onConfirm,
   onCancel,
 }: {
   change: ShareChange;
+  agent: boolean;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -507,13 +510,14 @@ function SelfChangeAlert({
   const removing = change.level === null;
   let title = removing ? "Remove your own access?" : "Give up Manager?";
   let detail = removing
-    ? "You won’t be able to open this project again unless someone shares it with you."
-    : "You won’t be able to manage its team or who has access unless someone makes you a Manager again.";
+    ? `You won’t be able to open this ${agent ? "agent" : "project"} again unless someone shares it with you.`
+    : agent
+      ? "You won’t be able to change its settings or who has access unless someone makes you a Manager again."
+      : "You won’t be able to manage its team or who has access unless someone makes you a Manager again.";
   let confirm = removing ? "Remove my access" : "Give up Manager";
   if (change.unknownCaller) {
     title = "Is this your own access?";
-    detail =
-      "Omnigent couldn’t confirm who you’re signed in as. If this is your own access, you’ll stop managing this project’s team and who has access.";
+    detail = `Omnigent couldn’t confirm who you’re signed in as. If this is your own access, you’ll stop managing ${agent ? "this agent’s settings" : "this project’s team"} and who has access.`;
     confirm = removing ? "Remove access" : "Change access";
   }
   return (
