@@ -364,16 +364,28 @@ function askQuestion(asked: GlobalTask, viewerId: string | null): string {
   );
 }
 
-/** *value*, except that it keeps what it was while *held*. */
-function useHeldWhile<T>(value: T, held: boolean): T {
-  const [kept, setKept] = useState(value);
-  if (!held && kept !== value) setKept(value);
-  return held ? kept : value;
+/** Whether *value* has changed since *open* turned on. */
+function useChangedWhileOpen(value: string | null, open: boolean): boolean {
+  const [opened, setOpened] = useState(value);
+  if (!open && opened !== value) setOpened(value);
+  return open && opened !== value;
 }
 
 /**
- * One open question in an unfolded row: its whole text, held still while the row is open,
- * and its answers. Keyed by the ticket that asks it, it keeps its place as others come and go.
+ * Says a question was reworded under an open reply. The live question is always the one
+ * shown, since it's the one an answer goes to; this tells the reader to read it again.
+ */
+function QuestionChanged({ testId }: { testId: string }) {
+  return (
+    <p role="status" className="text-sm text-status-yellow" data-testid={testId}>
+      This question changed while you had it open.
+    </p>
+  );
+}
+
+/**
+ * One open question in an unfolded row: its whole text and its answers. Keyed by the ticket
+ * that asks it, it keeps its place and its draft as others come and go.
  */
 function AskItem({
   asked,
@@ -386,9 +398,11 @@ function AskItem({
   showQuestion: boolean;
   open: boolean;
 }) {
-  const question = useHeldWhile(askQuestion(asked, viewerId), open);
+  const question = askQuestion(asked, viewerId);
+  const changed = useChangedWhileOpen(question, open);
   return (
     <div className="flex flex-col gap-2">
+      {changed && <QuestionChanged testId={`task-ask-question-changed-${askKey(asked)}`} />}
       {showQuestion && (
         <span
           className="min-w-0 text-sm break-words text-foreground/80"
@@ -476,17 +490,15 @@ export function TaskRow({
   // Close once the asks clear, so a later ask on this row doesn't open by itself.
   if (!needsYou && open) setOpen(false);
   const replyOpen = open && needsYou;
-  // The row's question holds still while Reply is open, whatever comes and goes meanwhile.
-  const question = useHeldWhile(
-    recovery
-      ? recovery.question
-      : asks.length > 1
-        ? `${asks.length} questions`
-        : asks.length === 1
-          ? askQuestion(asks[0], viewerId)
-          : null,
-    replyOpen,
-  );
+  // Always the live question: what's shown is what an answer goes to.
+  const question = recovery
+    ? recovery.question
+    : asks.length > 1
+      ? `${asks.length} questions`
+      : asks.length === 1
+        ? askQuestion(asks[0], viewerId)
+        : null;
+  const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
   // The list's own agent isn't repeated; its cell stays empty.
@@ -653,6 +665,9 @@ export function TaskRow({
           onClick={stop}
           onKeyDown={stop}
         >
+          {recovery && recoveryChanged && (
+            <QuestionChanged testId={`task-row-question-changed-${task.id}`} />
+          )}
           {recovery ? (
             <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
           ) : (
