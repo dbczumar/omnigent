@@ -120,7 +120,12 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
     >
       <CalendarClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="text-muted-foreground">Automation</span>
-      <span className={cn("min-w-0 font-medium sm:truncate", (removed || gone) && "line-through")}>
+      <span
+        className={cn(
+          "min-w-0 font-medium sm:truncate",
+          (removed || (gone && !notYours)) && "line-through",
+        )}
+      >
         {name}
       </span>
       {schedule ? (
@@ -151,7 +156,7 @@ export function AutomationChip({ automation }: { automation: CreatedAutomation }
         role="status"
         className={cn(
           "shrink-0 empty:hidden",
-          remove.isError && !missing ? "text-destructive" : "text-muted-foreground",
+          remove.isError && !missing && !gone ? "text-destructive" : "text-muted-foreground",
         )}
       >
         {outcome}
