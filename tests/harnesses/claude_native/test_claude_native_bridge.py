@@ -4664,8 +4664,11 @@ def test_generated_claude_subprocesses_pin_runner_tmpdir(
         for hook in entry["hooks"]
         if "/venv/bin/python" in hook["command"]
     ]
-    # Session start and each prompt's instruction update carry a binding hook and a rest hook.
-    assert len(python_commands) == 25
+    # Session start and each prompt's instruction update carry one hook per piece of their
+    # binding and rest parts.
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    assert len(python_commands) == 21 + 4 * HOOK_CONTEXT_CHUNKS
     elicitation_command = settings["hooks"]["Elicitation"][0]["hooks"][0]["command"]
     assert elicitation_command in python_commands
     expected_tmpdir = f"env TMPDIR={shlex.quote(str(runner_tmpdir))}"

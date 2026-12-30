@@ -206,6 +206,14 @@ export interface ScheduledTask {
    * next-run can't match the server anchor for INTERVAL>1 rules.
    */
   nextRunAt: string | null;
+  /**
+   * Epoch seconds the watched source of a trigger automation (such as a Slack channel
+   * or Gmail) was last checked, or `null` if never. Absent on older servers and null
+   * for other automations.
+   */
+  lastCheckedAt?: number | null;
+  /** Whether a check of the watched source is running now. Absent (false) on older servers. */
+  checking?: boolean;
   /** `"viewer"` when the task is shared with the caller; absent (older servers) means owner. */
   viewerRole?: ScheduledTaskViewerRole;
   /** The owner's display name, sent to a viewer; `null` for the owner. */
@@ -444,6 +452,11 @@ interface ScheduledTaskWire {
   last_run_status: ScheduledTaskRunStatus | null;
   last_run_conversation_id: string | null;
   next_run_at: string | null;
+  // Absent on servers that predate watched-source reporting. Trigger automations only:
+  // the time the watched source was last checked (null for other automations and
+  // never-checked ones), and whether a check is running now.
+  last_checked_at?: number | null;
+  checking?: boolean;
   // Absent on servers that predate sharing automations.
   viewer_role?: ScheduledTaskViewerRole;
   owner_display_name?: string | null;
@@ -571,6 +584,8 @@ function taskFromWire(wire: ScheduledTaskWire): ScheduledTask {
     lastRunStatus: wire.last_run_status,
     lastRunConversationId: wire.last_run_conversation_id,
     nextRunAt: wire.next_run_at,
+    lastCheckedAt: wire.last_checked_at ?? null,
+    checking: wire.checking === true,
     viewerRole: wire.viewer_role ?? "owner",
     ownerDisplayName: wire.owner_display_name ?? null,
     shareable: wire.shareable ?? true,

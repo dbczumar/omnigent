@@ -10991,8 +10991,13 @@ async def _record_turn_source(
 def _is_person_agent_chat(
     factory: FactoryRuntime, conversation_store: ConversationStore, conv: Conversation
 ) -> bool:
-    """Whether *conv* is a person's own top-level chat with Omni or an agent they made."""
-    from omnigent.omni_agents.scope import agent_project_id, is_team_session
+    """Whether *conv* is a person's own top-level chat with Omni or an agent they made.
+
+    Decided from labels: every forward asks this, so it must not read the project.
+    A chat with an agent carries the agent's id, which is its project's id.
+    """
+    from omnigent.omni_agents.scope import is_team_session
+    from omnigent.server.omni_agents import THREAD_LABEL_KEY
     from omnigent.server.scheduled.harness_settings import (
         REVIEW_SELECTION_LABEL_KEYS,
         started_by_an_agent,
@@ -11001,17 +11006,17 @@ def _is_person_agent_chat(
 
     try:
         labels = conversation_store.get_labels(
-            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY)
+            conv.id, (*REVIEW_SELECTION_LABEL_KEYS, PROJECT_IDENTITY_LABEL_KEY, THREAD_LABEL_KEY)
         )
         row = replace(conv, labels={**(conv.labels or {}), **labels})
-        # Label-only exits first: every forward to every session asks this.
         if (
             row.project_id is None
+            or row.labels.get(THREAD_LABEL_KEY) != row.project_id
             or row.labels.get(PROJECT_IDENTITY_LABEL_KEY)
             or started_by_an_agent(row)
         ):
             return False
-        return agent_project_id(factory, row) is not None and not is_team_session(factory, row)
+        return not is_team_session(factory, row)
     except Exception:
         logging.getLogger(__name__).warning(
             "Couldn't tell whether %s is an agent chat", conv.id, exc_info=True
@@ -17545,6 +17550,14 @@ async def _create_session_from_existing_agent(
             continuation.terminal_launch_args
             if continuation is not None
             else validated_launch_args,
+        )
+
+    permission_ceiling = getattr(request.state, "role_permission_ceiling", None)
+    if permission_ceiling is not None and continuation is None and selected_harness is not None:
+        from omnigent.factory.role_launch import launch_args_within
+
+        validated_launch_args = launch_args_within(
+            selected_harness, validated_launch_args, permission_ceiling
         )
 
     if reasoning_effort is None:

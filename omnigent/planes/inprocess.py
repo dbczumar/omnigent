@@ -978,6 +978,7 @@ class InProcessRoleSessions:
                 **context.state.role_launch_labels,
                 TICKET_WORKER_LABEL_KEY: request.ticket_id,
             }
+        context.state.role_permission_ceiling = request.permission_ceiling
         outcome: LocalRoleSessionReply | None = None
         if isinstance(request, LocalManagedRoleSessionRequest):
             from omnigent.factory.identity_sessions import bind_role_session

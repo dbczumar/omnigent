@@ -61,6 +61,8 @@ export type SessionUpdatesFrame =
   | { type: "access_changed"; ids: string[] }
   | { type: "hosts_changed" }
   | { type: "projects_changed" }
+  // A watched source's check started or finished, or an automation changed for its owner.
+  | { type: "automations_changed" }
   | { type: "heartbeat" }
   // Local control: a different socket now owns this tab's subscriptions.
   | { type: "ticket_subscriptions_reset" }

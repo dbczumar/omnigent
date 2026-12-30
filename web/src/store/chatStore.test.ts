@@ -5985,6 +5985,38 @@ describe("chatStore — session configuration scope", () => {
     expect(useChatStore.getState().llmModel).toBe("claude-opus-5-6");
   });
 
+  it("drops a pending budget move once the pane switches to another model", async () => {
+    seedSession("conv_budget_switch", []);
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (/^\/v1\/sessions\/conv_budget_switch(?:\?|$)/.test(url)) {
+        return mockResponse({
+          id: "conv_budget_switch",
+          agent_id: "agent_xyz",
+          status: "idle",
+          created_at: 0,
+          items: [],
+          harness: "claude-native",
+          llm_model: "claude-opus-5-5",
+          model_override: "gpt-6-2-astra",
+          labels: { "omni_agent.budget_moved_model": "gpt-6-2-astra" },
+        });
+      }
+      return defaultFetchHandler(input, init);
+    });
+    await useChatStore.getState().switchTo("conv_budget_switch");
+    expect(useChatStore.getState().budgetMovedModel).toBe("gpt-6-2-astra");
+    // A /model switch in the pane is the person's pick; the chip follows the pane.
+    handleSessionEvent({
+      type: "session_model",
+      conversationId: "conv_budget_switch",
+      model: "claude-sonnet-5-6",
+    });
+    expect(useChatStore.getState().budgetMovedModel).toBeNull();
+    expect(useChatStore.getState().llmModel).toBe("claude-sonnet-5-6");
+    expect(useChatStore.getState().sessionModelOverride).toBe("claude-sonnet-5-6");
+  });
+
   it("keeps a pick made while it reads a budget fallback", async () => {
     seedSession("conv_budget_pick", []);
     let releaseRead: (() => void) | null = null;
@@ -19403,6 +19435,52 @@ describe("chatStore — a send across a server outage", () => {
 
     expect(stableIdsPosted("conv_outage")).toHaveLength(2);
     expect(new Set(stableIdsPosted("conv_outage")).size).toBe(1);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toEqual([]);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
+    expect(useChatStore.getState().failedSendDraft).toBeNull();
+  });
+
+  it("holds a send the restarting server refused as wrong_replica until the runner reattaches", async () => {
+    conversationRegistry.acquire("conv_reattach");
+    useChatStore.setState({
+      conversationId: "conv_reattach",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+    });
+    let posts = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_reattach/events") && init?.method === "POST") {
+        posts += 1;
+        // The runner is still reattaching to this replica for the first three resends.
+        if (posts <= 3) {
+          return mockResponse(
+            { error: { code: "wrong_replica", message: "session runner re-tunnelled; retry" } },
+            { ok: false, status: 400 },
+          );
+        }
+        return mockResponse({ queued: false, item_id: "item_2" }, { ok: true, status: 202 });
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("hello during reattach", "agent_xyz");
+    expect(useChatStore.getState().queuedMessages).toMatchObject([
+      { conversationId: "conv_reattach", serverOutage: true, waitingForHost: true },
+    ]);
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toMatchObject([
+      { code: "server_unreachable", level: "info", title: "Reconnecting to the server" },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(3));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(4));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(new Set(stableIdsPosted("conv_reattach")).size).toBe(1);
     expect(useChatStore.getState().queuedMessages).toEqual([]);
     expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toEqual([]);
     expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);

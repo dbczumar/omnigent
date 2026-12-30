@@ -142,18 +142,40 @@ _INSTRUCTIONS_UPDATE_DELIVERED_PREFIX = "instructions_update_delivered."
 CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE = "startup_instructions_update.txt"
 
 
+def instructions_update_chunk_file(part: str, index: int) -> str:
+    """The file whose presence says an update's *part* has a piece for hook *index*, so the
+    hooks for absent pieces exit before starting Python on every prompt."""
+    return f"{CLAUDE_INSTRUCTIONS_UPDATE_FILE}.{part}.{index}"
+
+
 def write_instructions_update(bridge_dir: Path, binding: str, rest: str = "") -> None:
     """Publish one update's binding and rest parts together, in one atomic file."""
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS, hook_chunks
+
+    counts = {"binding": len(hook_chunks(binding)), "rest": len(hook_chunks(rest))}
+    # Mark the new pieces before the update lands, so no piece is skipped; a marker for a
+    # piece the update doesn't have yet only makes its hook find nothing.
+    for part, count in counts.items():
+        for index in range(count):
+            _write_private_file(bridge_dir / instructions_update_chunk_file(part, index), "")
     payload = {"generation": secrets.token_hex(16), "binding": binding, "rest": rest}
     _write_private_file(bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE, json.dumps(payload))
+    for part, count in counts.items():
+        for index in range(count, HOOK_CONTEXT_CHUNKS):
+            (bridge_dir / instructions_update_chunk_file(part, index)).unlink(missing_ok=True)
 
 
-def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
+def read_instructions_update(bridge_dir: Path, part: str | None, chunk: int | None = None) -> str:
     """Return the update's *part* ("binding", "rest", or ``None`` for both) once per generation.
 
-    The hooks for the two parts run in parallel and read the same file, so neither can take it
-    away from the other. Each part's marker records the generation it delivered.
+    With *chunk*, only that hook's piece of the part (see ``hook_chunks``); without it, the
+    whole part, as hooks installed before parts were cut expect.
+
+    The hooks for the parts run in parallel and read the same file, so none can take it
+    away from another. Each piece's marker records the generation it delivered.
     """
+    from omnigent.runtime.project_instructions_notice import hook_chunk
+
     try:
         payload = json.loads((bridge_dir / CLAUDE_INSTRUCTIONS_UPDATE_FILE).read_text("utf-8"))
         generation = str(payload["generation"])
@@ -165,6 +187,9 @@ def read_instructions_update(bridge_dir: Path, part: str | None) -> str:
         text = "\n\n".join(value for value in parts.values() if value)
     else:
         text = parts.get(kind, "")
+    text = hook_chunk(text, chunk) if text else ""
+    if chunk is not None:
+        kind = f"{kind}.{chunk}"
     marker = bridge_dir / f"{_INSTRUCTIONS_UPDATE_DELIVERED_PREFIX}{kind}"
     with contextlib.suppress(OSError):
         if marker.read_text("utf-8") == generation:
@@ -1710,6 +1735,13 @@ class ClaudeNativeToolRelay:
         self._advertised_tool_names = _relay_info_tool_names(relay_info)
         self._tool_executor = tool_executor
 
+    def advertised(self) -> bool:
+        """Whether ``tool_relay.json`` still advertises this relay, not a newer session's."""
+        relay_file = self._bridge_dir / _TOOL_RELAY_FILE
+        return not self._closed.is_set() and (
+            _read_json_file(relay_file).get("url") == self._advertised_url
+        )
+
     def close(self) -> None:
         """
         Stop the relay's HTTP server and remove its advertisement file.
@@ -3036,35 +3068,32 @@ def build_hook_settings(
     # curl hook can beat it, and a native sub-agent's parent gets no output.
     turn_end_hook = {"type": "command", "command": python_command}
     context_hooks = {}
-    # Claude Code saves a hook's context over its cap and shows a preview, so the session
-    # start context is two hooks: the binding guidance first, then the rest.
-    for key, subcommand, filename, extra_args in (
+    from omnigent.runtime.project_instructions_notice import HOOK_CONTEXT_CHUNKS
+
+    # Claude Code saves a hook's context over its cap and shows a preview, and a coordinator
+    # can't read that file. So the session start context and each update are two parts, the
+    # binding guidance first, then the rest, and each part is cut into pieces under the cap,
+    # one hook per piece.
+    context_specs: list[tuple[str, str, str, tuple[str, ...]]] = [
         ("framework-context", "framework-context", CLAUDE_FRAMEWORK_CONTEXT_FILE, ()),
-        (
-            "startup-context-binding",
-            "startup-context",
-            CLAUDE_STARTUP_CONTEXT_FILE,
-            ("--part", "binding"),
-        ),
-        (
-            "startup-context-rest",
-            "startup-context",
-            CLAUDE_STARTUP_CONTEXT_FILE,
-            ("--part", "rest"),
-        ),
-        (
-            "instructions-update",
-            "instructions-update",
-            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-            ("--part", "binding"),
-        ),
-        (
-            "instructions-update-rest",
-            "instructions-update",
-            CLAUDE_INSTRUCTIONS_UPDATE_FILE,
-            ("--part", "rest"),
-        ),
+    ]
+    for subcommand, filename, prefix in (
+        ("startup-context", CLAUDE_STARTUP_CONTEXT_FILE, "startup-context"),
+        ("instructions-update", CLAUDE_INSTRUCTIONS_UPDATE_FILE, "instructions-update"),
     ):
+        for part in ("binding", "rest"):
+            for index in range(HOOK_CONTEXT_CHUNKS):
+                context_specs.append(
+                    (
+                        f"{prefix}-{part}-{index}",
+                        subcommand,
+                        instructions_update_chunk_file(part, index)
+                        if subcommand == "instructions-update"
+                        else filename,
+                        ("--part", part, "--chunk", str(index)),
+                    )
+                )
+    for key, subcommand, filename, extra_args in context_specs:
         context_parts = [
             python,
             "-I",
@@ -3113,8 +3142,11 @@ def build_hook_settings(
             {
                 "hooks": [
                     session_start_hook,
-                    context_hooks["startup-context-binding"],
-                    context_hooks["startup-context-rest"],
+                    *(
+                        context_hooks[f"startup-context-{part}-{index}"]
+                        for part in ("binding", "rest")
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ),
                 ]
             }
         ],
@@ -3131,8 +3163,11 @@ def build_hook_settings(
                 "hooks": [
                     hook,
                     context_hooks["framework-context"],
-                    context_hooks["instructions-update"],
-                    context_hooks["instructions-update-rest"],
+                    *(
+                        context_hooks[f"instructions-update-{part}-{index}"]
+                        for part in ("binding", "rest")
+                        for index in range(HOOK_CONTEXT_CHUNKS)
+                    ),
                 ]
             }
         ],

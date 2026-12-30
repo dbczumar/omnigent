@@ -8,9 +8,13 @@ export const TASK_VISIBILITY_NOTICE_EVENT_TYPE = "omni.task.visibility_notice";
 /** The `event_type` of the line saying how a task the chat recorded ended. */
 export const TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice";
 
+/** The `event_type` of the notice that an automation stopped on the model's budget. */
+export const BUDGET_STOP_NOTICE_EVENT_TYPE = "omni.agent.budget_stop_notice";
+
 const NOTICE_EVENT_TYPES: readonly unknown[] = [
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
   TASK_OUTCOME_EVENT_TYPE,
+  BUDGET_STOP_NOTICE_EVENT_TYPE,
 ];
 
 /** A notice's text and, for a task's outcome line, how it ended and which task it names. */

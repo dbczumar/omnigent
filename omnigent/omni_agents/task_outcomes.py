@@ -2,7 +2,8 @@
 
 A task an Omni chat recorded carries the chat's id (``omni-via-chat``). When that task
 reaches an end stage, or is flagged Stuck, the chat gets one line in its transcript: the
-task is done, couldn't be finished, or is stuck, with its number and why. A sub-task that
+task is done, couldn't be finished, or is stuck, with its number and why (a repeat the chat
+recorded by mistake is said to be closed as a duplicate instead). A sub-task that
 fails or gets Stuck still tells the chat, naming the task it belongs to; a sub-task that's
 done doesn't, so a big job gives one line, not a stream.
 
@@ -26,12 +27,14 @@ from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
+    DUPLICATE_MATCH_LABELS,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_THREAD_LABEL,
     STUCK_VIA_LABEL,
     URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
+    same_chat_duplicate,
     sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
@@ -102,6 +105,11 @@ def outcome_line(
 
 
 _CLIP = "…"
+
+
+def duplicate_line(reference: str, original: str) -> str:
+    """The chat's line for a task *reference* cancelled as a repeat of its task *original*."""
+    return f"{reference} was closed as a duplicate of {original}."
 
 
 #: A markdown link; the line renders as plain text, so only its words are kept.
@@ -284,6 +292,32 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     else:
         return
     chat_id, part_of = chat
+    original = (
+        same_chat_duplicate(
+            factory,
+            project,
+            title=ticket.title,
+            chat_id=chat_id,
+            at=ticket.created_at,
+            labels={key: _label(ticket, key) for key in DUPLICATE_MATCH_LABELS},
+            exclude_id=ticket.id,
+        )
+        if outcome == "cancelled" and part_of is None
+        else None
+    )
+    if original is not None:
+        # Closing a repeat of a task the chat still has, open or done, isn't a failure.
+        # The kept task has the same asker, so the asker hears from that one.
+        _write_line(
+            factory,
+            project,
+            chat_id,
+            ticket,
+            duplicate_line(f"T-{ticket.number}", f"T-{original.number}"),
+            outcome_item_id(ticket.id, key),
+            outcome=outcome,
+        )
+        return
     _write_line(
         factory,
         project,
