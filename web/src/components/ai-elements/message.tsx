@@ -743,9 +743,9 @@ export function ChatCodeBlockPre({
         showShellAction && "[&_[data-streamdown=code-block-header]]:pr-32",
       )}
     >
-      {body}
       {/* Match Streamdown's action-pill height and reserve its rightmost slot
-          for download. All controls stay anchored to the header. */}
+          for download. All controls stay anchored to the header, and come
+          before the body so Tab reaches them before download, as they show. */}
       <div className="absolute top-2 right-12 z-10 -mr-1.5 flex items-center gap-0.5 border-y border-transparent py-1">
         <ChatCodeBlockWrapToggle onToggle={toggleCodeBlockWordWrap} wrap={wrap} />
         {showShellAction && (
@@ -764,6 +764,7 @@ export function ChatCodeBlockPre({
         )}
         <ChatCodeBlockCopyButton getCode={getCode} />
       </div>
+      {body}
     </div>
   );
 
