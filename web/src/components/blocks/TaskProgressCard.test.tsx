@@ -64,7 +64,7 @@ const WAITING: Card = {
 const ANSWERED: Card = {
   ...WAITING,
   state: "answered",
-  ask: { ...WAITING.ask!, answer: "Use the staging one" },
+  ask: { ...WAITING.ask!, answer: "Use the staging one", answeredByYou: true },
 };
 
 afterEach(cleanup);
@@ -169,6 +169,13 @@ describe("TaskProgressCard", () => {
     );
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
+  });
+
+  it("quotes someone else's reply without saying you wrote it", () => {
+    renderCard({ ...ANSWERED, ask: { ...ANSWERED.ask!, answeredByYou: false } });
+    expect(screen.getByTestId("task-progress-answer").textContent).toBe(
+      "Answered: “Use the staging one”",
+    );
   });
 
   it("reads No longer needed, with no reply, for a question nothing answered", () => {

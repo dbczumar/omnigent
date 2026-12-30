@@ -15,6 +15,8 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.omni_agents import budget
 from omnigent.omni_agents.guidance import PROGRESS_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.progress_cards import (
     PROGRESS_CARD_EVENT_TYPE,
@@ -23,8 +25,9 @@ from omnigent.omni_agents.progress_cards import (
     post_card,
     sync_task_cards,
 )
-from omnigent.omni_agents.task_briefs import TaskBriefs
+from omnigent.omni_agents.task_briefs import MARKER_KEY, TaskBriefs
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
+from omnigent.planes.project_records import EventActor
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
@@ -381,6 +384,7 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         done = cards[-1]["card"]
         assert done["ask"]["key"] == ask["key"]
         assert done["ask"]["answer"] == "Use 2.4"
+        assert done["ask"]["answered_by_you"] is True
         assert cards[-1]["text"].startswith(f"T-{receipt['number']}: Answered.")
         await briefs.heard(board, notes)
         assert len(_cards(db_uri, chat_id)) == 4
@@ -527,6 +531,177 @@ async def test_a_tasks_own_question_ends_with_the_task(
         assert not failed, dropped
         await briefs.sync_cards(board, task)
         assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "retired"
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def _task_chat(client: Any, db_uri: str, title: str) -> tuple[Any, ...]:
+    """An agent board with a chat that recorded a task titled *title*."""
+    board = _agent_project(db_uri)
+    chat = _agent_in(db_uri, board)
+    activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    office = _session(db_uri, board, ALICE, role=True)
+    failed, receipt = await _call(client, chat, TASK_TOOL_NAME, title=title)
+    assert not failed, receipt
+    return board, chat, office, receipt
+
+
+async def test_a_task_briefed_before_wakes_were_kept_wakes_only_for_new_finishes(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a task whose last brief predates the woken and reported lists doesn't
+    wake its chat for the parts that were already done, and still wakes it for the next."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        steps = [
+            await _sub_task(client, office, board, task, title)
+            for title in ("Write the notes", "Tag the release", "Announce it")
+        ]
+        await _finish(client, office, steps[0], _FINAL)
+        # The brief a server before this one wrote: a count, no lists of sub-tasks.
+        project = factory.project(board, refresh_gate=False)
+        factory.tickets.append_event(
+            board,
+            task,
+            kind="execution",
+            payload={
+                "text": "1 of 3 sub-tasks done.",
+                MARKER_KEY: {"state": "progress", "done": 1, "total": 3},
+            },
+            actor=EventActor(user_id=project.user_id, agent_id=TASK_PROGRESS_AGENT_ID),
+        )
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+        await briefs.heard(board, steps[0])
+        assert delivery.sent == []
+
+        await _finish(client, office, steps[1], _CHECKED)
+        await briefs.heard(board, steps[1])
+        [(_chat, request)] = delivery.sent
+        assert "Finished: Tag the release" in request.text
+        assert "Write the notes" not in request.text
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_wake_a_closed_chat_refuses_isnt_sent_again_but_a_held_one_is(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards that a wake refused for good, its chat gone, closed or archived, counts as
+    told, while one held because the agent is at its budget limit is sent again."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        tag = await _sub_task(client, office, board, task, "Tag the release")
+        await _sub_task(client, office, board, task, "Announce it")
+        delivery = _Delivery()
+        delivery.result = False
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+
+        held = [True]
+        monkeypatch.setattr(budget, "holds_delivery", lambda *_args: held[0])
+        await _finish(client, office, notes, _FINAL)
+        await briefs.heard(board, notes)
+        await briefs.heard(board, notes)
+        assert len(delivery.sent) == 2
+
+        held[0] = False
+        await briefs.heard(board, notes)
+        await briefs.heard(board, notes)
+        assert len(delivery.sent) == 3
+        await _finish(client, office, tag, _CHECKED)
+        await briefs.heard(board, tag)
+        assert "Finished: Tag the release" in delivery.sent[-1][1].text
+        assert "Write the notes" not in delivery.sent[-1][1].text.split("Finished:")[1]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_question_whose_label_is_only_edited_off_is_no_longer_needed(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that taking the label off without an answer doesn't read as answered."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        notes = await _sub_task(client, office, board, receipt["id"], "Write the notes")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, asked = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=notes,
+            add_labels=[{"key": "needs-human", "value": "Which version?"}],
+            comment=f"@{ALICE} Which version goes in the notes?",
+        )
+        assert not failed, asked
+        await briefs.heard(board, notes)
+        assert _cards(db_uri, chat_id)[-1]["card"]["state"] == "waiting"
+        failed, edited = await _call(
+            client, office, "ticket_update", ticket_id=notes, remove_labels=["needs-human"]
+        )
+        assert not failed, edited
+        await briefs.heard(board, notes)
+        last = _cards(db_uri, chat_id)[-1]
+        assert last["card"]["state"] == "retired", last
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_plan_that_goes_back_to_an_earlier_one_still_updates_the_new_card(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that the New card keeps following the plan when it returns to a set it
+    showed before: two parts, one taken out, then put back."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await _sub_task(client, office, board, task, "Write the notes")
+        tag = await _sub_task(client, office, board, task, "Tag the release")
+        await briefs.sync_cards(board, task)
+        removed = await client.delete(
+            f"/v1/projects/{board}/tickets/{task}/children/{tag}", headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await briefs.sync_cards(board, task)
+        placed = await client.put(
+            f"/v1/projects/{board}/tickets/{task}/children",
+            headers=HEADERS,
+            json={"child_ticket_id": tag},
+        )
+        assert placed.status_code == 200, placed.text
+        await briefs.sync_cards(board, task)
+        news = [entry["card"] for entry in _cards(db_uri, chat_id)]
+        assert [card["total"] for card in news] == [0, 2, 1, 2]
+        assert news[-1]["planned"] == ["Write the notes", "Tag the release"]
+        await briefs.sync_cards(board, task)
+        assert len(_cards(db_uri, chat_id)) == 4
     finally:
         for remove in unregister:
             remove()

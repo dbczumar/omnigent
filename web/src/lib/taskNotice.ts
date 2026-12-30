@@ -35,6 +35,8 @@ export interface TaskProgressAsk {
   needsHuman: string | null;
   /** Once answered: the reply that answered it, or null when it wasn't a reply. */
   answer?: string | null;
+  /** Once answered: whether the chat's own person wrote the reply. */
+  answeredByYou?: boolean;
 }
 
 const CARD_STATES = ["new", "progress", "done", "waiting", "answered", "retired"] as const;
@@ -128,6 +130,7 @@ function readAsk(value: unknown): TaskProgressAsk | undefined {
     options: strings(ask.options),
     needsHuman: typeof ask.needs_human === "string" ? ask.needs_human : null,
     ...("answer" in ask ? { answer: typeof ask.answer === "string" ? ask.answer : null } : {}),
+    ...(ask.answered_by_you === true ? { answeredByYou: true } : {}),
   };
 }
 

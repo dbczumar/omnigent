@@ -395,14 +395,14 @@ describe("a question's card", () => {
     const bubbles = notices([
       cardItem("w", "waiting", ASK),
       REPLY,
-      cardItem("a", "answered", { ...ASK, answer: "Use staging" }),
+      cardItem("a", "answered", { ...ASK, answer: "Use staging", answered_by_you: true }),
     ]);
     expect(bubbles).toEqual([
       expect.objectContaining({
         itemId: "w",
         card: expect.objectContaining({
           state: "answered",
-          ask: expect.objectContaining({ answer: "Use staging" }),
+          ask: expect.objectContaining({ answer: "Use staging", answeredByYou: true }),
         }),
       }),
       expect.objectContaining({ itemId: "a", folded: true }),

@@ -217,10 +217,14 @@ def _sub_task_added(last: dict[str, Any], derived: TaskProgress, sub_tasks: list
     return isinstance(total, int) and derived.total > total
 
 
-def _woken(marker: dict[str, Any]) -> list[str]:
+def _woken(marker: dict[str, Any], sub_tasks: list[SubTask]) -> set[str]:
     """The done sub-tasks *marker* says the task's chat was told of."""
-    woken = marker.get(_WOKEN_KEY, marker.get(_REPORTED_KEY))
-    return sorted(str(value) for value in woken) if isinstance(woken, list) else []
+    woken = marker.get(_WOKEN_KEY)
+    if isinstance(woken, list):
+        return {str(value) for value in woken}
+    # Written before wakes were tracked: what it had reported was all there was to tell, so
+    # an old task doesn't wake its chat with every part it ever finished.
+    return _reported(marker, sub_tasks)
 
 
 def _last_brief_event(factory: FactoryRuntime, task: Ticket) -> TicketEvent | None:
@@ -453,7 +457,11 @@ class TaskBriefs:
                 del self._locks[key]
 
     async def _wake(self, chat_id: str, request: Any) -> bool:
-        """Tell the chat; whether it took the turn or holds it for its host."""
+        """Tell the chat; whether it's done with: it took the turn, holds it for its host, or
+        refused it for good.
+
+        One not done with is sent again on the task's next write, not on a timer.
+        """
         if self._delivery is None:
             return False
         try:
@@ -463,6 +471,19 @@ class TaskBriefs:
             return False
         if started:
             return True
+        if started is False:
+            # Refused: the chat is gone, closed or archived, so a retry can't land. A turn
+            # held while the agent is at its budget limit is sent again.
+            from omnigent.omni_agents.budget import holds_delivery
+
+            try:
+                held = await asyncio.to_thread(
+                    holds_delivery, self._factory, request.project_id, chat_id
+                )
+            except Exception:  # noqa: BLE001 -- Unknown: sent again on the next read.
+                _logger.warning("Couldn't check the budget for %s", chat_id, exc_info=True)
+                return False
+            return not held
         # None: held for an away host, or nothing saved and the next read sends it again.
         return await asyncio.to_thread(wake_saved, self._factory, chat_id, request.stable_id)
 
@@ -477,8 +498,10 @@ class TaskBriefs:
         if event is None:
             return
         marker = dict(event.payload[MARKER_KEY])
-        woken = sorted(set(_woken(marker)) | set(ids))
-        if woken == _woken(marker):
+        # *ids* is everything the chat was told, read with the sub-tasks.
+        recorded = marker.get(_WOKEN_KEY)
+        woken = sorted((set(recorded) if isinstance(recorded, list) else set()) | set(ids))
+        if isinstance(recorded, list) and woken == sorted(recorded):
             return
         seed = f"{task.id}:{event.position}:woken:{','.join(woken)}"
         factory.tickets.append_event(
@@ -618,7 +641,7 @@ class TaskBriefs:
         # One on a board the readers can't see has no result to wait for: it's reported now.
         unseen = {sub_task.ref.ticket_id for sub_task in unreported if not _visible(sub_task)}
         reported = sorted(before | set(resulted) | unseen)
-        woken = set(_woken(last)) if last is not None else set()
+        woken = _woken(last, sub_tasks) if last is not None else set()
         # The parts the chat hasn't been told finished: now reported, or a wake not taken.
         to_wake = {
             sub_task.ref.ticket_id: sub_task_title(sub_task)
@@ -639,7 +662,7 @@ class TaskBriefs:
                 brief_text,
             )
             if found is not None:
-                wakes.append((*found, sorted(to_wake)))
+                wakes.append((*found, sorted((woken & set(_done_ids(sub_tasks))) | set(to_wake))))
 
         marker = derived.marker()
         said = {

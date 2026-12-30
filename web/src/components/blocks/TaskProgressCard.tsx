@@ -185,7 +185,9 @@ export function TaskProgressCard({
             >
               <CircleCheckIcon className="size-3.5 shrink-0 text-brand-accent" aria-hidden />
               <span className="min-w-0 truncate">
-                {ask.answer ? `You answered: “${ask.answer}”` : "Answered"}
+                {ask.answer
+                  ? `${ask.answeredByYou ? "You answered" : "Answered"}: “${ask.answer}”`
+                  : "Answered"}
               </span>
             </div>
           )}

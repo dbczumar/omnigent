@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.asks import Ask, needs_human
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
+from omnigent.factory.signoffs import SIGN_OFFS
 from omnigent.factory.stages import project_stages
 from omnigent.factory.sub_tasks import SubTask, task_ask, task_progress
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
@@ -172,11 +173,19 @@ def card_line(card: dict[str, Any]) -> str:
 
 
 def post_card(
-    factory: FactoryRuntime, project: Project, chat_id: str, card: dict[str, Any]
+    factory: FactoryRuntime,
+    project: Project,
+    chat_id: str,
+    card: dict[str, Any],
+    *,
+    follows: str = "",
 ) -> bool:
     """Write *card* into *chat_id* once; returns whether it was written now.
 
     Its id comes from the task and what the card says, so a repeat finds it there.
+
+    :param follows: For a New card that updates the plan, the chat item it follows, so a
+        plan that goes back to an earlier one still updates the card.
     """
     from omnigent.runtime import session_stream
 
@@ -192,7 +201,7 @@ def post_card(
         seed = f"{card['ticket_id']}:{card['state']}:{card['ask']['key']}"
     elif card["state"] == "new":
         # The New card follows the plan until the first part finishes.
-        seed = f"{card['ticket_id']}:new:{','.join(card.get('plan_ids', []))}"
+        seed = f"{card['ticket_id']}:new:{follows}:{','.join(card.get('plan_ids', []))}"
     else:
         seed = f"{card['ticket_id']}:{card['state']}:{','.join(card['done_ids'])}"
     stable_id = hashlib.sha256(f"progress:{seed}".encode()).hexdigest()[:32]
@@ -360,13 +369,13 @@ def open_asks(factory: FactoryRuntime, project: Project, task: Ticket) -> list[d
 
 def _task_cards(
     store: ConversationStore, chat_id: str, ticket_id: str
-) -> tuple[dict[str, dict[str, Any]], set[str], dict[str, Any] | None, bool]:
+) -> tuple[dict[str, dict[str, Any]], set[str], tuple[str, dict[str, Any]] | None, bool]:
     """The chat's cards for the task: Waiting cards by question, the questions settled, the
-    newest New card, and whether any other progress card followed it."""
+    newest New card with its item id, and whether any other progress card followed it."""
     page = store.list_items(chat_id, limit=_CARD_LOOKBACK, order="desc", type="resource_event")
     waiting: dict[str, dict[str, Any]] = {}
     settled: set[str] = set()
-    newest: dict[str, Any] | None = None
+    newest: tuple[str, dict[str, Any]] | None = None
     progressed = False
     for item in page.data:
         data = item.data
@@ -382,7 +391,7 @@ def _task_cards(
         if state in ("progress", "done") and newest is None:
             progressed = True
         if state == "new" and newest is None:
-            newest = card
+            newest = (item.id, card)
         ask = card.get("ask")
         if not isinstance(ask, dict) or not isinstance(ask.get("key"), str):
             continue
@@ -397,16 +406,22 @@ def _task_cards(
 _ANSWER_PAGES = 5
 
 
-def _settled_by(factory: FactoryRuntime, ask: dict[str, Any]) -> tuple[bool, str | None]:
-    """Whether something answered *ask* after it was raised, and the reply, when one did.
+#: How a person's answer clears an ask: their reply, a sign-off, or the merge they approved.
+_ANSWERED_BY = frozenset({"comment", "merge", *SIGN_OFFS})
 
-    A question that only went away, its task dropped, moved on or unlinked, wasn't answered.
+
+def _settled_by(
+    factory: FactoryRuntime, ask: dict[str, Any]
+) -> tuple[bool, str | None, str | None]:
+    """Whether someone answered *ask* after it was raised, with the reply and the person
+    who wrote it when a reply did.
+
+    A question that only went away wasn't answered: its label edited off or closed with its
+    task, or its task dropped, moved on or unlinked.
     """
-    from omnigent.omni_agents.task_briefs import clears_ask
-
     position = ask.get("position")
     if not isinstance(position, int):
-        return False, None
+        return False, None, None
     cursor: str | None = None
     for _ in range(_ANSWER_PAGES):
         page = factory.tickets.list_events(
@@ -419,18 +434,33 @@ def _settled_by(factory: FactoryRuntime, ask: dict[str, Any]) -> tuple[bool, str
         event: TicketEvent
         for event in page.items:
             payload = event.payload if isinstance(event.payload, dict) else {}
-            if event.position <= position or not clears_ask(payload):
+            if event.position <= position:
                 continue
-            if event.kind == "comment":
+            if event.kind == "comment" and payload.get("cleared_needs_human"):
                 text = payload.get("text")
-                return True, _clip(text, ANSWER_MAX_CHARS) if isinstance(text, str) else None
-            # A comment's answer clears the label in its own event, beside the comment.
-            if payload.get("cleared_by") != "comment":
-                return True, None
+                reply = _clip(text, ANSWER_MAX_CHARS) if isinstance(text, str) else None
+                author = event.actor.user_id if event.actor.agent_id is None else None
+                return True, reply, author
+            cleared_by = payload.get("cleared_by")
+            if cleared_by == "comment":
+                # The reply that cleared it is its own event, beside this one.
+                continue
+            if cleared_by in _ANSWERED_BY:
+                return True, None, None
+            changes = payload.get("changes")
+            labels = changes.get("labels") if isinstance(changes, dict) else None
+            if isinstance(labels, list) and needs_human(labels) is None:
+                return False, None, None
         cursor = page.next_cursor
         if cursor is None:
             break
-    return False, None
+    return False, None, None
+
+
+def _chat_person(factory: FactoryRuntime, chat_id: str) -> str | None:
+    """The person whose chat *chat_id* is."""
+    session = factory.session_conversation(chat_id)
+    return factory.owner_of_session(session) if session is not None else None
 
 
 def wake_saved(factory: FactoryRuntime, chat_id: str, stable_id: str) -> bool:
@@ -457,9 +487,10 @@ def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> 
     waiting, settled, newest, progressed = _task_cards(store, chat_id, task.id)
     written = 0
     if newest is not None and not progressed:
+        follows, shown = newest
         card = build_card(factory, project, task, "new")
-        if card["done"] == 0 and card.get("plan_ids") != newest.get("plan_ids", []):
-            written += post_card(factory, project, chat_id, card)
+        if card["done"] == 0 and card.get("plan_ids") != shown.get("plan_ids", []):
+            written += post_card(factory, project, chat_id, card, follows=follows)
     asks = open_asks(factory, project, task)
     for ask in asks:
         if ask["key"] not in waiting and ask["key"] not in settled:
@@ -469,8 +500,11 @@ def sync_task_cards(factory: FactoryRuntime, project: Project, task: Ticket) -> 
     for key, card in waiting.items():
         if key in settled or key in still_open:
             continue
-        answered, answer = _settled_by(factory, card["ask"])
+        answered, answer, author = _settled_by(factory, card["ask"])
         state = "answered" if answered else "retired"
-        ask = {**card["ask"], **({"answer": answer} if answered else {})}
+        ask = dict(card["ask"])
+        if answered:
+            by_you = author is not None and author == _chat_person(factory, chat_id)
+            ask.update(answer=answer, answered_by_you=by_you)
         written += post_card(factory, project, chat_id, {**card, "state": state, "ask": ask})
     return written
