@@ -1874,6 +1874,7 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         from omnigent.server.omni_agents import (
             OmniAgentThreads,
+            ensure_thread_presentation,
             shared_agent,
             shared_agent_projects,
         )
@@ -1936,6 +1937,8 @@ class OmniTaskTools:
                         agent.id,
                         exc_info=True,
                     )
+            if thread is not None:
+                ensure_thread_presentation(factory.conversation_store, thread, factory.agent_store)
             rows.append(
                 {
                     "id": agent.id,

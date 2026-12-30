@@ -63,6 +63,7 @@ from omnigent.server.omni_agents import (
     OmniAgentService,
     OmniAgentThreads,
     creation_announcement,
+    ensure_thread_presentation,
     shared_agent,
     shared_agent_projects,
 )
@@ -838,6 +839,9 @@ def create_omni_agents_router(
                 service.mark_opened(user_id, agent)
             current = threads.current(user_id, agent)
             if current is not None and not peek:
+                ensure_thread_presentation(
+                    conversation_store, current, request.app.state.agent_store
+                )
                 made.append(check_in(request, user_id, agent, current))
             return {
                 "object": "omni_agent.thread",
@@ -867,6 +871,7 @@ def create_omni_agents_router(
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
+            ensure_thread_presentation(conversation_store, winner, request.app.state.agent_store)
             made.append(check_in(request, user_id, agent, winner))
             return {
                 "object": "omni_agent.thread",
