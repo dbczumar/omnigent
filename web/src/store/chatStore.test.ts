@@ -18682,7 +18682,7 @@ describe("a send cut off by a reload", () => {
     });
     fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/v1/sessions/conv_existing/events")) {
-        return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ detail: "Failed to fetch" }, { ok: false, status: 500 });
       }
       return defaultFetchHandler(input, init);
     });
@@ -19229,5 +19229,103 @@ describe("chatStore — sidebar holds for submitted verdicts", () => {
 
     finishes[1]?.(mockResponse({ queued: false }, { ok: true, status: 202 }));
     await retry;
+  });
+});
+
+describe("chatStore — a send across a server outage", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const postsTo = (conversationId: string) =>
+    fetchMock.mock.calls.filter(
+      ([input, init]) =>
+        String(input).endsWith(`/v1/sessions/${conversationId}/events`) &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+  const stableIdsPosted = (conversationId: string) =>
+    postsTo(conversationId).map(
+      ([, init]) => JSON.parse(String((init as RequestInit).body)).data.stable_id,
+    );
+
+  it("holds a send the restarting server dropped, and resends it under the same stable id", async () => {
+    conversationRegistry.acquire("conv_outage");
+    useChatStore.setState({
+      conversationId: "conv_outage",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+    });
+    let posts = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_outage/events") && init?.method === "POST") {
+        posts += 1;
+        // The first POST reaches the server as it goes down; the connection drops mid-request.
+        if (posts === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ queued: false, item_id: "item_1" }, { ok: true, status: 202 });
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    const sending = useChatStore.getState().send("hello across the restart", "agent_xyz");
+    await vi.waitFor(() => expect(posts).toBe(1));
+    await sending;
+
+    const held = useChatStore.getState().queuedMessages;
+    expect(held).toMatchObject([
+      {
+        text: "hello across the restart",
+        conversationId: "conv_outage",
+        serverOutage: true,
+        waitingForHost: true,
+      },
+    ]);
+    expect(useChatStore.getState().failedSendDraft).toBeNull();
+    expect(useChatStore.getState().pendingUserMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toMatchObject([
+      { code: "server_unreachable", level: "info", title: "Reconnecting to the server" },
+    ]);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(stableIdsPosted("conv_outage")).toHaveLength(2);
+    expect(new Set(stableIdsPosted("conv_outage")).size).toBe(1);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toEqual([]);
+    expect(useChatStore.getState().failedSendDraft).toBeNull();
+  });
+
+  it("fails a held send for an explicit Retry once the outage outlasts its budget", async () => {
+    conversationRegistry.acquire("conv_down");
+    useChatStore.setState({
+      conversationId: "conv_down",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+    });
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_down/events") && init?.method === "POST") {
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("still down", "agent_xyz");
+    await vi.advanceTimersByTimeAsync(200_000);
+
+    expect(useChatStore.getState().queuedMessages).toMatchObject([
+      { text: "still down", requiresRetry: true },
+    ]);
+    expect(useChatStore.getState().queuedMessages[0]!.waitingForHost).toBeUndefined();
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toMatchObject([
+      {
+        code: "server_unreachable",
+        title: "Message not sent",
+        message: expect.stringContaining("Retry"),
+      },
+    ]);
   });
 });

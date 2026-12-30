@@ -11,6 +11,17 @@ const RUNNER_UNAVAILABLE_CODE = "runner_unavailable";
 const RUNNER_UNAVAILABLE_TERSE_MESSAGE = "No runner bound for session";
 
 /**
+ * The request never reached the server, or a gateway in front of it found no server: a
+ * restarting server. A coded or application-level answer is the server speaking, not an outage.
+ */
+export function isServerOutage(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.code === null && (err.status === 502 || err.status === 504);
+  }
+  return err instanceof TypeError;
+}
+
+/**
  * Turn a thrown send failure into user-facing banner text + a code.
  *
  * Keep the runner-unavailable code and any phase-specific detail. Replace
@@ -34,6 +45,12 @@ export function describeSendFailure(err: unknown): {
       message: `Rate limited: not sent. Try again ${next}.`,
       code: err.code ?? "",
       throttled: true,
+    };
+  }
+  if (isServerOutage(err)) {
+    return {
+      message: "Couldn't reach the server, so this wasn't sent. Try again.",
+      code: "",
     };
   }
   if (err instanceof ApiError && err.code === RUNNER_UNAVAILABLE_CODE) {
