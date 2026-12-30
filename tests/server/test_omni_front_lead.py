@@ -106,7 +106,7 @@ def test_at_the_limit_the_chat_does_no_task_sized_job_here() -> None:
     # "Just do it here" would otherwise spend past the limit in the chat itself.
     rules = flat(GUIDANCE.partition("### Hard rules")[2])
     assert BUDGET_PAUSED_RULE in rules
-    assert "any task-sized job waits, here too" in BUDGET_PAUSED_RULE
+    assert "task-sized work waits, paused or new" in BUDGET_PAUSED_RULE
     assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
     assert "Quick answers are fine." in BUDGET_PAUSED_RULE
     # The receipt and note that tell the chat about a pause carry the rule and the offer.

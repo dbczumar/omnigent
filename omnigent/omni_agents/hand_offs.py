@@ -108,6 +108,60 @@ def hand_off_held(ticket: Ticket) -> bool:
     return _label(ticket, HAND_OFF_HELD_LABEL) is not None
 
 
+#: The ``event_type`` of the chat item the server writes when it holds a hand-off back.
+HAND_OFF_HELD_EVENT = "omni.hand_off.held"
+
+
+def hand_off_held_item_id(ticket_id: str) -> str:
+    """The id of the chat item that records the server holding *ticket_id*'s hand-off."""
+    seed = f"omni-hand-off-held:{ticket_id}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def record_hold(store: ConversationStore, chat_id: str, held: dict[str, Any]) -> None:
+    """Record in *chat_id* what the held hand-off *held* is to send, and where.
+
+    It goes in the chat, where nothing on the board can write it, so a board edit can't
+    make a hold or aim one at another session.
+    """
+    from omnigent.entities import NewConversationItem
+    from omnigent.entities.conversation import ResourceEventData
+
+    stable_id = hand_off_held_item_id(held["ticket_id"])
+    store.append(
+        chat_id,
+        [
+            NewConversationItem(
+                type="resource_event",
+                stable_id=stable_id,
+                response_id="hand_off_held_" + stable_id,
+                data=ResourceEventData(
+                    event_type=HAND_OFF_HELD_EVENT,
+                    resource_id=held["ticket_id"],
+                    resource_type="hand_off",
+                    resource=held,
+                ),
+            )
+        ],
+    )
+
+
+def held_record(store: ConversationStore, chat_id: str, ticket_id: str) -> dict[str, Any] | None:
+    """What :func:`record_hold` wrote in *chat_id* for *ticket_id*, else ``None``."""
+    item = store.get_item(chat_id, hand_off_held_item_id(ticket_id))
+    data = getattr(item, "data", None)
+    resource = getattr(data, "resource", None)
+    if (
+        item is None
+        or item.type != "resource_event"
+        or getattr(data, "event_type", None) != HAND_OFF_HELD_EVENT
+        or not isinstance(resource, dict)
+        or resource.get("ticket_id") != ticket_id
+    ):
+        return None
+    return resource
+
+
 def hand_off_sent_at(ticket: Ticket) -> float:
     """When *ticket*'s hand-off request was sent: when it was filed, unless it was held."""
     sent = _label(ticket, HAND_OFF_SENT_AT_LABEL)

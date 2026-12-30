@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -995,3 +996,247 @@ async def test_the_failure_watch_sends_a_held_hand_off_a_resume_missed(
     assert after is not None
     assert "stuck" not in {label["key"] for label in after.labels}
     assert sent == [(receipt["id"], receipt["handed_to"]["session_id"])]
+
+
+class _Deliveries:
+    """Stands in for the session plane: the turns a real hand-off send gives it.
+
+    Nothing runs the receiving thread here, so what reaches the plane is the proof.
+    *outcomes* answer the next deliveries in order, then each is taken.
+    """
+
+    def __init__(self, *outcomes: Any) -> None:
+        self.turns: list[tuple[str, str]] = []
+        self.outcomes = list(outcomes)
+
+    async def deliver(self, session_id: str, request: TurnDeliveryRequest) -> bool | None:
+        outcome = self.outcomes.pop(0) if self.outcomes else True
+        if isinstance(outcome, BaseException):
+            raise outcome
+        self.turns.append((session_id, request.text))
+        return True
+
+
+async def _really_held(
+    agent: Any, monkeypatch: pytest.MonkeyPatch, *outcomes: Any
+) -> tuple[Any, ...]:
+    """Alice's chat at the limit hands a task to Deploys, through the real send path."""
+    from tests.server.test_omni_task_record_repeats import _deploys
+
+    deliveries = _Deliveries(*outcomes)
+    monkeypatch.setattr(agent.app.state, "turn_delivery", deliveries, raising=False)
+    chat = _session(agent.db_uri, agent.id, ALICE)
+    deploys = await _deploys(agent.client, chat)
+    _spend(agent, chat[ORCHESTRATION_SOURCE_HEADER], 1.5)
+    omni_budget.forget(agent.id)
+    failed, receipt = await _call(
+        agent.client,
+        chat,
+        TASK_TOOL_NAME,
+        title="Compare job queues for Python",
+        details="Rank three queues by cost.",
+        handed_to=deploys,
+    )
+    assert not failed, receipt
+    assert "paused" in receipt and deliveries.turns == []
+    return chat, receipt, deliveries
+
+
+async def _raise(agent: Any, limit: int | None = 10_000_000) -> None:
+    raised = await agent.client.patch(
+        f"/v1/omni-agents/{agent.id}", json={"monthly_limit_micros": limit}, headers=HEADERS
+    )
+    assert raised.status_code == 200, raised.text
+    await _settle(agent)
+
+
+def _edit_ticket(agent: Any, ticket_id: str, **change: Any) -> None:
+    from omnigent.factory.ticket_store import TicketChange
+    from omnigent.planes.project_records import EventActor
+
+    def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+        labels = change.pop("labels", None)
+        return TicketChange(
+            labels=labels(locked.labels) if labels else None, payload={"text": "edit"}, **change
+        )
+
+    agent.factory.tickets.edit_ticket(
+        agent.id, ticket_id, actor=EventActor(user_id=ALICE), edit=edit
+    )
+
+
+def _ticket_lines(agent: Any, ticket_id: str) -> list[str]:
+    return [
+        event.payload.get("text")
+        for event in agent.factory.tickets.list_events(agent.id, ticket_id, limit=50).items
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [10_000_000, None], ids=["raised", "removed"])
+async def test_a_held_hand_off_goes_out_with_the_request_it_was_recorded_with(
+    agent: Any, monkeypatch: pytest.MonkeyPatch, limit: int | None
+) -> None:
+    """Guards that raising or removing the limit sends a held hand-off once, to the thread
+    the server held it for, with the person's request rather than the board description."""
+    from omnigent.omni_agents.hand_offs import hand_off_held
+
+    _chat, receipt, deliveries = await _really_held(agent, monkeypatch)
+    await _raise(agent, limit)
+    assert [session for session, _ in deliveries.turns] == [receipt["handed_to"]["session_id"]]
+    assert "Rank three queues by cost." in deliveries.turns[0][1]
+    released = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert released is not None and not hand_off_held(released)
+    # Released already, so another pass sends nothing more.
+    await agent.watch.release_hand_off(agent.factory.project(agent.id), receipt["id"])
+    assert len(deliveries.turns) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actor, reason",
+    [
+        ({"run_as": BOB}, "only the chat's owner can hand work on from it"),
+        (
+            {"run_as": ALICE, "level_cap": "2"},
+            "this chat's turn is limited, so it can't start one there",
+        ),
+    ],
+    ids=["not-the-owner", "capped"],
+)
+async def test_a_hand_off_its_caller_couldnt_send_is_refused_at_the_limit_not_held(
+    agent: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    actor: dict[str, str],
+    reason: str,
+) -> None:
+    """Guards that holding a hand-off for the limit never lets it go out later for a caller
+    who couldn't have sent it: it's refused at once, as under the limit."""
+    from omnigent.factory.notifications import LEVEL_CAP_ACTOR_KEY
+    from omnigent.factory.ticket_workers import _background_request
+    from omnigent.omni_agents.hand_offs import hand_off_held, held_record
+    from omnigent.omni_agents.tools import OmniTaskTools
+    from tests.server.test_omni_task_record_repeats import _deploys
+
+    actor = {LEVEL_CAP_ACTOR_KEY if key == "level_cap" else key: v for key, v in actor.items()}
+    deliveries = _Deliveries()
+    monkeypatch.setattr(agent.app.state, "turn_delivery", deliveries, raising=False)
+    chat = _session(agent.db_uri, agent.id, ALICE)
+    deploys = await _deploys(agent.client, chat)
+    chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+    _spend(agent, chat_id, 1.5)
+    omni_budget.forget(agent.id)
+    conversation = agent.factory.session_conversation(chat_id)
+    result = await OmniTaskTools(agent.factory).call(
+        conversation,
+        TASK_TOOL_NAME,
+        {"title": "Compare job queues for Python", "handed_to": deploys},
+        actor,
+        request=_background_request(agent.app),
+    )
+    assert not result.get("isError"), result
+    receipt = json.loads(result["result"]["output"])
+    assert receipt["delivered"] is False and reason in receipt["reply"]
+    ticket = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert ticket is not None and not hand_off_held(ticket)
+    store = SqlAlchemyConversationStore(agent.db_uri)
+    assert held_record(store, chat_id, receipt["id"]) is None
+    await _raise(agent)
+    assert deliveries.turns == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forgery", ["thread", "via", "no-record"])
+async def test_a_held_hand_off_whose_labels_dont_match_the_hold_is_not_sent(
+    agent: Any, monkeypatch: pytest.MonkeyPatch, forgery: str
+) -> None:
+    """Guards that a board edit can't aim a held hand-off at another session or make a
+    hold the server never set: such a hold is dropped unsent and says why."""
+    from omnigent.omni_agents.hand_offs import (
+        HAND_OFF_CHAT_LABEL,
+        HAND_OFF_HELD_LABEL,
+        HAND_OFF_THREAD_LABEL,
+        hand_off_held,
+    )
+    from omnigent.omni_agents.tools import VIA_LABEL_KEY
+
+    chat, receipt, deliveries = await _really_held(agent, monkeypatch)
+    chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+    target = receipt["id"]
+    other = _session(agent.db_uri, agent.id, ALICE)[ORCHESTRATION_SOURCE_HEADER]
+    if forgery == "no-record":
+        # A task of the agent's own, given every label of a held hand-off by a board edit.
+        failed, own = await _call(agent.client, chat, TASK_TOOL_NAME, title="Tidy the docs")
+        assert not failed, own
+        target = own["id"]
+        forged = [
+            {"key": VIA_LABEL_KEY, "value": "Deploys"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": receipt["handed_to"]["session_id"]},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat_id},
+            {"key": HAND_OFF_HELD_LABEL, "value": "budget"},
+        ]
+        _edit_ticket(agent, target, labels=lambda labels: [*labels, *forged])
+    else:
+        key, value = (
+            (HAND_OFF_THREAD_LABEL, other) if forgery == "thread" else (VIA_LABEL_KEY, "Other")
+        )
+        _edit_ticket(
+            agent,
+            target,
+            labels=lambda labels: [
+                {**label, "value": value} if label["key"] == key else label for label in labels
+            ],
+        )
+    released = await agent.watch.release_hand_off(agent.factory.project(agent.id), target)
+    assert released is False  # still at the limit
+    await _raise(agent)
+    await agent.watch.release_hand_off(agent.factory.project(agent.id), target)
+    if forgery == "no-record":
+        # The real hold, untouched, still goes out.
+        assert [session for session, _ in deliveries.turns] == [receipt["handed_to"]["session_id"]]
+    else:
+        assert deliveries.turns == []
+    dropped = agent.factory.tickets.get_ticket(agent.id, target)
+    assert dropped is not None and not hand_off_held(dropped)
+    assert any(line and line.startswith("Not sent to") for line in _ticket_lines(agent, target))
+
+
+@pytest.mark.asyncio
+async def test_a_held_hand_off_a_busy_thread_cant_take_stays_held_and_goes_next_pass(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that a passing delivery failure doesn't strand a released hand-off as Stuck
+    with nobody told: it stays held and the next pass sends it."""
+    from omnigent.omni_agents.hand_offs import hand_off_held
+    from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
+
+    _chat, receipt, deliveries = await _really_held(agent, monkeypatch, FactoryDeliveryDeferred())
+    await _raise(agent)
+    assert deliveries.turns == []
+    still = agent.factory.tickets.get_ticket(agent.id, receipt["id"])
+    assert still is not None and hand_off_held(still)
+    assert "stuck" not in {label["key"] for label in still.labels}
+    released = await agent.watch.release_hand_off(agent.factory.project(agent.id), receipt["id"])
+    assert released is True
+    assert [session for session, _ in deliveries.turns] == [receipt["handed_to"]["session_id"]]
+
+
+@pytest.mark.asyncio
+async def test_a_held_hand_off_that_was_cancelled_is_not_sent(
+    agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards that raising the limit doesn't send work the person already cancelled."""
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    _chat, receipt, deliveries = await _really_held(agent, monkeypatch)
+    project = agent.factory.project(agent.id)
+    ended = next(
+        stage.id
+        for stage in project_stages(factory_settings(project.config)).stages
+        if stage.is_complete
+    )
+    _edit_ticket(agent, receipt["id"], stage_id=ended)
+    await _raise(agent)
+    released = await agent.watch.release_hand_off(agent.factory.project(agent.id), receipt["id"])
+    assert released is False and deliveries.turns == []

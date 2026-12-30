@@ -70,8 +70,8 @@ TRACK_OVERRIDE = "track this"
 #: What the chat does at the spend limit with a paused task or a job as big as one. Doing
 #: that work in the chat would spend past the limit the pause enforces.
 BUDGET_PAUSED_RULE = (
-    "At your spend limit, a paused task or any task-sized job waits, here too: never do its "
-    f'work here or offer to, even if the person says "{HERE_OVERRIDE}". Quick answers are fine.'
+    "At the spend limit, task-sized work waits, paused or new: never do it here or offer to, "
+    f'even if the person says "{HERE_OVERRIDE}". Quick answers are fine.'
 )
 #: What a paused task's receipt and note carry: the rule, plus what to tell the person,
 #: which the always-loaded text leaves to the moment a pause happens.

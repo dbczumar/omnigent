@@ -350,8 +350,8 @@ def test_a_task_the_spend_limit_paused_is_never_worked_in_the_chat() -> None:
     # Doing a paused task's work in the chat would spend past the limit, and so would a job
     # as big as a task done here instead of recorded.
     assert BUDGET_PAUSED_RULE in flat(OMNI_GUIDANCE)
-    assert "a paused task or any task-sized job waits" in BUDGET_PAUSED_RULE
-    assert "never do its work here or offer to" in BUDGET_PAUSED_RULE
+    assert "task-sized work waits, paused or new" in BUDGET_PAUSED_RULE
+    assert "never do it here or offer to" in BUDGET_PAUSED_RULE
     assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
     assert "Quick answers are fine." in BUDGET_PAUSED_RULE
     assert_lives_in("skill:omni-budget", BUDGET_PAUSED_NOTE)
