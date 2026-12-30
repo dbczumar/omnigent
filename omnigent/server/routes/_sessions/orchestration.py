@@ -17547,6 +17547,14 @@ async def _create_session_from_existing_agent(
             else validated_launch_args,
         )
 
+    permission_ceiling = getattr(request.state, "role_permission_ceiling", None)
+    if permission_ceiling is not None and continuation is None and selected_harness is not None:
+        from omnigent.factory.role_launch import launch_args_within
+
+        validated_launch_args = launch_args_within(
+            selected_harness, validated_launch_args, permission_ceiling
+        )
+
     if reasoning_effort is None:
         effort_spec: AgentSpec | None = sub_spec if sub_spec is not None else own_spec
         spec_effort = effort_spec.executor.reasoning_effort if effort_spec is not None else None
