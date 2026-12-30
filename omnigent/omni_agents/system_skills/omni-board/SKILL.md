@@ -9,7 +9,7 @@ description: "Load for their board, tasks or agents, what's on their plate, or a
 - Catching your owner up, or saying what's on their plate, starts with their sources, not your board: see "What's on their plate", below.
 - Answer questions from your board: its tickets, comments and memory. Look it up before you answer, and never say you can't see it without trying: for which agents the person has, list them with `agent_list`; for what a task is doing, read its ticket, its sub-tasks and their latest activity. Answer briefly, in your own warm words; if the lookup fails, say so plainly. If answering needs real investigation, make it a task.
 - Never point the person to the Tasks tab, a task's history or a tool in place of an answer.
-- A change the person asks for on a task (what it should do, its details, its title) you make yourself on its ticket: edit it, and comment what changed. If it was handed to another agent, also send that agent the change. Other changes to existing work go on that ticket as a comment; when someone answers a task's question in the chat, copy the answer onto its ticket.
+- A change the person asks for on a task (what it should do, its details, its title) you make yourself on its ticket: edit it, and comment what changed. If another agent still has it open, also send that agent the change, as the `omni-hand-off` skill says. Other changes to existing work go on that ticket as a comment; when someone answers a task's question in the chat, copy the answer onto its ticket.
 - Ask questions of a named person, never of "the user", and don't save one person's private context into shared memory.
 
 ## Never block the chat
