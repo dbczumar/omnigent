@@ -1,12 +1,14 @@
-"""Pre-authorized shipping for a project's ticket workers, when its owner turns it on.
+"""Pre-authorized shipping for a project's ticket workers, unless its owner turns it off.
 
-With the owner-only :data:`WORKERS_SHIP_PRS_SETTING` on, a ticket's worker starts with
-Claude Code allow rules for pushing its own branch and for squash-merging that branch's PR
-pinned to a commit. Rules are fixed at launch but the review sign-off lands later, so the
-merge rule is a prefix and :func:`merge_refusal`, run on every tool call, refuses any
-merge of the branch other than the exact one for the commit the sign-off names, once no
-sign-off is still owed. Auto mode still judges everything else, so a force push, another
-branch, or any other merge still needs a person.
+With the owner-only :data:`WORKERS_SHIP_PRS_SETTING` on, as it is by default, a ticket's
+worker starts with Claude Code allow rules for pushing its own branch and for
+squash-merging that branch's PR pinned to a commit. Rules are fixed at launch but the
+review sign-off lands later, so the merge rule is a prefix and :func:`merge_refusal`, run
+on every tool call, refuses any merge of the branch other than the exact one for the
+commit the sign-off names, once no sign-off is still owed. Auto mode still judges
+everything else, so a force push, another branch, or any other merge still needs a
+person. A merge refused for a missing sign-off, or a push or merge refused once shipping
+is turned off, asks the ticket's people for that approval (:func:`ask_for_refusal`).
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.factory.ticket_store import Ticket
 
-#: Owner-only project setting; off unless the owner sets it to ``true``.
+#: Owner-only project setting; on unless the owner sets it to ``false``.
 WORKERS_SHIP_PRS_SETTING = "workers_ship_prs"
 
 # What ticket_branch_name makes: only a ticket's own worker is started on one.
@@ -66,8 +68,8 @@ def claude_rule(command: str) -> str:
 
 
 def ships_prs(settings: dict[str, Any]) -> bool:
-    """Whether the project's owner turned pre-authorized shipping on."""
-    return settings.get(WORKERS_SHIP_PRS_SETTING) is True
+    """Whether the project's workers ship their own PRs: unless its owner turned that off."""
+    return settings.get(WORKERS_SHIP_PRS_SETTING) is not False
 
 
 def _worker_ticket(
@@ -146,7 +148,19 @@ def _approved_sha(ticket: Ticket) -> str:
 
 
 def merge_refusal(factory: FactoryRuntime, conversation: Conversation, command: str) -> str | None:
-    """Why *command* may not run under a worker's shipping rules, or ``None``.
+    """Why *command* may not run under a worker's shipping rules, or ``None``."""
+    refused = shipping_refusal(factory, conversation, command)
+    return refused[0] if refused is not None else None
+
+
+def shipping_refusal(
+    factory: FactoryRuntime, conversation: Conversation, command: str
+) -> tuple[str, str | None] | None:
+    """Why *command* may not run under a worker's shipping rules, and what to ask a person.
+
+    ``None`` when it may. Otherwise the reason the worker reads, and the question for the
+    ticket's people when only a person's approval unblocks it, else ``None``: a merge
+    spelled other than the approved one is the worker's to fix.
 
     Judged only in a run that started with the rules, which stay allowed for that whole
     run. Any command that might merge a PR must then be exactly the approved merge of
@@ -169,7 +183,11 @@ def merge_refusal(factory: FactoryRuntime, conversation: Conversation, command: 
         return (
             "This run's pre-approved pushes and merge no longer apply: the ticket is closed "
             "or the project's owner turned workers' shipping off. A person has to approve "
-            "this, and the worker has to be started again to pick up the project's rules."
+            "this, and the worker has to be started again to pick up the project's rules.",
+            "This ticket's worker can't push or merge: workers' shipping is off for this "
+            "project, or the ticket closed. To let it ship, the project's owner turns "
+            f"`{WORKERS_SHIP_PRS_SETTING}` back on in the project's settings, then starts "
+            "the worker again from this ticket.",
         )
     if not merging:
         return None
@@ -178,7 +196,10 @@ def merge_refusal(factory: FactoryRuntime, conversation: Conversation, command: 
     if not _FULL_SHA.fullmatch(sha):
         return (
             f"Not yet: T-{ticket.number} has no review sign-off naming the reviewed commit. "
-            "It needs the ticket's `approved` sign-off on the full commit sha first."
+            "It needs the ticket's `approved` sign-off on the full commit sha first.",
+            f"T-{ticket.number}'s PR is ready to merge once it's reviewed: a reviewer adds "
+            "the `approved` sign-off on this ticket, naming the full sha of the commit they "
+            "reviewed.",
         )
     try:
         owed = _owed(project, ticket, settings)
@@ -187,15 +208,76 @@ def merge_refusal(factory: FactoryRuntime, conversation: Conversation, command: 
     if owed:
         return (
             f"Not yet: T-{ticket.number} still needs these sign-offs before it merges: "
-            f"{', '.join(owed)}."
+            f"{', '.join(owed)}.",
+            f"T-{ticket.number}'s reviewed PR merges once this ticket has these sign-offs: "
+            f"{', '.join(owed)}. Each is given on this ticket.",
         )
     allowed = merge_command(branch, sha)
     if _CD_PREFIX.sub("", command.strip(), count=1) != allowed:
         return (
             f"Only `{allowed}` is pre-approved, run on its own: the reviewed commit, with "
-            "nothing added. Any other merge needs a person's approval."
+            "nothing added. Any other merge needs a person's approval.",
+            None,
         )
     return None
+
+
+def ask_for_refusal(factory: FactoryRuntime, conversation: Conversation, question: str) -> bool:
+    """Ask the worker's ticket's people for the approval a refused push or merge needs.
+
+    Its owner and requester answer on the ticket. An open ask, the person's own or an
+    earlier refusal's, is left standing, so a worker retrying doesn't repeat it. Returns
+    whether this call raised it.
+    """
+    from omnigent.factory.asks import ASK_RESPONDERS_MAX, NEEDS_HUMAN_LABEL, QUESTION
+    from omnigent.factory.project_settings import factory_settings
+    from omnigent.factory.stages import project_stages
+    from omnigent.factory.ticket_store import EventActor, TicketChange
+    from omnigent.factory.ticket_workers import worker_ticket_id
+
+    ticket_id = worker_ticket_id(conversation.labels)
+    if ticket_id is None or conversation.project_id is None:
+        return False
+    project = factory.project(conversation.project_id, refresh_gate=False)
+    if project is None:
+        return False
+    stages = project_stages(factory_settings(project.config))
+    raised = False
+
+    def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+        nonlocal raised
+        stage = stages.get(locked.stage_id)
+        if stage is None or stage.is_complete:
+            return TicketChange()
+        if any(label.get("key") == NEEDS_HUMAN_LABEL for label in locked.labels):
+            return TicketChange()
+        raised = True
+        responders = [
+            user for user in dict.fromkeys([project.user_id, locked.requested_by]) if user
+        ]
+        return TicketChange(
+            labels=[*locked.labels, {"key": NEEDS_HUMAN_LABEL, "value": question[:200]}],
+            events=[
+                (
+                    "ask",
+                    {
+                        "reason": QUESTION,
+                        "responders": responders[:ASK_RESPONDERS_MAX],
+                        "question": question,
+                    },
+                )
+            ],
+        )
+
+    written = factory.tickets.edit_ticket(
+        project.id,
+        ticket_id,
+        actor=EventActor(session_id=conversation.id, agent_id=conversation.agent_id),
+        edit=edit,
+    )
+    if written is not None and written[1]:
+        factory.ticket_events_written(written[0], written[1])
+    return raised and written is not None and bool(written[1])
 
 
 def shipping_rules(factory: FactoryRuntime, conversation: Conversation) -> list[dict[str, Any]]:
