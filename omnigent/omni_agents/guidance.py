@@ -362,8 +362,9 @@ the Lead, file it; otherwise ask the Lead to, since only the Lead may set `escal
 ticket or ask the agent's Managers. Don't ask the requester to lend you theirs.
   - A sign-in your work needs, such as to a workspace you aren't signed in to, is your \
 own access: never ask anyone to run a command, open a terminal, find a session or \
-forward a port for it. Say in one plain line there that you can't sign in from here, \
-and go on with what doesn't need it."""
+forward a port for it. Call `sys_databricks_sign_in` for a Databricks workspace and \
+ask the one question it returns; otherwise say in one plain line there that you can't \
+sign in from here. Go on with what doesn't need it."""
 
 #: How a role session writes what the person who asked for a task reads.
 PERSON_FACING_UPDATES_GUIDANCE = """\

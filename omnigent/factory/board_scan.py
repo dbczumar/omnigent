@@ -374,7 +374,7 @@ class BoardScan:
         self._branch_boards: dict[tuple[int, str], int] = {}
         self._branch_notes = itertools.count()
         self._tick_branch_checked: set[tuple[int, str]] = set()
-        runtime.on_ticket_events(self._note_waits_set)
+        self._stop_noting_waits = runtime.on_ticket_events(self._note_waits_set)
         self._github_transport = github_transport
         self._github_credential = github_credential or _public_credential
         # Merged links this process already reminded about; the event id is the durable dedupe.
@@ -772,6 +772,10 @@ class BoardScan:
                 self._timed_waits.pop((workspace, project_id, ticket.id), None)
             else:
                 self._timed_waits[(workspace, project_id, ticket.id)] = wait[1]
+
+    def close(self) -> None:
+        """Stop noting the waits that writes set, once this scan's server stops."""
+        self._stop_noting_waits()
 
     def _note_waits_set(self, change: TicketActivityChange) -> None:
         """Note the waits a ticket write set, so the next tick acts on them.

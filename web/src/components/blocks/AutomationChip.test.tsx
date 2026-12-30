@@ -268,32 +268,37 @@ describe("automation chip live state", () => {
     );
   }
 
-  it("shows the schedule the task has now after a reload, not the one it was created with", async () => {
+  it("keeps each turn's own chip: the create keeps its schedule and the update shows its own", async () => {
+    // The automation as it is now, after the update.
     vi.mocked(getScheduledTask).mockResolvedValue(liveTask(UPDATED_RRULE));
-    renderChip();
-    expect(await screen.findByText(/10:00 AM/)).toBeInTheDocument();
-    expect(screen.getByTestId("automation-chip")).not.toHaveTextContent("9:00 AM");
-    expect(screen.getByRole("link", { name: "Edit" })).toBeInTheDocument();
-  });
-
-  it("picks up an update the agent makes while the chat is open", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      vi.mocked(getScheduledTask).mockResolvedValueOnce(
-        liveTask("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"),
-      );
-      vi.mocked(getScheduledTask).mockResolvedValue(liveTask(UPDATED_RRULE));
-      renderChip();
-      expect(await screen.findByText(/9:00 AM/)).toBeInTheDocument();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(20_000);
-      });
-      await waitFor(() =>
-        expect(screen.getByTestId("automation-chip")).toHaveTextContent("10:00 AM"),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    const updated = { ...TASK, name: "Weekday Slack watch: what needs me", rrule: UPDATED_RRULE };
+    render(
+      withProviders(
+        <BlockRenderer
+          items={[
+            ...CHIP,
+            { kind: "text", itemId: "m1", text: "Set up.", final: true },
+            tool(2, "mcp__omnigent__sys_scheduled_task_update", JSON.stringify(updated)),
+            { kind: "text", itemId: "m2", text: "Changed.", final: true },
+          ]}
+          sessionStatus="idle"
+        />,
+      ),
+    );
+    await waitFor(() => expect(getScheduledTask).toHaveBeenCalled());
+    const [created, changed] = screen.getAllByTestId("automation-chip");
+    expect(created).toHaveTextContent("Automation");
+    expect(created).toHaveTextContent(/Find work for me\s*· Weekdays at 9:00 AM/);
+    expect(created).not.toHaveTextContent("10:00 AM");
+    expect(changed).toHaveTextContent("Updated");
+    // The whole name shows; it wraps rather than being cut to a stub.
+    expect(changed).toHaveTextContent(
+      /Weekday Slack watch: what needs me\s*· Every day at 10:00 AM/,
+    );
+    expect(changed.querySelector(".truncate, [class*='sm:truncate']")).toBeNull();
+    // Undoing a change isn't deleting the automation, so only the create offers Undo.
+    expect(screen.getAllByRole("button", { name: /Undo automation/ })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "Edit" })).toHaveLength(2);
   });
 
   it("reads Deleted with no Edit or Undo when the task is gone on reload", async () => {

@@ -818,7 +818,8 @@ async def test_sdk_notification_keeps_the_opening_sender(turn_session, kind: str
             await asyncio.wait_for(case.delivered.wait(), 10)
             await poll_until_async(lambda: not inputs._drains, timeout_s=10)
         project_reads = [sql for sql in statements if "FROM projects" in sql]
-        assert len(project_reads) == 1, project_reads
+        # The delivery's project gate, then the date line's check that it's an agent's chat.
+        assert len(project_reads) == 2, project_reads
         lead_reads = [sql for sql in statements if "FROM project_identities" in sql]
         assert len(lead_reads) == 1, lead_reads
     if kind != "scheduled":
