@@ -1399,7 +1399,7 @@ describe("run history", () => {
     expect(
       grouped.getAllByTestId("task-detail-run").map((row) => row.getAttribute("data-run-status")),
     ).toEqual(["succeeded", "failed"]);
-    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(grouped.getByTestId("run-status-label")).toHaveTextContent("Still working");
     // The session's runs, the failed one included, show no total of their own.
     expect(grouped.queryByTestId("run-cost")).toBeNull();
     expect(ownSession).toHaveAttribute("data-testid", "task-detail-run");
@@ -1796,11 +1796,9 @@ describe("run history", () => {
     expect(icon).toHaveAttribute("data-run-icon", "session-running");
     expect(icon.getAttribute("class") ?? "").toContain("animate-spin");
     expect(within(row).queryByTestId("run-status-dot")).toBeNull();
-    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Session running");
+    expect(within(row).getByTestId("run-status-label")).toHaveTextContent("Still working");
     fireEvent.focus(icon);
-    await waitFor(() =>
-      expect(screen.getAllByText("Session still running").length).toBeGreaterThan(0),
-    );
+    await waitFor(() => expect(screen.getAllByText("Still working").length).toBeGreaterThan(0));
   });
 
   it("shows Completed once the succeeded run's session is idle", () => {
