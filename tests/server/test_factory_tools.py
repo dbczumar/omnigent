@@ -471,6 +471,7 @@ async def test_tools_call_the_board_in_process_as_the_session(
         ("in_progress", None),
         ("review", None),
         ("done", "done"),
+        ("canceled", "cancelled"),
     ]
     # An unset limit reads as ten, and the owner's next change shows on the same session's
     # next read, without a restart.
