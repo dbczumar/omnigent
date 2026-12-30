@@ -18,6 +18,7 @@ import type { Session } from "@/lib/types";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import {
+  type AnswerableTask,
   answerTaskPrompt,
   approveTask,
   type GlobalTask,
@@ -270,14 +271,27 @@ export const CHOICE_CLASS =
   "mobile-hit-area h-auto min-h-[26px] max-w-full rounded-full border border-primary/35 bg-primary/[0.06] px-[11px] py-0.5 text-left text-sm font-normal break-words whitespace-normal text-link hover:bg-primary/10";
 const PRIMARY_CLASS = "mobile-hit-area bg-primary text-primary-foreground hover:bg-primary/90";
 
-function AnswerOnTicket({ task }: { task: GlobalTask }) {
+/**
+ * A ticket ask's answers: what a task row's Reply opens, and a chat's Waiting card too, so
+ * an answer on either is the same write to the ticket.
+ */
+export function AnswerOnTicket({
+  task,
+  onAnswered,
+}: {
+  task: AnswerableTask;
+  onAnswered?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [text, setText] = useState("");
   // A sign-off's change request is written only once asked for.
   const [writingChanges, setWritingChanges] = useState(false);
   const answer = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: globalTaskKeys.all }),
+    onSuccess: () => {
+      onAnswered?.();
+      return queryClient.invalidateQueries({ queryKey: globalTaskKeys.all });
+    },
   });
   // A question is answered with a reply (or one of its offered choices), never approved.
   const isQuestion = task.ask?.reason === "question";
