@@ -69,7 +69,7 @@ import {
   type ProjectFileAction,
 } from "./ProjectFiles";
 import { ProjectLinkForm } from "./ProjectLinks";
-import { useFactoryFeature } from "./useFactoryProject";
+import { readFactorySettings, useFactoryFeature } from "./useFactoryProject";
 
 import { allowedVideoType } from "@/lib/videoFetch";
 import { FACTORY_MEDIA_MAX_BYTES } from "./factoryTicketMediaFormat";
@@ -857,7 +857,8 @@ function ProjectDocumentBody({
 
 /**
  * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
- * has no project permission of its own, so the file reads at the ticket-link level.
+ * is not on the project page, so the caller's level comes from the project's Factory
+ * settings, the same read the page uses; read-only until that read answers, and on failure.
  */
 export function ProjectFileTabViewer({
   projectId,
@@ -876,6 +877,18 @@ export function ProjectFileTabViewer({
     queryFn: () => getProjectFile(projectId, fileId),
     retry: false,
   });
+  const featureOn = useFactoryFeature();
+  const settings = useQuery({
+    queryKey: factoryKeys.settings(projectId),
+    queryFn: () => readFactorySettings(projectId),
+    enabled: featureOn,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const level =
+    featureOn && settings.data?.permission_level != null
+      ? settings.data.permission_level
+      : LEVEL_READ;
   const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
   const [readRevision, setReadRevision] = useState(0);
   const { refetch } = file;
@@ -907,7 +920,7 @@ export function ProjectFileTabViewer({
           <FileBody
             projectId={projectId}
             file={file.data}
-            level={LEVEL_READ}
+            level={level}
             onDeleted={onClose}
             onReadDenied={revalidateReadDenial}
             initialAction="view"
@@ -921,7 +934,7 @@ export function ProjectFileTabViewer({
       inDialog={false}
       projectId={projectId}
       file={file.data}
-      level={LEVEL_READ}
+      level={level}
       portalContainer={null}
       onRetryRead={retryRead}
       readRecoveryPending={false}
