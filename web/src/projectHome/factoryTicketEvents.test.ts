@@ -194,15 +194,15 @@ describe("eventSummary", () => {
     const waiting = (value: string) =>
       event(2, "updated", { changes: { labels: [...before, { key: "waiting", value }] } });
     expect(
-      eventSummary(waiting("on a deployed check of acme/app@1132f2ae49df (#832)"), before),
-    ).toBe("is waiting for the deploy that includes #832");
-    expect(eventSummary(waiting("on a deployed check of acme/app@1132f2ae49df"), before)).toBe(
-      "is waiting for the deploy of 1132f2a",
+      eventSummary(waiting("on a deployed check of acme/app@4f1c2d9e8a7b (#57)"), before),
+    ).toBe("is waiting for the deploy that includes #57");
+    expect(eventSummary(waiting("on a deployed check of acme/app@4f1c2d9e8a7b"), before)).toBe(
+      "is waiting for the deploy of 4f1c2d9",
     );
-    expect(eventSummary(waiting("on T-104"), before)).toBe("is waiting on T-104");
+    expect(eventSummary(waiting("on T-12"), before)).toBe("is waiting on T-12");
     // Without the labels before it, the change lists the rest and still words the wait.
-    expect(eventSummary(waiting("on T-104"))).toBe(
-      "set the labels to kind: fix and is waiting on T-104",
+    expect(eventSummary(waiting("on T-12"))).toBe(
+      "set the labels to kind: fix and is waiting on T-12",
     );
     // Other labels keep their wording.
     const kindChange = event(3, "updated", {

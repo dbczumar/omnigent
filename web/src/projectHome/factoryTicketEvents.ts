@@ -251,7 +251,7 @@ function isRecordedWait(label: TicketLabel): boolean {
   return label.key === WAITING_LABEL && Boolean(label.value.trim());
 }
 
-/** A recorded wait as the wait line words it: "on T-104" reads "is waiting on T-104". */
+/** A recorded wait as the wait line words it: "on T-12" reads "is waiting on T-12". */
 function waitingPhrase(value: string): string {
   return `is w${recordedWaitText(value).slice(1)}`;
 }
@@ -274,7 +274,7 @@ export function labelChanges(
     if (previous?.value === label.value) continue;
     if (label.key === NEEDS_HUMAN_LABEL) phrases.push("raised an ask");
     else if (label.key === ASSIGNEE_LABEL) phrases.push(`assigned it to ${label.value}`);
-    // A recorded wait reads as the wait line words it: "is waiting on T-104".
+    // A recorded wait reads as the wait line words it: "is waiting on T-12".
     else if (isRecordedWait(label)) phrases.push(waitingPhrase(label.value));
     else if (previous === undefined) phrases.push(`added ${labelText(label)}`);
     else phrases.push(`set ${labelText(label)}`);

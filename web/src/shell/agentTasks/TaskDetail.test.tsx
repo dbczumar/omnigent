@@ -1593,7 +1593,7 @@ it("shows a recorded wait once, in plain words, with no bookkeeping chip", async
     labels: [
       ...server.ticket.labels,
       { key: "category", value: "Reviews" },
-      { key: "waiting", value: "on T-104" },
+      { key: "waiting", value: "on T-12" },
       { key: "cancelled-with", value: "T-3" },
     ],
   };
@@ -1602,7 +1602,7 @@ it("shows a recorded wait once, in plain words, with no bookkeeping chip", async
   await within(panel).findByText("category: Reviews");
   expect(within(panel).getAllByTestId("factory-ticket-recorded-wait")).toHaveLength(1);
   expect(within(panel).getByTestId("factory-ticket-recorded-wait")).toHaveTextContent(
-    /^Waiting on T-104$/,
+    /^Waiting on T-12$/,
   );
   expect(panel).not.toHaveTextContent("waiting:");
   expect(panel).not.toHaveTextContent("cancelled-with");
@@ -1611,7 +1611,7 @@ it("shows a recorded wait once, in plain words, with no bookkeeping chip", async
 it("adds no wait line when its open question already says Waiting on you", async () => {
   server.ticket = {
     ...server.ticket,
-    labels: [...server.ticket.labels, { key: "waiting", value: "on T-104" }],
+    labels: [...server.ticket.labels, { key: "waiting", value: "on T-12" }],
   };
   server.needsYou = true;
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
@@ -1621,11 +1621,11 @@ it("adds no wait line when its open question already says Waiting on you", async
   const panel = screen.getByTestId("factory-ticket-panel");
   expect(within(panel).queryByTestId("factory-ticket-recorded-wait")).toBeNull();
   expect(panel).not.toHaveTextContent("waiting:");
-  expect(panel).not.toHaveTextContent("on T-104");
+  expect(panel).not.toHaveTextContent("on T-12");
 });
 
 it("words a deploy wait's Activity entry as the wait line does", async () => {
-  const held = { key: "waiting", value: "on a deployed check of acme/app@1132f2ae49df (#832)" };
+  const held = { key: "waiting", value: "on a deployed check of acme/app@4f1c2d9e8a7b (#57)" };
   server.ticket = {
     ...server.ticket,
     ask: null,
@@ -1654,12 +1654,12 @@ it("words a deploy wait's Activity entry as the wait line does", async () => {
   ];
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   const panel = await screen.findByTestId("factory-ticket-panel");
-  const entry = await within(panel).findByText(/is waiting for the deploy that includes #832/);
+  const entry = await within(panel).findByText(/is waiting for the deploy that includes #57/);
   expect(entry.closest("[data-testid=factory-ticket-event]")).not.toHaveTextContent("set waiting");
   expect(within(panel).getByTestId("factory-ticket-recorded-wait")).toHaveTextContent(
-    /^Waiting for the deploy that includes #832$/,
+    /^Waiting for the deploy that includes #57$/,
   );
-  expect(panel).not.toHaveTextContent("1132f2ae49df");
+  expect(panel).not.toHaveTextContent("4f1c2d9e8a7b");
   expect(panel).not.toHaveTextContent("waiting:");
 });
 

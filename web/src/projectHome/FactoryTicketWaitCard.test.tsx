@@ -136,7 +136,7 @@ it.each([
 });
 
 it("words a generic recorded wait as the status line does", () => {
-  expect(recordedWaitText(" on T-104 ")).toBe("Waiting on T-104");
+  expect(recordedWaitText(" on T-12 ")).toBe("Waiting on T-12");
   expect(recordedWaitText("Capacity queue")).toBe("Waiting: Capacity queue");
 });
 
