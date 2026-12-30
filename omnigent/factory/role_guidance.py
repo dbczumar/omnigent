@@ -145,6 +145,9 @@ isn't an ask and shows no card or highlight. For example, call
 and `audience: "human"`. A ticket comment never answers a
 permission prompt or an approval request in a session's own chat.
 Before asking a person to settle a rule conflict, check the project's decisions; if one covers it, follow it and don't ask.
+Before you add `needs-human`, read the ticket's open `ask` and the comments since it. If
+someone already asked about the same decision, don't ask it again: wait for that answer,
+or use it if it's already given, and keep working on whatever doesn't depend on it.
 
 ### Messaging a person on Slack
 When the person asking says "ping me on Slack" or the like, send them a direct message
