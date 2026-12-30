@@ -15,8 +15,10 @@ import {
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
+  type OmniAgent,
   updateOmniAgent,
 } from "@/lib/omniAgentsApi";
+import { recordLaunchedHarness } from "@/lib/launchedHarness";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import {
@@ -2444,6 +2446,8 @@ export interface LandingDraftState {
 
 /** A pending new-agent send is honored only this soon after its agent was created. */
 const PENDING_NEW_AGENT_SEND_MS = 120_000;
+// How long a new agent's first send waits for the chat list before opening its chat.
+const FIRST_FRAME_LIST_WAIT_MS = 1_000;
 
 function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null): void {
   state.draft = draft;
@@ -7773,16 +7777,29 @@ function NewChatLandingContent({
     };
   };
 
+  /** Puts *agent* in the cached agent list as the server now has it, listed. */
+  function showListedAgent(agent: OmniAgent) {
+    queryClient.setQueryData<OmniAgent[]>(OMNI_AGENTS_QUERY_KEY, (cached) => {
+      const listed = { ...agent, warm: false };
+      if (cached === undefined) return cached;
+      return cached.some((entry) => entry.id === agent.id)
+        ? cached.map((entry) => (entry.id === agent.id ? listed : entry))
+        : [...cached, listed];
+    });
+  }
+
   /**
    * A first send into the session started while the person typed: it already runs, so the
    * message goes straight to its chat, which delivers it as any first message.
    */
   async function sendToWarmAgent(
     warmed: WarmStart,
+    launch: WarmLaunch,
     createLocation: string,
   ): Promise<"sent" | "left" | "cold"> {
     const left = () => !onScreenRef.current || window.location.href !== createLocation;
     const giveBack = () => void discardWarmOmniAgent(warmed.agentId).catch(() => {});
+    let claimed: OmniAgent;
     try {
       // Picked before sending, so the agent's introduction keeps them.
       if (newAgentName || newAgentIcon) {
@@ -7797,14 +7814,31 @@ function NewChatLandingContent({
       }
       // The message goes only into a claimed agent: the server refuses the claim once
       // a discard has begun, and a discard leaves a claimed agent alone.
-      await claimWarmOmniAgent(warmed.agentId);
+      claimed = await claimWarmOmniAgent(warmed.agentId);
     } catch {
       giveBack();
       return "cold";
     }
+    // A list read from before the claim would bring the placeholder back.
+    await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+    // The chat opens on what was picked here, not the warm start's placeholder, and its
+    // badge on the harness it was launched on before its session loads.
+    showListedAgent(claimed);
+    const harness =
+      launch.harness ??
+      nativeCodingAgentForAvailableAgent(agentList.find((entry) => entry.id === launch.agentId))
+        ?.harness;
+    if (harness) recordLaunchedHarness(warmed.sessionId, harness);
     void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    void queryClient.refetchQueries({ queryKey: ["conversations"] });
+    // Briefly awaited so the chat's first frame already knows whose thread it is; a slow
+    // list doesn't hold the chat back.
+    await Promise.race([
+      queryClient.refetchQueries({ queryKey: ["conversations"], type: "active" }),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, FIRST_FRAME_LIST_WAIT_MS);
+      }),
+    ]);
     const prompt = outgoingPrompt();
     recordOptimisticTitle(warmed.sessionId, prompt);
     setPendingInitialPrompt(warmed.sessionId, { text: prompt, skill: null, files: [] });
@@ -7833,11 +7867,18 @@ function NewChatLandingContent({
     try {
       const launch = warmLaunch();
       const warmed = launch === null ? null : await warmNewAgent.take(launch);
-      if (warmed !== null && (await sendToWarmAgent(warmed, createLocation)) !== "cold") return;
+      if (
+        warmed !== null &&
+        launch !== null &&
+        (await sendToWarmAgent(warmed, launch, createLocation)) !== "cold"
+      )
+        return;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
       });
+      await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+      showListedAgent(agent);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.
