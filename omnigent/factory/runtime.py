@@ -635,8 +635,8 @@ class FactoryRuntime:
         self._unregister_hooks: Callable[[], None] | None = None
         self._monotonic = monotonic
         self._beta_ready = beta_ready
-        # (workspace, project) -> (owner, turned on, read at); see ``beta_open``.
-        self._gate_cache: OrderedDict[tuple[int, str], tuple[str | None, bool, float]] = (
+        # (workspace, project) -> (owner, turned on, read at, agent board); see ``beta_open``.
+        self._gate_cache: OrderedDict[tuple[int, str], tuple[str | None, bool, float, bool]] = (
             OrderedDict()
         )
         self._stop_beta_hooks: Callable[[], None] | None = None
@@ -1082,20 +1082,37 @@ class FactoryRuntime:
             project = self.project(scope_id, refresh_gate=False)
             active = self.refresh_project_gate(scope_id, project)
         else:
-            owner_id, turned_on, _ = entry
+            owner_id, turned_on, _, _ = entry
             active = turned_on and self._enabled_for(owner_id)
         return active and self.beta_ready()
+
+    def is_agent_board_project(self, project_id: str) -> bool:
+        """Whether *project_id* is an Omni Agent's board, from the gate cache when it has it."""
+        parsed = parse_id(project_id)
+        if parsed is None:
+            return False
+        with self._lock:
+            entry = self._gate_cache.get((current_workspace_id(), parsed))
+        if entry is not None:
+            return entry[3]
+        from omnigent.omni_agents import agent_block
+
+        project = self.project(project_id, refresh_gate=False)
+        return project is not None and agent_block(project.config) is not None
 
     def refresh_project_gate(self, project_id: str, project: Project | None) -> bool:
         """Check activity once for the caller and the beta gate using the same project read."""
         parsed = parse_id(project_id)
         if parsed is None:
             return False
+        from omnigent.omni_agents import agent_block
+
         turned_on = project is not None and self.project_active(project)
         owner_id = project.user_id if project is not None else None
+        agent_board = project is not None and agent_block(project.config) is not None
         key = (current_workspace_id(), parsed)
         with self._lock:
-            self._gate_cache[key] = (owner_id, turned_on, self._monotonic())
+            self._gate_cache[key] = (owner_id, turned_on, self._monotonic(), agent_board)
             self._gate_cache.move_to_end(key)
             if len(self._gate_cache) > BETA_GATE_CACHE_MAX:
                 self._gate_cache.popitem(last=False)

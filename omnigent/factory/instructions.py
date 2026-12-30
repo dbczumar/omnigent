@@ -308,13 +308,19 @@ class FactoryInstructionsProvider:
         """``setup-project`` for the Lead's session, while its project's beta gate is open.
 
         The skill drafts a mandate proposal, so it's offered only where proposals work.
+        An Omni Agent's board is set up when the agent is made, so its Lead isn't offered it.
         """
         project_id = conversation.project_id
         lead = (conversation.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY) == LEAD_IDENTITY_UUID
         if not project_id or not lead or not self.applies(conversation):
             return frozenset()
         with background_scope(current_workspace_id()):
-            return SETUP_PROJECT_SKILLS if self._runtime.beta_open(project_id) else frozenset()
+            if not self._runtime.beta_open(project_id):
+                return frozenset()
+            # The gate check just cached whether this is an agent board, so this reads nothing.
+            if self._runtime.is_agent_board_project(project_id):
+                return frozenset()
+            return SETUP_PROJECT_SKILLS
 
     def current_instructions(self, conversation: Conversation) -> str | None:
         return self.current_launch(conversation)[0]
