@@ -656,7 +656,7 @@ export function SettingsPage() {
       {section === "shortcuts" && <ShortcutsSection />}
       {section === "import" && <ImportSection />}
       {section === "managed-memory" && info !== "loading" && info.memory === true && (
-        <Section title="Manage memory">
+        <Section title="Manage memory" className="settings-touch">
           <ManagedMemorySettingsGroup />
         </Section>
       )}
@@ -672,14 +672,16 @@ export function SettingsPage() {
 function Section({
   title,
   description,
+  className,
   children,
 }: {
   title: string;
   description?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section>
+    <section className={className}>
       <h1 className="text-2xl font-medium">{title}</h1>
       {description && (
         <p className="mt-1 text-sm text-muted-foreground max-md:hidden">{description}</p>
@@ -2612,7 +2614,11 @@ function GeneralSection() {
   const pullRequestsV2 = usePullRequestsV2();
   const githubReadBudget = isFeatureEnabled(info, "github_read_budget");
   return (
-    <Section title="General" description="Configure general Omnigent behavior.">
+    <Section
+      title="General"
+      description="Configure general Omnigent behavior."
+      className="settings-touch"
+    >
       <div className="flex flex-col gap-6">
         <SettingsGroup title="Composer" testId="settings-group-composer">
           <ComposerSendShortcutControl />

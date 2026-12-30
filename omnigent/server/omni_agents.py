@@ -36,6 +36,7 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
+from omnigent.omni_agents.launch_defaults import saved_launch_defaults
 from omnigent.omni_agents.slack_app import SLACK_APP_KEY
 from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
@@ -186,6 +187,16 @@ class OmniAgent:
         return agent_icon(self.id, self.builtin, self.stored_icon)
 
     @property
+    def saved_model(self) -> str | None:
+        """The model new chats and workers start on, or ``None`` for the harness's own pick."""
+        return saved_launch_defaults(self.project)[0]
+
+    @property
+    def saved_effort(self) -> str | None:
+        """The effort new chats and workers start on, or ``None`` for the harness's own."""
+        return saved_launch_defaults(self.project)[1]
+
+    @property
     def shared(self) -> bool:
         return self.access != "owner"
 
@@ -264,6 +275,10 @@ class OmniAgent:
             "owner": self.project.user_id,
             "identity": self.identity,
             "worker_harness": self.worker_harness,
+            "model": self.saved_model,
+            "effort": self.saved_effort,
+            "host_id": self.project.config.get("host_id"),
+            "host_type": self.project.config.get("host_type"),
             "created_by": self.created_by,
             "promoted": self.promoted,
             "parent_id": self.parent_id,
@@ -1016,6 +1031,26 @@ class OmniAgentService:
             user_id=user_id,
             config={**agent.project.config, OMNI_AGENT_CONFIG_KEY: block},
         )
+        return OmniAgent.from_project(project) if project is not None else None
+
+    def set_launch_defaults(
+        self, user_id: str | None, agent_id: str, changes: dict[str, str | None]
+    ) -> OmniAgent | None:
+        """Save or clear (``None``) the agent's default ``model`` and ``effort``.
+
+        They sit at the top of the project config, where the board's session
+        defaults keep them, so chats and workers read one value.
+        """
+        agent = self.get(user_id, agent_id)
+        if agent is None:
+            return None
+        config = dict(agent.project.config)
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        project = self._projects.update(agent.id, user_id=user_id, config=config)
         return OmniAgent.from_project(project) if project is not None else None
 
     def set_slack_app(

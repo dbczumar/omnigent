@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
+import { Button } from "@/components/ui/button";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import {
   approvalWait,
@@ -19,7 +20,9 @@ import {
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
+import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import {
   type GroupBy,
   hasProject,
@@ -27,7 +30,7 @@ import {
   recoveryKey,
   type TaskGroups,
 } from "@/pages/globalTasks/taskGrouping";
-import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
+import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import {
   briefForViewer,
   questionForViewer,
@@ -35,7 +38,6 @@ import {
 } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
-import { listedTaskState } from "@/shell/agentTasks/taskState";
 
 /** Refetch often enough that a new question shows up while the list is open. */
 const TASK_LIST_REFETCH_MS = 30_000;
@@ -50,34 +52,14 @@ export function useTaskList(scope: TaskListScope | null) {
   });
 }
 
-export function doneHeading(days: number): string {
-  if (days === 1) return "Done today";
-  if (days === 7) return "Done this week";
-  return `Done in the past ${days} days`;
-}
-
-function formatUpdated(updatedAt: number): string | null {
-  // updated_at is in seconds.
-  const parsed = new Date(updatedAt * 1000);
-  if (!updatedAt || Number.isNaN(parsed.getTime())) return null;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function formatTarget(date: string | null): string | null {
-  if (!date) return null;
-  const parsed = new Date(`${date}T00:00:00`);
-  if (Number.isNaN(parsed.getTime())) return date;
-  return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 /** Per-row additions a host passes in, so every list renders the same row. */
 export interface TaskRowContext {
   viewerId?: string | null;
   /** Who asked for the task, when the list mixes requesters. */
   requesterOf?: (task: GlobalTask) => string | null;
-  /** Extra text at the end of the row's gray line, such as an agent's task cost. */
-  extraOf?: (task: GlobalTask) => ReactNode;
-  /** The agent whose list this is: its rows don't name it again. */
+  /** More about the task for the row's hover, such as an agent's task cost. */
+  extraOf?: (task: GlobalTask) => string | null;
+  /** The agent whose list this is: its rows leave the agent cell empty. */
   listAgentId?: string | null;
   /** Whether a worker on the task has a turn running; the list reads it for its rows. */
   workingOf?: (task: GlobalTask) => boolean;
@@ -88,13 +70,73 @@ export interface TaskRowContext {
 const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
+ * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
+ * stretches), category, agent and date. Every row, group and sub-task row uses the same
+ * widths, and empty cells keep their place, so nothing shifts with the text. A narrow list
+ * moves category, agent and date to a second line under the title.
+ */
+export const TASK_ROW_GRID =
+  "grid grid-cols-[15px_minmax(0,1fr)_132px_18px_58px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+
+/** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
+const ROW_INDENT_PX = 28;
+/** Each sub-task level's extra indent. */
+export const SUBTASK_INDENT_PX = 22;
+
+type RowState = "needs-you" | "in-progress" | "done" | "canceled";
+
+/** A row's or group's colored state icon. */
+export function TaskStateIcon({ state, className }: { state: RowState; className?: string }) {
+  const icon = cn("size-[15px] shrink-0", className);
+  if (state === "needs-you")
+    return (
+      <svg viewBox="0 0 16 16" className={icon} aria-label="Needs you" role="img">
+        <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--primary)" strokeWidth="1.5" />
+        <circle cx="8" cy="8" r="3" fill="var(--primary)" />
+      </svg>
+    );
+  if (state === "in-progress")
+    return (
+      <svg viewBox="0 0 16 16" className={icon} aria-label="In progress" role="img">
+        <circle cx="8" cy="8" r="6.25" fill="none" stroke="var(--status-blue)" strokeWidth="1.5" />
+        <path d="M8 3.5a4.5 4.5 0 0 1 0 9z" fill="var(--status-blue)" />
+      </svg>
+    );
+  if (state === "canceled")
+    return (
+      <svg viewBox="0 0 16 16" className={icon} aria-label="Canceled" role="img">
+        <circle cx="8" cy="8" r="7" fill="var(--muted-foreground)" />
+        <path
+          d="m5.5 5.5 5 5m0-5-5 5"
+          fill="none"
+          stroke="var(--background)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    );
+  return (
+    <svg viewBox="0 0 16 16" className={icon} aria-label="Done" role="img">
+      <circle cx="8" cy="8" r="7" fill="var(--status-green)" />
+      <path
+        d="m5 8.2 2 2 4-4.2"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * Grouped tasks, as every task list shows them: Needs you on top, then the active groups,
  * then Done folded away. The rows lay out by the list's own width, not the screen's, so a
  * side panel gets the same compact rows a phone does.
  */
 export function TaskList({
   groups,
-  doneDays,
   lit = null,
   needsYouLead = null,
   onOpen,
@@ -131,104 +173,121 @@ export function TaskList({
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (
-    <div className="@container flex flex-col gap-6" data-testid="global-tasks-list">
+    <div className="@container flex flex-col gap-[18px]" data-testid="global-tasks-list">
       {(groups.needsYou.length > 0 || needsYouLead != null) && (
         <TaskGroup
           id="needs-you"
           title="Needs you"
-          tasks={groups.needsYou}
-          lead={needsYouLead}
-          lit={lit}
-          onOpen={onOpen}
-          context={context}
-        />
+          state="needs-you"
+          count={groups.needsYou.length + (needsYouLead?.count ?? 0)}
+        >
+          {needsYouLead?.content}
+          {groups.needsYou.map((task) => (
+            <TaskRow
+              key={`${task.project_id}:${task.id}`}
+              task={task}
+              lit={task.id === lit}
+              onOpen={onOpen}
+              context={context}
+            />
+          ))}
+        </TaskGroup>
       )}
       {groups.active.map((group) => (
         <TaskGroup
           key={group.key}
           id={`group-${group.key}`}
           title={group.title}
-          tasks={group.tasks}
-          lit={lit}
-          onOpen={onOpen}
-          context={context}
-        />
+          state="in-progress"
+          count={group.tasks.length}
+        >
+          {group.tasks.map((task) => (
+            <TaskRow
+              key={`${task.project_id}:${task.id}`}
+              task={task}
+              lit={task.id === lit}
+              onOpen={onOpen}
+              context={context}
+            />
+          ))}
+        </TaskGroup>
       ))}
       {groups.done.length > 0 && (
-        <section data-testid="global-tasks-done">
-          <button
-            type="button"
-            className="mb-3 flex items-center gap-2 text-base font-semibold hover:text-foreground/80"
-            aria-expanded={doneOpen}
-            aria-label={`${doneHeading(doneDays)}, ${doneCount}`}
-            onClick={() => setDoneOpen(!doneOpen)}
-          >
-            {doneHeading(doneDays)}
-            <span className="font-normal text-muted-foreground">{doneCount}</span>
-            {doneOpen ? (
-              <ChevronDownIcon className="size-4 text-muted-foreground" />
-            ) : (
-              <ChevronRightIcon className="size-4 text-muted-foreground" />
-            )}
-          </button>
-          {doneOpen && (
-            <div className="flex flex-col gap-2">
-              {groups.done.map((task) => (
-                <TaskRow key={task.id} task={task} onOpen={onOpen} context={context} />
-              ))}
-            </div>
-          )}
-        </section>
+        <TaskGroup
+          id="done"
+          testId="global-tasks-done"
+          title="Done"
+          state="done"
+          count={doneCount}
+          muted
+          open={doneOpen}
+          onOpenChange={setDoneOpen}
+        >
+          {groups.done.map((task) => (
+            <TaskRow
+              key={`${task.project_id}:${task.id}`}
+              task={task}
+              onOpen={onOpen}
+              context={context}
+            />
+          ))}
+        </TaskGroup>
       )}
     </div>
   );
 }
 
+/** A group: a quiet bar with its state icon and count, which folds the rows under it. */
 function TaskGroup({
   id,
+  testId = `global-tasks-${id}`,
   title,
-  tasks,
-  lead = null,
-  lit,
-  onOpen,
-  context,
+  state,
+  count,
+  muted = false,
+  open: controlledOpen,
+  onOpenChange,
+  children,
 }: {
   id: string;
+  testId?: string;
   title: string;
-  tasks: GlobalTask[];
-  lead?: { count: number; content: ReactNode } | null;
-  lit: string | null;
-  onOpen: (task: GlobalTask) => void;
-  context: TaskRowContext;
+  state: RowState;
+  count: number;
+  /** Done's bar: no fill, gray text. */
+  muted?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
 }) {
+  const [ownOpen, setOwnOpen] = useState(true);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   return (
-    <section data-testid={`global-tasks-${id}`}>
-      <h2 className="mb-3 flex items-center gap-2 text-base font-semibold">
-        {title}
-        <span className="font-normal text-muted-foreground">
-          {tasks.length + (lead?.count ?? 0)}
-        </span>
+    <section className="flex flex-col" data-testid={testId}>
+      <h2 className="m-0">
+        <button
+          type="button"
+          className={cn(
+            "flex h-[34px] w-full items-center gap-2 rounded-lg pr-2.5 pl-1.5 text-left text-sm font-semibold",
+            muted ? "text-muted-foreground hover:bg-muted" : "bg-muted text-foreground",
+          )}
+          aria-expanded={open}
+          aria-label={`${title}, ${count}`}
+          data-testid={`task-group-toggle-${id}`}
+          onClick={() => setOpen(!open)}
+        >
+          <Chevron className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <TaskStateIcon state={state} />
+          <span>{title}</span>
+          <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
+        </button>
       </h2>
-      <div className="flex flex-col gap-2">
-        {lead?.content}
-        {tasks.map((task) => (
-          <TaskRow
-            key={task.id}
-            task={task}
-            lit={task.id === lit}
-            onOpen={onOpen}
-            context={context}
-          />
-        ))}
-      </div>
+      {open && <div className="flex flex-col">{children}</div>}
     </section>
   );
 }
-
-/** The automation row's status pill; pink only for what's waiting on the viewer. */
-const PILL_CLASS = "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-medium";
-const MUTED_PILL_CLASS = "bg-muted text-muted-foreground";
-const NEEDS_YOU_PILL_CLASS = "bg-pink-50 text-pink-700 dark:bg-pink-950/40 dark:text-pink-300";
 
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
@@ -278,7 +337,8 @@ function ProjectLink({
       data-testid={`task-row-task-project-${task.id}`}
       // Starts with the visible words so speech input can say them (WCAG 2.5.3).
       aria-label={`Project · Open: ${project.name}`}
-      className="shrink-0 font-medium text-foreground hover:underline"
+      title={project.name}
+      className="shrink-0 text-sm text-muted-foreground hover:text-foreground hover:underline"
       onClick={(event) => {
         // The row opens the task; this opens its project instead.
         event.stopPropagation();
@@ -286,7 +346,7 @@ function ProjectLink({
       }}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      ▦ Project · Open →
+      Project · Open →
     </button>
   );
 }
@@ -304,58 +364,112 @@ function askQuestion(asked: GlobalTask, viewerId: string | null): string {
   );
 }
 
-/** *value*, except that it keeps what it was while *held*. */
-function useHeldWhile<T>(value: T, held: boolean): T {
-  const [kept, setKept] = useState(value);
-  if (!held && kept !== value) setKept(value);
-  return held ? kept : value;
+/** Whether *value* has changed since *open* turned on. */
+function useChangedWhileOpen(value: string | null, open: boolean): boolean {
+  const [opened, setOpened] = useState(value);
+  if (!open && opened !== value) setOpened(value);
+  return open && opened !== value;
 }
 
+/**
+ * Says a question was reworded under an open reply. The live question is always the one
+ * shown, since it's the one an answer goes to; this tells the reader to read it again.
+ */
+function QuestionChanged({ testId }: { testId: string }) {
+  return (
+    <p role="status" className="text-sm text-status-yellow" data-testid={testId}>
+      This question changed while you had it open.
+    </p>
+  );
+}
+
+/**
+ * One open question in an unfolded row: its whole text and its answers. Keyed by the ticket
+ * that asks it, it keeps its place and its draft as others come and go.
+ */
 function AskItem({
   asked,
   viewerId,
   showQuestion,
-  onOpenTask,
-  onHold,
+  open,
 }: {
   asked: GlobalTask;
   viewerId: string | null;
   showQuestion: boolean;
-  onOpenTask: () => void;
-  /** Told the question this item holds while its reply is open, and null once it isn't. */
-  onHold: (key: string, question: string | null) => void;
+  open: boolean;
 }) {
-  const key = askKey(asked);
-  const [replying, setReplying] = useState(false);
-  const question = useHeldWhile(askQuestion(asked, viewerId), replying);
-  useEffect(() => onHold(key, replying ? question : null), [key, replying, question, onHold]);
-  // A question answered elsewhere leaves with its reply, which no longer holds anything.
-  useEffect(() => () => onHold(key, null), [key, onHold]);
+  const question = askQuestion(asked, viewerId);
+  const changed = useChangedWhileOpen(question, open);
   return (
-    <>
+    <div className="flex flex-col gap-2">
+      {changed && <QuestionChanged testId={`task-ask-question-changed-${askKey(asked)}`} />}
       {showQuestion && (
         <span
-          className="line-clamp-2 min-w-0 text-ui break-words text-muted-foreground/80"
+          className="min-w-0 text-sm break-words text-foreground/80"
           data-testid={`task-ask-question-${askKey(asked)}`}
         >
           {question}
         </span>
       )}
-      <AnswerInPlace task={asked} onOpenTask={onOpenTask} onReplyingChange={setReplying} />
-    </>
+      <AnswerInPlace task={asked} />
+    </div>
   );
 }
+
+function rowState(task: GlobalTask, needsYou: boolean): RowState {
+  if (task.state === "done") return task.canceled ? "canceled" : "done";
+  return needsYou ? "needs-you" : "in-progress";
+}
+
+/** What a row's hover says about it: the latest update and who's on it, never on the row. */
+function rowHover(
+  task: GlobalTask,
+  viewerId: string | null,
+  requester: string | null,
+  extra: string | null,
+): string {
+  const update =
+    handOffStatus(task) ??
+    (task.stuck && task.stuck_reason
+      ? task.stuck_reason
+      : task.latest_update &&
+        briefForViewer(currentBriefWording(task.latest_update), viewerId, {
+          address: task.ask != null,
+        }));
+  return [
+    update,
+    task.via && `via ${task.via}`,
+    hasProject(task) && task.project_name,
+    requester && `requested by ${requester}`,
+    extra,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+}
+
+/** A small gray chip, for the category cell and the title's flags. */
+const CHIP_CLASS =
+  "max-w-full truncate rounded-full border border-border px-[7px] text-sm leading-[18px] text-muted-foreground";
 
 export function TaskRow({
   task,
   lit = false,
   onOpen,
   context = NO_ROW_CONTEXT,
+  leading = null,
+  titleAfter = null,
+  depth = 0,
 }: {
   task: GlobalTask;
   lit?: boolean;
   onOpen: (task: GlobalTask) => void;
   context?: TaskRowContext;
+  /** Sits in the row's left margin beside the state icon, such as a sub-task arrow. */
+  leading?: ReactNode;
+  /** Follows the title and is never cut off by its "…", such as a sub-task count. */
+  titleAfter?: ReactNode;
+  /** How many levels down a sub-task row is; each indents it, the right columns stay put. */
+  depth?: number;
 }) {
   const {
     viewerId = null,
@@ -367,177 +481,208 @@ export function TaskRow({
   } = context;
   // A stall waits on the requester: its question, and its answers, are the row's.
   const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
-  const needsYou = task.needs_you || recovery != null;
-  // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
   // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
-  // Each open reply's question, by the ticket that asks it. Kept per question, so another
-  // question coming or going can't release it.
-  const [heldQuestions, setHeldQuestions] = useState<ReadonlyMap<string, string>>(new Map());
-  const holdQuestion = useCallback((key: string, held: string | null) => {
-    setHeldQuestions((prev) => {
-      if (held == null ? !prev.has(key) : prev.get(key) === held) return prev;
-      const next = new Map(prev);
-      if (held == null) next.delete(key);
-      else next.set(key, held);
-      return next;
-    });
-  }, []);
-  // One question shows on the row's gray line, and holds still while a reply to it is open.
-  const single =
-    asks.length === 1
-      ? (heldQuestions.get(askKey(asks[0])) ?? askQuestion(asks[0], viewerId))
-      : null;
+  const needsYou = recovery != null || asks.length > 0;
+  // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
+  const working = task.state !== "done" && !needsYou && (workingOf?.(task) ?? false);
+  const [open, setOpen] = useState(false);
+  // Close once the asks clear, so a later ask on this row doesn't open by itself.
+  if (!needsYou && open) setOpen(false);
+  const replyOpen = open && needsYou;
+  // Always the live question: what's shown is what an answer goes to.
   const question = recovery
     ? recovery.question
     : asks.length > 1
       ? `${asks.length} questions`
       : asks.length === 1
-        ? single
+        ? askQuestion(asks[0], viewerId)
         : null;
-  // An older server's reason for a stall says more than the last update did.
-  const update =
-    question ??
-    handOffStatus(task) ??
-    (task.stuck && task.stuck_reason
-      ? task.stuck_reason
-      : task.latest_update &&
-        briefForViewer(currentBriefWording(task.latest_update), viewerId, {
-          address: task.ask != null,
-        }));
+  const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
-  const state = listedTaskState({ ...task, needs_you: needsYou });
-  // In progress is every open row's default, so only the other states get a pill.
-  const pill = state === "In progress" ? null : state;
-  const target = formatTarget(task.target_date);
-  // A task without a target date shows when it last moved.
-  const date = target ?? formatUpdated(task.updated_at);
-  // The list's own agent, or the agent already named as the one doing it, isn't repeated.
-  const owner = task.agent ?? task.project_name;
+  const state = rowState(task, needsYou);
+  // The list's own agent isn't repeated; its cell stays empty.
   const onListAgent =
     listAgentId != null &&
     (task.agent_id ? task.agent_id === listAgentId : task.project_id === listAgentId);
-  const shownOwner = owner && !onListAgent && owner !== task.via ? owner : null;
-  // A project task names its project too, so same-titled tasks from two projects differ.
-  const project =
-    hasProject(task) && task.project_name !== shownOwner && !onListAgent ? task.project_name : null;
-  // One gray line: the question alone, or what's happening, who, and when. The rest
-  // (sub-tasks, progress, the task's own project) is on the task.
-  const requester = requesterOf?.(task) ?? null;
-  const line = question
-    ? [question]
-    : [
-        update,
-        shownOwner,
-        task.via && `via ${task.via}`,
-        project,
-        requester && `requested by ${requester}`,
-        date,
-      ].filter((part): part is string => Boolean(part));
-  const extra = question ? null : (extraOf?.(task) ?? null);
+  const agentName = onListAgent ? null : (task.agent ?? null);
+  const moved = task.last_moved_at ?? task.updated_at;
+  const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     <div
       role="button"
       tabIndex={0}
       data-testid={`global-task-${task.id}`}
       data-lit={lit || undefined}
+      data-open={replyOpen || undefined}
       className={cn(
-        "flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-xl border border-border bg-card px-4 py-3 transition-colors duration-700 hover:bg-muted/40",
+        "flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
+        // The slow fade is for a lit row's highlight; opening shades the row at once.
+        replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
       )}
+      style={{ paddingLeft: ROW_INDENT_PX + depth * SUBTASK_INDENT_PX }}
+      title={hover || undefined}
       onClick={() => onOpen(task)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") onOpen(task);
+        if (event.key === "Enter" && event.target === event.currentTarget) onOpen(task);
       }}
     >
-      <div className="flex min-w-0 items-start gap-2 @2xl:items-center">
-        <span
-          // Two lines in a narrow list, where a one-line cut hides most titles.
-          className="line-clamp-2 min-w-0 text-[15px] font-semibold break-words @2xl:line-clamp-none @2xl:truncate"
-          data-testid={`task-row-title-${task.id}`}
-        >
-          {task.title}
-        </span>
-        {working && (
+      <div className={cn("relative", TASK_ROW_GRID)} data-testid={`task-row-line-${task.id}`}>
+        {leading != null && (
           <span
-            role="img"
-            aria-label="Working"
-            className="flex h-5 shrink-0 items-center"
-            data-testid={`task-row-working-${task.id}`}
+            className="absolute top-1/2 -left-[22px] flex size-[18px] -translate-y-1/2 items-center justify-center"
+            onClick={stop}
+            onKeyDown={stop}
           >
-            <RunningDot className="size-3.5" />
+            {leading}
           </span>
         )}
-        <UrgentMark priority={task.priority} />
-        <span className="contents" data-testid={`task-row-flags-${task.id}`}>
-          {pill && (
+        <TaskStateIcon state={state} />
+        <span
+          className="flex min-w-0 items-center gap-1.5 @max-[640px]:items-baseline"
+          data-testid={`task-row-title-${task.id}`}
+        >
+          <span
+            className={cn(
+              "min-w-0 text-ui font-medium",
+              // Unfolded, or in a narrow list, the whole title shows.
+              replyOpen ? "break-words" : "truncate @max-[640px]:whitespace-normal",
+              state === "done" || state === "canceled"
+                ? "font-normal text-muted-foreground"
+                : "text-foreground",
+            )}
+            data-testid={`task-row-title-text-${task.id}`}
+          >
+            {task.title}
+          </span>
+          {titleAfter != null && <span className="flex shrink-0 items-center">{titleAfter}</span>}
+          {task.task_project && <ProjectLink task={task} project={task.task_project} />}
+          {working && (
             <span
-              className={cn(PILL_CLASS, needsYou ? NEEDS_YOU_PILL_CLASS : MUTED_PILL_CLASS)}
-              data-testid={`task-row-state-${task.id}`}
+              role="img"
+              aria-label="Working"
+              className="flex shrink-0 items-center"
+              data-testid={`task-row-working-${task.id}`}
             >
-              {pill}
+              <RunningDot className="size-3" />
             </span>
           )}
+          <UrgentMark priority={task.priority} />
           {task.paused === "budget" && (
-            <span
-              className={cn(PILL_CLASS, MUTED_PILL_CLASS)}
-              data-testid={`task-row-paused-${task.id}`}
-            >
+            <span className={cn(CHIP_CLASS, "shrink-0")} data-testid={`task-row-paused-${task.id}`}>
               {PAUSED_BUDGET_LABEL}
             </span>
           )}
           {overdue && (
             <span
-              className={cn(PILL_CLASS, MUTED_PILL_CLASS)}
+              className={cn(CHIP_CLASS, "shrink-0")}
               data-testid={`task-row-overdue-${task.id}`}
             >
               Overdue
             </span>
           )}
         </span>
+        <span className="contents @max-[640px]:col-start-2 @max-[640px]:flex @max-[640px]:items-center @max-[640px]:gap-2">
+          <span
+            className="flex min-w-0 @max-[640px]:shrink-0 @max-[640px]:empty:hidden"
+            data-testid={`task-row-category-${task.id}`}
+          >
+            {task.category && (
+              <span className={CHIP_CLASS} title={task.category}>
+                {task.category}
+              </span>
+            )}
+          </span>
+          <span
+            // On a narrow list's second line an empty cell takes no room.
+            className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
+            title={agentName ?? undefined}
+            data-testid={`task-row-agent-${task.id}`}
+          >
+            {agentName && (
+              <AgentMark
+                icon={task.agent_icon}
+                builtin={task.agent_builtin}
+                className="size-[15px]"
+              />
+            )}
+          </span>
+          <span
+            className="text-right text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+            title={formatWhenFull(moved) || undefined}
+            data-testid={`task-row-when-${task.id}`}
+          >
+            {formatWhen(moved)}
+          </span>
+        </span>
       </div>
-      {(line.length > 0 || extra != null || (task.task_project != null && !question)) && (
+      {question != null && (
         <div
-          className="flex min-w-0 items-center gap-1.5 text-ui text-muted-foreground/80"
+          // Under the start of the title: past the icon and the column gap. Reply sits on the
+          // question's first line, so it stays put when an open row wraps the question.
+          className="ml-[25px] flex min-w-0 items-start gap-2 @max-[640px]:flex-col"
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span
-            // What's waiting on the viewer wraps rather than being cut off on a wide list.
             className={cn(
-              "line-clamp-2 min-w-0 break-words",
-              !question && "@2xl:line-clamp-none @2xl:truncate",
+              // The question is why the row needs you, so it reads like the title.
+              "min-w-0 text-ui text-foreground",
+              replyOpen
+                ? "break-words whitespace-normal"
+                : "truncate @max-[640px]:whitespace-normal",
             )}
-            title={line.join(" · ")}
+            title={question}
+            data-testid={`task-row-question-${task.id}`}
           >
-            {line.join(" · ")}
+            {question}
           </span>
-          {task.task_project && !question && (
-            <ProjectLink task={task} project={task.task_project} />
+          <Button
+            size="xs"
+            className={cn(
+              "mobile-hit-area -mt-px ml-auto shrink-0 @max-[640px]:mt-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              // Pressed for as long as the reply is open.
+              replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
+            )}
+            aria-expanded={replyOpen}
+            componentId="global-tasks.reply-open"
+            data-testid={`task-row-reply-${task.id}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              setOpen(!replyOpen);
+            }}
+            onKeyDown={stop}
+          >
+            Reply
+          </Button>
+        </div>
+      )}
+      {replyOpen && (
+        <div
+          className="mt-2 mb-0.5 ml-[25px] flex cursor-default flex-col gap-3"
+          data-testid={`task-row-reply-panel-${task.id}`}
+          onClick={stop}
+          onKeyDown={stop}
+        >
+          {recovery && recoveryChanged && (
+            <QuestionChanged testId={`task-row-question-changed-${task.id}`} />
           )}
-          {extra != null && (
-            <span className="shrink-0" data-testid={`task-row-extra-${task.id}`}>
-              {line.length > 0 && <span aria-hidden="true">· </span>}
-              {extra}
-            </span>
+          {recovery ? (
+            <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
+          ) : (
+            asks.map((asked) => (
+              <AskItem
+                key={askKey(asked)}
+                asked={asked}
+                viewerId={viewerId}
+                showQuestion={asks.length > 1}
+                open={replyOpen}
+              />
+            ))
           )}
         </div>
       )}
-      {recovery && (
-        <RecoveryAnswers key={recoveryAskKey(recovery)} taskId={task.id} ask={recovery} />
-      )}
-      {/* Each question keeps its place, keyed by the ticket that asks it, so a reply
-          stays with the question it was opened on as the others come and go. */}
-      {asks.map((asked) => (
-        <AskItem
-          key={askKey(asked)}
-          asked={asked}
-          viewerId={viewerId}
-          showQuestion={asks.length > 1}
-          onOpenTask={() => onOpen(task)}
-          onHold={holdQuestion}
-        />
-      ))}
     </div>
   );
 }
