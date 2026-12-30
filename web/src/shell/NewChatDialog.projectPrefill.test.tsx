@@ -1037,7 +1037,7 @@ describe("NewChatLandingScreen project prefill", () => {
     fireEvent.click(screen.getByTestId(`new-chat-landing-agent-config-${CLAUDE_AGENT_ID}`));
     const models = await screen.findByTestId("new-chat-landing-agent-models");
     const checked = Array.from(
-      models.ownerDocument.querySelectorAll(
+      models.querySelectorAll(
         '[data-testid^="new-chat-landing-agent-model-"][aria-checked="true"]',
       ),
     ).map((row) => row.getAttribute("data-testid"));

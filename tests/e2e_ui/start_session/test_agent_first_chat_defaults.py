@@ -51,8 +51,15 @@ def claude_host(
         json.dumps({"hasCompletedOnboarding": True, "theme": "dark"})
     )
     env = {
-        # An inherited ANTHROPIC_MODEL would read as the user's configured default.
-        **{key: value for key, value in os.environ.items() if key != "ANTHROPIC_MODEL"},
+        # An inherited ANTHROPIC_MODEL would read as the user's configured default, and
+        # an inherited tier pin (e.g. a fable tier this fixture doesn't pin) would
+        # change which picker rows the host lists.
+        **{
+            key: value
+            for key, value in os.environ.items()
+            if key != "ANTHROPIC_MODEL"
+            and not (key.startswith("ANTHROPIC_DEFAULT_") and key.endswith("_MODEL"))
+        },
         "OMNIGENT_SKIP_ONBOARD": "1",
         "CLAUDE_CONFIG_DIR": str(claude_config),
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
