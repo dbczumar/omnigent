@@ -36,7 +36,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from omnigent.automation_permissions import FACTORY_ROLE_AUTOMATION_KEY
 from omnigent.chrome_browser_desktop_binding import SERVER_OWNED_LABEL_PREFIX
 from omnigent.cli_invocation import cli_invocation
-from omnigent.codex_approval_modes import codex_permission_preset_from_launch_args
+from omnigent.codex_approval_modes import (
+    codex_create_mode_label,
+    codex_permission_preset_from_launch_args,
+)
 from omnigent.db.db_models import current_workspace_id
 from omnigent.db.utils import (
     generate_agent_id,
@@ -4558,6 +4561,7 @@ async def _hold_native_ask_gate_impl(
         raise ElicitationDeclinedError(
             result.reason or "",
             policy_name=result.deciding_policy,
+            content=verdict.content,
         )
     approved = verdict is not None and verdict.action == "accept"
     if approved:
@@ -18049,7 +18053,10 @@ async def _create_session_from_existing_agent(
         ):
             initial_labels = {
                 **(initial_labels or {}),
-                _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+                _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: codex_create_mode_label(
+                    (initial_labels or {}).get(_CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY),
+                    launch_preset,
+                ),
             }
 
     snapshot_kwargs: dict[str, Any] = (
@@ -18677,7 +18684,10 @@ def _create_session_from_bundle(
                 update={
                     "labels": {
                         **(metadata.labels or {}),
-                        _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
+                        _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: codex_create_mode_label(
+                            (metadata.labels or {}).get(_CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY),
+                            launch_preset,
+                        ),
                     }
                 }
             )

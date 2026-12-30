@@ -2782,8 +2782,9 @@ describe("CreateScheduledTaskDialog submit", () => {
       target: { value: "rrule:freq=weekly;byday=mo,tu,we,th,fr;byhour=9,10,11,12,13,14,15,16,17" },
     });
     expect(screen.queryByTestId("schedule-error")).not.toBeInTheDocument();
-    // No phrase states several hours, so the hint replaces a summary that would skip some.
-    expect(screen.getByTestId("schedule-rule-summary")).toHaveTextContent("RFC 5545 RRULE");
+    expect(screen.getByTestId("schedule-rule-summary")).toHaveTextContent(
+      "Weekdays, hourly from 9:00 AM to 5:00 PM",
+    );
     expect(screen.getByLabelText("Timezone")).toBeVisible();
     fireEvent.click(screen.getByTestId("create-scheduled-task-submit"));
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));

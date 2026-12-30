@@ -13,9 +13,9 @@
 //    cards and messages to other sessions never fold regardless of position.
 //
 // 2. Turn folding: once settled, each work run collapses behind a
-//    "Worked" row, sub-agent notices included. Pending elicitations,
-//    routing cards, messages to other sessions, task markers, the newest
-//    notices and assistant messages stay visible; opt-in `foldNarration`
+//    "Worked" row, sub-agent notices included. Pending and resolved
+//    elicitations, routing cards, messages to other sessions, task markers,
+//    the newest notices and assistant messages stay visible; opt-in `foldNarration`
 //    folds narration too (Codex commentary, else all but the last message).
 //
 // `conversationOnly` (an Omni Agent chat) folds narration and messages to
@@ -50,7 +50,12 @@ import { ActivityNotice } from "./TaskActivityMessage";
 import { TerminalCommandCard } from "./TerminalCommandCard";
 import { ErrorBanner, PolicyDeniedBanner, RetryIndicator } from "./StatusBlocks";
 import { ToolCard, ToolGroupSummary } from "./ToolCard";
-import { AutomationChip, createdAutomation, SCHEDULED_TASK_CREATE_NAMES } from "./AutomationChip";
+import {
+  AutomationChip,
+  createdAutomation,
+  SCHEDULED_TASK_CREATE_NAMES,
+  SCHEDULED_TASK_UPDATE_NAMES,
+} from "./AutomationChip";
 import { foldNoticeRuns, type TaskMarkerItem, type TurnSegment } from "./turnSegments";
 
 // Re-exported for the existing import sites; it lives in ./ChatMarkdown so
@@ -549,7 +554,9 @@ function partitionTurn(
     const item = settled[i]!;
     if (isPlumbingItem(item)) continue;
     if (
-      isPendingElicitation(item) ||
+      // A resolved card is the record of what was proposed; folding it into the
+      // steps would hide it behind "Worked for" once the agent moves on.
+      item.kind === "elicitation" ||
       isSlashCommandCard(item) ||
       isInProgressTool(item) ||
       // Conversation-only chats fold messages to other sessions with the work,
@@ -586,7 +593,8 @@ function partitionTurn(
  * Each work run's "Worked for" seconds. Task markers split the turn's time into
  * stretches; a run alone in its stretch reads that stretch's time, from the marker
  * before it (or the turn's start) to the next (or the turn's end). Runs that share
- * a stretch can't be timed apart, so they read "Worked".
+ * a stretch can't be timed apart, so they read "Worked". A resolved card splits the
+ * runs around it without ending the stretch, so its time goes to the first run.
  */
 function workRunDurations(
   segments: TurnSegment[],
@@ -595,11 +603,12 @@ function workRunDurations(
   const durations = new Map<TurnSegment, number>();
   let runs: TurnSegment[] = [];
   let startS: number | undefined = 0;
+  let hasResolvedCard = false;
   const endStretch = (endS: number | undefined) => {
     const [run, ...others] = runs;
     if (
       run &&
-      others.length === 0 &&
+      (others.length === 0 || hasResolvedCard) &&
       startS !== undefined &&
       endS !== undefined &&
       endS >= startS
@@ -607,11 +616,15 @@ function workRunDurations(
       durations.set(run, endS - startS);
     }
     runs = [];
+    hasResolvedCard = false;
     startS = endS;
   };
   for (const segment of segments) {
     if (segment.kind === "work") runs.push(segment);
     else if (segment.kind === "marker") endStretch(segment.item.turnElapsedS);
+    else if (segment.kind === "exempt" && segment.item.kind === "elicitation") {
+      hasResolvedCard = true;
+    }
   }
   endStretch(workedForS);
   return durations;
@@ -650,10 +663,6 @@ function narrationFolds(items: RenderItem[]): (item: RenderItem, index: number) 
 
 function hasMessagePhase(item: RenderItem): item is Extract<RenderItem, { kind: "text" }> {
   return item.kind === "text" && item.phase !== undefined;
-}
-
-function isPendingElicitation(item: RenderItem): boolean {
-  return item.kind === "elicitation" && item.status === "pending";
 }
 
 /** A slash-command receipt is a durable record of the user's invocation. */
@@ -892,7 +901,8 @@ const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_sess
 function isAutomationChipItem(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
-    SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) &&
+    (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) ||
+      SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name)) &&
     createdAutomation(item.output) !== null
   );
 }
@@ -1018,10 +1028,13 @@ function renderItem(
           />
         );
       }
-      // An automation the agent made reads as a chip naming it and its schedule.
-      if (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name)) {
+      // An automation the agent made or changed reads as a chip naming it and its schedule.
+      const updated = SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name);
+      if (updated || SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name)) {
         const automation = createdAutomation(item.output);
-        if (automation !== null) return <AutomationChip key={key} automation={automation} />;
+        if (automation !== null) {
+          return <AutomationChip key={key} automation={automation} updated={updated} />;
+        }
       }
       // A message to another session reads "To @recipient", once, in place of its call.
       const outbound = outboundSessionMessage(item);

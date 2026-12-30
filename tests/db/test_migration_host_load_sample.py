@@ -1,6 +1,6 @@
 """Tests for the hosts load-sample migration (m2c3d4e5f6a7).
 
-Verifies that the migration is the single head of the chain, adds nullable
+Verifies that the migration follows its parent, adds nullable
 ``load_sample`` and ``load_sample_at`` columns to ``hosts`` at head, and that
 downgrading removes them again without touching the rest of the row.
 """
@@ -36,9 +36,9 @@ def db_engine(tmp_path: Path) -> Iterator[Engine]:
         clear_engine_cache()
 
 
-def test_migration_is_the_single_head(tmp_path: Path) -> None:
+def test_migration_follows_its_parent(tmp_path: Path) -> None:
     config = _build_alembic_config(f"sqlite:///{tmp_path / 'heads.db'}")
-    assert ScriptDirectory.from_config(config).get_heads() == [_REVISION]
+    assert ScriptDirectory.from_config(config).get_revision(_REVISION).down_revision == _PREVIOUS
 
 
 def test_load_sample_columns_exist_at_head(db_engine: Engine) -> None:

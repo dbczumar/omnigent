@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -54,6 +55,7 @@ from omnigent.debug_logging import debug_event, runner_log_scope
 from omnigent.entities import (
     USER_SESSION_TITLE_MAX_CHARS,
     Agent,
+    ApprovalVerdictData,
     Conversation,
     ConversationItem,
     ErrorData,
@@ -308,6 +310,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
+    SERVER_WRITTEN_ITEM_TYPES,
     SUBAGENT_ROUTING_OVERRIDE_VALUES,
     _catalog_prefetch_tasks,
     _ErrorLabelWriteLock,
@@ -353,6 +356,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     set_server_runner_router,
     user_session_stream,
 )
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import complete_session_init
 from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.schemas import (
@@ -4052,6 +4056,69 @@ async def _save_card_standing_approval(
         )
 
 
+async def _save_card_verdict(
+    session_id: str,
+    pending_event: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    *,
+    user_id: str | None,
+    conversation_store: ConversationStore,
+) -> None:
+    """Keep an approved or declined card in the chat, so a reload still shows it.
+
+    The card rode an elicitation, which is never persisted. Answering the same
+    card twice writes one item: its id is derived from the session and the card
+    as published, since a harness can reuse an elicitation id for a later card
+    (Codex ids hash a JSON-RPC request id that restarts with its app-server).
+    Question and plan cards are rebuilt from their tool items, so they are
+    skipped.
+
+    :param session_id: The answered session.
+    :param pending_event: The card as published, read before it resolved.
+    :param data: The answer, e.g. ``{"action": "accept"}``.
+    :param user_id: The authenticated person who answered.
+    :param conversation_store: Store the verdict item is appended to.
+    """
+    action = data.get("action")
+    if action not in ("accept", "decline") or not pending_event:
+        return
+    elicitation_id = pending_event.get("elicitation_id")
+    if pending_event.get("type") != "response.elicitation_request" or not isinstance(
+        elicitation_id, str
+    ):
+        return
+    params = pending_event.get("params")
+    if isinstance(params, Mapping) and (
+        params.get("ask_user_question") or params.get("exit_plan_mode")
+    ):
+        return
+    request = dict(pending_event)
+    if isinstance(params, Mapping):
+        # Delivery state is for the live runner, not the saved card.
+        request["params"] = {k: v for k, v in params.items() if k != "native_delivery"}
+    card_digest = hashlib.sha256(
+        json.dumps(request, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    content = data.get("content")
+    item = NewConversationItem(
+        type="approval_verdict",
+        response_id=f"elicit_{elicitation_id}",
+        data=ApprovalVerdictData(
+            elicitation_id=elicitation_id,
+            action=action,
+            request=request,
+            content=dict(content) if isinstance(content, Mapping) else None,
+        ),
+        created_by=user_id,
+        stable_id=hashlib.sha256(f"{session_id}:{card_digest}".encode()).hexdigest()[:32],
+    )
+    try:
+        await asyncio.to_thread(conversation_store.append, session_id, [item])
+    except Exception:  # noqa: BLE001
+        # The answer is delivered; only the reloaded chat loses the card.
+        _logger.warning("Could not save the card verdict for %s", session_id, exc_info=True)
+
+
 async def _store_owner_card_permission_mode(
     session_id: str,
     mode: str,
@@ -4867,7 +4934,11 @@ def _parse_external_conversation_item(
         malformed.
     """
     item_type = body.data.get("item_type")
-    if not isinstance(item_type, str) or item_type not in ITEM_TYPE_TO_DATA_CLS:
+    if (
+        not isinstance(item_type, str)
+        or item_type not in ITEM_TYPE_TO_DATA_CLS
+        or item_type in SERVER_WRITTEN_ITEM_TYPES
+    ):
         raise OmnigentError(
             "external_conversation_item requires known data.item_type",
             code=ErrorCode.INVALID_INPUT,
@@ -8159,6 +8230,56 @@ async def _note_workspace_recreated_on_host(
         _publish_external_conversation_item(conv.id, persisted[0])
 
 
+RUNNER_AUTO_RELAUNCHED_NOTICE_CODE = "runner_auto_relaunched"
+
+
+async def note_runner_auto_relaunched(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    *,
+    host_name: str,
+    bound_minutes: int,
+) -> None:
+    """
+    Persist and publish the notice that a silent runner was relaunched once.
+
+    Lets a person see the automatic retry in the session before a second miss fails it. A
+    persistence failure is logged, not raised: the relaunch is already under way.
+
+    :param conv: The session whose runner was relaunched.
+    :param conversation_store: Store used for the durable append.
+    :param host_name: The host the runner is relaunched on, e.g. ``"laptop"``.
+    :param bound_minutes: The connect bound that expired, in minutes.
+    """
+    item = NewConversationItem(
+        type="error",
+        response_id=generate_task_id(),
+        data=ErrorData(
+            source="execution",
+            code=RUNNER_AUTO_RELAUNCHED_NOTICE_CODE,
+            title="Runner didn't connect, so it was relaunched",
+            message=(
+                f"The runner on {host_name} didn't connect within {bound_minutes} minutes, "
+                "so it was started again once on the same host. If it doesn't connect "
+                "either, the session fails and you can restart it or pick another host."
+            ),
+            level="info",
+        ),
+    )
+    try:
+        persisted = await asyncio.to_thread(conversation_store.append, conv.id, [item])
+    except Exception:  # noqa: BLE001
+        _logger.warning(
+            "Failed to persist runner auto-relaunch notice for session %s",
+            conv.id,
+            exc_info=True,
+            extra={"session_id": conv.id},
+        )
+        return
+    if persisted:
+        _publish_external_conversation_item(conv.id, persisted[0])
+
+
 async def _launch_runner_on_host_impl(
     conv: Conversation,
     conversation_store: ConversationStore,
@@ -8993,6 +9114,8 @@ async def _launch_runner_on_host_locked(
                     error_phase=ErrorPhase.RUNNER_LAUNCH.value,
                 ),
             )
+            # A launch that never lands must not leave the session connecting forever.
+            runner_connect_watchdog.arm(new_runner_id)
             return _HostLaunchAttempt(runner_id=new_runner_id)
         finally:
             host_conn.pending_launches.pop(request_id, None)
@@ -9030,6 +9153,7 @@ async def _launch_runner_on_host_locked(
             )
             if ran_here:
                 await _note_workspace_recreated_on_host(conv, conversation_store)
+        runner_connect_watchdog.arm(new_runner_id)
         return _HostLaunchAttempt(runner_id=new_runner_id, acknowledged=True)
 
 
@@ -13862,6 +13986,13 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.factory.worker_shipping import SHIPPING_ISSUED_LABEL_KEY
+
+    if any(key.casefold() == SHIPPING_ISSUED_LABEL_KEY for key in labels):
+        # The merge guard judges a run by it; clearing it would leave the run's rules unheld.
+        raise OmnigentError(
+            "The worker shipping label is server-owned", code=ErrorCode.INVALID_INPUT
+        )
     from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
 
     for key in list(labels):
@@ -14951,9 +15082,24 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
 #: the person's decision, so the agent doesn't take it for a settings or hook block and
 #: ask for the same call again.
 USER_DECLINED_TOOL_CALL_MESSAGE = (
-    "The user declined this tool call. It's their decision, not a setting or a hook: "
-    "say you won't do it and move on, without retrying it or offering it again."
+    "The user declined this tool call. This was their decision, not a settings or hook "
+    "block. Acknowledge it briefly, and don't retry it, offer it again, or suggest a "
+    "workaround this turn."
 )
+
+
+def user_declined_reason(content: Any = None) -> str:
+    """
+    Return the denial text for a person's Reject, with the note they typed, if any.
+
+    :param content: The decline's ``content``, e.g. ``{"feedback": "use the other folder"}``;
+        ``None`` or a note-less dict when they typed nothing.
+    :returns: :data:`USER_DECLINED_TOOL_CALL_MESSAGE`, plus their note when given.
+    """
+    note = content.get("feedback") if isinstance(content, dict) else None
+    if isinstance(note, str) and note.strip():
+        return f"{USER_DECLINED_TOOL_CALL_MESSAGE} The user's note: {note.strip()}"
+    return USER_DECLINED_TOOL_CALL_MESSAGE
 
 
 def _mcp_error_response(
@@ -15100,6 +15246,9 @@ async def _runner_client_for_mcp(
     """
     from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
+    from omnigent.server.routes._host_launch import (  # noqa: FlagLocalImports
+        _deployment_is_sharded,
+    )
 
     client = await _get_runner_client(session_id, runner_router)
     if client is None:
@@ -15120,10 +15269,14 @@ async def _runner_client_for_mcp(
     if (
         host_id is not None
         and runner_router is not None
+        and _deployment_is_sharded()
         and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
     ):
         # The tunnel is live on another replica, so waiting here can't find it.
         return McpRunnerLookup(None, reconnectable=False)
+    # Unsharded, a host that's online but not here is mid-move: during an app
+    # rollout the old process holds every tunnel until it recycles them onto this
+    # one, so wait for the tunnel rather than fail a call that never ran.
     client = await _wait_for_runner_client(
         session_id,
         runner_router,
@@ -16074,6 +16227,7 @@ __all__ = [
     "_same_provider_family",
     "_same_provider_family_impl",
     "_save_card_standing_approval",
+    "_save_card_verdict",
     "_scope_muted_label_seed",
     "_seed_missing_title",
     "_seed_missing_title_from_user_message",

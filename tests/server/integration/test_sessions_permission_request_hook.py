@@ -44,6 +44,7 @@ from omnigent.native.elicitation_reattach import (
     HELD_POLL_READ_TIMEOUT_S,
     PRE_RESOLVED_ELICITATION_TTL_S,
 )
+from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.planes.routes import iter_effective_routes, original_route
 from omnigent.runtime import session_stream
 from omnigent.server._elicitation_registry import (
@@ -52,6 +53,7 @@ from omnigent.server._elicitation_registry import (
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.server.routes import sessions as sessions_route
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from tests.budgets import budget
 from tests.server.helpers import create_session_for_agent as _create_session
 from tests.server.helpers import create_test_agent, start_session_stream_collector
@@ -230,6 +232,42 @@ async def test_permission_request_hook_allow_round_trip(
             "decision": {"behavior": "allow"},
         }
     }
+
+
+@pytest.mark.parametrize("action", ["decline", "cancel"])
+async def test_permission_request_hook_question_card_keeps_its_bare_deny(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    """A question card's Reject or Cancel is not a declined tool call, so it keeps its old deny."""
+    agent = await create_test_agent(client, f"test-permission-question-{action}")
+    session_id = await _create_session(client, agent["id"])
+    payload = await _claude_permission_payload(tool_name="AskUserQuestion")
+    payload["tool_input"] = {
+        "questions": [{"question": "Continue?", "header": "Next", "options": []}]
+    }
+
+    drain_task = asyncio.create_task(_drain_until_elicitation(session_id))
+    await asyncio.sleep(0.05)
+    hook_task = asyncio.create_task(
+        client.post(f"/v1/sessions/{session_id}/hooks/permission-request", json=payload)
+    )
+    event = await drain_task
+    verdict = await _post_approval(client, session_id, event["elicitation_id"], action)
+    assert verdict.status_code == 202, verdict.text
+
+    resp = await hook_task
+    assert resp.status_code == 200, resp.text
+    decision = resp.json()["hookSpecificOutput"]["decision"]
+    if action == "cancel":
+        assert decision == {
+            "behavior": "deny",
+            "message": STOPPED_PERMISSION_REQUEST_REASON,
+            "interrupt": True,
+        }
+    else:
+        assert decision == {"behavior": "deny"}
 
 
 @pytest.mark.parametrize("tool_name", ["Bash", "Write", "AskUserQuestion", "ExitPlanMode"])
@@ -725,7 +763,10 @@ async def test_permission_request_hook_deny_round_trip(
     resp = await hook_task
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["hookSpecificOutput"]["decision"]["behavior"] == "deny"
+    assert body["hookSpecificOutput"]["decision"] == {
+        "behavior": "deny",
+        "message": USER_DECLINED_TOOL_CALL_MESSAGE,
+    }
 
 
 @pytest.mark.parametrize(
@@ -825,7 +866,8 @@ async def test_permission_request_hook_directory_grant_requires_explicit_accept(
     response = await hook_task
     assert response.status_code == 200, response.text
     assert response.json()["hookSpecificOutput"]["decision"] == {
-        "behavior": "allow" if action == "accept" else "deny"
+        "behavior": "allow" if action == "accept" else "deny",
+        **({"message": USER_DECLINED_TOOL_CALL_MESSAGE} if action == "decline" else {}),
     }
 
 

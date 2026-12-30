@@ -2,7 +2,13 @@
 // and which repeated entries fold together.
 
 import type { TicketEvent, TicketLabel } from "@/lib/factoryApi";
-import { ASSIGNEE_LABEL, NEEDS_HUMAN_LABEL, labelText } from "./factoryTicketLabels";
+import {
+  ASSIGNEE_LABEL,
+  NEEDS_HUMAN_LABEL,
+  WAITING_LABEL,
+  labelText,
+  recordedWaitText,
+} from "./factoryTicketLabels";
 
 /**
  * A note written for other agents, by a session or by a person aimed at the agents; the
@@ -11,7 +17,8 @@ import { ASSIGNEE_LABEL, NEEDS_HUMAN_LABEL, labelText } from "./factoryTicketLab
  */
 export function isAgentNote(event: TicketEvent): boolean {
   return (
-    (event.kind === "comment" || (event.kind === "execution" && event.session_id !== null)) &&
+    (event.kind === "comment" ||
+      (event.kind === "execution" && (event.session_id !== null || isWatchBookkeeping(event)))) &&
     event.payload.audience === "agents" &&
     event.payload.ask !== true &&
     event.payload.cleared_needs_human !== true
@@ -177,7 +184,17 @@ export function eventBody(event: TicketEvent): string | null {
     return payload.text;
   }
   if (event.kind === "ask" && typeof payload.question === "string") return payload.question;
-  return null;
+  return endedWait(event);
+}
+
+/** The board's own line for a wait it ended, such as "No longer waiting: …"; else null. */
+function endedWait(event: TicketEvent): string | null {
+  const { payload } = event;
+  return event.kind === "updated" &&
+    typeof payload.wait_cleared === "string" &&
+    typeof payload.text === "string"
+    ? payload.text
+    : null;
 }
 
 /**
@@ -241,6 +258,15 @@ function askEnded(clearedBy: unknown): string {
   return typeof clearedBy === "string" ? "settled the ask" : "cleared the ask";
 }
 
+function isRecordedWait(label: TicketLabel): boolean {
+  return label.key === WAITING_LABEL && Boolean(label.value.trim());
+}
+
+/** A recorded wait as the wait line words it: "on T-12" reads "is waiting on T-12". */
+function waitingPhrase(value: string): string {
+  return `is w${recordedWaitText(value).slice(1)}`;
+}
+
 /**
  * What a label change did, in phrases: "assigned it to Engineer", "added kind: fix".
  * The ask's own label reads as the ask, which its own entry words; *clearedBy* says what
@@ -259,6 +285,8 @@ export function labelChanges(
     if (previous?.value === label.value) continue;
     if (label.key === NEEDS_HUMAN_LABEL) phrases.push("raised an ask");
     else if (label.key === ASSIGNEE_LABEL) phrases.push(`assigned it to ${label.value}`);
+    // A recorded wait reads as the wait line words it: "is waiting on T-12".
+    else if (isRecordedWait(label)) phrases.push(waitingPhrase(label.value));
     else if (previous === undefined) phrases.push(`added ${labelText(label)}`);
     else phrases.push(`set ${labelText(label)}`);
   }
@@ -369,12 +397,13 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
         phrases.push(askEnded(clearedBy));
       } else if (labels !== undefined) {
         // The ask's label goes by name; its question is the ask entry's to show.
-        const shown = labels.map((label) =>
-          label.key === NEEDS_HUMAN_LABEL ? label.key : labelText(label),
-        );
-        phrases.push(
-          shown.length > 0 ? `set the labels to ${shown.join(", ")}` : "cleared the labels",
-        );
+        const wait = labels.find(isRecordedWait);
+        const shown = labels
+          .filter((label) => label !== wait)
+          .map((label) => (label.key === NEEDS_HUMAN_LABEL ? label.key : labelText(label)));
+        if (shown.length > 0) phrases.push(`set the labels to ${shown.join(", ")}`);
+        else if (!wait) phrases.push("cleared the labels");
+        if (wait) phrases.push(waitingPhrase(wait.value));
         if (clearedBy !== undefined) phrases.push(askEnded(clearedBy));
       }
       if ("related_ids" in fields) phrases.push("changed the related tickets");
@@ -408,11 +437,29 @@ export function eventSummary(event: TicketEvent, labelsBefore?: readonly TicketL
           fields.parent ? "made it a child of another ticket" : "removed it from its parent",
         );
       }
+      if (endedWait(event) !== null) {
+        // The board ended the wait itself; its reason shows as the entry's text.
+        const at = phrases.indexOf(`removed ${WAITING_LABEL}`);
+        if (at >= 0) phrases[at] = "stopped waiting";
+      }
       return phrases.length > 0 ? joined(phrases) : "updated the ticket";
     }
     default:
       return `added ${event.kind}`;
   }
+}
+
+/**
+ * A line the failure watch wrote for agents only, such as a role it restarted that is
+ * running again. A person's view of a task leaves it out.
+ */
+export function isWatchBookkeeping(event: TicketEvent): boolean {
+  return (
+    event.kind === "execution" &&
+    event.session_id === null &&
+    event.payload.audience === "agents" &&
+    event.payload.system_actor === "failure-watch"
+  );
 }
 
 /** The progress line the server posts on a task when its sub-tasks change. */

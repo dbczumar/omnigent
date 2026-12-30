@@ -553,6 +553,7 @@ const SESSION_STATE_SLOT_CLASS =
 const SESSION_STATE_SLOT_WIDE_CLASS = "md:group-hover:opacity-0";
 // Sidebar width under which hover actions move into a panel beside the row.
 const NARROW_ACTIONS_WIDTH_PX = 320;
+const BARE_ID_NAME = /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 // Every marker (a state dot or count, or the draft pencil) gets a fixed size-6
 // centered box so its glyph lands 16px from the right edge — lining up
@@ -3486,7 +3487,12 @@ function ConversationList({
   // First-class project folders for grouping sessions.
   const { data: allProjects = EMPTY_PROJECTS } = useProjects();
   // Agents own hidden projects; the Agents section lists them and their threads instead.
-  const projects = useMemo(() => allProjects.filter((p) => !p.omni_agent_id), [allProjects]);
+  // A project named with a bare id was made by passing an id where a name belongs, so
+  // it stays out too and its sessions list under Sessions.
+  const projects = useMemo(
+    () => allProjects.filter((p) => !p.omni_agent_id && !BARE_ID_NAME.test(p.name.trim())),
+    [allProjects],
+  );
   const agentProjectIds = useMemo(
     () => new Set(allProjects.flatMap((p) => (p.omni_agent_id ? [p.id] : []))),
     [allProjects],

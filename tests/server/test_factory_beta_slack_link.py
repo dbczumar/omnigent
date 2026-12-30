@@ -134,7 +134,9 @@ def _links(project: str) -> str:
 
 async def _project(client: httpx.AsyncClient, db_uri: str) -> str:
     """Another opted-in project of Alice's, next to the one the server was built with."""
-    project = (await client.post("/v1/projects", json={"name": uuid.uuid4().hex})).json()["id"]
+    project = (await client.post("/v1/projects", json={"name": f"P {uuid.uuid4().hex}"})).json()[
+        "id"
+    ]
     settings = SqlAlchemyFactorySettingsStore(db_uri)
     settings.update(project, actor_user_id=ALICE, changes={"enabled": True})
     return project
@@ -2086,7 +2088,8 @@ async def test_a_connected_repair_carries_the_checkpoint_into_the_first_prompt(
 
 
 # Queries one bound connected poll runs, excluding connection PRAGMAs.
-BOUND_CONNECTED_POLL_STATEMENTS = 45
+# Includes the run-owner read that announces a check starting to the owner's updates stream.
+BOUND_CONNECTED_POLL_STATEMENTS = 46
 
 
 # Guards the connected-host poll's cost; a reviewer would miss an added per-poll read because

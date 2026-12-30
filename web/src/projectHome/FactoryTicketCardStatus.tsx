@@ -40,7 +40,12 @@ import {
   waitingOnText,
 } from "./factoryTicketDecision";
 import { CARD_TOOLTIP_GUARDS } from "./FactoryTicketLabelControls";
-import { apiRoleId, defaultAssigneeRoleId, personName } from "./factoryTicketLabels";
+import {
+  apiRoleId,
+  defaultAssigneeRoleId,
+  personName,
+  recordedWaitText,
+} from "./factoryTicketLabels";
 import { useFactoryIdentities } from "./FactoryTicketRoles";
 import { useOwnerSettingsPush } from "./useTicketActivityPush";
 
@@ -192,11 +197,6 @@ function waitText(
 
 function handOffWaitText(agent: string): string {
   return `Waiting on ${agent}`;
-}
-
-/** A `waiting` label's value as the wait it records: "on T-55" reads "Waiting on T-55". */
-export function recordedWaitText(value: string): string {
-  return /^(?:on|for|until)\b/i.test(value) ? `Waiting ${value}` : `Waiting: ${value}`;
 }
 
 function isStale(status: TicketCardStatus, now: number): boolean {
