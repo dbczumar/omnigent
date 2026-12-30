@@ -147,7 +147,7 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
         f"If it's an ongoing job rather than a piece of work, add the job to your mandate "
         f"with `{MANDATE_TOOL_NAME}` instead and file only its first concrete piece" in ask
     )
-    assert "what later passes find are tasks of their own" in ask
+    assert "later passes watch and report, and file or change nothing without the person's OK" in ask
     assert (
         'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
     )
