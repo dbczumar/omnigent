@@ -2250,13 +2250,11 @@ export function AgentHarnessPicker({
                 className="mobile-touch-target group/routing items-center text-13 data-[active=true]:bg-muted data-[active=true]:text-foreground dark:data-[active=true]:bg-muted/50"
               >
                 <WandSparklesIcon className="size-4" aria-hidden="true" />
-                <span
-                  data-harness-menu-choice-label=""
-                  className="min-w-0 flex-1 truncate text-left"
-                >
+                {/* The name keeps its width; only the hover hint gives way. */}
+                <span data-harness-menu-choice-label="" className="shrink-0 text-left">
                   {SMART_ROUTING_LABEL}
                 </span>
-                <span className="min-w-0 truncate text-right text-xs text-muted-foreground opacity-0 group-hover/routing:opacity-100 group-focus/routing:opacity-100">
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground opacity-0 group-hover/routing:opacity-100 group-focus/routing:opacity-100">
                   Harness + model
                 </span>
               </DropdownMenuItem>
