@@ -22,7 +22,7 @@ from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.waits import open_project_tickets
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from omnigent.entities import Project
     from omnigent.factory.asks import Ask
@@ -97,6 +97,15 @@ def record_rule_conflict_decision(
     return True
 
 
+def is_open_rule_conflict(labels: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether *labels* carry an open rule-conflict ask.
+
+    An answer removes ``needs-human`` and keeps the marker, so both must be set.
+    """
+    keys = label_values(labels)
+    return NEEDS_HUMAN_LABEL in keys and RULE_CONFLICT_LABEL in keys
+
+
 def open_rule_conflicts(
     factory: FactoryRuntime,
     project: Project,
@@ -104,16 +113,11 @@ def open_rule_conflicts(
     *,
     except_ticket_id: str | None,
 ) -> list[Ticket]:
-    """The project's open rule-conflict asks, other than *except_ticket_id*'s.
-
-    An answer removes ``needs-human`` and keeps the marker, so an ask is open while its
-    ticket carries both labels.
-    """
+    """The project's open rule-conflict asks, other than *except_ticket_id*'s."""
     return [
         ticket
         for ticket in open_project_tickets(factory, project, stages)
-        if ticket.id != except_ticket_id
-        and {NEEDS_HUMAN_LABEL, RULE_CONFLICT_LABEL} <= set(label_values(ticket.labels))
+        if ticket.id != except_ticket_id and is_open_rule_conflict(ticket.labels)
     ]
 
 

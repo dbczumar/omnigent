@@ -495,3 +495,69 @@ async def test_answering_the_open_conflict_releases_every_worker_waiting_on_it(
     assert _labels(await _ticket_view(client, board, unrelated))["waiting"] == (
         f"on T-{second_number}"
     )
+
+
+async def test_a_conflict_closed_without_a_decision_still_releases_its_waiters(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Closing the ask by removing needs-human, with no answer, ends the waits too."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Release notes")
+    waiter = await _ticket(client, board, "Changelog entry")
+    await _raise_conflict(client, db_uri, board, first)
+    first_number = (await _ticket_view(client, board, first))["number"]
+    await _patch(
+        client,
+        board,
+        waiter,
+        {"add_labels": [{"key": "waiting", "value": f"on T-{first_number}"}]},
+        headers=_from_agent(db_uri, ALICE),
+    )
+
+    closed = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}",
+        headers=AS_BOB,
+        json={"remove_labels": ["needs-human"]},
+    )
+    assert closed.status_code == 200, closed.text
+    assert "waiting" not in _labels(await _ticket_view(client, board, waiter))
+    events = (
+        await client.get(f"/v1/projects/{board}/tickets/{waiter}/events", headers=AS_ALICE)
+    ).json()["data"]
+    assert f"No longer waiting: the rule-conflict question on T-{first_number} was closed" in (
+        _texts(events)
+    )
+
+
+async def test_a_rule_conflict_marker_added_to_an_open_ask_is_refused_while_one_stands(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Adding the marker to a ticket that already has a plain ask opens a conflict ask,
+    so it's refused the same way as a fresh raise."""
+    client, _provider, _app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Release notes")
+    await _raise_conflict(client, db_uri, board, first)
+    plain = await _ticket(client, board, "Region question")
+    await _patch(
+        client,
+        board,
+        plain,
+        {
+            "add_labels": [{"key": "needs-human", "value": "Which region?"}],
+            "comment": f"@{BOB} Which region should this ship to?",
+        },
+        headers=_from_agent(db_uri, ALICE),
+    )
+    refused = await client.patch(
+        f"/v1/projects/{board}/tickets/{plain}",
+        headers=_from_agent(db_uri, ALICE),
+        json={"add_labels": [{"key": "rule-conflict", "value": ""}]},
+    )
+    assert refused.status_code >= 400, refused.text
+    assert "rule-conflict question is already open" in refused.text
