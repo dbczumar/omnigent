@@ -2097,6 +2097,15 @@ describe("ChatHeader — an agent chat's menu and Share", () => {
     expect(within(form).getByRole("heading", { name: "Share Deploys" })).toBeInTheDocument();
   });
 
+  it("leaves Rename out of a made agent's phone menu and keeps Share", () => {
+    renderAgentChat(omniAgent({ id: "deploys", name: "Deploys" }), true);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Conversation actions" }), {
+      button: 0,
+    });
+    expect(screen.getByRole("menuitem", { name: "Share" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+  });
+
   it("leaves the warning out when the agent runs as someone else", async () => {
     renderAgentChat(omniAgent({ id: "deploys", name: "Deploys", identity: "bot@example.com" }));
     fireEvent.click(screen.getByRole("button", { name: "Share Deploys" }));

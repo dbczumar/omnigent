@@ -528,7 +528,7 @@ export function HeaderConversationMenu({
       {/* Rename is also reachable on desktop by clicking the breadcrumb title
           (HeaderTitle); on mobile the native shells hide the breadcrumb, so this
           menu is the sole entry point. An agent chat is named after its agent, so
-          its Rename renames the agent. */}
+          its Rename renames the agent, on desktop only. */}
       {(!agentChat || renameAgent) && (
         <DropdownMenuItem
           data-testid="header-rename-conversation"
