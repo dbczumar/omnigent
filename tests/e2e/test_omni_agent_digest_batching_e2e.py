@@ -322,7 +322,7 @@ async def test_routine_moves_reach_the_coordinator_as_one_digest_turn(
         timeout=(window_end - time.time()) + 180,
         what="the digest turn at the end of the window",
     )
-    await asyncio.sleep(20)
+    await asyncio.sleep(20)  # custom-lint: disable=sleep-then-assert -- no second digest
     found = digests()
     assert len(found) == 1, f"expected one digest turn with the moves, got {len(found)}"
     text = _text(found[0])

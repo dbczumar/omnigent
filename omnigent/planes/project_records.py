@@ -25,12 +25,14 @@ from omnigent.factory.project_settings import (
 )
 from omnigent.factory.ticket_store import (
     FILTER_NULL,
+    NOTIFICATION_SKIPPED,
     EventActor,
     PendingNotification,
     Ticket,
     TicketChange,
     TicketEvent,
     TicketRef,
+    parent_on_another_project,
 )
 
 if TYPE_CHECKING:
@@ -41,6 +43,7 @@ __all__ = [
     "BACK_OFFICE_NAME",
     "FILTER_NULL",
     "LEAD_IDENTITY_UUID",
+    "NOTIFICATION_SKIPPED",
     "PROJECT_MANDATE_MAX_BYTES",
     "EventActor",
     "PendingNotification",
@@ -51,6 +54,7 @@ __all__ = [
     "factory_enabled",
     "factory_settings",
     "identity_key",
+    "parent_on_another_project",
     "retired_identities",
     "stored_file_view",
     "validate_mandate",

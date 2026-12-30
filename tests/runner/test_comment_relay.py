@@ -60,6 +60,7 @@ from omnigent.spec.types import (
 )
 from omnigent.terminals import TerminalListEntry, TerminalRegistry
 from omnigent.terminals.pane_reaper import PaneRef
+from tests._helpers.polling import poll_until_async
 from tests.debug_log_helpers import capture_debug_rows
 from tests.runner.conftest import _FakeProcessManager, _ScriptedHarnessClient, _sse
 from tests.runner.helpers import NullServerClient, make_test_terminal_instance
@@ -2061,7 +2062,14 @@ async def test_native_relay_publishes_registry_tools_before_a_slow_session_route
                     relay_file.write_text(json.dumps(newer))
                 session_route_answers.set()
                 if bridge_taken:
-                    await asyncio.sleep(1.0)
+                    # The late update has run once its task ends; it must leave the bridge be.
+                    late_update = f"relay-remaining-mcp:{session_id}"
+                    await poll_until_async(
+                        lambda: (
+                            not any(task.get_name() == late_update for task in asyncio.all_tasks())
+                        ),
+                        timeout_s=10.0,
+                    )
                     assert json.loads(relay_file.read_text()) == newer
                     assert len(notified) == first_notices
                     return
@@ -2237,7 +2245,7 @@ async def test_claude_turn_waits_until_claude_connects_to_the_bridge(
                 assert connected_at_delivery == [True]
 
                 # A restarted serve-mcp that Claude never connects to: one wait, then none.
-                await asyncio.sleep(0.01)
+                # The first turn took at least half a second, so this start time is newer.
                 (bridge_dir / "server.json").write_text('{"pid": 4343}')
                 assert not claude_connected_to_bridge(bridge_dir)
                 assert await send_turn(client) >= 2.0
