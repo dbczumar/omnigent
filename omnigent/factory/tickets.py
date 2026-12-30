@@ -1394,6 +1394,11 @@ def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
     return None if after == before else after or "reopened"
 
 
+def _check_position(ticket: Ticket, expected: int | None) -> None:
+    if expected is not None and ticket.next_event_position - 1 != expected:
+        raise OmnigentError("Ticket changed; reload before writing", code=ErrorCode.CONFLICT)
+
+
 def update_ticket(
     factory: FactoryRuntime,
     caller: FactoryCaller,
@@ -1402,6 +1407,8 @@ def update_ticket(
     title: str | None = None,
     description: str | None = None,
     stage_id: str | None = None,
+    priority: str | int | None = None,
+    expected_last_position: int | None = None,
     add_labels: Sequence[Mapping[str, Any]] = (),
     remove_labels: Sequence[str] = (),
     related_ids: Sequence[str] | None = None,
@@ -1410,7 +1417,6 @@ def update_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
-    priority: str | int | None = None,
 ) -> dict[str, Any]:
     """Edit a ticket's fields, move it, change its labels, post a comment and add its
     outputs (the pull requests its work opened), at once.
@@ -1471,7 +1477,10 @@ def update_ticket(
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
     requested = (new_title, new_description, stage_id, new_priority, related, posted)
-    if all(value is None for value in requested) and not (added or removed or linked or options):
+    no_changes = all(value is None for value in requested) and not (
+        added or removed or linked or options
+    )
+    if no_changes and expected_last_position is None:
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
     current, current_reads = caller, reads
@@ -1497,6 +1506,9 @@ def update_ticket(
     decided: list[Ask] = []
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
+        if no_changes:
+            return TicketChange()
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
         stages = _stages(project) if project is not None else None
@@ -1605,6 +1617,8 @@ def update_ticket(
     if written is None:
         raise _ticket_not_found()
     ticket, events = written
+    if no_changes:
+        return _with_ask(factory, caller, ticket)
     asked = next((event for event in events if event.kind == ASK_EVENT), None)
     cascade = _agent_task_cancel_change(caller, events)
     if cascade is not None:
@@ -1701,6 +1715,7 @@ def comment_on_ticket(
     audience: str | None = None,
     final: bool = False,
     outputs: Sequence[Mapping[str, Any]] = (),
+    expected_last_position: int | None = None,
 ) -> dict[str, Any]:
     """Comment on a ticket (Editor), adding any *outputs* it reports; *final* posts its
     final update for the human.
@@ -1718,6 +1733,7 @@ def comment_on_ticket(
     decided: list[Ask] = []
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
+        _check_position(ticket, expected_last_position)
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))
         settled = _settle(
@@ -2104,6 +2120,20 @@ def final_result(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str)
     if page.next_cursor is not None:
         return {**response, "state": "unavailable", "reason": "history_limit"}
     return {**response, "state": "absent"}
+
+
+def get_ticket_url(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str
+) -> dict[str, Any]:
+    """Return authorized coordinates; only the connected client can supply a browser base."""
+    require_level(caller, LEVEL_READ)
+    ticket = _found(factory, caller, ticket_id)
+    return {
+        "ticket_url": None,
+        "workspace_id": current_workspace_id(),
+        "project_id": caller.project.id,
+        "number": ticket.number,
+    }
 
 
 def get_ticket(factory: FactoryRuntime, caller: FactoryCaller, ticket_id: str) -> dict[str, Any]:

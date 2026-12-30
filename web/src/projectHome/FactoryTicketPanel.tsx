@@ -107,7 +107,12 @@ import { FactoryTicketDecision, STORED_QUESTION_LIMIT } from "./FactoryTicketDec
 import { askNeedsViewer } from "./factoryTicketDecision";
 import { FactoryTicketWaitCard } from "./FactoryTicketWaitCard";
 import { askCommentText } from "./factoryTicketEvents";
-import { factoryTicketActivityOptions, useLoadedTicketEvents } from "./useFactoryTicketActivity";
+import {
+  factoryTicketActivityOptions,
+  getTrustedTicketActivityEvents,
+  useLoadedTicketEvents,
+} from "./useFactoryTicketActivity";
+import type { ActivityData } from "./ticketActivityPages";
 import { TaskSubtasks } from "@/shell/agentTasks/TaskSubtasks";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
@@ -1762,20 +1767,38 @@ function TicketComment({
   // made twice.
   const mutationKey = [...factoryKeys.ticket(projectId, ticketId), "comment"];
   const posting = useIsMutating({ mutationKey }) > 0;
-  const comment = useTicketWrite(
-    projectId,
-    ticketId,
-    ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
+  const comment = useMutation({
+    mutationKey,
+    mutationFn: ({ sent }: { sent: string; sender: FactoryDraftSender }) =>
       commentOnTicket(projectId, ticketId, sent.trim()),
-    {
-      mutationKey,
-      onDone: ({ sent, sender }) => {
-        clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
+    onSuccess: async ({ ticket }, { sent, sender }) => {
+      const queryKey = factoryKeys.ticket(projectId, ticketId);
+      // The response has the detail GET's fields; an older in-flight read must not replace it.
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      const applied = queryClient.setQueryData<Ticket>(queryKey, (current) =>
+        !current || current.last_position > ticket.last_position ? current : ticket,
+      );
+      // Activity may still be ahead even after a catch-up read exhausted its retries.
+      const activityAhead =
+        applied !== undefined &&
+        queryClient
+          .getQueriesData<ActivityData>({ queryKey: [...queryKey, "events"] })
+          .some(([, data]) =>
+            getTrustedTicketActivityEvents(data).some(
+              (event) => event.position > applied.last_position,
+            ),
+          );
+      if (applied === undefined || activityAhead)
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      // A comment can also settle labels, so read all new events to preserve contiguous history.
+      void queryClient.invalidateQueries({ queryKey: [...queryKey, "events"] });
+      // Board pages add viewer-specific status and filter membership absent from the response.
+      void queryClient.invalidateQueries({ queryKey: factoryKeys.board(projectId) });
+      clearSentFactoryDrafts(projectId, ticketId, { comment: sent }, sender);
         // Still in the box, someone may write another, so it rests only once they've left.
         if (!form.current?.contains(document.activeElement)) setOpened(false);
-      },
     },
-  );
+  });
   function post(event: FormEvent) {
     event.preventDefault();
     // Keyboard submits can arrive while the button is disabled.

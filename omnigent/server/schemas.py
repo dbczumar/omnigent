@@ -6904,6 +6904,8 @@ class SessionProjectSummary(BaseModel):
     :param factory_enabled: Whether the project's config enables Factory.
     :param omni_agent_id: The Omni Agent the project backs, or ``None`` for a plain
         project. Agent projects are hidden from the Projects list.
+    :param sessions_follow_project_acl: Whether the project's Share alone gives its sessions'
+        access now, so they refuse their own shares. Sent only when true.
     """
 
     id: str
@@ -6912,6 +6914,7 @@ class SessionProjectSummary(BaseModel):
     muted: bool = False
     factory_enabled: bool = False
     omni_agent_id: str | None = None
+    sessions_follow_project_acl: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class CreateProjectRequest(BaseModel):

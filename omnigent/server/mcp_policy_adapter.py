@@ -353,6 +353,7 @@ class McpPolicyAdapter:
                 "work_rules_set",
                 "mandate_propose",
                 "memory_write",
+                "memory_edit",
                 "memory_delete",
             }
             and not (

@@ -9,6 +9,7 @@ public API reference while Factory is in beta.
 # No ``from __future__ import annotations``: FastAPI must see the routes' dependency
 # annotations, which are local to the router factory, as real objects.
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Annotated, Any
 
@@ -79,6 +80,8 @@ from omnigent.server.routes.projects import shared_project_response
 from omnigent.server.session_sharing import is_reserved_grantee
 from omnigent.stores.project_store.access import MAX_LEVELS_BATCH
 from omnigent.stores.project_store.sqlalchemy_store import project_entity
+
+_logger = logging.getLogger(__name__)
 
 #: Default page of ``GET /v1/factory/shared-projects``.
 SHARED_PROJECTS_PAGE = 100
@@ -200,7 +203,7 @@ def settings_view(
 
 
 def _connection_rows(
-    factory: FactoryRuntime, project_id: str
+    factory: FactoryRuntime, project: Project
 ) -> dict[str, tuple[list[str], bool]]:
     """Each provider's connections as their desired states, and whether more went unread.
 
@@ -212,7 +215,7 @@ def _connection_rows(
     from omnigent.factory.beta.store import BetaStoreError
 
     try:
-        rules = ConnectionRuleStore(factory.beta).list_by_project(project_id, limit=RULE_CAP).items
+        rules = ConnectionRuleStore(factory.beta).list_by_project(project.id, limit=RULE_CAP).items
     except BetaStoreError:
         rules = None
     rows: dict[str, tuple[list[str], bool]] = {
@@ -222,7 +225,8 @@ def _connection_rows(
         )
         for provider in RULE_PROVIDERS
     }
-    links = list_links(factory, project_id, limit=CONNECTION_TASK_PAGE)
+    # Only each link's desired state is read, which doesn't depend on the team.
+    links = list_links(factory, project.id, team=None, limit=CONNECTION_TASK_PAGE)
     rows[SLACK.source] = (
         [link["desired_state"] for link in links.items],
         links.next_cursor is not None,
@@ -231,10 +235,13 @@ def _connection_rows(
 
 
 def _settings_response(
-    factory: FactoryRuntime, project: Project, caller: FactoryCaller
+    factory: FactoryRuntime, project: Project, caller: FactoryCaller, app_state: Any
 ) -> dict[str, Any]:
     """The settings response for *project*. Opening its seal may call the key service,
     so routes run this in a thread rather than on the event loop."""
+    from omnigent.factory.beta.slack_link import new_link_allowed
+    from omnigent.factory.team import factory_team
+
     view = settings_view(
         factory.settings.snapshot(project),
         caller,
@@ -242,6 +249,18 @@ def _settings_response(
         beta_available=factory.beta_ready(),
         owner_handoffs_available=factory.owner_handoffs_enabled(),
     )
+    # Whether a new Slack link on the project passes its team or sharing-pilot check.
+    view["slack_connection_available"] = False
+    if view["beta_available"]:
+        try:
+            team = factory_team(factory, project)
+        except Exception:
+            # Settings still load; a link attempt reports the failure itself.
+            _logger.warning("Couldn't read project %s's Factory team", project.id, exc_info=True)
+        else:
+            view["slack_connection_available"] = new_link_allowed(
+                app_state, project.user_id, team=team
+            )
     if caller.is_owner:
         view["approval_delegation"] = factory.uses_sql_sharing()
         view["approval_label_filters"] = True
@@ -301,7 +320,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
     ) -> dict[str, Any]:
         """The project's Factory settings with a work rules ETag for kind editors."""
         factory = factory_for(request, caller.project.user_id)
-        settings = await asyncio.to_thread(_settings_response, factory, caller.project, caller)
+        settings = await asyncio.to_thread(
+            _settings_response, factory, caller.project, caller, request.app.state
+        )
         if fingerprint := settings.get("work_rules_fingerprint"):
             response.headers["ETag"] = f'"{fingerprint}"'
             response.headers["Cache-Control"] = "no-store"
@@ -313,7 +334,7 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         """Sanitized connection counts for anyone who can read the project."""
         factory = factory_for(request, caller.project.user_id)
         rows = (
-            await asyncio.to_thread(_connection_rows, factory, caller.project.id)
+            await asyncio.to_thread(_connection_rows, factory, caller.project)
             if factory.beta_ready()
             else {}
         )
@@ -378,7 +399,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
         if body.enabled and not had_lead:
             # The Lead is a role like the rest, so a fresh one gets its own agent.
             await asyncio.to_thread(mint_lead_agent, factory, project, caller.user_id)
-        return await asyncio.to_thread(_settings_response, factory, project, caller)
+        return await asyncio.to_thread(
+            _settings_response, factory, project, caller, request.app.state
+        )
 
     @router.patch("/projects/{project_id}/factory/settings")
     async def update_factory_settings(
@@ -392,7 +415,9 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             changes["work_rules"] = body.work_rules
         factory = factory_for(request, caller.project.user_id)
         if not changes and expected_home_space_id is None and not require_no_home_space:
-            return await asyncio.to_thread(_settings_response, factory, caller.project, caller)
+            return await asyncio.to_thread(
+                _settings_response, factory, caller.project, caller, request.app.state
+            )
 
         def check_settings_access(project: Project, session: Session) -> None:
             if (
@@ -448,7 +473,10 @@ def create_factory_router(access: FactoryAccess) -> APIRouter:
             await record_mandate_edit(
                 request.app, factory, project, replaced[-1], user_id=caller.user_id
             )
-        return await asyncio.to_thread(_settings_response, factory, project, caller)
+            refresh_after_project_text_edit(request.app, project)
+        return await asyncio.to_thread(
+            _settings_response, factory, project, caller, request.app.state
+        )
 
     @router.put("/projects/{project_id}/factory/stages")
     async def edit_stages(
