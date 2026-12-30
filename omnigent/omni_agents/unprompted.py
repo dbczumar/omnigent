@@ -18,6 +18,7 @@ from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
+    AGENT_USE_TOOL_NAME,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
     HAND_OFF_LINK_TOOL_NAME,
@@ -48,6 +49,7 @@ FRONT_LEAD_FACTORY_TOOLS = frozenset(
         TASK_TOOL_NAME,
         AGENT_CREATE_TOOL_NAME,
         AGENT_LIST_TOOL_NAME,
+        AGENT_USE_TOOL_NAME,
         MANDATE_TOOL_NAME,
         BUDGET_TOOL_NAME,
         SHARE_REVIEW_TOOL_NAME,

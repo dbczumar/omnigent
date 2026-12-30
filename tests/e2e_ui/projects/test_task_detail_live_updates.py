@@ -3,7 +3,8 @@
 Real server, built web app: an agent's task has a sub-task on another project's board. With
 the task open beside the agent's chat, the sub-task moves to In progress on its own board
 and a file is attached to the task. The detail shows both
-within a few seconds, with no reload and no wait for a poll.
+within a few seconds, with no reload and no wait for a poll. With the updates sockets
+blocked, the detail falls back to re-reading its sub-tasks.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ _PHONE = pytest.mark.browser_context_args(
     viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
 )
 _AGENT_THREAD_LABEL = "omni_agent_thread"
-# Well under the list's 30 s poll, so only a pushed change can pass.
+# Well under the list's 30 s poll; with sockets up only a pushed change can pass.
 _LIVE_WITHIN_MS = 8_000
 
 
@@ -196,3 +197,50 @@ def test_phone_task_detail_follows_a_subtask_on_another_board_and_a_new_file(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     _follows_subtask_and_file(page, board_server, True, "task-detail-live-phone.png")
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_task_detail_follows_a_subtask_while_the_updates_sockets_are_blocked(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    """With no updates sockets, as behind a proxy that refuses WebSockets, the detail still
+    shows each of the sub-task's moves, from its fallback re-read.
+
+    The first move also writes the task's progress note, which refreshes the detail on its
+    own; the second leaves the note as it was, so only the sub-task re-read can show it."""
+    base_url, db_uri = board_server
+    task = _task_with_subtask_elsewhere(base_url, db_uri)
+    # Every updates socket is pointed at a closed port, so each attempt fails and
+    # no push can arrive.
+    page.add_init_script(
+        """(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = function (url, protocols) {
+            return /\\/(factory|sessions)\\/updates/.test(String(url))
+              ? new Real("ws://127.0.0.1:9/", protocols)
+              : new Real(url, protocols);
+          };
+          Object.assign(window.WebSocket, Real);
+          window.WebSocket.prototype = Real.prototype;
+        })();"""
+    )
+    detail = _open_beside_chat(page, base_url, task, False)
+    sub_row = (
+        detail.get_by_test_id("task-subtasks")
+        .get_by_role("listitem")
+        .filter(has_text=task["sub_title"])
+    )
+    expect(sub_row.get_by_text("Not started")).to_be_visible(timeout=30_000)
+    page.evaluate("window.__taskDetailLive = true")
+
+    for stage, shown in (("in_progress", "In progress"), ("open", "Not started")):
+        httpx.patch(
+            f"{base_url}/v1/projects/{task['other']}/tickets/{task['sub']}",
+            json={"stage_id": stage},
+            timeout=20.0,
+        ).raise_for_status()
+        moved = time.monotonic()
+        expect(sub_row.get_by_text(shown)).to_be_visible(timeout=_LIVE_WITHIN_MS)
+        print(f"\n{shown} shown with the sockets blocked after {time.monotonic() - moved:.1f} s")
+    assert page.evaluate("window.__taskDetailLive === true")

@@ -21,7 +21,7 @@ from omnigent.omni_agents.project_leads import (
     LEAD_REPORT_TOOL_NAME,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -59,6 +59,10 @@ async def test_a_project_lead_works_with_a_shared_agent_and_omni_reaches_it(
     """Guards the three Done-when paths on a real server: hand off, report, Omni's message."""
     client, db_uri = factory_server
     board = _plain_board(db_uri)
+    # Saving a reader checks that the saver can read it, so Dave needs read on Alice's board.
+    board_project = SqlAlchemyProjectStore(db_uri).get(board, user_id=ALICE)
+    assert board_project is not None
+    SqlProjectShareProvider(db_uri).grant(board_project, DAVE, LEVEL_READ, actor=ALICE)
 
     # Dave's Deploys agent, shared with Alice and open to her Release board's filings.
     daves_omni = _agent_project(db_uri, owner=DAVE)

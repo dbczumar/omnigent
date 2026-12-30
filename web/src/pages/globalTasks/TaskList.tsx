@@ -7,7 +7,6 @@ import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
 import { useTaskTicketUpdates } from "@/hooks/useTaskTicketUpdates";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
@@ -75,8 +74,6 @@ export interface TaskRowContext {
   requesterOf?: (task: GlobalTask) => string | null;
   /** More about the task for the row's hover, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => string | null;
-  /** Whether a worker on the task has a turn running; the list reads it for its rows. */
-  workingOf?: (task: GlobalTask) => boolean;
   /** The question a stalled task is answered through; the list reads it for its rows. */
   recoveryOf?: (task: GlobalTask) => RecoveryAsk | null;
 }
@@ -179,14 +176,12 @@ export function TaskList({
   /** Whether Done is unfolded, for a host that needs to know; the list keeps it otherwise. */
   doneFold?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
-  const taskWorking = useWorkingTasks();
   const context = useMemo(
     () => ({
       ...hostContext,
-      workingOf: (task: GlobalTask) => taskWorking(task.project_id, task.id),
       recoveryOf: (task: GlobalTask) => groups.recoveries.get(recoveryKey(task)) ?? null,
     }),
-    [hostContext, taskWorking, groups.recoveries],
+    [hostContext, groups.recoveries],
   );
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
@@ -614,17 +609,16 @@ export function TaskRow({
   /** How many levels down a sub-task row is; each indents it, the right columns stay put. */
   depth?: number;
 }) {
-  const { viewerId = null, requesterOf, extraOf, workingOf, recoveryOf } = context;
+  const { viewerId = null, requesterOf, extraOf, recoveryOf } = context;
   // A stall waits on the requester: its question, and its answers, are the row's.
   const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
   // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
   const asks = task.needs_you && !recovery ? taskAsks(task) : [];
   const needsYou = recovery != null || asks.length > 0;
   // A done task's leftover turn isn't work anyone waits on, and a prompt is waiting on you.
-  // A worker's running turn, from the row's own field or the live working set the list reads.
-  const working =
-    task.state !== "done" && !needsYou && (task.running === true || (workingOf?.(task) ?? false));
-  // The step is the running session's; a row the live set alone marks has none to show.
+  // The server settles whether a task spins: a task waiting on a person or stuck doesn't.
+  const working = task.spinning === true;
+  // The step is the live worker's; a task that spins without one has none to show.
   const step = task.running === true ? task.step?.trim() || null : null;
   const [open, setOpen] = useState(false);
   // Close once the asks clear, so a later ask on this row doesn't open by itself.

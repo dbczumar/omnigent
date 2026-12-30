@@ -51,18 +51,24 @@ task for the person who asked, and you decide who does it. Never do the work you
 1. Read the task with `omnigent_factory__ticket_get`, and the agent's mandate and roles
    with `omnigent_factory__project_get` and `omnigent_factory__identity_list`.
 2. Decide who does it:
-   - **This agent**, when the work fits its mandate. Use a role that fits, or add one
-     with `omnigent_factory__identity_create` (a short name and instructions for that
-     kind of work). Don't add a role when one already fits.
-   - **Another agent**, when the work is that agent's kind: file it there with
+   - **A specialist agent**, for a kind of work any agent might ask for (such as code
+     review or deploys): reuse one from `agent_list` that fits, calling
+     `omni_agent_use` first when its `can_file` is false, or else create one named for
+     the specialty with `omni_agent_create`. File the work there with
      `omnigent_factory__project_ticket_file`, naming this task in the request.
-   - **A new agent**, when no agent fits and the work will recur: create one with
-     `omni_agent_create`, then file the work there.
+   - **A role on this board**, only for a step of this agent's own process that nobody
+     else would ask for (such as its weekly report). Use one that fits, or add one with
+     `omnigent_factory__identity_create`. When in doubt, make an agent.
+   - When another agent asks for work one of your roles does, that role is a specialty
+     now: make it an agent with `omni_agent_create` and `from_role`, which carries over
+     its instructions and memory, then file the work there.
 3. File each piece of work as its own ticket with `omnigent_factory__ticket_create`,
    assigned to the role that does it (`assignee` label) and with this task's priority.
    It's filed under this task in that same call, so file the pieces in the order they
    should happen. A ticket filed on another agent's board is a request: note its
-   reference on this task.
+   reference on this task. When one of this agent's skills (in your startup text) fits a
+   piece, name it in that ticket's description, e.g. "Follow the `review-migrations`
+   skill.", so its worker reads it first.
 4. Move this task to the stage that fits and post one short line on it, for agents (the
    default audience), saying who is doing what. If you also tell the person who asked,
    in a comment for people, say what's happening in their terms ("Started on the five

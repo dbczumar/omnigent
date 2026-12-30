@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import OmnigentError
 from omnigent.factory.access import FactoryCaller, project_access
 from omnigent.factory.asks import answers, needs_human
-from omnigent.factory.project_settings import factory_enabled
 from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
@@ -47,6 +46,7 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_REF_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_failure_reason,
+    hand_off_item_id,
     hand_off_named_item_id,
     hand_off_sent,
     hand_off_stall_reason,
@@ -54,7 +54,12 @@ from omnigent.omni_agents.hand_offs import (
     sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
-from omnigent.planes.project_records import EventActor, TicketChange, factory_settings
+from omnigent.planes.project_records import (
+    EventActor,
+    TicketChange,
+    factory_enabled,
+    factory_settings,
+)
 
 if TYPE_CHECKING:
     from omnigent.entities import Project
@@ -419,6 +424,24 @@ def linked_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     if link_of(sender) is None:
         return None
     return _linked(factory, sender)
+
+
+def linked_item_refs(sender: Ticket) -> list[tuple[str, str]]:
+    """The chat items :func:`linked_receiver` reads for *sender*, as (conversation, item) ids.
+
+    The Tasks list reads them for every row at once rather than one row at a time.
+    """
+    ref = link_of(sender)
+    if ref is None:
+        return []
+    refs = []
+    chat_id = _value(sender, HAND_OFF_CHAT_LABEL)
+    if chat_id is not None:
+        refs.append((chat_id, hand_off_named_item_id(sender.id, ref[1])))
+    thread_id = _value(sender, HAND_OFF_THREAD_LABEL)
+    if thread_id is not None:
+        refs.append((thread_id, hand_off_item_id(sender.id, thread_id)))
+    return refs
 
 
 #: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.

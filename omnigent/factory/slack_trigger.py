@@ -12,22 +12,6 @@ if TYPE_CHECKING:
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.managed_tasks import watcher_target
 
-
-def factory_target(prompt: str) -> tuple[str, str] | None:
-    """The project and connection ids of a Factory manager's header: a Slack link's or a
-    GitHub rule's watcher. :func:`is_rule_watcher` tells them apart."""
-    target = watcher_target(prompt)
-    if target is None or (target.kind != "slack_binding" and target.provider != "github"):
-        return None
-    return target.project_id, target.connection_id
-
-
-def is_rule_watcher(prompt: str) -> bool:
-    """Whether *prompt* is a GitHub connection rule's watcher rather than a Slack link's."""
-    target = watcher_target(prompt)
-    return target is not None and target.kind == "connection_rule" and target.provider == "github"
-
-
 #: Added to each run of a Factory Slack manager, so its saved prompt stays unchanged.
 MANAGER_SENDER_FACTS_NOTE = (
     "<omnigent-slack-sender-facts>\n"
@@ -46,6 +30,13 @@ MANAGER_SENDER_FACTS_NOTE = (
     'returned as false, and "unknown" when one of those flags is missing. Write "unknown" '
     "for any sender line the lookup does not give you, and still forward.\n"
     "</omnigent-slack-sender-facts>"
+)
+#: Added to each run beside the sender facts note, for the same reason.
+MANAGER_FORWARD_NOTE = (
+    "<omnigent-slack-forwards>\n"
+    "Begin each forward with its title alone on the first line, Slack <channel ID> <message "
+    "ts>, and write the sender lines after it.\n"
+    "</omnigent-slack-forwards>"
 )
 
 
@@ -79,5 +70,5 @@ class ManagerHostUnavailableError(OmnigentError):
 
 
 def manager_marker_policy(prompt: str, operation: Literal["private"]) -> bool:
-    """Keep saved Slack manager continuations private during rollback."""
-    return operation == "private" and factory_target(prompt) is not None
+    """Keep saved watcher continuations private during rollback."""
+    return operation == "private" and watcher_target(prompt) is not None
