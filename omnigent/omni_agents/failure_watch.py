@@ -1226,8 +1226,8 @@ class FailureWatch:
             # Sending it again meets the same error: say what it is now, not after the wait.
             await self._flag_hand_off_failed(workspace, project, ticket, agent, cause, applies)
             return
-        # Once flagged Stuck, the person decides whether to send it again. An unreadable
-        # thread isn't sent again every few seconds; the regular pass tries it.
+        # Once flagged Stuck, the chat that handed it off decides whether to send it again.
+        # An unreadable thread isn't sent again every few seconds; the regular pass tries it.
         if started is not True and not ours and self._resume_inputs is not None:
             if started is False:
                 # Until it starts, this project is looked at every few seconds.
@@ -1275,8 +1275,10 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off not started', waited)}\n"
                 f"{agent} hasn't started {reference} {_minutes(waited)} min after this chat "
                 "handed it over, so it's flagged Stuck.\n\n{details}\n\nThe chat already shows "
-                f"the person that {reference} is stuck and why, so don't say it again: ask "
-                f"them in one line whether to send it to {agent} again or have you do it."
+                f"the person that {reference} is stuck and why. Don't ask them what to do: send "
+                f"it to {agent} once more, or take it on with your own workers. Then tell them "
+                f"in one line, such as \"{agent} didn't start it, so I've taken it on.\" Ask "
+                "only if both need something only they can give."
             ),
             seed="omni-hand-off-stalled",
         )
@@ -1309,8 +1311,10 @@ class FailureWatch:
                 f"{watch_notice_header('Hand-off failed')}\n"
                 f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
                 "{details}\n\nThe chat already shows the person that "
-                f"{reference} is stuck and why, so don't say it again: ask them in one "
-                f"line whether to wait until {agent} can run again or have you do it."
+                f"{reference} is stuck and why. Don't ask them what to do: take it on with "
+                f"your own workers, then tell them in one line, such as \"{agent} can't run "
+                f"it, so I've taken it on.\" Ask only if that needs something only they can "
+                "give."
             ),
             seed="omni-hand-off-failed",
         )
@@ -1703,9 +1707,9 @@ class FailureWatch:
             marker=("own_work_started", "own_work_stalled"),
             notice=(
                 f"{header}\n"
-                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nTell the person now, "
-                "warmly and in a line or two, and ask whether to try the task again or have you "
-                "do it here instead. "
+                f"{what}, so the task is marked Stuck.\n\n{{details}}\n\nDon't ask the person "
+                "what to do: try the task again, or do it here instead if it needs no approval. "
+                "Then tell them now, warmly and in one line, what you did. "
                 "Call it a task; don't mention workers, sessions or the back office."
             ),
             seed="omni-own-work-stalled",

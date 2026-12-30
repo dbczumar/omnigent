@@ -1058,7 +1058,8 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert stored is not None
     stuck = [label["value"] for label in stored.labels if label["key"] == STUCK_LABEL]
     assert stuck == ["Builder hasn't started it after 5 min"]
-    # Flagged, it isn't sent again: the person decides, so a stale attempt never restarts.
+    # Flagged, the watch doesn't send it again: the chat decides, so a stale attempt never
+    # restarts on its own.
     resumed.clear()
     await watch.check_once()
     assert resumed == []
@@ -1067,13 +1068,18 @@ async def test_a_hand_off_that_never_starts_is_flagged_to_the_chat_and_cleared_o
     assert notice.startswith(
         f"[System: Hand-off not started after 5 min]\nBuilder hasn't started T-{ticket.number} "
     )
-    assert "Draft the release notes" in notice and "send it to Builder again" in notice
+    assert "Draft the release notes" in notice
+    # The chat acts on a stall itself and tells the person after, so no hand-off waits on
+    # their answer.
+    assert "whether to" not in notice and "Don't ask them what to do" in notice
+    assert "send it to Builder once more, or take it on with your own workers" in notice
+    assert "tell them in one line, such as \"Builder didn't start it" in notice
     assert [event.payload["text"] for event in _watch_events(tickets, project_id, ticket.id)] == [
         "Sent again to Builder's thread: its thread took the request.",
         "Flagged Stuck: Builder hasn't started it after 5 min.",
     ]
 
-    # The person has it sent again: another input in the thread isn't a start.
+    # The chat sends it again: another input in the thread isn't a start.
     _say(conversations, thread.id, "user")
     await watch.check_once()
     stored = tickets.get_ticket(project_id, ticket.id)
@@ -1232,6 +1238,8 @@ async def test_a_hand_off_whose_agent_failed_names_the_cause_at_once_and_clears_
         f"[System: Hand-off failed]\nBuilder couldn't start T-{first.number}: model error"
     )
     assert "Draft the release notes" in notice
+    # A resend meets the same error, so the chat takes it on and says so after.
+    assert "whether to" not in notice and "take it on with your own workers" in notice
 
     # One already flagged as not started gets the cause once Builder's chat fails.
     second, second_thread = hand_off("Book the venue")
@@ -1489,6 +1497,7 @@ async def test_own_work_no_worker_starts_is_retried_then_flagged_to_the_chat_and
         f"[System: Task not started after 5 min]\nWork on T-{ticket.number} hasn't started "
     )
     assert "Write the soak test" in notice and "try the task again" in notice
+    assert "ask whether" not in notice and "Don't ask the person what to do" in notice
 
     # A worker that only has its kickoff hasn't started.
     worker = _ticket_worker(db_uri, project_id, ticket.id, BACK_OFFICE_IDENTITY_UUID)
@@ -1632,6 +1641,7 @@ async def test_own_work_whose_worker_went_quiet_is_flagged_to_the_chat_and_clear
         "hasn't moved, so the task is marked Stuck."
     )
     assert "Write the soak test" in notice and "try the task again" in notice
+    assert "ask whether" not in notice and "Don't ask the person what to do" in notice
 
     # Once it writes again, the flag comes off and the chat isn't told again.
     _say(conversations, worker, "assistant")
@@ -2090,12 +2100,12 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
         "Raise the limit, or it waits until next month."
     )
     assert lines[0].resource_type == lines[1].resource_type == "ticket"
-    # The stall note asked the agent to offer doing the task in the chat; the pause note
-    # that follows takes that back, so the chat never spends past the limit on it.
+    # The stall note let the agent do the task in the chat; the pause note that follows
+    # takes that back, so the chat never spends past the limit on it.
     notes = [(session, request.text) for session, request in delivery.sent]
     assert [session for session, _ in notes] == [chat.id, chat.id]
     assert notes[0][1].startswith("[System: Task not started")
-    assert "have you do it here" in notes[0][1]
+    assert "do it here instead" in notes[0][1]
     paused_note = notes[1][1]
     assert paused_note.startswith("[System: Task paused]\n")
     assert f"T-{ticket.number} is no longer stuck" in paused_note
