@@ -1602,8 +1602,10 @@ class SqlAlchemyProjectTicketStore:
             by_priority=by_priority,
         )[0]
 
-    def scan_project_keys(self, after: tuple[int, str] | None) -> list[tuple[int, str]]:
-        """Four keys of projects with tickets and a lookahead, without opening their content.
+    def scan_project_keys(
+        self, after: tuple[int, str] | None, limit: int = 5
+    ) -> list[tuple[int, str]]:
+        """*limit* keys of projects with tickets, without opening their content.
 
         Read off the tickets' primary key, so the rotation skips the many projects that have
         no board instead of spending a scan slot on each.
@@ -1617,7 +1619,7 @@ class SqlAlchemyProjectTicketStore:
             return [
                 (workspace, project)
                 for workspace, project in session.execute(
-                    stmt.group_by(*key).order_by(*key).limit(5)
+                    stmt.group_by(*key).order_by(*key).limit(limit)
                 )
             ]
 

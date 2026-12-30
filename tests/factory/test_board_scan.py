@@ -1748,10 +1748,8 @@ async def test_project_read_failure_does_not_stall_other_projects(scan_board, ca
     sa.event.listen(engine, "before_cursor_execute", fail_project_read)
     try:
         await board.worker._board_scan.maybe_scan(leased=False)
+        # Boards without a Lead don't take an active board's slot, so one tick reaches both.
         assert len(_reminders(board, following, next_ticket)) == 1
-        assert _reminders(board, last, last_ticket) == []
-        clock.now += 61
-        await board.worker._board_scan.maybe_scan(leased=False)
         assert len(_reminders(board, last, last_ticket)) == 1
     finally:
         sa.event.remove(engine, "before_cursor_execute", fail_project_read)
