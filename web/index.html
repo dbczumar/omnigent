@@ -82,13 +82,16 @@
       // A deploy rolling over mid-load can fail the entry's module requests. The
       // module graph then never runs and nothing retries, so the boot screen stays.
       // Wait for the server's /health to answer, then reload. Attempts are capped
-      // with backoff, and a Reload button takes over after that.
+      // with backoff, and a Reload button takes over after that. The stall timer
+      // starts only once parsing is done (module scripts have run or failed), so a
+      // slow download is never mistaken for a failure.
       (function () {
         var STALL_MS = 15000;
         var POLL_MS = 2000;
         var HEALTH_TIMEOUT_MS = 5000;
         var MAX_ATTEMPTS = 10;
         var MAX_BACKOFF_MS = 30000;
+        var MAX_POLL_MS = 90000;
         var STATE_KEY = "omnigent:boot-watchdog";
         var UPDATING_TEXT = "Omnigent is updating. This page will reload when it's ready.";
         var STUCK_TEXT = "Omnigent could not finish loading.";
@@ -104,8 +107,11 @@
         function bootEl() {
           return document.getElementById("boot-loading");
         }
+        // While the parser is still running, #root can exist before #boot-loading.
         function mounted() {
-          return !!document.getElementById("root") && !bootEl();
+          return (
+            document.readyState !== "loading" && !!document.getElementById("root") && !bootEl()
+          );
         }
         function quiet() {
           return document.documentElement.classList.contains("quiet-boot");
@@ -224,13 +230,19 @@
           var st = readState();
           if (!st || st.n >= MAX_ATTEMPTS) return showStuck();
           showText(UPDATING_TEXT, false);
+          var pollUntil = Date.now() + MAX_POLL_MS;
           poll();
-          pollTimer = setInterval(poll, POLL_MS);
+          pollTimer = setInterval(function () {
+            if (Date.now() > pollUntil) return showStuck();
+            poll();
+          }, POLL_MS);
         }
 
         function onResourceError(event) {
           var el = event.target;
-          if (!el || (el.tagName !== "SCRIPT" && el.tagName !== "LINK")) return;
+          if (!el) return;
+          var rel = el.tagName === "LINK" ? (el.rel || "").toLowerCase() : "";
+          if (el.tagName !== "SCRIPT" && rel !== "modulepreload" && rel !== "stylesheet") return;
           var url = el.src || el.href;
           if (!url) return;
           try {
@@ -248,6 +260,7 @@
           clearInterval(pollTimer);
           clearTimeout(reloadTimer);
           clearTimeout(stallTimer);
+          document.removeEventListener("DOMContentLoaded", armStall);
           window.removeEventListener("error", onResourceError, true);
           window.removeEventListener("vite:preloadError", onFailure);
           clearState();
@@ -259,9 +272,17 @@
           if (mounted()) finish();
         });
         observer.observe(document, { childList: true, subtree: true });
-        stallTimer = setTimeout(function () {
-          if (!mounted()) onFailure();
-        }, STALL_MS);
+        function armStall() {
+          if (mounted()) return finish();
+          stallTimer = setTimeout(function () {
+            if (!mounted()) onFailure();
+          }, STALL_MS);
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", armStall, { once: true });
+        } else {
+          armStall();
+        }
       })();
     </script>
     <script>

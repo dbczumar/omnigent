@@ -192,4 +192,50 @@ describe("boot watchdog (index.html)", () => {
     expect(sessionStorage.getItem(STATE_KEY)).toBeNull();
     expect(reload).toHaveBeenCalledTimes(1);
   });
+  it("offers a Reload button when /health never answers", async () => {
+    const { reload, fetchMock } = runWatchdog();
+    fetchMock.mockImplementation(async () => ({ status: 503 }));
+
+    appRequestError("/assets/index-abc123.js");
+    await vi.advanceTimersByTimeAsync(89_000);
+    expect(bootEl().textContent).toBe(UPDATING_TEXT);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(bootEl().querySelector("button")?.textContent).toBe("Reload");
+    const polls = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock.mock.calls.length).toBe(polls);
+  });
+
+  it("ignores a failed icon link", async () => {
+    const { reload, fetchMock } = runWatchdog();
+    const link = document.createElement("link");
+    link.rel = "icon";
+    link.href = "/favicon.svg";
+    document.head.appendChild(link);
+    link.dispatchEvent(new Event("error"));
+    link.remove();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("starts the stall timer only once the document has finished parsing", async () => {
+    const readyState = vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    const { fetchMock } = runWatchdog();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(bootEl().textContent).toBe(BOOT_TEXT);
+
+    readyState.mockReturnValue("interactive");
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(bootEl().textContent).toBe(UPDATING_TEXT);
+    readyState.mockRestore();
+  });
 });
