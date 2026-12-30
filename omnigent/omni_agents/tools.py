@@ -73,6 +73,7 @@ from omnigent.omni_agents.guidance import (
     BUDGET_PAUSED_NOTE,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
+    GENERIC_AGENT_NAMES,
     HAND_OFF_LINK_TOOL_NAME,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
@@ -362,22 +363,34 @@ class AgentIntroduce(BaseModel):
     name: str = Field(
         min_length=1,
         max_length=40,
-        description="A short name for your job, two or three words, such as Alert Triage.",
+        description=(
+            "Your job in two or three words, in title case, such as Alert Triage. "
+            'Never "Agent" or "Assistant".'
+        ),
     )
-    icon: str = Field(description="The pixel avatar that suits your job, from the list.")
+    icon: str = Field(description="The pixel avatar from the list that suits your job.")
     description: str = Field(
-        min_length=1, max_length=200, description="One line on what you're for."
+        min_length=1,
+        max_length=200,
+        description="One line on what you're for, in the person's terms.",
     )
     instructions: str = Field(
         default="",
         max_length=4000,
         description=(
-            "Your starting instructions, only on your first naming: what you do, how, and "
-            "what you never do, from what the person asked, one rule per line. They're "
-            "saved as bullets under a heading, unless you give headings of your own. Later "
-            f"changes go through {MANDATE_TOOL_NAME}."
+            "Your starting standing rules, drawn only from what the person asked or clearly "
+            "implied: what you do, how, and what you never do, one rule per line. Only on "
+            "your first naming. They're saved as bullets under a heading, unless you give "
+            f"headings of your own. Later changes go through {MANDATE_TOOL_NAME}."
         ),
     )
+
+    @field_validator("name")
+    @classmethod
+    def _not_generic(cls, value: str) -> str:
+        if value.strip().lower() in GENERIC_AGENT_NAMES:
+            raise ValueError('name must name the job, not "Agent" or "Assistant"')
+        return value
 
 
 def _introduce_schema() -> dict[str, Any]:
@@ -388,10 +401,10 @@ def _introduce_schema() -> dict[str, Any]:
     return {
         "name": INTRODUCE_TOOL_NAME,
         "description": (
-            "Set your own name, pixel-avatar icon and one-line description, which the "
-            "person's header and Agents list show at once; on your first naming, also seed "
-            "your instructions. Only in a person's chat with you, for its owner or a "
-            "Manager. Returns your new name and icon. Only works in an Omni Agent's sessions."
+            "Set your own name, icon and one-line description, and on your first naming your "
+            "starting instructions. The person's header and Agents list show the name and "
+            "icon at once. Only in a person's chat with you, for its owner or a Manager. "
+            "Returns your new name and icon. Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }

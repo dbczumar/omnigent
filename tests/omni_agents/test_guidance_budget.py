@@ -104,14 +104,6 @@ async def test_always_loaded_guidance_fits_budget(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "A new unnamed agent's first chat adds the naming steps and the empty-description "
-        "note to the owner chat's text, which already sits at the budget; it fits only once "
-        "those steps move out of the always-loaded text."
-    ),
-)
 async def test_a_new_agents_first_chat_fits_budget(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -132,8 +124,10 @@ async def test_a_new_agents_first_chat_fits_budget(
     assert chat is not None
 
     omni = (OmniGuidanceProvider(factory).current_instructions(chat) or "").strip()
-    # Measured only once both worst-case parts are really there.
-    assert omni.startswith(NEW_AGENT_GUIDANCE) and EMPTY_DESCRIPTION_NOTE in omni
+    # Measured only once the naming step is really there. The naming step also sets the
+    # description, so the empty-description note isn't added on top of it.
+    assert omni.startswith(NEW_AGENT_GUIDANCE)
+    assert EMPTY_DESCRIPTION_NOTE not in omni
     record_property("new_agent_first_chat_guidance_chars", len(omni))
     print(f"A new agent's first chat: {len(omni):,} characters")
     assert len(omni) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS, (
