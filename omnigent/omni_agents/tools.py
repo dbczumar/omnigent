@@ -55,6 +55,7 @@ from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.categories import (
+    CATEGORY_CHIP_CHARS,
     CATEGORY_LABEL,
     CATEGORY_MAX_CHARS,
     RECENT_TICKETS,
@@ -65,7 +66,7 @@ from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
-    BUDGET_PAUSED_RULE,
+    BUDGET_PAUSED_NOTE,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
     HAND_OFF_LINK_TOOL_NAME,
@@ -194,9 +195,10 @@ class TaskRecord(BaseModel):
         min_length=1,
         max_length=CATEGORY_MAX_CHARS,
         description=(
-            'A short name for the kind of work this is, such as "Incidents", '
-            '"Releases" or "Dependency updates". Reuse one of the board\'s '
-            "`categories` when it fits; name a new one only for a new kind of work."
+            "One or two words for the kind of work this is, at most "
+            f'{CATEGORY_CHIP_CHARS} characters, such as "Incidents", "Releases" or '
+            "\"Upgrades\". Reuse one of the board's `categories` when it covers the work; "
+            "name a new one only when none does."
         ),
     )
     why: str = Field(
@@ -1003,7 +1005,7 @@ class OmniTaskTools:
                 receipt["reply"] = hand_off_line(
                     recorded_title, via=handed["name"] if handed else None, paused=True
                 )
-                receipt["paused"] = BUDGET_PAUSED_RULE
+                receipt["paused"] = BUDGET_PAUSED_NOTE
         # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]

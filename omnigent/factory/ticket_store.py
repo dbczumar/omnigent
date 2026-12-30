@@ -1603,17 +1603,21 @@ class SqlAlchemyProjectTicketStore:
         )[0]
 
     def scan_project_keys(self, after: tuple[int, str] | None) -> list[tuple[int, str]]:
-        """Four project keys and a lookahead, without opening their content."""
-        stmt = select(SqlProject.workspace_id, SqlProject.id)
+        """Four keys of projects with tickets and a lookahead, without opening their content.
+
+        Read off the tickets' primary key, so the rotation skips the many projects that have
+        no board instead of spending a scan slot on each.
+        """
+        ticket = SqlProjectTicket
+        key = (ticket.workspace_id, ticket.project_id)
+        stmt = select(*key)
         if after is not None:
-            stmt = stmt.where(
-                keyset_after(self._dialect, (SqlProject.workspace_id, SqlProject.id), after)
-            )
+            stmt = stmt.where(keyset_after(self._dialect, key, after))
         with self._session("scan_project_keys") as session:
             return [
                 (workspace, project)
                 for workspace, project in session.execute(
-                    stmt.order_by(SqlProject.workspace_id, SqlProject.id).limit(5)
+                    stmt.group_by(*key).order_by(*key).limit(5)
                 )
             ]
 

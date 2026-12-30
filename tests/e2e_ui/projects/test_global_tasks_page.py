@@ -274,9 +274,17 @@ def test_phone_an_asks_row_shows_its_question_without_the_context(
     _expect_question_without_context(page, ticket_id, "tasks-page-phone-ask-question.png")
 
 
+def _desktop_sized_with_a_full_hit_area(button: Locator) -> None:
+    """On a phone, a row button is drawn at desktop size with an invisible 44px hit area."""
+    box = button.bounding_box()
+    assert box is not None and box["height"] < 44, f"drawn too tall on a phone: {box}"
+    hit = button.evaluate("el => parseFloat(getComputedStyle(el, '::before').height)")
+    assert hit >= 44, f"hit area is {hit}px on a phone"
+
+
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_a_long_token_wraps_and_reply_and_send_take_a_full_tap(
+def test_phone_a_long_token_wraps_and_reply_and_send_keep_a_full_hit_area(
     page: Page, board_server: tuple[str, str]
 ) -> None:
     base_url, db_uri = board_server
@@ -309,14 +317,12 @@ def test_phone_a_long_token_wraps_and_reply_and_send_take_a_full_tap(
     # The SHA wraps instead of running the question past the screen's edge.
     inside_screen(question)
     reply = page.get_by_test_id(f"task-row-reply-{asked['id']}")
-    reply_box = reply.bounding_box()
-    assert reply_box is not None and reply_box["height"] >= 44, reply_box
+    _desktop_sized_with_a_full_hit_area(reply)
     reply.click()
     inside_screen(question)
     send = page.get_by_test_id(f"global-task-{asked['id']}").get_by_role(
         "button", name="Send", exact=True
     )
-    send_box = send.bounding_box()
-    assert send_box is not None and send_box["height"] >= 44, send_box
+    _desktop_sized_with_a_full_hit_area(send)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-long-token.png"), full_page=True)

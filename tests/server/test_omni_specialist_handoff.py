@@ -18,11 +18,11 @@ from omnigent.factory.ticket_workers import open_ticket_worker
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
-    OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
 from omnigent.omni_agents.tools import TASK_LABEL_KEY, OmniTaskTools, TaskRecord, hand_off_line
 from omnigent.server.auth import LEVEL_MANAGE
+from tests._helpers.omni_guidance import skill_text
 from tests.factory.test_role_guidance import _session as _role_session
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -60,12 +60,13 @@ def test_record_takes_an_agent_and_a_short_reason() -> None:
 
 
 def test_guidance_puts_a_named_agent_first_then_a_fitting_one_then_omnis_workers() -> None:
-    named = OMNI_GUIDANCE.index("The person named an agent")
-    fitting = OMNI_GUIDANCE.index(f"intake in `{AGENT_LIST_TOOL_NAME}` fits")
-    own = OMNI_GUIDANCE.index("Otherwise your own workers")
+    hand_off = skill_text("omni-hand-off")
+    named = hand_off.index("The person named an agent")
+    fitting = hand_off.index(f"intake in `{AGENT_LIST_TOOL_NAME}` fits")
+    own = hand_off.index("Otherwise your own workers")
     assert named < fitting < own
-    assert f"Record it with `{TASK_TOOL_NAME}` either way" in OMNI_GUIDANCE
-    assert "`handed_to`" in OMNI_GUIDANCE
+    assert f"Record it with `{TASK_TOOL_NAME}` either way" in hand_off
+    assert "`handed_to`" in hand_off
 
 
 async def _tickets(client: Any, project_id: str) -> list[dict[str, Any]]:
