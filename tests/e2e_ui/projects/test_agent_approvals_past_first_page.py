@@ -18,6 +18,9 @@ import httpx
 import pytest
 from playwright.sync_api import Page, expect
 
+from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests._helpers.session import post_session_bundle
 from tests.e2e_ui.approvals.test_inbox_approval import _assert_allow, _park_in_thread
 from tests.e2e_ui.conftest import _build_hello_world_bundle
@@ -64,17 +67,33 @@ def _agent_session(base_url: str, board: str, labels: dict[str, str] | None = No
     return session_id
 
 
+def _role_session(base_url: str, db_uri: str, board: str) -> str:
+    """A role's session on *board*: in an agent's own chats a prompt is refused, not parked."""
+    identity = _post(
+        base_url, f"/v1/projects/{board}/identities", {"name": "Releaser", "instructions": "x"}
+    )
+    session_id = _agent_session(base_url, board)
+    # The role label and binding are server-owned, not writable through the API.
+    SqlAlchemyConversationStore(db_uri).set_labels(
+        session_id, {PROJECT_IDENTITY_LABEL_KEY: str(identity["id"])}
+    )
+    assert SqlAlchemyProjectIdentityStore(db_uri).set_active_session(
+        board, str(identity["id"]), session_id
+    )
+    return session_id
+
+
 @_DESKTOP
 @pytest.mark.timeout(300)
 def test_an_approval_behind_a_full_page_of_newer_sessions_waits_on_you(
     page: Page,
     board_server: tuple[str, str],  # noqa: F811
 ) -> None:
-    base_url, _db_uri = board_server
+    base_url, db_uri = board_server
     board = _agent_board(base_url)
 
     workers: list[threading.Thread] = []
-    waiting = _agent_session(base_url, board)
+    waiting = _role_session(base_url, db_uri, board)
     sink = _park_in_thread(
         base_url, waiting, f"elicit_claude_{uuid.uuid4().hex}", workers, command=_COMMAND
     )
