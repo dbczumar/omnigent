@@ -4,6 +4,21 @@
  * may find no more than the baseline allows.
  */
 export const UNOWNED_CONTROLS: Readonly<Record<string, { count: number; reason: string }>> = {
+  "src/components/pixelAvatars/PixelOmni.tsx › PixelOmni › svg": {
+    count: 1,
+    reason:
+      "Omni's labelled avatar image, not a control; Omni can't be archived, so it never shows there.",
+  },
+  "src/shell/DeleteAgentDialog.tsx › DeleteAgentDialog › Button": {
+    count: 1,
+    reason:
+      "Archived agent row's delete dialog; its ownership comes through attributes, which the guard can't read.",
+  },
+  "src/shell/DeleteAgentDialog.tsx › DeleteAgentDialog › DialogContent": {
+    count: 1,
+    reason:
+      "Archived agent row's delete overlay; its owner comes through attributes, which the guard can't read.",
+  },
   "src/components/memory/MemoryManager.tsx › MemoryManager › Button": {
     count: 14,
     reason:

@@ -13,7 +13,7 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Never, cast, get_args
 
 import httpx
@@ -311,7 +311,6 @@ from omnigent.server.routes._sessions.helpers import (
     _stop_superseded_loops,
     _stream_live_events,
     _wait_for_runner_client,
-    continue_after_budget_fallback,
     deferred_wake_actor_enforced,
     fall_back_agent_from_exhausted_budget,
     reconcile_orphaned_running_status,
@@ -479,9 +478,6 @@ _METADATA_OBSERVATION_EVENT_TYPES = frozenset(
 
 # Bounds the side-chat source walk; nested side chats rarely go past a few levels.
 _MAX_SIDE_CHAT_SOURCE_DEPTH = 16
-# Continuations a budget fallback started, kept referenced until they finish.
-# custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
-_BUDGET_FALLBACK_CONTINUATIONS: set[asyncio.Task[None]] = set()
 # Orders a turn's recovery start against turn ends that land while its mirror is written.
 _RECOVERY_TURN_ORDER_LOCK = threading.Lock()
 
@@ -1489,6 +1485,7 @@ def register_events_routes(
     register_role_session_stop: Callable[[Callable[[Request, str, str], Awaitable[None]]], None]
     | None = None,
     register_session_interrupt: Callable[..., None] | None = None,
+    register_session_delete: Callable[..., None] | None = None,
 ) -> None:
     """Register the events, stream, and delete routes on router.
 
@@ -1497,6 +1494,9 @@ def register_events_routes(
         claude-sdk ``/clear`` unsupported.
     :param register_role_session_stop: Receives the ordinary owner Stop lifecycle
         for in-process Factory role replacement.
+    :param register_session_delete: Receives the session teardown, without its access
+        check, called as ``remove(request, conversation, user_id=...)``, for deleting an
+        agent's sessions with it once the agent's owner is checked.
     """
 
     event_router = APIRouter(route_class=_SessionEventBodyLimitRoute)
@@ -3092,6 +3092,17 @@ def register_events_routes(
 
             require_child_question_wake(session_id, body.question_wake)
 
+        # A turn reopens an archived chat, as Undo does, like a new message in an
+        # archived mail thread: the session's tool routes refuse archived chats, so a
+        # turn run while still archived would have no board tools. Done after every
+        # refusal above, so a refused post leaves the chat archived.
+        if starts_turn and conv.archived:
+            app_state = getattr(getattr(request, "app", None), "state", None)
+            unarchive = getattr(app_state, "session_unarchive", None)
+            if unarchive is not None:
+                await unarchive(request, session_id)
+                conv = replace(conv, archived=False)
+
         async def _wake_bound_runner_for_control(
             wake_conv: Any,
         ) -> tuple[Any, httpx.AsyncClient | None]:
@@ -4403,13 +4414,6 @@ def register_events_routes(
                 background_tasks=bg_tasks,
                 blocked_on=blocked_on,
             )
-            if fallback_model is not None:
-                # After the failed status, so the continuation starts a fresh turn.
-                continuation = asyncio.create_task(
-                    continue_after_budget_fallback(request.app, conv, conversation_store)
-                )
-                _BUDGET_FALLBACK_CONTINUATIONS.add(continuation)
-                continuation.add_done_callback(_BUDGET_FALLBACK_CONTINUATIONS.discard)
             # The event's data isn't checked for these, so another type is logged as None.
             sent_outcome = data.get("turn_outcome")
             sent_completed = data.get("turn_completed")
@@ -6171,6 +6175,28 @@ def register_events_routes(
             await asyncio.to_thread(
                 request.app.state.agent_session_scope.require_subtree, request, session_id
             )
+        return await remove_session(
+            request,
+            conv,
+            user_id=user_id,
+            delete_branch=delete_branch,
+            capture_logs=capture_logs,
+        )
+
+    async def remove_session(
+        request: Request,
+        conv: Conversation,
+        *,
+        user_id: str | None,
+        delete_branch: bool = False,
+        capture_logs: bool = False,
+    ) -> ConversationDeleted:
+        """Tear down a session the caller already may delete, as ``delete_session`` does.
+
+        :param conv: The session, already read.
+        :param user_id: Who's deleting it, for telemetry.
+        """
+        session_id = conv.id
         # Capture relay IDs before subtree deletion removes parent links.
         descendant_ids = await _best_effort_stop(session_id, conversation_store, runner_router)
         # Runner-side resource cleanup is best-effort: if the bound
@@ -6315,6 +6341,9 @@ def register_events_routes(
         except Exception:
             pass
         return ConversationDeleted(id=session_id)
+
+    if register_session_delete is not None:
+        register_session_delete(remove_session)
 
 
 #: The failure source a claude-native forwarder reports for a turn whose model

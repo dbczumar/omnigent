@@ -98,4 +98,33 @@ export const ARCHIVED_SESSIONS_ENTRY = settingsEntry({
   focus: "retention",
 });
 
-export const ARCHIVED_SETTINGS = [ARCHIVED_SESSIONS_ENTRY] as const;
+/** The tabs switching Settings › Archived between its sessions and agents. */
+export const ARCHIVED_VIEW_ENTRY = settingsEntry({
+  id: "archived-view",
+  section: "archived",
+  label: "Archived view",
+  description: "Show archived sessions or archived agents.",
+  keywords: ["archived", "sessions", "agents", "tab"],
+  choices: ["Sessions", "Agents"],
+});
+
+export const ARCHIVED_AGENTS_ENTRY = settingsEntry({
+  id: "archived-agents",
+  section: "archived",
+  label: "Archived agents",
+  description: "Unarchive agents or delete them permanently.",
+  keywords: ["archive", "archived", "unarchive", "restore", "delete", "expired", "agent"],
+  // Each archived agent's own Delete and Unarchive, and the confirmation Delete opens.
+  regions: {
+    agents: {
+      rowActions: { delete: "Delete agent", unarchive: "Unarchive" },
+      rowOverlays: { delete: { rowActions: { cancel: "Cancel", delete: "Delete" } } },
+    },
+  },
+});
+
+export const ARCHIVED_SETTINGS = [
+  ARCHIVED_VIEW_ENTRY,
+  ARCHIVED_SESSIONS_ENTRY,
+  ARCHIVED_AGENTS_ENTRY,
+] as const;

@@ -195,7 +195,7 @@ _LONG_CHOICE = (
     ],
 )
 @pytest.mark.timeout(300)
-def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
+def test_a_long_answer_choice_keeps_its_row_inside_the_tasks_panel(
     page: Page, board_server: tuple[str, str], viewport: dict[str, int]
 ) -> None:
     base_url, db_uri = board_server
@@ -236,10 +236,7 @@ def test_a_long_answer_choice_wraps_inside_the_tasks_panel(
         assert box["x"] + box["width"] <= list_box["x"] + list_box["width"] + 0.5, (
             f"{label!r} runs past the list's right edge"
         )
-    # It wraps onto more lines rather than being cut.
-    choice_box = choice.bounding_box()
-    assert choice_box is not None and choice_box["height"] > 30
-    assert choice.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert button.evaluate("el => el.scrollWidth <= el.clientWidth"), f"{label!r} is cut"
     if shots := os.environ.get("AGENT_TASKS_SCREENSHOT_DIR"):
         name = "desktop" if viewport["width"] >= 768 else "phone"
         page.screenshot(path=str(Path(shots) / f"tasks-long-choice-{name}.png"))

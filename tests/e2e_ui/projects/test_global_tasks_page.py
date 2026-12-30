@@ -19,10 +19,10 @@ from playwright.sync_api import Page, expect
 
 from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests._helpers.compat import compat_server_cwd, server_executable, server_pythonpath
 from tests._helpers.live_server import isolated_local_server
-from tests._helpers.session import post_session_bundle
-from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT, _build_hello_world_bundle
+from tests.e2e_ui.conftest import _BUILD_OUTPUT, _REPO_ROOT
 
 _DESKTOP = pytest.mark.browser_context_args(viewport={"width": 1400, "height": 900})
 _PHONE = pytest.mark.browser_context_args(
@@ -121,48 +121,35 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_phone_tapping_an_agent_task_shows_its_detail_with_a_way_back(
+def test_phone_tapping_an_agent_task_opens_a_chat_about_it_with_a_way_back(
     page: Page, board_server: tuple[str, str]
 ) -> None:
-    base_url, _db_uri = board_server
+    base_url, db_uri = board_server
     suffix = uuid.uuid4().hex[:6]
     agent = _post(base_url, "/v1/omni-agents", {"name": f"Helper {suffix}", "description": "x"})
     # Reading the thread first sets the agent's board up, as opening its chat does.
     httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}/thread", timeout=20.0).raise_for_status()
     title = f"Rotate the build keys {suffix}"
     task = _post(base_url, f"/v1/projects/{agent['project_id']}/tickets", {"title": title})
-    created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+    # Marked as a task, as the agent's task tool files it; only tasks get a chat of their own.
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        str(agent["project_id"]),
+        str(task["id"]),
+        actor=EventActor(user_id=str(task["requested_by"]), session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": TASK_LABEL_KEY, "value": ""}]
+        ),
     )
-    created.raise_for_status()
-    thread_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{thread_id}",
-        json={"project_id": agent["project_id"], "labels": {"omni_agent_thread": agent["id"]}},
-        timeout=20.0,
-    ).raise_for_status()
-    httpx.put(
-        f"{base_url}/v1/omni-agents/{agent['id']}/thread",
-        json={"conversation_id": thread_id},
-        timeout=20.0,
-    ).raise_for_status()
 
     page.goto(f"{base_url}/inbox")
     row = page.get_by_test_id(f"global-task-{task['id']}")
     expect(row).to_be_visible(timeout=60_000)
     row.tap()
 
-    expect(page).to_have_url(re.compile(rf"/c/{thread_id}$"), timeout=30_000)
-    sheet = page.get_by_test_id("tasks-panel-drawer")
-    expect(sheet).to_have_attribute("data-state", "open", timeout=30_000)
-    detail = sheet.get_by_test_id("agent-task-detail-panel")
-    expect(detail.get_by_text(title).first).to_be_visible(timeout=30_000)
-    page.wait_for_function(
-        """() => {
-            const r = document.querySelector('[data-testid="tasks-panel-drawer"]')
-                .getBoundingClientRect();
-            return Math.abs(r.left) < 1 && Math.abs(r.width - innerWidth) < 1;
-        }"""
+    # The first open starts the viewer's chat with the agent about the task.
+    tray = page.get_by_test_id("composer-task-tray")
+    expect(tray).to_have_text(
+        re.compile(rf"Chatting about T-{task['number']} ·\s*{re.escape(title)}"), timeout=30_000
     )
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-task-detail.png"))

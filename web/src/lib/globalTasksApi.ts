@@ -306,7 +306,6 @@ export interface RecoveryAsk {
 }
 
 /** Answer a recovery ask; one already answered counts as done, since the first answer runs. */
-/** Answer a recovery ask; someone else may have answered it first. */
 export async function answerRecoveryAsk(
   id: string,
   option: string,
@@ -317,6 +316,7 @@ export async function answerRecoveryAsk(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ option }),
+      retryRateLimited: true,
     },
   );
   if (res.status === 409) return { alreadyAnswered: true };
