@@ -145,7 +145,16 @@ def _open_models(page: Page) -> None:
     """Open the landing picker's Claude Code model and effort menu."""
     picker = page.get_by_test_id("new-chat-landing-agent-select")
     expect(picker).to_be_enabled(timeout=60_000)
-    picker.click()
+    # On a phone, an agent's empty chat keeps the picker in the bar's ⋯ and leaves
+    # the bar's button mounted only as the menu's anchor.
+    landing_actions = page.get_by_test_id("header-landing-actions")
+    opener = picker.filter(visible=True).or_(landing_actions.filter(visible=True))
+    expect(opener.first).to_be_visible(timeout=30_000)
+    if landing_actions.is_visible():
+        landing_actions.click()
+        page.get_by_test_id("header-harness-entry").click()
+    else:
+        picker.click()
     claude_row = page.get_by_role("menuitem", name=re.compile(r"^Claude Code"))
     expect(claude_row.first).to_be_visible(timeout=30_000)
     claude_row.first.get_by_text("Edit", exact=True).click()
