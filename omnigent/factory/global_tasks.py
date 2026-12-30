@@ -5,9 +5,11 @@ A task is a ticket. Its state is read from the board it's on: Done in an end sta
 the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its sub-tasks
-(:mod:`omnigent.factory.sub_tasks`): they show in it rather than as tasks, its
-progress counts them, and a question on one the caller answers is the task's.
+limit is paused for the budget. An agent's unstarted tasks whose router has no session are
+stalled, asked about as recovery questions (:mod:`omnigent.factory.recovery_asks`). A task's
+child tickets are its sub-tasks (:mod:`omnigent.factory.sub_tasks`): they show in it rather
+than as tasks, its progress counts them, and a question on one the caller answers is the
+task's.
 Nothing new is stored.
 """
 
@@ -36,6 +38,7 @@ from omnigent.factory.assignees import (
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.sub_tasks import (
@@ -386,6 +389,35 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
     )
 
 
+def _receiving_agent(
+    factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
+) -> dict[str, str | None]:
+    """The avatar of the agent a task was handed to, so a row can show who has it."""
+    from omnigent.omni_agents import agent_name
+    from omnigent.omni_agents.hand_offs import hand_off_delivered
+
+    store = factory.conversation_store
+    thread_id = hand_off["session_id"]
+    board_id = receiver.project_id if receiver is not None else None
+    if board_id is None and thread_id is not None and store is not None:
+        thread = store.get_conversation(thread_id)
+        board_id = thread.project_id if thread is not None else None
+    board = factory.project(board_id, refresh_gate=False) if board_id else None
+    block = agent_block(board.config) if board is not None else None
+    if board is None or block is None:
+        return {"agent_icon": None, "agent_builtin": None}
+    # The thread label is writable from the board: the request the server sent there proves
+    # it, and before that its board is only taken when it's the agent the row names.
+    trusted = (
+        receiver is not None
+        or agent_name(board.name, board.config) == hand_off["agent"]
+        or hand_off_delivered(factory, ticket.id, thread_id)
+    )
+    if not trusted:
+        return {"agent_icon": None, "agent_builtin": None}
+    return {"agent_icon": _icon(board, block), "agent_builtin": _builtin(block)}
+
+
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
     description = block.get("description")
     return {
@@ -619,6 +651,8 @@ def list_tasks(
         if receiver is not None:
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
             receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
+        if hand_off is not None:
+            hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver))
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
@@ -670,6 +704,8 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
+    # Read over every row, shown or not, so each answer covers what the viewer may act on.
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -796,6 +832,7 @@ def list_tasks(
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": truncated,
+        "recovery_asks": recovery_asks,
     }
 
 

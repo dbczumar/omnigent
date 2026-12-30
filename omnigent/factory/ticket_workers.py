@@ -46,6 +46,12 @@ from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_tit
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
 from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.omni_agents.categories import (
+    CATEGORY_MAX_CHARS,
+    RECENT_TICKETS,
+    categories_in_use,
+    ticket_category,
+)
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 if TYPE_CHECKING:
@@ -394,9 +400,14 @@ def kickoff_text(
     *,
     priority: int = PRIORITY_NONE,
     shared_folder: bool = False,
+    categories: list[str] | None = None,
 ) -> str:
     """The first turn a ticket's worker gets, with how its priority paces the work and its
-    own *branch* when it has one, or, in a *shared_folder*, that it has none."""
+    own *branch* when it has one, or, in a *shared_folder*, that it has none.
+
+    *categories*, the board's, is given only for a ticket with no category of its own: the
+    worker names one, since whoever filed the ticket may not have.
+    """
     text = (
         f"You're this role's worker for T-{number}: {title}\n"
         f"{_priority_note(priority)}"
@@ -412,6 +423,17 @@ def kickoff_text(
         )
     elif shared_folder:
         text += f"\n{NO_WORKTREE_KICKOFF}"
+    if categories is not None:
+        text += (
+            f"\nT-{number} has no category yet. Give it one with ticket_update (`add_labels` "
+            f"with key `category`): a short name, at most {CATEGORY_MAX_CHARS} characters, "
+            "for the kind of work it is"
+        )
+        text += (
+            f", reusing one this board uses when it fits: {', '.join(categories)}."
+            if categories
+            else "."
+        )
     return text
 
 
@@ -739,8 +761,10 @@ class TicketWorkers:
         host starts it where that ticket's workers would.
         """
         from omnigent.factory.access import FactoryCaller
+        from omnigent.factory.coordinator_tools import ensure_coordinator_tools
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.factory.identity_store import IDENTITY_PAGE_MAX, effective_router
+        from omnigent.runtime import get_policy_store
         from omnigent.server.auth import LEVEL_MANAGE
 
         factory = self._factory
@@ -769,6 +793,19 @@ class TicketWorkers:
                     session is not None
                     and session.labels.get(PROJECT_IDENTITY_LABEL_KEY) == role.id
                 )
+                if live and session is not None:
+                    # A coordinator that kept running through a restart was started before
+                    # its allowlist could be, so it gets it here, on the board's next write.
+                    try:
+                        await asyncio.to_thread(
+                            ensure_coordinator_tools, get_policy_store(), session.id
+                        )
+                    except Exception:
+                        _logger.warning(
+                            "Couldn't give coordinator %s its tool allowlist",
+                            session.id,
+                            exc_info=True,
+                        )
                 if live and (session.host_id is not None or session.runner_id is not None):
                     return None
                 ticket = (
@@ -841,6 +878,7 @@ class TicketWorkers:
     ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
+        from omnigent.omni_agents.scope import is_task
         from omnigent.server.auth import LEVEL_MANAGE
 
         request = _background_request(self._app)
@@ -889,6 +927,11 @@ class TicketWorkers:
                 branch,
                 priority=ticket.priority,
                 shared_folder=shared_folder,
+                categories=(
+                    await asyncio.to_thread(self._board_categories, project)
+                    if is_task(ticket) and ticket_category(ticket.labels) is None
+                    else None
+                ),
             )
         await self._deliver(project, session_id, kickoff, "start", ticket.id)
         await asyncio.to_thread(
@@ -902,6 +945,17 @@ class TicketWorkers:
             await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
         self._refresh_agent_sessions(project)
         return session_id
+
+    def _board_categories(self, project: Project) -> list[str]:
+        """The categories on *project*'s recent tasks; none when they can't be read."""
+        from omnigent.omni_agents.scope import is_task
+
+        try:
+            page = self._factory.tickets.list_tickets(project.id, limit=RECENT_TICKETS)
+            return categories_in_use(ticket.labels for ticket in page.items if is_task(ticket))
+        except Exception:
+            _logger.warning("Couldn't read the categories on %s", project.id, exc_info=True)
+            return []
 
     def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
         """Comment on *ticket*, as its worker, that the worker has no worktree of its own.
@@ -927,7 +981,7 @@ class TicketWorkers:
             comment_on_ticket(
                 self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
             )
-        except Exception:  # noqa: BLE001 -- The worker's start matters more than the note.
+        except Exception:
             _logger.warning(
                 "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
             )

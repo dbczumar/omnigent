@@ -148,6 +148,13 @@ _HOT_PROJECTS_MAX = 256
 _PROJECTS_PER_PASS = 16
 _TICKET_PAGES_PER_PROJECT = 2
 _EVENTS_READ = 50
+#: Newest session items read for the worker's own activity; a run of a person's or this
+#: watch's messages longer than this reads as no activity, which errs toward a stall.
+_SESSION_ITEMS_READ = 20
+#: Item types only the worker's own turn writes.
+_WORKER_ITEM_TYPES = frozenset(
+    {"function_call", "function_call_output", "native_tool", "reasoning"}
+)
 SYSTEM_ACTOR_NAME = "failure-watch"
 #: How many paused lines the watch remembers writing; the chat's own dedupe backs it.
 _PAUSED_TOLD_MAX = 10_000
@@ -338,6 +345,17 @@ def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
 def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
     seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+def _worker_item(item: Any) -> bool:
+    """An item the worker wrote itself: its tool calls, their output, reasoning and replies.
+
+    A person's message, and the prompt this watch sends on a restart, aren't the worker's
+    progress, so a silent worker stays silent however often it is nudged.
+    """
+    if item.type in _WORKER_ITEM_TYPES:
+        return True
+    return item.type == "message" and getattr(item.data, "role", None) == "assistant"
 
 
 def _minutes(waited: float) -> int:
@@ -568,15 +586,22 @@ class FailureWatch:
             board = stages.stages
             rules = stall_rules(project.config, board)
             in_flight = [stage.id for stage in board[1:] if not stage.is_complete]
-            if not in_flight:
+            # An agent's router is what starts its new tasks, so tasks it hasn't started yet
+            # keep its roles up too; elsewhere the first stage is a backlog that waits.
+            role_stages = (
+                [stage.id for stage in board if not stage.is_complete]
+                if agent_block(project.config) is not None
+                else in_flight
+            )
+            if not role_stages:
                 return
             roles = await asyncio.to_thread(project_roles, self._factory.identities, project)
             try:
-                roles = await self._keep_board_roles(workspace, project, roles, in_flight)
+                roles = await self._keep_board_roles(workspace, project, roles, role_stages)
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
-            if not rules.enabled:
+            if not rules.enabled or not in_flight:
                 return
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
@@ -1381,6 +1406,21 @@ class FailureWatch:
             self._conversations.get_conversation, session_id, label_keys=_SESSION_LABEL_KEYS
         )
 
+    async def _worker_seen(self, session_id: str) -> float | None:
+        """When the worker last wrote in its own session, or ``None`` when unreadable."""
+        try:
+            items = await asyncio.to_thread(
+                self._conversations.list_items,
+                session_id,
+                limit=_SESSION_ITEMS_READ,
+                order="desc",
+            )
+            mine = (float(item.created_at) for item in items.data if _worker_item(item))
+            return next(mine, None)
+        except Exception:
+            _logger.debug("Failure watch couldn't read a worker's session", exc_info=True)
+            return None
+
     async def _ticket(
         self,
         workspace: int,
@@ -1402,6 +1442,12 @@ class FailureWatch:
         progress = genuine_activity(events)
         last_progress = progress.created_at if progress is not None else ticket.created_at
         worker = await self._worker(project, ticket, role, roles)
+        if worker is not None:
+            # A worker that is busy in its session, opening a pull request or running tools,
+            # is making progress though it hasn't written on the ticket yet.
+            seen = await self._worker_seen(worker.id)
+            if seen is not None:
+                last_progress = max(last_progress, seen)
         now = self._clock()
         # A waiting or asked ticket's worker has no progress to make, so silence isn't a stall.
         found = assess_worker(
