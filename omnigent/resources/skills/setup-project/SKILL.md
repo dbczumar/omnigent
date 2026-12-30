@@ -281,7 +281,7 @@ went through, it has the `factory-mandate-proposal` block too.
 1. **The team,** in a `factory-team` block: the Lead first, as
    `"orchestrator"`, then each role by the id the team tools gave you. Give
    each a summary: one plain line, under 120 characters, on what it does. The
-   title is optional and short. List only roles that exist now, up to 20.
+   title is optional and short. List only roles that exist now, up to 30.
 
    ```factory-team
    {"title": "Your team is ready", "roles": [{"id": "orchestrator", "summary": "Coordinates the project"}, {"id": "<role id>", "summary": "<what this role does>"}]}
