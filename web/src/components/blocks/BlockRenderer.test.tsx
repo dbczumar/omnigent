@@ -898,6 +898,21 @@ describe("BlockRenderer dispatch", () => {
       expect(screen.getByText("Worked for 1m 46s")).toBeDefined();
     });
 
+    it("keeps the turn's elapsed time on the run before a resolved card", () => {
+      // The card splits the work into two runs; they share one stretch, so the
+      // stretch's time goes to the first run and the second reads plain "Worked".
+      const items: RenderItem[] = [
+        tool(1),
+        elicitation("responded", { action: "accept" }),
+        tool(2),
+        { kind: "text", itemId: "m1", text: "Done.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" workedForS={106} />);
+      expect(screen.getByRole("button", { name: "Worked for 1m 46s" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Worked" })).toBeDefined();
+      expect(screen.getByTestId("approval-card").textContent).toContain("Approved:");
+    });
+
     it("hides tool lookups and skill loads from the steps and their count", () => {
       const lookup = (id: string, name: string, args: Record<string, unknown>): RenderItem => ({
         kind: "tool",

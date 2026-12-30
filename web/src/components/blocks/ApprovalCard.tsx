@@ -1146,32 +1146,33 @@ export function ApprovalCard({
       label = isExitPlanMode ? "Plan approved" : "Approved";
     }
 
-    // A plain approve or reject collapses to one muted line, the way the
-    // transcript's other resolved notes do, so the chat keeps a record of what
-    // was proposed. Questions, plans and Codex commands keep their own bodies.
-    // A card that lists directories keeps its body: the list is what was granted or asked for.
+    // A plain approve or reject collapses to one muted line in the chat, so the
+    // transcript keeps a record of what was proposed. Cards that carry more than the
+    // gated message (a sub-agent requester, a directory list, an Antigravity action
+    // description) keep their full body, and so does the inbox, which has its own look.
     const plainVerdict =
+      inChat &&
       !isAskUserQuestion &&
       !isExitPlanMode &&
       !isCodexCommandApproval &&
       !hasPermissionDirectories &&
+      !requester &&
+      !agyPermission?.actionDescription &&
       (label === "Rejected" || label === "Approved");
     if (plainVerdict) {
-      const subject = message.replace(/\*\*/g, "").trim();
-      const verdictText = `${label === "Rejected" ? "Declined" : "Approved"}${subject ? `: ${subject}` : ""}`;
       return (
         <div
           data-testid="approval-card"
           data-state="responded"
           data-verdict={label === "Rejected" ? "declined" : "approved"}
           className={cn(
-            "not-prose flex w-full min-w-0 items-center gap-2 py-2 text-sm text-muted-foreground",
+            "not-prose flex w-full min-w-0 flex-wrap items-baseline gap-x-1 py-2 text-sm text-muted-foreground",
             className,
           )}
         >
-          <span className="min-w-0 truncate" title={verdictText}>
-            {verdictText}
-          </span>
+          <span>{label === "Rejected" ? "Declined:" : "Approved:"}</span>{" "}
+          <ElicitationMessage message={message} className="whitespace-pre-line" />
+          {policyLabel && <span> · {policyLabel}</span>}
         </div>
       );
     }
