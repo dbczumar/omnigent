@@ -53,7 +53,7 @@ const NO_ROWS: readonly GlobalTask[] = [];
 const CHIP_CLASS =
   "flex min-w-[4.5rem] shrink items-center justify-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
 
-/** A source chip is display only. Its label truncates when the row is too narrow for it. */
+/** A source chip opens its automation. Its label truncates when the row is too narrow for it. */
 const WATCH_CHIP_CLASS =
   "flex min-w-0 shrink items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
 

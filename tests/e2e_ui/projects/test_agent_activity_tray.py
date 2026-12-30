@@ -494,7 +494,7 @@ def test_agent_chat_tray_shows_the_automation_watching_for_it(
     # name is the full automation name, with the age once it has been checked.
     expect(chip.locator("svg").first).to_be_visible()
     expect(chip).to_have_attribute("title", watch_name)
-    expect(tray.get_by_role("img", name=_watch_name(watch_name))).to_have_attribute(
+    expect(tray.get_by_role("button", name=_watch_name(watch_name))).to_have_attribute(
         "data-testid", "agent-activity-watch"
     )
     # The tray is its own row on the page, above the workspace bar and outside the composer card.
