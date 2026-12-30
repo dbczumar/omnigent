@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import { type GlobalTask, seedNewAgentTasks } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
 import {
   getFocusedTask,
@@ -824,6 +824,23 @@ describe("AgentTasksPanel", () => {
     expect(empty).not.toHaveTextContent("No tasks yet");
     expect(empty).toHaveTextContent("Ask Omni for something and it shows up here.");
     expect(screen.queryByTestId("global-tasks-list")).toBeNull();
+  });
+
+  it("shows No tasks yet at once on a brand-new agent's board, with no loading state", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedNewAgentTasks(client, "p-agent");
+    // The task list never answers, so only the seeded board can show.
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AgentTasksPanel projectId="p-agent" conversationId="conv_1" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("Loading tasks…")).toBeNull();
+    expect(screen.getByTestId("agent-tasks-empty")).toHaveTextContent("No tasks yet");
   });
 
   it("shows a question addressed to the viewer as a sentence, not an @address", async () => {
