@@ -507,8 +507,6 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
 
       <SlackSettings agentId={agent.id} />
 
-      <WorkerHarnessSettings agent={agent} canManage={canEdit} />
-
       {error && (
         <p className="text-sm text-destructive" role="alert">
           {error}
@@ -897,7 +895,7 @@ function AgentHostValue({
   );
 }
 
-/** The model and effort the agent's new chats and workers start on, and the host it runs on. */
+/** The model, effort and worker harness the agent's new work starts on, and the host it runs on. */
 function ModelSettings({
   agent,
   canEdit,
@@ -1024,6 +1022,7 @@ function ModelSettings({
           </Select>
         )}
       </Row>
+      <WorkerHarnessRow agent={agent} canManage={canEdit} />
       <Row label="Host">
         <AgentHostValue
           agent={agent}
@@ -1041,7 +1040,7 @@ function ModelSettings({
 }
 
 /** The harness new workers on the agent's board start on; Managers change it. */
-function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
+function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
   const queryClient = useQueryClient();
   const queryKey = workerHarnessQueryKey(agent.project_id);
   const setting = useQuery({
@@ -1074,54 +1073,47 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
   }
 
   return (
-    <SettingsGroup title="Advanced" testId="agent-settings-advanced">
-      <Row label="Default harness for new workers">
-        {!data && setting.isError ? (
-          // Where the setting's route is off (no Factory), the agent's saved value still reads.
-          <span data-testid="agent-settings-harness">
-            {nativeCodingAgentForHarness(agent.worker_harness ?? DEFAULT_WORKER_HARNESS)
-              ?.displayName ?? agent.worker_harness}
-          </span>
-        ) : !data ? (
-          <span className="text-muted-foreground">Loading…</span>
-        ) : !canManage ? (
-          <span data-testid="agent-settings-harness">{currentName}</span>
-        ) : (
-          <div className="flex flex-col items-start gap-2">
-            <Select
-              value={data.worker_harness}
-              disabled={saving}
-              onValueChange={(harness) => void choose(harness)}
-              componentId="agents.settings.worker_harness"
-              valueHasNoPii
-            >
-              <SelectTrigger
-                aria-label="Default harness for new workers"
-                data-testid="agent-settings-harness-trigger"
-                className="w-48"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {choices.map((option) => (
-                  <SelectItem key={option.harness} value={option.harness}>
-                    {harnessName(option)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="text-sm text-muted-foreground">
-              New workers start on it; running ones keep theirs.
-            </span>
-          </div>
-        )}
-        {error && (
-          <p className="mt-1 text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        )}
-      </Row>
-    </SettingsGroup>
+    <Row label="Default harness for new workers">
+      {!data && setting.isError ? (
+        // Where the setting's route is off (no Factory), the agent's saved value still reads.
+        <span data-testid="agent-settings-harness">
+          {nativeCodingAgentForHarness(agent.worker_harness ?? DEFAULT_WORKER_HARNESS)
+            ?.displayName ?? agent.worker_harness}
+        </span>
+      ) : !data ? (
+        <span className="text-muted-foreground">Loading…</span>
+      ) : !canManage ? (
+        <span data-testid="agent-settings-harness">{currentName}</span>
+      ) : (
+        <Select
+          value={data.worker_harness}
+          disabled={saving}
+          onValueChange={(harness) => void choose(harness)}
+          componentId="agents.settings.worker_harness"
+          valueHasNoPii
+        >
+          <SelectTrigger
+            aria-label="Default harness for new workers"
+            data-testid="agent-settings-harness-trigger"
+            className="w-64"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {choices.map((option) => (
+              <SelectItem key={option.harness} value={option.harness}>
+                {harnessName(option)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      {error && (
+        <p className="mt-1 text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </Row>
   );
 }
 

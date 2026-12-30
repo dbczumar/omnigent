@@ -365,17 +365,17 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByTestId("agent-settings-manage")).not.toBeInTheDocument();
   });
 
-  it("puts the workers' harness under Advanced as the default for new workers", async () => {
+  it("puts the workers' harness in the Model group, with no Advanced section left", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
     renderPage();
 
-    const advanced = await screen.findByTestId("agent-settings-advanced");
-    expect(within(advanced).getByRole("heading")).toHaveTextContent("Advanced");
+    const group = await screen.findByTestId("agent-settings-model");
     expect(
-      await within(advanced).findByRole("combobox", { name: "Default harness for new workers" }),
+      await within(group).findByRole("combobox", { name: "Default harness for new workers" }),
     ).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-advanced")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Advanced" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-workers")).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Workers" })).not.toBeInTheDocument();
   });
 
   it("shows another person by name to a Manager, and the signed-in one as You", async () => {
@@ -853,7 +853,7 @@ describe("AgentSettingsPage", () => {
       api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
       renderPage();
 
-      await screen.findByTestId("agent-settings-advanced");
+      await screen.findByTestId("agent-settings-model");
       expect(screen.queryByTestId("agent-settings-slack")).not.toBeInTheDocument();
     });
 
@@ -929,7 +929,12 @@ describe("AgentSettingsPage model", () => {
     );
     // The editable rows come first.
     const labels = Array.from(group.querySelectorAll(".w-32")).map((label) => label.textContent);
-    expect(labels).toEqual(["Default model", "Default effort", "Host"]);
+    expect(labels).toEqual([
+      "Default model",
+      "Default effort",
+      "Default harness for new workers",
+      "Host",
+    ]);
     expect(within(group).getByTestId("agent-settings-model-helper")).toHaveTextContent(
       /^Running chats keep their model\.$/,
     );
