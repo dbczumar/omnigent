@@ -427,3 +427,47 @@ def test_an_agents_watch_with_a_non_boolean_link_back_is_refused(link_back: obje
         "link_back": link_back,
     }
     assert "linkBack" in (trigger_template_error(trigger_template_config(template)) or "")
+
+
+@pytest.mark.parametrize("event", ["dm_to_me", "mention"])
+def test_slack_person_wide_watch_takes_no_scope(event: str) -> None:
+    assert _scope_error("slack", event, "") is None
+    refused = _scope_error("slack", event, "alice")
+    assert refused is not None and "leave it out" in refused
+
+
+def test_slack_dm_still_needs_a_sender() -> None:
+    assert _scope_error("slack", "dm", "") is not None
+
+
+def test_person_wide_slack_watches_name_no_channels() -> None:
+    from omnigent.server.scheduled.trigger_templates import slack_trigger_channels
+
+    for event in ("dm_to_me", "mention"):
+        assert slack_trigger_channels({"source": "slack", "event": event, "scope": ""}) is None
+
+
+def _person_wide_case(event: str) -> dict[str, Any]:
+    return next(case for case in CASES if case["config"].get("event") == event)
+
+
+def test_person_wide_slack_watch_without_link_back_does_not_reply_in_thread() -> None:
+    case = _person_wide_case("dm_to_me")
+    config = {**case["config"], "linkBack": False}
+    prompt = encode_trigger_prompt(config, case["ctx"])
+    assert "Reply in the same thread" not in prompt
+    assert "session link" in prompt
+
+
+def test_person_wide_slack_watch_with_link_back_still_replies_once() -> None:
+    case = _person_wide_case("dm_to_me")
+    config = {**case["config"], "linkBack": True}
+    prompt = encode_trigger_prompt(config, case["ctx"])
+    assert "Track progress" in prompt
+
+
+def test_mention_search_skips_direct_messages_and_pages_by_oldest_message() -> None:
+    case = _person_wide_case("mention")
+    prompt = encode_trigger_prompt(case["config"], case["ctx"])
+    assert "Skip any result in a direct message or group DM" in prompt
+    assert "page's oldest message is still after that time" in prompt

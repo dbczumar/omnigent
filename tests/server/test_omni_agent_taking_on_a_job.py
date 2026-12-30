@@ -70,8 +70,8 @@ def _assert_job_mode(text: str) -> None:
     assert "load the `omni-standing-jobs` skill" in text
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Never record per-item tasks for what the job finds",
-        "lives only in your description, mandate and automation, never in a task",
+        "Each new item the job finds becomes its own task, titled as that item",
+        "lives only in your description, mandate and automations, never in a task",
     )
 
 
