@@ -180,12 +180,13 @@ vi.mock("@/lib/identity", async (importOriginal) => ({
     return () => identityUpdates.delete(listener);
   },
 }));
-vi.mock("@/hooks/useConversations", async () => {
+vi.mock("@/hooks/useConversations", async (importOriginal) => {
   // A stateful mock that emulates useInfiniteQuery pagination: it tracks how
   // many pages are "loaded" and reveals the next on fetchNextPage, so a click
   // on "Load more" re-renders with more rows (as the real hook would).
   const { useState } = await import("react");
   return {
+    ...(await importOriginal<object>()),
     // The Archived view drives the visible list from this hook; filter on the
     // fourth (`project`) arg so the mock mirrors the server-side ?project=
     // scoping.
@@ -632,6 +633,12 @@ describe("SettingsPage", () => {
         "bg-card",
       );
     }
+  });
+
+  it("makes every General control a phone tap target", () => {
+    renderPage("/settings/general");
+
+    expect(screen.getByTestId("settings-group-composer").closest(".settings-touch")).not.toBeNull();
   });
 
   it("offers the desktop shortcut only when the shell has both of its calls", async () => {
@@ -2596,6 +2603,19 @@ describe("SettingsPage", () => {
 
     expect(retention).toHaveValue("30");
     expect(localStorage.getItem("omnigent:archived-retention-days")).toBe("30");
+  });
+
+  it("switches Archived between its Sessions and Agents tabs", async () => {
+    const user = userEvent.setup();
+    mocks.conversations = [conv("conv_archived", { archived: true, title: "Old chat" })];
+    renderPage("/settings/archived");
+
+    expect(screen.getByTestId("archived-tab-sessions")).toHaveAttribute("data-state", "active");
+    await user.click(screen.getByTestId("archived-tab-agents"));
+    expect(await screen.findByRole("heading", { name: "Archived agents" })).toBeInTheDocument();
+    expect(screen.queryByTestId("archived-search")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("archived-tab-sessions"));
+    expect(screen.getByRole("heading", { name: "Archived sessions" })).toBeInTheDocument();
   });
 
   it("deletes an archived session after confirming, with no row-click navigation", () => {

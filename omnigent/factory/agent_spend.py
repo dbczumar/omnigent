@@ -121,11 +121,11 @@ def via_costs(
 ) -> dict[str, list[dict[str, Any]]]:
     """What other agents paid for this project's tasks, by task, as *reader* may see it.
 
-    A task's milestone on another agent's board is work that agent does, so its sessions
+    A task's sub-task on another agent's board is work that agent does, so its sessions
     count against that agent's own spend and limit, never this project's. Its cost is
     listed under the task with the agent that paid, one entry per agent; ``micros`` is
     ``None`` while that board's spend isn't tracked. A board *reader* can't
-    read is left out, as its milestones are hidden from them on the task.
+    read is left out, as its sub-tasks are hidden from them on the task.
 
     It covers the tasks among the project's most recently updated tickets, as the Tasks
     list does.
@@ -168,7 +168,7 @@ def via_costs(
 
 
 def _child_cost(costs: tuple[dict[str, int], dict[str, int]], child_id: str) -> int:
-    """A milestone's cost on its board: as a task there, or its own when it isn't one."""
+    """A sub-task's cost on its board: as a task there, or its own when it isn't one."""
     by_task, by_ticket = costs
     return by_task[child_id] if child_id in by_task else by_ticket.get(child_id, 0)
 
@@ -214,7 +214,7 @@ def agent_spend(
 
     ``tasks.coordination_micros`` is the rest of the month, so it and the tasks' costs
     add up to ``spent_micros``. ``tasks.via`` lists, by task, what other agents paid for
-    its milestones on their boards, as *reader* may see it (see :func:`via_costs`); none
+    its sub-tasks on their boards, as *reader* may see it (see :func:`via_costs`); none
     of it is in this agent's month.
     """
     now = time.time() if now is None else now

@@ -22,7 +22,6 @@ from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
     CLAUDE_FRAMEWORK_CONTEXT_FILE,
     CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE,
-    CLAUDE_INSTRUCTIONS_UPDATE_FILE,
     CLAUDE_STARTUP_CONTEXT_FILE,
     CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE,
     _offset_after_last_main_reply,
@@ -33,6 +32,7 @@ from omnigent.harnesses.claude_native.bridge import (
     read_bridge_id,
     read_claude_session_id,
     read_claude_status_model,
+    read_instructions_update,
     read_permission_hook_config,
     read_seen_claude_session_ids,
     record_hook_event,
@@ -48,6 +48,7 @@ from omnigent.native.elicitation_reattach import (
     RESOLVED_ELSEWHERE_HEADER,
 )
 from omnigent.native.permission_denials import UNANSWERED_PERMISSION_REQUEST_REASON
+from omnigent.runtime.project_instructions_notice import startup_context_parts
 from omnigent.util.json_serialization import json_value_is_unencodable
 
 # The observer path (the default, most frequent invocation — Claude blocks
@@ -1520,50 +1521,47 @@ def _main_framework_context(
     """Return persistent startup context or consume one pending prompt notice."""
     args = _parse_evaluate_policy_args(argv)
     payload = sys.stdin.read()
-    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     if instructions_update:
-        filename = CLAUDE_INSTRUCTIONS_UPDATE_FILE
+        return _emit_additional_context(
+            "UserPromptSubmit",
+            read_instructions_update(Path(args.bridge_dir), args.part),
+        )
+    filename = CLAUDE_STARTUP_CONTEXT_FILE if startup else CLAUDE_FRAMEWORK_CONTEXT_FILE
     path = Path(args.bridge_dir) / filename
     prompt_path = Path(args.bridge_dir) / CLAUDE_FRAMEWORK_CONTEXT_PROMPT_FILE
-    claimed_path = None
     try:
-        if instructions_update:
-            claimed = path.with_name(f"{path.name}.{secrets.token_hex(16)}.claimed")
-            os.rename(path, claimed)
-            claimed_path = path = claimed
         if startup:
-            text = ""
+            launch = ""
             with contextlib.suppress(FileNotFoundError):
-                text = path.read_text(encoding="utf-8")
+                launch = path.read_text(encoding="utf-8")
+            update = ""
             with contextlib.suppress(FileNotFoundError):
-                current = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
+                update = (path.parent / CLAUDE_STARTUP_INSTRUCTIONS_UPDATE_FILE).read_text(
                     encoding="utf-8"
                 )
-                text = "\n\n".join(part for part in (current, text) if part)
+            if args.part is None:
+                text = "\n\n".join(part for part in (update, launch) if part)
+            else:
+                binding, rest = startup_context_parts(update, launch)
+                text = binding if args.part == "binding" else rest
         else:
             text = path.read_text(encoding="utf-8")
         if not startup:
-            if not instructions_update and not _context_matches_prompt(prompt_path, payload):
+            if not _context_matches_prompt(prompt_path, payload):
                 # Another prompt's context, e.g. one written after Claude queued this prompt.
                 return 0
-            if not instructions_update:
-                path.unlink(missing_ok=True)
-                prompt_path.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            prompt_path.unlink(missing_ok=True)
     except OSError:
         return 0
-    finally:
-        if claimed_path is not None:
-            with contextlib.suppress(OSError):
-                claimed_path.unlink(missing_ok=True)
+    return _emit_additional_context("SessionStart" if startup else "UserPromptSubmit", text)
+
+
+def _emit_additional_context(event_name: str, text: str) -> int:
     if text:
         sys.stdout.write(
             json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart" if startup else "UserPromptSubmit",
-                        "additionalContext": text,
-                    }
-                }
+                {"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": text}}
             )
         )
     return 0
@@ -1597,6 +1595,8 @@ def _parse_evaluate_policy_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--bridge-dir", required=True)
     parser.add_argument("--hook-started-at", type=float)
+    # Session start context is split into payloads that each fit the inline limit.
+    parser.add_argument("--part", choices=("binding", "rest"))
     return parser.parse_args(argv)
 
 

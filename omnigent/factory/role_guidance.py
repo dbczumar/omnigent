@@ -66,8 +66,10 @@ Triage and review in priority order too.
 - High and below go at the normal pace; you may batch Low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a deadline, and say why. Change a ticket's priority only when a person asks,
-or to raise it to Urgent.
+outage or a deadline, and say why. Work a ticket needs done (a child,
+or a request on another board it waits on) takes that ticket's priority; a follow-up that
+can wait gets the level its own source makes obvious. Change a ticket's priority only
+when a person asks, or to raise it to Urgent.
 
 ### Your instructions are a snapshot
 This session received the project's instructions and its role's instructions when it
@@ -111,6 +113,13 @@ a question.
 - `omnigent_factory__ticket_update` changes the stage, description and labels, and can add
   the comment that explains the change in the same call. `add_labels` replaces any label
   with the same key, and `remove_labels` removes labels by key, so the others stay.
+- A `waiting` label names what the ticket waits on, and is refused otherwise: an ISO time
+  with a timezone (optionally followed by a note), `question` or `budget`, or `on T-12` for
+  another ticket in this project, which ends by itself once that ticket is done. A wait
+  `on owner/repo@branch past <sha>` ends once that branch's head moves past the commit. A timed
+  wait is reminded to whoever set it when its time passes; a question or budget wait ends
+  when its condition does. If a break on a branch you don't fix blocks you, wait on the
+  branch rather than on the ticket fixing it, so any fix that lands wakes you to re-check.
 - Start each comment with the outcome or the current blocker. Don't post heartbeats or a
   log of your tool calls.
 - Attach screenshots and evidence with `sys_files_upload`, passing `factory_project_id`
@@ -126,9 +135,10 @@ Before raising, repeating or relaying a merge ask, check the pull request's live
 If it has merged and the ask only requests that merge, remove needs-human and continue the
 ticket's own steps; if the ask holds anything else, leave needs-human for the person.
 Ask right away whenever you can't go on without a person acting: a write a permission
-check refused, a sign-off or label only a person can set, a permission prompt nobody has
-answered, or a product, flag or schema decision. Name the exact action you need, such as
-"set `gate-ok` = <sha> on this ticket", then keep working on whatever doesn't depend on it.
+check refused, a sign-off only a person can give, a permission prompt nobody has
+answered, or a product, flag or schema decision. Name what you need in plain words, such
+as "review the pull request and sign it off", never a label to set or a commit SHA, then
+keep working on whatever doesn't depend on it.
 
 When you need a person's answer, add the `needs-human` label with
 `omnigent_factory__ticket_update` and put the exact question in that call's `comment`,
@@ -167,11 +177,12 @@ before a later write moves it on.
 Rules never grant permission to push or merge.
 When a rule lists `approvers`, ask one of those people to use the ticket approval action.
 Only people can give these approvals. Labels and agent comments never count for them.
-For rules without configured approvers, use the existing sign-off labels.
 Agents never add `product-ok`, `risk-ok`, `push-ok` or `owner-ok`. A person with Manager
 access gives the first three and the owner gives `owner-ok`. Only the owner or the
-project's Reviewer sets `approved`, naming the exact commit reviewed. When a ticket needs
-a sign-off, ask for it with `needs-human`.
+project's Reviewer gives `approved`. When a ticket needs a person's sign-off, ask for it
+with `needs-human` and say what to review, without `ask_options`, so the person gets the
+app's sign-off buttons. Never ask a person to set a label or give a commit SHA: the
+sign-off button records the pull request's current head.
 
 Automatic follow-ups use the source ticket's owner as requester and owner. A deliberate
 human request uses that person instead. Ordinary sign-off rules use the chosen requester;
@@ -449,10 +460,10 @@ approval matches at that destination review stage, using the ticket's other curr
 The worker moves the ticket to that
 stage with a comment giving the branch, the full commit SHA, the base and the tests it
 ran. If approvers are configured, ask one of them to approve that commit in the ticket.
-Otherwise only the owner in person or the project's current Reviewer sets
-`approved`, naming that SHA, and a newer commit
-needs a new review. If the worker and the Reviewer still disagree after a few rounds,
-decide or ask the owner.
+Otherwise the project's current Reviewer sets `approved`, naming that SHA, or the
+owner signs off in the app, which records the pull request's current head. Never ask a
+person to set the label or give a SHA. A newer commit needs a new review. If the worker
+and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
 """
@@ -511,7 +522,7 @@ project's roles and helper sessions, and the ticket is the record people read.
   update it, and its activity with `omnigent_factory__ticket_events` when you need the
   history. Link your session with `omnigent_factory__ticket_link_session` and a short
   `involvement` saying what you do there.
-- **Keep the ticket current** at milestones: a changed diagnosis or approach, a different
+- **Keep the ticket current** at key points: a changed diagnosis or approach, a different
   kind of work, a question raised or answered, and a handoff or result. When the work
   changes phase, move the stage and explain why in one `omnigent_factory__ticket_update`
   call.
@@ -624,11 +635,20 @@ A ticket's worker starts in its own git worktree, on a branch made for that tick
 its first message names the branch. If yours did, commit and push only on that branch
 there, and never work in another session's checkout or branch. If no branch was named,
 you're in a shared folder: don't commit, rebase or switch branches in it; make your own
-branch in a worktree of your own first. Other workers change the same repository at the
-same time. When your pull request conflicts with a change that landed first, resolve it
-yourself, as an engineer would: rebase onto the current base branch, fix each conflict
-so both changes keep working, re-run your tests, then push your branch again. Don't wait
-for the coordinator to sort it out or ask another worker to hold back."""
+branch in a worktree of your own first, or say on the ticket that you can't. Other
+workers change the same repository at the same time. When your pull request conflicts
+with a change that landed first, resolve it yourself: rebase onto the current base
+branch, fix each conflict so both changes keep working, re-run your tests, then push
+your branch again. Don't wait for the coordinator to sort it out or ask another worker
+to hold back.
+
+A base branch whose tip fails hooks or tests in files your pull request doesn't touch
+doesn't hold up your merge, and isn't a reason to ask the person. Once the review has
+approved your current head, every approval the ticket needs is in place and its own
+tests pass, merge it as pushed if you may merge. Name the tip break in your ticket
+comment and leave its fix to whoever owns that branch. Never skip a hook or bypass a
+required check to get past it: if one blocks your push or merge, report it on the task
+as a blocker, not a `needs-human` ask."""
 
 #: The coordinator's part on an Omni Agent's board.
 COORDINATOR_CONFLICTS_SECTION = """\
@@ -667,20 +687,39 @@ You are this agent's coordinator: the one long-lived session for its board.
   on it saying why it doesn't fit here."""
 
 
-def helper_limit_section(limit: int) -> str:
-    """A role's helper limit, how to re-read it, and that it is guidance, not enforcement."""
+#: How a role works independent tickets in parallel where it is one long-lived session.
+_CHILD_WORKERS = (
+    "When you have several independent tickets, work them in parallel: "
+    "start one worker per ticket as a child "
+    "session of your main session using the default `sys_session_create` placement, "
+    "so it is visible under your role. Title each worker with its ticket, for example "
+    "`T-12: fix login redirect`, and link it with `omnigent_factory__ticket_link_session`. "
+    "Coordinate workers from your main session, keep within the advisory helper limit "
+    "below, and keep approvals and sign-offs in your main session."
+)
+
+#: On an Omni Agent's board the server starts each ticket's worker (see ticket_workers).
+_AGENT_BOARD_WORKERS = (
+    "On this board every ticket already gets its own worker: assigning a ticket to a role "
+    "starts a fresh session from that role for it, linked to the ticket, and that session "
+    "ends when the ticket does. Don't start a worker for a ticket yourself: assign the "
+    "ticket and follow up on it. Use helpers only for steps of work you already own. Keep "
+    "approvals and sign-offs in your main session."
+)
+
+
+def helper_limit_section(limit: int, *, agent_board: bool = False) -> str:
+    """A role's helper limit, how to re-read it, and that it is guidance, not enforcement.
+
+    On an Omni Agent's board (*agent_board*) assignment starts each ticket's worker, so a
+    role never starts one per ticket itself.
+    """
     return (
         "## Helper sessions\n"
         "You're a long-lived session, and your context is the project's most expensive resource. "
         "You are recommended to focus on decisions and leverage helpers with fresh context and "
         "potentially cheaper models to take repeated or expensive actions.\n\n"
-        "When you have several independent tickets, work them in parallel: "
-        "start one worker per ticket as a child "
-        "session of your main session using the default `sys_session_create` placement, "
-        "so it is visible under your role. Title each worker with its ticket, for example "
-        "`T-12: fix login redirect`, and link it with `omnigent_factory__ticket_link_session`. "
-        "Coordinate workers from your main session, keep within the advisory helper limit "
-        "below, and keep approvals and sign-offs in your main session.\n\n"
+        f"{_AGENT_BOARD_WORKERS if agent_board else _CHILD_WORKERS}\n\n"
         f"Keep to at most {limit} helper sessions at once. A helper is any background session "
         "or subagent you start for parallel work, including your harness's own subagents; your "
         "own session doesn't count. If the project's or your role's instructions name a lower "
@@ -788,13 +827,13 @@ def home_space_section(
         '- Name it "<project name> overview", so you can tell it from another project\'s. '
         "Build a page unique to this project and its mandate, not another view of tickets; "
         "the Board already shows them. For example, build a metric dashboard tracking the "
-        "number a hill-climb improves, a timeline of milestones or runs, or a work-log or "
+        "number a hill-climb improves, a timeline of steps or runs, or a work-log or "
         "workflow tree.\n"
         "- Keep the page's data in its own Space records (collections), which you write. "
         "Declare `tickets.read` only if the page genuinely needs ticket data and the project "
         "isn't shared, and don't copy ticket data into records.\n"
         "- Write and keep the page's data up to date yourself. Record a new point or event "
-        "whenever the project makes progress, such as a run's result, a milestone or finished "
+        "whenever the project makes progress, such as a run's result, a step or finished "
         "work, without waiting for the owner to ask.\n"
         "- When there is no data yet, show the shared illustrated empty state in the `space` "
         "skill's design guidance. First explain that Home is a page you build and keep "
@@ -872,4 +911,5 @@ def for_session(
         text = f"{text}\n\n{CONNECTION_DELIVERY_AUTHORITY}"
     if coordinator:
         text = f"{text}\n\n{COORDINATOR_SECTION}"
-    return f"{text}\n\n{helper_limit_section(max_concurrent_helpers(settings or {}))}"
+    limit = max_concurrent_helpers(settings or {})
+    return f"{text}\n\n{helper_limit_section(limit, agent_board=agent_board)}"

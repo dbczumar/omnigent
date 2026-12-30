@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
-from omnigent.factory.milestones import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
+from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
@@ -31,6 +32,7 @@ from omnigent.omni_agents.hand_offs import (
     URGENT_ASK_LABEL,
     hand_off_acknowledgement,
     open_hand_offs,
+    sent_hand_offs,
 )
 from omnigent.omni_agents.wakes import is_agent_board
 from omnigent.planes.project_records import factory_settings
@@ -55,7 +57,7 @@ _REASON_CHARS = 200
 _CHAT_ANCESTORS = 5
 #: How many sub-tasks' outcomes stand in for a parent whose own update only counts them.
 _SUB_TASK_OUTCOMES = 3
-#: The count-only brief a task closed by its sub-tasks gets (``milestones.done_brief`` and
+#: The count-only brief a task closed by its sub-tasks gets (``sub_tasks.done_brief`` and
 #: its legacy wording): it says nothing about what was delivered.
 _COUNT_BRIEF = re.compile(
     r"^done(:|\s+with\b).*\b(sub-tasks?|milestones?) finished\.?$", re.IGNORECASE
@@ -64,6 +66,8 @@ _COUNT_BRIEF = re.compile(
 _BOARD_SUMMARY = re.compile(
     r"^(Moved to .+|Priority: .+|Updated the ticket|Linked (a pull request|pull requests))$"
 )
+#: The note the board's own Cancel writes; the line's verb already says it was cancelled.
+_REQUESTER_CANCEL = re.compile(r"^canceled by its requester(?:\s*:\s*|\.?\s*$)", re.IGNORECASE)
 #: A leading "Done" the line's own verb already says.
 _DONE_PREFIX = re.compile(r"^done(?:\s*[:.!,-]\s*|\s*$)", re.IGNORECASE)
 
@@ -100,9 +104,14 @@ def outcome_line(
 _CLIP = "…"
 
 
+#: A markdown link; the line renders as plain text, so only its words are kept.
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]+)\]\([^()\s]*\)")
+
+
 def _one_line(text: str) -> str:
     """*text* on one line, with any wrapper tag it carries defused and no trailing stop."""
-    flat = " ".join(defuse_tags(text, WRAPPER_TAGS).split()).rstrip(" .")
+    plain = _MARKDOWN_LINK.sub(r"\1", text)
+    flat = " ".join(defuse_tags(plain, WRAPPER_TAGS).split()).rstrip(" .")
     if len(flat) <= _REASON_CHARS:
         return flat
     return flat[: _REASON_CHARS - 1].rstrip(" .,;:") + _CLIP
@@ -168,7 +177,7 @@ def _final_update(
     """
     text = _own_update(factory, project, ticket)
     if outcome != "done":
-        return _DONE_PREFIX.sub("", text)
+        return _DONE_PREFIX.sub("", _REQUESTER_CANCEL.sub("", text))
     if not text:
         stages = project_stages(factory_settings(project.config))
         family = factory.tickets.get_family(project.id, ticket.id)
@@ -255,6 +264,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     stages = project_stages(factory_settings(project.config))
     stage = stages.get(stage_id) if isinstance(stage_id, str) else None
     if stage is not None and stage.is_complete:
+        if is_sync_close(event):
+            # The chat's ticket closed with its receiver: the receiver's own line says how.
+            return
         outcome: Outcome = "cancelled" if stage.outcome == CANCELLED else "done"
         if outcome == "cancelled" and _cancelled_with_its_task(factory, project, ticket):
             # Its task's own line counts it.
@@ -372,20 +384,21 @@ def _handed_over(
     thread_id: str,
     ticket: Ticket,
 ) -> Ticket | None:
-    """The asking chat's open task that *ticket*, recorded in *thread_id*, answers.
+    """The asking chat's task that *ticket*, recorded in *thread_id*, answers.
 
     Every hand-off from that chat to the agent shares the one thread, so it's the one
-    whose acknowledgement named *ticket*, else the only one sent before *ticket* was filed.
+    whose acknowledgement named *ticket*, open or closed (a task closed by the link's sync
+    still answers). Failing that, the only open one sent before *ticket* was filed.
     """
-    candidates = [
+    sent = [
         handed
-        for handed in open_hand_offs(factory, asker, agent_project_id)
+        for handed in sent_hand_offs(factory, asker, agent_project_id)
         if handed.number is not None
         and _label(handed, HAND_OFF_THREAD_LABEL) == thread_id
         and handed.created_at <= ticket.created_at
     ]
     reference = f"T-{ticket.number}"
-    for handed in candidates:
+    for handed in sent:
         named = hand_off_acknowledgement(
             store,
             asker.id,
@@ -396,6 +409,8 @@ def _handed_over(
         )
         if named == reference:
             return handed
+    open_ids = {handed.id for handed in open_hand_offs(factory, asker, agent_project_id)}
+    candidates = [handed for handed in sent if handed.id in open_ids]
     return candidates[0] if len(candidates) == 1 else None
 
 

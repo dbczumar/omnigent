@@ -205,7 +205,7 @@ def test_sign_off_snapshot_and_revocation(board: tuple[FactoryRuntime, str]) -> 
         }
         if level is not None:
             factory.access_provider.grant(owner.project, MANAGER, LEVEL_MANAGE, actor=OWNER)
-    # Imported requesters owe a commit-bound owner decision, never a ticket-wide action.
+    # Imported requesters owe a commit-bound owner decision, signed off at the PR's head.
     outside = factory.tickets.create_ticket(
         project,
         title="Imported",
@@ -215,7 +215,8 @@ def test_sign_off_snapshot_and_revocation(board: tuple[FactoryRuntime, str]) -> 
         requested_by="github:contributor",
     ).id
     pending = sign_off_actions.get_sign_offs(factory, _caller(board, OWNER), outside)["pending"]
-    assert next(item for item in pending if item["id"] == "owner-ok")["action"] is None
+    owner_ok = next(item for item in pending if item["id"] == "owner-ok")
+    assert owner_ok["scope"] == "commit" and owner_ok["action"] == "approve"
 
 
 def test_concurrent_sign_offs(board: tuple[FactoryRuntime, str]) -> None:

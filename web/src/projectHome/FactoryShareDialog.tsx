@@ -43,6 +43,7 @@ import {
   writeErrorMessage,
 } from "@/lib/factoryApi";
 import { getCurrentUserId, subscribeIdentity } from "@/lib/identity";
+import { cn } from "@/lib/utils";
 import { retryTransientErrors } from "@/lib/queryRetry";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import type { UserSuggestion } from "@/lib/host";
@@ -51,6 +52,11 @@ import { getShareableAppLink } from "@/lib/shareLink";
 import { FACTORY_SHARED_PROJECT_KEY, readFactorySettings } from "./useFactoryProject";
 import { FactoryAccessRow } from "./FactoryAccessRow";
 import { PROJECT_ID_PARAM, projectHomePath } from "./projectHomeNavigation";
+
+const PROJECT_SHARE_DESCRIPTION =
+  "Viewers can read the board. Editors can also file, edit, comment on and move tickets. Managers can also manage the team and who has access. Some settings stay with the owner.";
+const AGENT_SHARE_DESCRIPTION =
+  "Viewers can see it. Editors can chat with it and hand it work. Managers can also change its settings and who has access. Some settings stay with the owner.";
 
 export const FACTORY_SHARE_LEVEL_LABELS: Record<FactoryShareLevel, string> = {
   viewer: "Viewer",
@@ -83,6 +89,7 @@ export function FactoryShareDialog({
   warning,
   defaultLevel = "viewer",
   unavailable,
+  agent = false,
 }: {
   projectId: string;
   projectName: string;
@@ -95,6 +102,8 @@ export function FactoryShareDialog({
   defaultLevel?: FactoryShareLevel;
   /** Why the project can't be shared yet; shown instead of the form. */
   unavailable?: string;
+  /** Speaks of an agent rather than a project, and sizes its controls for phones. */
+  agent?: boolean;
 }) {
   const queryClient = useQueryClient();
   const userFieldId = useId();
@@ -243,15 +252,16 @@ export function FactoryShareDialog({
     if (userId && selectedNewLevel) apply({ userId, level: selectedNewLevel, fromForm: true });
   }
 
+  // Phones get the 44px tap floor; only the agent form takes it.
+  const tapTarget = agent ? "mobile-touch-target" : undefined;
   const header = (
     <DialogHeader className="shrink-0">
       <DialogTitle>Share {projectName}</DialogTitle>
       <DialogDescription>
-        Viewers can read the board. Editors can also file, edit, comment on and move tickets.
-        Managers can also manage the team and who has access. Some settings stay with the owner.
+        {agent ? AGENT_SHARE_DESCRIPTION : PROJECT_SHARE_DESCRIPTION}
       </DialogDescription>
       {warning && (
-        <p className="text-sm font-medium text-foreground" data-testid="factory-share-warning">
+        <p className="text-ui text-warning" data-testid="factory-share-warning">
           {warning}
         </p>
       )}
@@ -260,7 +270,7 @@ export function FactoryShareDialog({
   const notice =
     unavailable ??
     (shares.data === undefined && sharingUnsupported(shares.error)
-      ? "This server can’t share Factory projects yet. Update Omnigent to manage who has access here."
+      ? `This server can’t share ${agent ? "agents" : "Factory projects"} yet. Update Omnigent to manage who has access here.`
       : undefined);
   if (notice !== undefined) {
     return (
@@ -299,11 +309,12 @@ export function FactoryShareDialog({
         <form onSubmit={submit} className="flex shrink-0 flex-wrap items-end gap-2">
           <div className="min-w-0 flex-1 basis-full sm:basis-0">
             <label htmlFor={userFieldId} className="text-sm font-medium text-muted-foreground">
-              User ID
+              {agent ? "Email" : "User ID"}
             </label>
             <UserSuggestionCombobox
               requireSuggestionSelection
               id={userFieldId}
+              inputClassName={tapTarget}
               suggestions={suggestions}
               isLoading={userSearch.isLoading}
               isSearchSettled={userSearch.isSettled}
@@ -318,7 +329,11 @@ export function FactoryShareDialog({
             onValueChange={(next) => setNewLevel(next as FactoryShareLevel)}
             disabled={busy || sharingUnavailable}
           >
-            <SelectTrigger size="sm" className="w-28" aria-label="Level for the new share">
+            <SelectTrigger
+              size="sm"
+              className={cn("w-28", tapTarget)}
+              aria-label="Level for the new share"
+            >
               <SelectValue />
             </SelectTrigger>
             <LevelOptions levels={grantableLevels} />
@@ -326,6 +341,7 @@ export function FactoryShareDialog({
           <Button
             type="submit"
             size="sm"
+            className={tapTarget}
             loading={grant.isPending}
             disabled={busy || sharingUnavailable || newUserId.trim() === ""}
           >
@@ -338,7 +354,7 @@ export function FactoryShareDialog({
           </p>
         ) : grantableLevels.length === 1 && grantableLevels[0] === "viewer" ? (
           <p className="text-sm text-muted-foreground">
-            Only read-only sharing is available for this project.
+            Only read-only sharing is available for this {agent ? "agent" : "project"}.
           </p>
         ) : managerWarning && !warning && selectedNewLevel === "manager" ? (
           <p className="text-sm text-muted-foreground" role="note">
@@ -349,6 +365,7 @@ export function FactoryShareDialog({
         {selfChange && (
           <SelfChangeAlert
             change={selfChange}
+            agent={agent}
             busy={busy}
             onConfirm={() => apply(selfChange, true)}
             onCancel={() => setSelfChange(null)}
@@ -370,8 +387,8 @@ export function FactoryShareDialog({
                   description={
                     share.factory_enabled === false ? (
                       <>
-                        Factory is off for their account: they can use this project, but not create
-                        their own.
+                        Factory is off for their account: they can use this{" "}
+                        {agent ? "agent" : "project"}, but not create their own.
                       </>
                     ) : undefined
                   }
@@ -392,7 +409,7 @@ export function FactoryShareDialog({
                         >
                           <SelectTrigger
                             size="sm"
-                            className="w-28 shrink-0"
+                            className={cn("w-28 shrink-0", tapTarget)}
                             aria-label={`Level for ${share.user_id}`}
                           >
                             <SelectValue />
@@ -411,6 +428,7 @@ export function FactoryShareDialog({
                         type="button"
                         variant="ghost"
                         size="icon-sm"
+                        className={tapTarget}
                         aria-label={`Stop sharing with ${share.user_id}`}
                         disabled={busy}
                         onClick={() =>
@@ -496,11 +514,13 @@ function listErrorMessage(shares: {
 /** Asks before a change that may end the caller's own Manager access. */
 function SelfChangeAlert({
   change,
+  agent,
   busy,
   onConfirm,
   onCancel,
 }: {
   change: ShareChange;
+  agent: boolean;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -508,13 +528,14 @@ function SelfChangeAlert({
   const removing = change.level === null;
   let title = removing ? "Remove your own access?" : "Give up Manager?";
   let detail = removing
-    ? "You won’t be able to open this project again unless someone shares it with you."
-    : "You won’t be able to manage its team or who has access unless someone makes you a Manager again.";
+    ? `You won’t be able to open this ${agent ? "agent" : "project"} again unless someone shares it with you.`
+    : agent
+      ? "You won’t be able to change its settings or who has access unless someone makes you a Manager again."
+      : "You won’t be able to manage its team or who has access unless someone makes you a Manager again.";
   let confirm = removing ? "Remove my access" : "Give up Manager";
   if (change.unknownCaller) {
     title = "Is this your own access?";
-    detail =
-      "Omnigent couldn’t confirm who you’re signed in as. If this is your own access, you’ll stop managing this project’s team and who has access.";
+    detail = `Omnigent couldn’t confirm who you’re signed in as. If this is your own access, you’ll stop managing ${agent ? "this agent’s settings" : "this project’s team"} and who has access.`;
     confirm = removing ? "Remove access" : "Change access";
   }
   return (
@@ -586,6 +607,7 @@ export function AgentShareForm({ agent, onClose }: { agent: OmniAgent; onClose: 
       onClose={onClose}
       warning={runsAsSharer ? ACTS_AS_YOU_WARNING : undefined}
       defaultLevel="editor"
+      agent
       unavailable={
         notStarted
           ? `Open a chat with ${agent.name} first. You can share it once it has started.`

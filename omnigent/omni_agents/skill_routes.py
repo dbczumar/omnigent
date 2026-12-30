@@ -4,6 +4,8 @@
 - ``PUT /skills/{name}`` and ``DELETE /skills/{name}``: the agent's Managers only;
   an Editor or Viewer gets 403, and someone without access the same 404 as a
   missing agent. The agent itself changes skills with its tools, not these routes.
+- ``GET /skill-saves/{save_id}``: the pending skill write, for the person it waits on;
+  to anyone else, the agent included, or once answered, it doesn't exist.
 - ``POST /skill-saves/{save_id}``: a person's answer to a skill write from their own
   chat, or from a task they asked for, ``{"choice": "everyone"|"discard"}``. Only that
   person, in person.
@@ -20,9 +22,11 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.automations import agent_level, read_agent_project
 from omnigent.omni_agents.skill_tools import skill_view
 from omnigent.omni_agents.skills import (
+    PendingSave,
     SkillChange,
     decide_save,
     delete_skill,
+    read_save,
     read_skill,
     read_skills,
     write_skill,
@@ -116,6 +120,20 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
 
         return await asyncio.to_thread(run)
 
+    @router.get("/omni-agents/{agent_id}/skill-saves/{save_id}")
+    async def read_skill_save(request: Request, agent_id: str, save_id: str) -> dict[str, Any]:
+        if request_from_agent(request):
+            raise OmnigentError("Only the person can answer this", code=ErrorCode.FORBIDDEN)
+
+        def run() -> dict[str, Any]:
+            factory, project, user_id = _caller(request, agent_id, LEVEL_READ)
+            pending = read_save(factory, project.id, save_id)
+            if pending is None or pending.person != user_id:
+                raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
+            return _save_view(pending)
+
+        return await asyncio.to_thread(run)
+
     @router.post("/omni-agents/{agent_id}/skill-saves/{save_id}")
     async def decide_skill_save(request: Request, agent_id: str, save_id: str) -> dict[str, Any]:
         if request_from_agent(request):
@@ -138,6 +156,21 @@ def create_omni_skill_router(auth_provider: AuthProvider | None) -> APIRouter:
         return await asyncio.to_thread(run)
 
     return router
+
+
+def _save_view(pending: PendingSave) -> dict[str, Any]:
+    """What the person is asked to share: the change as the agent wrote it."""
+    change = pending.change
+    files = change.files or {}
+    return {
+        "id": pending.id,
+        "name": change.name,
+        "action": "delete" if pending.delete else "save",
+        "description": change.description,
+        "instructions": change.instructions,
+        "files": sorted(path for path, text in files.items() if text is not None),
+        "removed_files": sorted(path for path, text in files.items() if text is None),
+    }
 
 
 async def _json_body(request: Request) -> Any:

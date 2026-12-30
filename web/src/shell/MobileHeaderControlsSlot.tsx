@@ -1,6 +1,16 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { cn } from "@/lib/utils";
 
 type HeaderControlsTarget = { element: HTMLDivElement; sessionId: string | null } | null;
 
@@ -41,7 +51,27 @@ const MobileHeaderActionsContext = createContext<{
   setTarget: (target: HTMLDivElement | null) => void;
 } | null>(null);
 
+/** The session's harness menu, offered as one item of the header's ⋯ menu on a phone. */
+export interface HeaderHarnessEntry {
+  sessionId: string;
+  /** Names the current harness and model, e.g. "Claude Code · Opus 5.5". */
+  label: string;
+  icon: ReactNode;
+  /** Opens the harness menu; focus goes back to *returnFocusTo* when it closes. */
+  open: (returnFocusTo?: HTMLElement | null) => void;
+}
+
+const HeaderHarnessEntryContext = createContext<{
+  entry: HeaderHarnessEntry | null;
+  setEntry: (update: (current: HeaderHarnessEntry | null) => HeaderHarnessEntry | null) => void;
+} | null>(null);
+
 export function MobileHeaderControlsProvider({ children }: { children: ReactNode }) {
+  const [harnessEntry, setHarnessEntry] = useState<HeaderHarnessEntry | null>(null);
+  const harnessValue = useMemo(
+    () => ({ entry: harnessEntry, setEntry: setHarnessEntry }),
+    [harnessEntry],
+  );
   const [target, setTarget] = useState<HeaderControlsTarget>(null);
   const value = useMemo(() => ({ target, setTarget }), [target]);
   const [titleTarget, setTitleTarget] = useState<HTMLDivElement | null>(null);
@@ -75,7 +105,9 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
       <SessionControlSlotsContext.Provider value={slotValue}>
         <MobileHeaderTitleContext.Provider value={titleValue}>
           <MobileHeaderActionsContext.Provider value={actionsValue}>
-            {children}
+            <HeaderHarnessEntryContext.Provider value={harnessValue}>
+              {children}
+            </HeaderHarnessEntryContext.Provider>
           </MobileHeaderActionsContext.Provider>
         </MobileHeaderTitleContext.Provider>
       </SessionControlSlotsContext.Provider>
@@ -83,7 +115,13 @@ export function MobileHeaderControlsProvider({ children }: { children: ReactNode
   );
 }
 
-export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | null }) {
+export function MobileHeaderControlsSlot({
+  sessionId,
+  className,
+}: {
+  sessionId: string | null;
+  className?: string;
+}) {
   const context = useContext(MobileHeaderControlsContext);
   const setTarget = context?.setTarget;
   const registerTarget = useCallback(
@@ -95,27 +133,30 @@ export function MobileHeaderControlsSlot({ sessionId }: { sessionId: string | nu
       ref={registerTarget}
       data-session-id={sessionId}
       data-testid="mobile-header-controls-slot"
-      className="no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2"
+      className={cn(
+        "no-drag pointer-events-auto flex items-center empty:hidden max-md:gap-2",
+        className,
+      )}
     />
   );
 }
 
-export function MobileHeaderTitleSlot() {
+/** Where a page without a chat names itself, such as an agent's landing before its first message. */
+export function HeaderTitleSlot() {
   const setTarget = useContext(MobileHeaderTitleContext)?.setTarget;
   return (
     <div
       ref={setTarget}
-      data-testid="mobile-header-title-slot"
+      data-testid="header-title-slot"
       className="pointer-events-auto flex min-w-0 items-center pl-2 empty:hidden"
     />
   );
 }
 
-/** Renders a page's title in the phone header; nothing elsewhere. */
-export function MobileHeaderTitlePortal({ children }: { children: ReactNode }) {
+/** Renders a page's title in the header's title slot. */
+export function HeaderTitlePortal({ children }: { children: ReactNode }) {
   const target = useContext(MobileHeaderTitleContext)?.target ?? null;
-  const isMobile = useIsMobileViewport();
-  return isMobile && target ? createPortal(children, target) : null;
+  return target ? createPortal(children, target) : null;
 }
 
 export function MobileHeaderActionsSlot() {
@@ -212,4 +253,33 @@ export function SessionControlPortal({
   const element = useSessionControlSlot(sessionId, offered ? slot : undefined);
   if (element) return createPortal(children, element);
   return inPlace ? children : null;
+}
+
+/** Offers *entry* to the header's ⋯ menu while mounted; `null` offers nothing. */
+export function useOfferHeaderHarnessEntry(entry: HeaderHarnessEntry | null) {
+  const setEntry = useContext(HeaderHarnessEntryContext)?.setEntry;
+  const sessionId = entry?.sessionId ?? null;
+  const label = entry?.label ?? null;
+  // The icon and opener are read when used, so the offer is only renewed for a new label.
+  const latest = useRef(entry);
+  latest.current = entry;
+  useEffect(() => {
+    if (!setEntry || sessionId === null || label === null) return;
+    const offered: HeaderHarnessEntry = {
+      sessionId,
+      label,
+      get icon() {
+        return latest.current?.icon ?? null;
+      },
+      open: (returnFocusTo) => latest.current?.open(returnFocusTo),
+    };
+    setEntry(() => offered);
+    return () => setEntry((current) => (current === offered ? null : current));
+  }, [setEntry, sessionId, label]);
+}
+
+/** The harness menu *sessionId*'s composer offers the header, if any. */
+export function useHeaderHarnessEntry(sessionId: string | null): HeaderHarnessEntry | null {
+  const entry = useContext(HeaderHarnessEntryContext)?.entry ?? null;
+  return entry !== null && entry.sessionId === sessionId ? entry : null;
 }

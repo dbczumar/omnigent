@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/apiError";
+import type * as HostsApi from "@/hooks/useHosts";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type {
@@ -23,10 +24,11 @@ const api = vi.hoisted(() => ({
   getOmniAgentSources: vi.fn(),
   readFactorySettings: vi.fn(),
   updateMandate: vi.fn(),
-  getOmniAgentDeletion: vi.fn(),
   deleteOmniAgent: vi.fn(),
+  purgeOmniAgent: vi.fn(),
   getWorkerHarness: vi.fn(),
   setWorkerHarness: vi.fn(),
+  useHosts: vi.fn(),
   getOmniAgentSlackApp: vi.fn(),
   addOmniAgentToSlack: vi.fn(),
   removeOmniAgentFromSlack: vi.fn(),
@@ -45,8 +47,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentThread: api.getOmniAgentThread,
   getOmniAgentSpend: api.getOmniAgentSpend,
   getOmniAgentSources: api.getOmniAgentSources,
-  getOmniAgentDeletion: api.getOmniAgentDeletion,
   deleteOmniAgent: api.deleteOmniAgent,
+  purgeOmniAgent: api.purgeOmniAgent,
   getWorkerHarness: api.getWorkerHarness,
   setWorkerHarness: api.setWorkerHarness,
   getOmniAgentSlackApp: api.getOmniAgentSlackApp,
@@ -65,6 +67,11 @@ vi.mock("@/lib/factoryApi", async (importOriginal) => ({
 vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => api.viewerId() }));
 vi.mock("@/projectHome/useFactoryProject", () => ({
   readFactorySettings: api.readFactorySettings,
+}));
+// The page reads the owner's hosts for the Model group; the host list is set per test.
+vi.mock("@/hooks/useHosts", async (importOriginal) => ({
+  ...(await importOriginal<typeof HostsApi>()),
+  useHosts: api.useHosts,
 }));
 // The real dialogs have their own suites; here only that the page opens them matters.
 vi.mock("@/projectHome/FactoryMandateDialog", () => ({
@@ -175,6 +182,7 @@ beforeEach(() => {
   api.getOmniAgentSources.mockResolvedValue([]);
   api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
   api.listOmniAgentSkills.mockResolvedValue([]);
+  api.useHosts.mockReturnValue({ data: [], isPending: false });
 });
 
 describe("AgentSettingsPage", () => {
@@ -427,23 +435,39 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 
-  it("deletes the agent after confirming what goes with it, then leaves the page", async () => {
+  it("deletes the agent for good after confirming, then leaves the page", async () => {
     api.getOmniAgent.mockResolvedValue(agent());
-    api.getOmniAgentDeletion.mockResolvedValue({
-      object: "omni_agent.deletion",
-      sessions: 2,
-      automations: 0,
-      agents: [],
-    });
-    api.deleteOmniAgent.mockResolvedValue(agent());
+    api.purgeOmniAgent.mockResolvedValue(undefined);
     renderPage();
 
     fireEvent.click(await screen.findByTestId("agent-settings-delete"));
     const summary = await screen.findByTestId("delete-agent-summary");
-    await waitFor(() => expect(summary.textContent).toContain("2 sessions, 0 automations"));
+    expect(summary.textContent).toContain("This cannot be undone.");
     fireEvent.click(screen.getByTestId("delete-agent-confirm"));
-    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    await waitFor(() => expect(api.purgeOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(api.deleteOmniAgent).not.toHaveBeenCalled();
     expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+  });
+
+  it("archives the agent, then leaves the page", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.deleteOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-archive"));
+    await waitFor(() => expect(api.deleteOmniAgent).toHaveBeenCalledWith("a1"));
+    expect(api.purgeOmniAgent).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+  });
+
+  it("lets a Manager archive but only the owner delete", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "alice@example.com", access: "manager", shared: true }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-archive")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-settings-delete")).not.toBeInTheDocument();
   });
 
   it("gives Omni no sharing and Reset instead of Delete", async () => {
@@ -465,6 +489,37 @@ describe("AgentSettingsPage", () => {
     await waitFor(() => expect(api.resetOmni).toHaveBeenCalledTimes(1));
     // Omni follows its board's mandate, so Reset restores that too.
     await waitFor(() => expect(api.updateMandate).toHaveBeenCalledWith("o1", "Be brief."));
+  });
+
+  it("changes the agent's icon from its settings and refreshes the Agents list", async () => {
+    let stored = agent({ icon: "pip" });
+    api.getOmniAgent.mockImplementation(async () => stored);
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) => {
+      stored = { ...stored, ...patch };
+      return stored;
+    });
+    const { invalidate } = renderPage();
+
+    fireEvent.click(await screen.findByTestId("agent-settings-icon"));
+    const palette = await screen.findByTestId("agent-settings-icon-palette");
+    expect(within(palette).getByRole("button", { name: "pip" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(within(palette).getByRole("button", { name: "ducky" }));
+
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { icon: "ducky" }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents"] });
+    await waitFor(() => expect(screen.queryByTestId("agent-settings-icon-palette")).toBeNull());
+  });
+
+  it("gives Omni no icon picker, since it keeps the starfish", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ id: "o1", project_id: "o1", name: "Omni", builtin: "omni", icon: "starfish" }),
+    );
+    renderPage("o1");
+    await screen.findByLabelText("Description");
+    expect(screen.queryByTestId("agent-settings-icon")).toBeNull();
   });
 
   it("saves Omni's description without renaming it", async () => {
@@ -837,6 +892,108 @@ function skillDetail(overrides: Partial<OmniAgentSkillDetail> = {}): OmniAgentSk
     ...overrides,
   };
 }
+
+describe("AgentSettingsPage model", () => {
+  const studio = {
+    host_id: "h-studio",
+    name: "Studio Mac",
+    owner: "me@example.com",
+    status: "online",
+  };
+
+  it("shows the agent's host and the default model and effort a Manager can change", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ model: "sonnet", effort: "low", host_id: "h-studio" }),
+    );
+    api.useHosts.mockReturnValue({ data: [studio], isPending: false });
+    renderPage();
+
+    const group = await screen.findByTestId("agent-settings-model");
+    expect(within(group).getByTestId("agent-settings-host")).toHaveTextContent("Studio Mac");
+    expect(within(group).getByRole("combobox", { name: "Default model" })).toHaveTextContent(
+      "Sonnet",
+    );
+    expect(within(group).getByRole("combobox", { name: "Default effort" })).toHaveTextContent(
+      "Low",
+    );
+  });
+
+  it("saves a picked model and goes back to the default one", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ model: "sonnet" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    const trigger = await screen.findByRole("combobox", { name: "Default model" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "Opus" }));
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { model: "opus" }));
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Default model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Default" }));
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenLastCalledWith("a1", { model: null }),
+    );
+  });
+
+  it("drops the last start for the agent once a model is saved, so new chats use it", async () => {
+    window.localStorage.setItem(
+      "omnigent:project-launch-defaults",
+      JSON.stringify({ a1: { agentId: "x", hostId: "h", workspace: "/w" } }),
+    );
+    api.getOmniAgent.mockResolvedValue(agent({ model: "sonnet" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("combobox", { name: "Default model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Opus" }));
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem("omnigent:project-launch-defaults") ?? "{}"),
+      ).not.toHaveProperty("a1"),
+    );
+  });
+
+  it("saves a picked effort, and the default", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ effort: "high" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("combobox", { name: "Default effort" }));
+    fireEvent.click(screen.getByRole("option", { name: "Low" }));
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { effort: "low" }));
+  });
+
+  it("names the host as the owner's when a Manager can't list it, and Not set without one", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", access: "manager", host_id: "h-ann" }),
+    );
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-host")).toHaveTextContent("The owner's host");
+    cleanup();
+
+    api.getOmniAgent.mockResolvedValue(agent({ host_id: null }));
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-host")).toHaveTextContent("Not set");
+  });
+
+  it("shows an Editor the model, effort and host read-only", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", access: "editor", model: "opus", effort: "medium" }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-model-value")).toHaveTextContent("Opus");
+    expect(screen.getByTestId("agent-settings-effort-value")).toHaveTextContent("Medium");
+    expect(screen.queryByRole("combobox", { name: "Default model" })).not.toBeInTheDocument();
+    expect(api.updateOmniAgent).not.toHaveBeenCalled();
+  });
+});
 
 describe("AgentSettingsPage skills", () => {
   it("lists each skill by name and description", async () => {

@@ -1,4 +1,4 @@
-"""A project's Lead hands work to a shared agent, hears its milestones, and Omni reaches it.
+"""A project's Lead hands work to a shared agent, hears its progress, and Omni reaches it.
 
 Runs through the real server app and its Factory MCP gateway. Dave owns an agent,
 Deploys, and shares it with Alice as an Editor. Alice owns a plain Release board, whose
@@ -115,11 +115,11 @@ def _record_deliveries(client: Any) -> _Deliveries:
     return deliveries
 
 
-async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_milestones(
+async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """Guards the loop: list, file, link, report a milestone, then the lead moves its ticket."""
+    """Guards the loop: list, file, link, report progress, then the lead moves its ticket."""
     client = client_for("factory")
     unregister = _register(client)
     unregister.append(
@@ -370,8 +370,8 @@ async def test_the_lead_tools_refuse_outside_their_lead_sessions(
             client, deploys_lead, LEAD_REPORT_TOOL_NAME, parse_json=False, ticket_id=filed["id"]
         )
         assert failed and text == NO_REQUESTER
-        # Filing pushes its own notice; no milestone report went anywhere.
-        assert not [turn for _, turn in deliveries.turns if "Milestone report" in turn.text]
+        # Filing pushes its own notice; no progress report went anywhere.
+        assert not [turn for _, turn in deliveries.turns if "Progress report" in turn.text]
     finally:
         for undo in unregister:
             undo()

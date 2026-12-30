@@ -130,6 +130,15 @@ def priority_turn(ticket: Ticket, previous: str | None) -> str:
     )
 
 
+def wait_cleared_turn(ticket: Ticket, reason: str) -> str:
+    """The turn a ticket's worker gets when its wait ends, naming why it ended."""
+    name = f"T-{ticket.number}" if ticket.number is not None else "Ticket"
+    return (
+        f"{name} `{ticket.id}` is no longer waiting: {reason}. Read it with "
+        "omnigent_factory__ticket_get and pick the work back up."
+    )
+
+
 def urgent_router_turn(ticket: Ticket, *, worker_told: bool) -> str:
     """The coordinator's turn when a ticket is raised to Urgent."""
     worker = (
@@ -252,8 +261,14 @@ def _event_line(event: TicketEvent, limit: int) -> str:
             shown.add("priority")
     others = sorted(key for key in changes if key not in shown)
     if others:
-        parts.append(f"{', '.join(key.replace('_', ' ') for key in others)} changed")
+        parts.append(
+            f"{', '.join(_CHANGE_NAMES.get(key, key.replace('_', ' ')) for key in others)} changed"
+        )
     return "- " + ("; ".join(parts) if parts else event.kind)
+
+
+#: Change keys whose spoken name isn't just the key with spaces.
+_CHANGE_NAMES = {"sub_task": "sub-task"}
 
 
 def _event_priority(event: TicketEvent) -> int | None:

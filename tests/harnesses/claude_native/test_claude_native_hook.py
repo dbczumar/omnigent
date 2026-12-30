@@ -1367,7 +1367,6 @@ def test_permission_request_hook_leaves_a_question_settled_in_the_terminal_to_cl
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("empty_response", [False, True], ids=["transport-failed", "timed-out"])
 def test_permission_request_hook_leaves_other_unforwarded_tools_to_the_terminal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

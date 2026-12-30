@@ -921,7 +921,12 @@ deployment:
   the host's connection. A run sent to the wrong server fails rather than being
   skipped, as long as the host's row is live (see [Offline hosts](#offline-hosts)).
   An unpinned run on a server without the owner's host fails the same way when one of
-  the owner's host rows is live.
+  the owner's host rows is live. Within `host_reconnect_grace_seconds` of a server
+  start, while hosts are still reconnecting after a deploy, a run waits for the rest
+  of that window for its host before failing `host_offline`. A run that continues a
+  session waits for that session's host. `automation_restart_grace` (on by default)
+  turns the window off. With `serving_capacity` on, a run waits the full grace at any
+  time. Run now never waits.
 - An interrupted occurrence is not retried. Recovery records `failed`, and the
   task waits for its next scheduled time.
 - Each poll reads one page of pending Run now requests, so on a server with many

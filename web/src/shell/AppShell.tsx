@@ -127,7 +127,7 @@ import {
   readInitialWorkspaceTab,
   readPinnedWorkspaceTabs,
 } from "@/lib/workspaceTabPreferences";
-import { OMNI_AGENT_THREAD_LABEL, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
+import { agentOfChat, omniAgentSettingsPath } from "@/lib/omniAgentsApi";
 import {
   Dialog,
   DialogContent,
@@ -177,9 +177,8 @@ import { isFeatureEnabled, isSingleUserMode, SHARING_OFF_REASON } from "@/lib/ca
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import { holdsInitialDraft, isTempConvId, useChatStore } from "@/store/chatStore";
-import { openTasksTab, useSessionTasksActions } from "@/store/sessionTasksActions";
+import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
-import { openTask as focusTask, showTaskDetail, takeNextAgentThreadFocus } from "@/store/taskFocus";
 import { useTaskLinkFocus } from "@/shell/agentTasks/useTaskLinkFocus";
 import { useCanStartSideChat } from "@/hooks/usePermissions";
 import { supportsSideChat } from "@/lib/sideChat";
@@ -593,19 +592,22 @@ function useHeaderConversation(conversationId: string | undefined, conversations
     serverConversationId,
     wrapperLabel:
       activeSession?.labels?.[WRAPPER_LABEL_KEY] ?? activeConv?.labels?.[WRAPPER_LABEL_KEY] ?? null,
-    agentSettingsTo: agentThreadSettingsPath(activeSession?.labels ?? activeConv?.labels),
+    agentSettingsTo: agentThreadSettingsPath(
+      activeSession?.labels ?? activeConv?.labels,
+      activeSession?.projectId ?? activeConv?.project_id,
+    ),
     agentThreadId:
-      activeSession?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
-      activeConv?.labels?.[OMNI_AGENT_THREAD_LABEL] ??
-      null,
+      agentOfChat(activeSession?.labels, activeSession?.projectId) ??
+      agentOfChat(activeConv?.labels, activeConv?.project_id),
   };
 }
 
-/** The Settings page of the agent whose thread this is, from the thread's label. */
+/** The Settings page of the agent this chat talks with, from its labels. */
 export function agentThreadSettingsPath(
   labels: Record<string, string> | undefined | null,
+  projectId?: string | null,
 ): string | undefined {
-  const agentId = labels?.[OMNI_AGENT_THREAD_LABEL];
+  const agentId = agentOfChat(labels, projectId);
   return agentId ? omniAgentSettingsPath(agentId) : undefined;
 }
 
@@ -1182,8 +1184,11 @@ function AppShellImpl() {
     [activeConv?.labels, activeSession?.labels],
   );
   // A person's thread with an agent: its right panel shows the agent's board, not this session's work.
-  const agentThreadLabel = sessionLabels[OMNI_AGENT_THREAD_LABEL];
-  const agentBoardId = agentThreadLabel ? (activeSession?.projectId ?? agentThreadLabel) : null;
+  const agentOfThisChat = agentOfChat(
+    sessionLabels,
+    activeSession?.projectId ?? activeConv?.project_id,
+  );
+  const agentBoardId = agentOfThisChat ? (activeSession?.projectId ?? agentOfThisChat) : null;
   const agentFilesOpen = openFiles.length > 0;
   // An agent chat's own plan shows in a Plan tab beside the agent's Tasks.
   const agentChatTasks = useSessionTasks(
@@ -1200,16 +1205,6 @@ function AppShellImpl() {
     if (readSessionWorkspaceState(conversationId).open !== undefined) return;
     setRightPanelOpenImmediately(true);
   }, [conversationId, agentBoardId, setRightPanelOpenImmediately]);
-  // A Tasks page click on the agent's task, made before this thread existed, focuses it here.
-  const threadCreatedAt = activeConv?.created_at;
-  useEffect(() => {
-    if (!serverConversationId || !agentThreadLabel || threadCreatedAt == null) return;
-    const task = takeNextAgentThreadFocus(agentThreadLabel, threadCreatedAt * 1000);
-    if (!task) return;
-    focusTask(serverConversationId, task);
-    showTaskDetail(serverConversationId);
-    openTasksTab(serverConversationId);
-  }, [serverConversationId, agentThreadLabel, threadCreatedAt]);
   // A hand-over link from another agent, `/c/<thread>?task=T-4`, opens on that task.
   useTaskLinkFocus(serverConversationId, agentBoardId);
   const structurallyReadOnly = readOnlyReasonForSessionLabels(activeSession, activeConv) !== null;
@@ -3990,6 +3985,7 @@ function AppShellImpl() {
                               className="size-12"
                             />
                           }
+                          agent={headerThreadAgent}
                         />
                       ) : (
                         header.leadName && (

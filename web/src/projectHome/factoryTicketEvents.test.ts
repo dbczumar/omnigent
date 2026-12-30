@@ -50,6 +50,22 @@ describe("groupTicketEvents", () => {
     expect(groupTicketEvents(events)).toEqual([[events[0]], events[1], events[2], [events[3]]]);
   });
 
+  it("folds a person's note for agents with the agents' notes, and keeps a person's comment in view", () => {
+    const wake = event(1, "comment", { text: "@Lead Wake", audience: "agents" });
+    const plain = event(2, "comment", { text: "Thanks", audience: "human" });
+    const stallScan = event(3, "execution", {
+      text: "Stalled",
+      system_actor: "board-stall-scanner",
+    });
+    expect(groupTicketEvents([wake, plain, stallScan])).toEqual([[wake], plain, stallScan]);
+    const answer = event(4, "comment", {
+      text: "Go ahead",
+      audience: "agents",
+      cleared_needs_human: true,
+    });
+    expect(groupTicketEvents([answer])).toEqual([answer]);
+  });
+
   it("folds edits at their newest entry and merges adjacent notes without crossing unread", () => {
     const actor = { session_id: "lead" };
     const events = [
@@ -205,10 +221,15 @@ describe("eventSummary", () => {
 
   it("names the sub-tasks cancelled with their task", () => {
     const cancelled = (references: unknown) =>
-      event(1, "updated", { changes: { milestone: { action: "cancelled", references } } });
+      event(1, "updated", { changes: { sub_task: { action: "cancelled", references } } });
     expect(eventSummary(cancelled(["T-3", "T-6"]))).toBe(
       "cancelled its sub-tasks with it: T-3, T-6",
     );
+    // Events stored before the rename still read the same.
+    const stored = event(1, "updated", {
+      changes: { milestone: { action: "cancelled", references: ["T-3"] } },
+    });
+    expect(eventSummary(stored)).toBe("cancelled its sub-task with it: T-3");
     expect(eventSummary(cancelled(["T-3"]))).toBe("cancelled its sub-task with it: T-3");
     expect(eventSummary(cancelled(undefined))).toBe("cancelled its open sub-tasks with it");
   });

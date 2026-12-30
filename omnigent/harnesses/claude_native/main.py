@@ -25,6 +25,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -126,6 +127,7 @@ from omnigent.harnesses.claude_native.bridge import (
     validate_claude_hook_interpreter_compatibility,
 )
 from omnigent.harnesses.claude_native.forwarder import (
+    ServedClaudeModels,
     reset_transcript_forward_state,
     supervise_forwarder,
 )
@@ -523,6 +525,8 @@ class ClaudeNativeUcodeConfig:
     :param subscription_auth: Use the selected claude.ai login without inherited
         API keys or bearer tokens. Claude still owns its model configuration.
     :param catalog_stale: Model discovery failed and the provider models are cached.
+    :param catalog_complete: Every listing behind ``routable_models`` answered, so a
+        model missing from it isn't served.
     """
 
     env: dict[str, str]
@@ -532,6 +536,7 @@ class ClaudeNativeUcodeConfig:
     model_overrides: dict[str, str] = field(default_factory=dict)
     subscription_auth: bool = False
     catalog_stale: bool = False
+    catalog_complete: bool = False
 
     @property
     def require_model(self) -> bool:
@@ -631,6 +636,127 @@ def claude_catalog_serves_model(
     return family is not None and any(
         _claude_family(str(row.get("id") or row.get("model") or "")) == family for row in rows
     )
+
+
+def _claude_family_in(model_id: str) -> str | None:
+    """The Claude family a prefix-free model id names, e.g. ``"opus"``, if any."""
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    parts = model_id.split("-")
+    return next((family for family in CLAUDE_MODEL_FAMILIES if family in parts), None)
+
+
+def claude_served_model_id(served: ServedClaudeModels, model: str) -> str | None:
+    """
+    The id in *served*'s list that *model* names, if any.
+
+    :param served: A resolved launch config.
+    :param model: A model id or family alias, e.g. ``"databricks-claude-opus-5-6"``
+        or ``"opus"``.
+    :returns: The served id as listed, e.g. ``"databricks-claude-opus-5-6"``, or ``None``.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+    from omnigent.models.databricks_model_discovery import CLAUDE_MODEL_FAMILIES
+
+    by_spelling = {
+        normalized_model_id(served_id): served_id for served_id in served.routable_models
+    }
+    spellings = [model]
+    # A family alias launches whatever the provider pinned it to.
+    alias = normalized_model_id(model)
+    if alias in CLAUDE_MODEL_FAMILIES:
+        pinned = served.env.get(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL")
+        if pinned:
+            spellings.append(pinned)
+    return next(
+        (
+            by_spelling[normalized_model_id(s)]
+            for s in spellings
+            if normalized_model_id(s) in by_spelling
+        ),
+        None,
+    )
+
+
+def claude_model_left_service(
+    at_launch: ServedClaudeModels,
+    now: ServedClaudeModels | None,
+    model: str,
+) -> tuple[str, str | None, str] | None:
+    """
+    Whether the provider served *model* at launch and has stopped serving it.
+
+    Only a fresh served list that every listing answered counts, from the same endpoint,
+    so a failed or partial discovery, or a spelling the launch list never named, never
+    reads as the model leaving.
+
+    :param at_launch: The config the pane launched with.
+    :param now: The same provider's config resolved again now, or ``None``.
+    :param model: The turn's model, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: The dropped model's name, a served model to offer and the dropped id as
+        listed, e.g. ``("Opus 5.6", "Opus 5.5", "databricks-claude-opus-5-6")``, or
+        ``None`` while it is still served.
+    """
+    if (
+        now is None
+        or now.catalog_stale
+        or not now.catalog_complete
+        or not now.routable_models
+        or now.env.get("ANTHROPIC_BASE_URL") != at_launch.env.get("ANTHROPIC_BASE_URL")
+    ):
+        return None
+    # The pane keeps the pins it launched with, so an alias means its launch-time id.
+    dropped = claude_served_model_id(at_launch, model)
+    if dropped is None or claude_served_model_id(now, dropped) is not None:
+        return None
+    offered = claude_alternative_model(now, dropped) or now.routable_models[0]
+    return claude_model_label(dropped), claude_model_label(offered), dropped
+
+
+def claude_alternative_model(served: ServedClaudeModels, model: str) -> str | None:
+    """
+    A served model to offer in place of *model*: the first of its family, else the default.
+
+    :param served: The provider's served list.
+    :param model: The model to replace, as listed, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: Another listed id, e.g. ``"databricks-claude-opus-5-5"``, or ``None``.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    replaced = normalized_model_id(model)
+    others = [
+        served_id
+        for served_id in served.routable_models
+        if normalized_model_id(served_id) != replaced
+    ]
+    family = _claude_family_in(replaced)
+    default = (
+        served.model
+        if served.model is not None and normalized_model_id(served.model) != replaced
+        else None
+    )
+    return next(
+        (
+            served_id
+            for served_id in others
+            if family is not None and _claude_family_in(normalized_model_id(served_id)) == family
+        ),
+        default or (others[0] if others else None),
+    )
+
+
+def claude_model_label(model: str) -> str:
+    """
+    A person-facing name for a Claude model id.
+
+    :param model: A model id, e.g. ``"databricks-claude-opus-5-6"``.
+    :returns: e.g. ``"Opus 5.6"``, or *model* when it names no Claude family.
+    """
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    normalized = normalized_model_id(model)
+    family = _claude_family_in(normalized)
+    return _claude_model_display_name(family, normalized) if family is not None else model
 
 
 def claude_catalog_launch_spelling(
@@ -1116,6 +1242,7 @@ def _claude_model_probe_launch(
     extra_args: Sequence[str] = (),
     *,
     stream_input: bool = False,
+    prompt: str = "/model",
 ) -> tuple[str, list[str]]:
     """
     Resolve probe command and arguments without constructing the launch environment.
@@ -1123,6 +1250,7 @@ def _claude_model_probe_launch(
     :param claude_config: The resolved native launch config, or ``None``.
     :param extra_args: Appended CLI args (e.g. ``--model <alias>``).
     :param stream_input: Send control requests and /model over stdin.
+    :param prompt: The headless prompt when not streaming input, e.g. ``"/model"``.
     :returns: ``(command, launch_args)`` shared by discovery and its cache key.
     """
     from omnigent.claude_launcher import resolve_claude_launch
@@ -1134,7 +1262,7 @@ def _claude_model_probe_launch(
     if stream_input:
         args.extend(("--input-format", "stream-json"))
     else:
-        args.append("/model")
+        args.append(prompt)
     args.extend(["--output-format", "stream-json", "--verbose"])
     # The probe asks one client-side question; the MCP fleet, session
     # persistence, and background chatter are irrelevant startup weight.
@@ -1159,10 +1287,11 @@ def _claude_model_probe_invocation(
     extra_args: Sequence[str] = (),
     *,
     stream_input: bool = False,
+    prompt: str = "/model",
 ) -> tuple[str, list[str], dict[str, str]]:
     """Assemble a headless probe with the terminal's launch and auth environment."""
     command, launch_args = _claude_model_probe_launch(
-        claude_config, extra_args, stream_input=stream_input
+        claude_config, extra_args, stream_input=stream_input, prompt=prompt
     )
     env = dict(os.environ)
     env.update(build_native_claude_terminal_env(claude_config))
@@ -1412,6 +1541,74 @@ async def _run_claude_model_probe(
         if not stream_input or _parse_claude_picker_models(text) is None:
             return None
     return text
+
+
+#: The one-word prompt that asks a model whether it answers, and its bound.
+CLAUDE_MODEL_ANSWER_PROMPT = "Reply with the single word: ok"
+_CLAUDE_MODEL_ANSWER_TIMEOUT_S = 20.0
+
+#: :func:`_claude_model_probe_invocation` for callers outside this module.
+claude_model_probe_invocation = _claude_model_probe_invocation
+
+
+def claude_model_answer_args(model: str) -> tuple[str, ...]:
+    """The CLI args that point a headless probe at *model* for a single reply."""
+    return ("--model", model, "--max-turns", "1")
+
+
+async def claude_model_answers(
+    invocation: tuple[str, list[str], dict[str, str]],
+    *,
+    timeout_s: float = _CLAUDE_MODEL_ANSWER_TIMEOUT_S,
+) -> bool:
+    """
+    Whether a model answers one headless prompt in time, through the terminal's auth.
+
+    The probe runs in an empty scratch directory without session persistence or
+    hooks, so it leaves no session, transcript or project memory behind. A refusal,
+    an error reply, a crash or a reply slower than *timeout_s* all read as no answer.
+
+    :param invocation: ``(command, args, env)`` from :data:`claude_model_probe_invocation`
+        with :data:`CLAUDE_MODEL_ANSWER_PROMPT` and :func:`claude_model_answer_args`.
+    :param timeout_s: Seconds to wait for the reply.
+    :returns: ``True`` only for a successful reply.
+    """
+    command, launch_args, env = invocation
+    with tempfile.TemporaryDirectory(prefix="omnigent-claude-answer-") as scratch:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *_proc.pipe_supervised_command(command, *launch_args),
+                cwd=scratch,
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                **_proc.spawn_kwargs(),
+            )
+        except OSError:
+            _logger.warning("Claude model answer probe could not launch the claude CLI")
+            return False
+        _proc.remember_process_group(process)
+        try:
+            async with asyncio.timeout(timeout_s):
+                stdout, _ = await process.communicate()
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            _proc.kill_tree(process)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return False
+        finally:
+            close_subprocess_transport(process)
+    for line in stdout.decode(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            return event.get("is_error") is False and event.get("subtype") == "success"
+    return False
 
 
 def _parse_claude_legacy_models(stdout: str) -> list[dict[str, Any]]:
@@ -3585,6 +3782,7 @@ def _ucode_config_for_profile(
     claude_models = dict(workspace_state.claude_models)
     routable_models: tuple[str, ...] = ()
     catalog_stale = False
+    catalog_complete = False
     if refresh_models:
         live_models: dict[str, str] | None = None
         try:
@@ -3592,6 +3790,7 @@ def _ucode_config_for_profile(
             # A copy: the fable filter below must not edit the remembered catalog.
             live_models = dict(live_catalog.families)
             routable_models = live_catalog.model_ids
+            catalog_complete = live_catalog.complete
         except Exception as exc:
             catalog_stale = True
             # Recoverable fallback; frames are debug-only so a TTY-mirrored
@@ -3706,6 +3905,7 @@ def _ucode_config_for_profile(
         # Keep that translation here; launch consumers treat ids as opaque.
         model_overrides=served_canonical_overrides(routable_models),
         catalog_stale=catalog_stale,
+        catalog_complete=catalog_complete,
     )
 
 

@@ -204,7 +204,7 @@ export function settingsNavGroups(
   if (adminItems.length > 0) groups.push({ title: "Admin", items: adminItems });
   groups.push({
     title: "Archived",
-    items: [{ id: "archived", label: "Archived sessions", icon: ArchiveIcon }],
+    items: [{ id: "archived", label: "Archived", icon: ArchiveIcon }],
   });
   return groups;
 }

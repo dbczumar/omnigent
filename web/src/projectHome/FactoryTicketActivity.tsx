@@ -119,7 +119,7 @@ function useEntryActor(
     !event.system && !agent && !role ? event.session_id : null,
   );
   if (event.system) {
-    // A move the board made itself, such as a task closing when its milestones finish.
+    // A move the board made itself, such as a task closing when its sub-tasks finish.
     const moved =
       event.kind === "updated" &&
       typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";

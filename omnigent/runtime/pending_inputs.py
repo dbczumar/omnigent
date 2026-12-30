@@ -1186,6 +1186,29 @@ def has_pending(conversation_id: str) -> bool:
         )
 
 
+#: Stages where a runner holds the message but no turn has started on it.
+_RUNNER_HELD_STAGES = frozenset({"forward_accepted"})
+
+
+def runner_held_conversation_ids() -> list[str]:
+    """
+    List the sessions holding a message a runner accepted but no turn started on.
+
+    :returns: Conversation ids with at least one live, uninterrupted entry whose
+        last delivery stage says a runner took it, in the current workspace.
+    """
+    with _lock:
+        now = _now()
+        return [
+            conversation_id
+            for conversation_id, entries in _pending.items()
+            if any(
+                not entry.interrupted and entry.last_delivery_stage in _RUNNER_HELD_STAGES
+                for _pending_id, entry in _active_entries(entries, now)
+            )
+        ]
+
+
 def has_recent_web_input(conversation_id: str) -> bool:
     """
     Report whether a web prompt recorded within the TTL is still awaiting its mirror.

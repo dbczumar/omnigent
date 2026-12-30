@@ -708,15 +708,30 @@ def budget_exhausted_message(model: str | None, fallback_model: str | None) -> s
     """The one line a chat shows when the gateway refused a turn for budget.
 
     :param model: The model that ran out, e.g. ``"claude-opus-5-6"``, if known.
-    :param fallback_model: The model the chat moved to and continues on, if any.
+    :param fallback_model: The model the chat moved to, if any; the person's Retry
+        continues the turn on it.
     """
     subject = _budget_subject(model)
     if fallback_model:
         return (
             f"{subject} is used up, so this chat switched to "
-            f"{_short_model_name(fallback_model)} and is continuing."
+            f"{_short_model_name(fallback_model)}. Retry to keep going on it."
         )
     return f"{subject} is used up. Pick another model to keep going."
+
+
+def model_unavailable_message(model: str, suggestion: str | None) -> str:
+    """The one line a chat shows when its model stopped being served mid-session.
+
+    :param model: The model's name, e.g. ``"Opus 5.6"``.
+    :param suggestion: A served model to offer, e.g. ``"Opus 5.5"``, if any.
+    """
+    if suggestion:
+        return (
+            f"{model} isn't available right now. Pick another model, such as "
+            f"{suggestion}, to keep going."
+        )
+    return f"{model} isn't available right now. Pick another model to keep going."
 
 
 def diagnose_client_update_required(message: str) -> FailureDiagnosis | None:

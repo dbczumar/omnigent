@@ -6411,6 +6411,7 @@ def _publish_status(
     status_intake: int | None = None,
     status_at_intake: str | None = None,
     stored_elsewhere: bool = False,
+    settles_scheduled_run: bool = True,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -6438,6 +6439,9 @@ def _publish_status(
         run, logged a failure and resolved a sticky ``failed``, so this one only updates
         its caches and streams. It takes no intake, so an edge this instance is still
         preparing isn't dropped as stale behind it.
+    :param settles_scheduled_run: Whether a terminal edge may settle the session's
+        running scheduled run. ``False`` for an edge that only frees waiting tabs
+        and reports no turn of its own.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -6488,7 +6492,9 @@ def _publish_status(
         )
         # Completion belongs to the ended turn, even when a newer turn is running.
         # The store transitions a scheduled run only while that run is still running.
-        if status == "idle" and scheduled_run_outcome != "failed":
+        if not settles_scheduled_run:
+            pass
+        elif status == "idle" and scheduled_run_outcome != "failed":
             session_live_state.persist_scheduled_run_completion(
                 session_id, "succeeded", turn_completed=turn_completed
             )
@@ -6634,7 +6640,7 @@ def _publish_status(
     # the common case: interactive (non-scheduled) conversations have no
     # running run, and the reverse lookup cheaply returns None. running/waiting
     # edges are skipped entirely so the hot path pays nothing mid-turn.
-    if stored_elsewhere:
+    if stored_elsewhere or not settles_scheduled_run:
         pass
     elif scheduled_run_outcome == "failed":
         session_live_state.persist_scheduled_run_completion(
@@ -8335,11 +8341,6 @@ async def move_agent_legacy_auto_pick(
 _LEGACY_AUTO_PICK_TRIED: set[str] = set()
 
 
-#: What a session sends itself after a budget fallback; the turn the gateway refused
-#: is still in the agent's context.
-BUDGET_FALLBACK_CONTINUE_TEXT = "Please continue from where you left off."
-
-
 async def fall_back_agent_from_exhausted_budget(
     conv: Conversation,
     conversation_store: ConversationStore,
@@ -8363,47 +8364,6 @@ async def fall_back_agent_from_exhausted_budget(
     return await fall_back_from_exhausted_budget(
         conv, conversation_store, harness, _agent_model_options(host_registry, host_conn)
     )
-
-
-def _latest_user_message_author(
-    conversation_store: ConversationStore, session_id: str
-) -> str | None:
-    page = conversation_store.list_items(
-        session_id, limit=_EXTERNAL_STATUS_ASSISTANT_SCAN_LIMIT, order="desc", type="message"
-    )
-    for item in page.data:
-        if isinstance(item.data, MessageData) and item.data.role == "user":
-            return item.created_by
-    return None
-
-
-async def continue_after_budget_fallback(
-    app: Any, conv: Conversation, conversation_store: ConversationStore
-) -> None:
-    """Send the session one continuation, as its last sender, on the model it moved to."""
-    from omnigent.server.startup_inputs import deliver_turn
-
-    inputs = getattr(app.state, "session_inputs", None)
-    if inputs is None:
-        return
-    try:
-        # Re-read: the turn must carry the model and pending switch the fallback wrote.
-        fresh = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
-        if fresh is None:
-            return
-        author = await asyncio.to_thread(_latest_user_message_author, conversation_store, conv.id)
-        await deliver_turn(
-            app,
-            inputs,
-            fresh,
-            BUDGET_FALLBACK_CONTINUE_TEXT,
-            user_id=author,
-            stable_id=secrets.token_hex(16),
-        )
-    except Exception:  # noqa: BLE001
-        _logger.warning(
-            "Couldn't continue session %s on its fallback model", conv.id, exc_info=True
-        )
 
 
 async def repin_budget_exhausted_session(
@@ -13729,9 +13689,10 @@ def _reject_server_reserved_label_seed(
             f"label {WORKTREE_ROOT_LABEL_KEY!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
     from omnigent.session_level_cap import reject_level_cap_labels
 
-    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL):
+    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL, TASK_CHAT_LABEL_KEY):
         if server_key in labels:
             raise OmnigentError(
                 f"label {server_key!r} is server-internal and cannot be set by clients",

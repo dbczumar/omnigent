@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import type { GlobalTask } from "@/lib/globalTasksApi";
+import type { GlobalTask, RecoveryAsk } from "@/lib/globalTasksApi";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
   filterOptions,
   groupTasks,
   isOverdue,
+  NO_CATEGORY,
   NO_PROJECT,
+  needsYouItemCount,
 } from "@/pages/globalTasks/taskGrouping";
 
 function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
@@ -31,7 +33,6 @@ function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
     needs_you: false,
     needs_human: null,
     mine: true,
-    stuck: false,
     ...overrides,
   };
 }
@@ -51,19 +52,50 @@ describe("taskGrouping", () => {
     }
   });
 
-  it("orders by stuck, then nearest target date, then oldest", () => {
+  it("lists first the questions whose answers hold up the most tasks", () => {
+    const waiting = (id: string) => ({
+      project_id: "p-a",
+      ticket_id: id,
+      number: null,
+      title: id,
+      ask: null,
+      needs_human: null,
+    });
+    const tasks = [
+      task("urgent-alone", { needs_you: true, priority: "urgent" }),
+      task("parent", {
+        needs_you: true,
+        priority: "low",
+        ask_needs_you: true,
+        waiting_on_all: [waiting("s1"), waiting("s2")],
+      }),
+      // Sub-tasks still working don't wait on the viewer's answer.
+      task("busy-subtasks", {
+        needs_you: true,
+        priority: "high",
+        progress: { done: 0, total: 5, state: "in_progress" },
+      }),
+      task("old-alone", { needs_you: true, priority: "urgent", created_at: 1 }),
+    ];
+    expect(groupTasks(tasks, "state").needsYou.map((t) => t.id)).toEqual([
+      "parent",
+      "old-alone",
+      "urgent-alone",
+      "busy-subtasks",
+    ]);
+  });
+
+  it("orders by nearest target date, then oldest", () => {
     const groups = groupTasks(
       [
         task("late", { target_date: "2027-02-01" }),
         task("none-old", { created_at: 1 }),
         task("soon", { target_date: "2027-01-01" }),
-        task("stuck", { stuck: true }),
         task("none-new", { created_at: 50 }),
       ],
       "project",
     );
     expect(groups.active[0].tasks.map((t) => t.id)).toEqual([
-      "stuck",
       "soon",
       "late",
       "none-old",
@@ -71,28 +103,97 @@ describe("taskGrouping", () => {
     ]);
   });
 
-  it("groups a flagged task as Stuck, whether or not it has started", () => {
+  it("has no Stuck group or filter, even for an older server's flagged task", () => {
     const groups = groupTasks(
-      [
-        task("working"),
-        task("never-started", { started: false, stuck: true }),
-        task("stalled", { stuck: true }),
-        task("waiting", { started: false }),
-      ],
+      [task("working"), task("stalled", { stuck: true }), task("waiting", { started: false })],
       "state",
     );
     expect(groups.active.map((group) => [group.title, group.tasks.map((t) => t.id)])).toEqual([
-      ["Stuck", ["never-started", "stalled"]],
-      ["In progress", ["working"]],
-      ["Not started", ["waiting"]],
+      ["In progress", ["working", "stalled", "waiting"]],
     ]);
-    const options = filterOptions([task("never-started", { started: false, stuck: true })], {
-      doneOpen: false,
-    });
-    expect(options.state.map((option) => option.label)).toEqual(["Stuck"]);
+    const options = filterOptions([task("stalled", { stuck: true })], { doneOpen: false });
+    expect(options.state.map((option) => option.label)).toEqual(["In progress"]);
   });
 
-  it("sets tasks nobody has picked up apart from those in progress", () => {
+  describe("recovery asks", () => {
+    const restart: RecoveryAsk = {
+      id: "r-1",
+      question: "It hasn't picked up new work in 5h. Restart it?",
+      options: [
+        { id: "restart_agent", label: "Restart" },
+        { id: "leave", label: "Leave it" },
+      ],
+      ticket_ids: ["a", { project_id: "p-b", ticket_id: "b" }],
+      raised_at: 10,
+      cause: { kind: "receiver_down", agent: "Builder" },
+    };
+
+    it("lists each stalled task as its own Needs you row, through its ask", () => {
+      const tasks = [
+        task("a"),
+        task("b", { project_id: "p-b" }),
+        // Same ticket id on another board isn't covered by a board-qualified entry.
+        task("b", { project_id: "p-c" }),
+        task("c", { ask: { reason: "question", question: "Which?", recovery_id: "r-1" } }),
+        task("asked", { needs_you: true }),
+      ];
+      const groups = groupTasks(tasks, "state", [restart]);
+      const key = (t: GlobalTask) => `${t.project_id}/${t.id}`;
+      expect(groups.needsYou.map(key)).toEqual(["p-a/a", "p-b/b", "p-a/c", "p-a/asked"]);
+      expect([...groups.recoveries.values()]).toEqual([restart, restart, restart]);
+      expect(groups.active.flatMap((g) => g.tasks.map(key))).toEqual(["p-c/b"]);
+      expect(needsYouItemCount(tasks, [restart])).toBe(4);
+    });
+
+    it("answers a task through the ask it names, before an older one that lists it", () => {
+      const newer: RecoveryAsk = { ...restart, id: "r-2", raised_at: 20, ticket_ids: [] };
+      const tasks = [task("a", { ask: { reason: "question", question: "?", recovery_id: "r-2" } })];
+      expect(groupTasks(tasks, "state", [restart, newer]).recoveries.get("p-a\u0000a")).toBe(newer);
+    });
+
+    it("sorts a stalled task among the questions by priority", () => {
+      const tasks = [
+        task("low", { needs_you: true, priority: "low" }),
+        task("a", { priority: "urgent" }),
+      ];
+      expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual(["a", "low"]);
+    });
+
+    it("puts a stall holding up several listed tasks before a question about one", () => {
+      const tasks = [
+        task("urgent", { needs_you: true, priority: "urgent" }),
+        task("a", { priority: "low" }),
+        task("b", { project_id: "p-b", priority: "low" }),
+      ];
+      expect(groupTasks(tasks, "state", [restart]).needsYou.map((t) => t.id)).toEqual([
+        "a",
+        "b",
+        "urgent",
+      ]);
+      // A covered task that's done or not listed holds nothing up.
+      const alone = [tasks[0], tasks[1], task("b", { project_id: "p-b", state: "done" })];
+      expect(groupTasks(alone, "state", [restart]).needsYou.map((t) => t.id)).toEqual([
+        "urgent",
+        "a",
+      ]);
+    });
+
+    it("leaves a done task out of its ask", () => {
+      const groups = groupTasks([task("a", { state: "done" }), task("z")], "state", [restart]);
+      expect(groups.recoveries.size).toBe(0);
+      expect(groups.needsYou).toEqual([]);
+      expect(needsYouItemCount([task("z")], [restart])).toBe(0);
+    });
+  });
+
+  it("files a newer server's needs_you state under In progress in the State filter", () => {
+    const options = filterOptions([task("a", { state: "needs_you" }), task("b")], {
+      doneOpen: false,
+    }).state;
+    expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
+  });
+
+  it("lists tasks nobody has picked up under In progress, and filters them apart", () => {
     const tasks = [
       task("working"),
       task("waiting", { started: false }),
@@ -102,8 +203,7 @@ describe("taskGrouping", () => {
     ];
     const groups = groupTasks(tasks, "state");
     expect(groups.active.map((g) => [g.title, g.tasks.map((t) => t.id)])).toEqual([
-      ["In progress", ["working", "older-server"]],
-      ["Not started", ["waiting"]],
+      ["In progress", ["working", "waiting", "older-server"]],
     ]);
     const options = filterOptions(tasks, { doneOpen: false }).state;
     expect(options.map((option) => [option.label, option.count])).toEqual([
@@ -180,6 +280,43 @@ describe("taskGrouping", () => {
       agent: ["agent:p-omni"],
     });
     expect(onlyOmni.map((t) => t.id)).toEqual(["o"]);
+  });
+
+  it("filters by category, ignoring case, and by a ticket label", () => {
+    const tasks = [
+      task("a", {
+        category: "Incidents",
+        labels: [
+          { key: "category", value: "Incidents" },
+          { key: "area", value: "billing" },
+        ],
+      }),
+      task("b", { category: "incidents", labels: [{ key: "assignee", value: "x" }] }),
+      task("c", { category: "Releases", labels: [{ key: "area", value: "billing" }] }),
+      task("d"),
+    ];
+    const options = filterOptions(tasks, { doneOpen: false });
+    expect(options.category).toEqual([
+      { value: "incidents", label: "Incidents", count: 2 },
+      { value: "releases", label: "Releases", count: 1 },
+      { value: NO_CATEGORY, label: "No category", count: 1 },
+    ]);
+    // The category and assignee labels have their own facets, so Label offers only the rest.
+    expect(options.label.map((option) => option.value)).toEqual(["area=billing"]);
+    expect(options.label[0].count).toBe(2);
+    const incidents = applyTaskFilters(tasks, { ...EMPTY_TASK_FILTERS, category: ["incidents"] });
+    expect(incidents.map((t) => t.id)).toEqual(["a", "b"]);
+    const billingIncidents = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: ["incidents"],
+      label: ["area=billing"],
+    });
+    expect(billingIncidents.map((t) => t.id)).toEqual(["a"]);
+    const uncategorized = applyTaskFilters(tasks, {
+      ...EMPTY_TASK_FILTERS,
+      category: [NO_CATEGORY],
+    });
+    expect(uncategorized.map((t) => t.id)).toEqual(["d"]);
   });
 
   it("flags only unfinished tasks whose target date has passed", () => {

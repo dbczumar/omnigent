@@ -1,7 +1,13 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { isModelPickerHotkey, useModelPickerHotkey } from "./useModelPickerHotkey";
+import {
+  isModelPickerHotkey,
+  requestModelPicker,
+  useModelPickerAvailable,
+  useModelPickerHotkey,
+  useModelPickerRequests,
+} from "./useModelPickerHotkey";
 
 afterEach(() => {
   cleanup();
@@ -146,5 +152,27 @@ describe("useModelPickerHotkey", () => {
     press({ code: "KeyM", ctrlKey: true, shiftKey: true });
 
     expect(onOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("useModelPickerRequests", () => {
+  it("opens only the named session's picker, and only while enabled", () => {
+    const onOpen = vi.fn();
+    const { result: available } = renderHook(() => useModelPickerAvailable("conv_a"));
+    const { rerender, unmount } = renderHook(
+      ({ enabled }) => useModelPickerRequests("conv_a", onOpen, enabled),
+      { initialProps: { enabled: false } },
+    );
+    expect(available.current).toBe(false);
+    expect(requestModelPicker("conv_a")).toBe(false);
+    rerender({ enabled: true });
+    expect(available.current).toBe(true);
+    expect(requestModelPicker("conv_b")).toBe(false);
+    expect(requestModelPicker("conv_a")).toBe(true);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(available.current).toBe(false);
+    expect(requestModelPicker("conv_a")).toBe(false);
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });

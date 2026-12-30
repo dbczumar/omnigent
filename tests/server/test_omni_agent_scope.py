@@ -118,7 +118,7 @@ async def _ids(client: Any, thread: dict[str, str], tool: str, **arguments: Any)
     return {item["id"] for item in page["data"]}
 
 
-async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
+async def test_a_persons_chat_reads_only_their_tasks_and_sub_tasks(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -132,22 +132,22 @@ async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
         alice_task = await _task(client, alice, "Release notes for the spring launch")
         bob_task = await _task(client, bob, "Release checklist for the beta")
         # A sub-task of Alice's task, and one of Bob's.
-        failed, milestone = await _call(
+        failed, sub_task = await _call(
             client, alice, "ticket_create", title="Draft merged", related_ids=[alice_task]
         )
-        assert not failed, milestone
-        failed, bob_milestone = await _call(
+        assert not failed, sub_task
+        failed, bob_sub_task = await _call(
             client, bob, "ticket_create", title="Checklist reviewed", related_ids=[bob_task]
         )
-        assert not failed, bob_milestone
+        assert not failed, bob_sub_task
         tickets = SqlAlchemyProjectTicketStore(db_uri)
         stored = tickets.get_ticket(project_id, alice_task)
         assert stored is not None and stored.requested_by == ALICE
 
-        # Bob's chat can't get, read events for, or reach Alice's task or its milestone.
+        # Bob's chat can't get, read events for, or reach Alice's task or its sub-task.
         for tool, arguments in [
             ("ticket_get", {"ticket_id": alice_task}),
-            ("ticket_get", {"ticket_id": milestone["id"]}),
+            ("ticket_get", {"ticket_id": sub_task["id"]}),
             ("ticket_events", {"ticket_id": alice_task}),
             ("ticket_sessions", {"ticket_id": alice_task}),
             ("ticket_related", {"ticket_id": alice_task}),
@@ -160,7 +160,7 @@ async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
             assert failed and text == OUT_OF_SCOPE, (tool, text)
 
         # Listing and searching show Bob only his own work.
-        assert await _ids(client, bob, "ticket_list") == {bob_task, bob_milestone["id"]}
+        assert await _ids(client, bob, "ticket_list") == {bob_task, bob_sub_task["id"]}
         assert await _ids(client, bob, "ticket_search", query="release") == {bob_task}
         failed, text = await _call(client, bob, "ticket_summary", parse_json=False)
         assert failed and text == SUMMARY_REFUSED
@@ -174,12 +174,12 @@ async def test_a_persons_chat_reads_only_their_tasks_and_milestones(
         )
         assert failed and text == OUT_OF_SCOPE
 
-        # Alice's chat reads her task and its milestone, and not Bob's.
-        failed, got = await _call(client, alice, "ticket_get", ticket_id=milestone["id"])
+        # Alice's chat reads her task and its sub-task, and not Bob's.
+        failed, got = await _call(client, alice, "ticket_get", ticket_id=sub_task["id"])
         assert not failed and got["title"] == "Draft merged"
-        assert await _ids(client, alice, "ticket_list") == {alice_task, milestone["id"]}
-        # Relations are stored on the milestone, pointing at its task.
-        assert await _ids(client, alice, "ticket_related", ticket_id=milestone["id"]) == {
+        assert await _ids(client, alice, "ticket_list") == {alice_task, sub_task["id"]}
+        # Relations are stored on the sub-task, pointing at its task.
+        assert await _ids(client, alice, "ticket_related", ticket_id=sub_task["id"]) == {
             alice_task
         }
         failed, text = await _call(

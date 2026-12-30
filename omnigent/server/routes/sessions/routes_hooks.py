@@ -744,19 +744,26 @@ def register_hooks_routes(
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
             from omnigent.omni_agents.unprompted import (
-                front_lead_runs_unprompted,
+                FRONT_LEAD_HAND_OFF_MESSAGE,
+                front_lead_prompt_answer,
                 is_read_only_factory_lookup,
             )
 
-            if is_read_only_factory_lookup(tool_name) or await asyncio.to_thread(
-                front_lead_runs_unprompted, factory, conv, tool_name
-            ):
+            answer = (
+                "allow"
+                if is_read_only_factory_lookup(tool_name)
+                else await asyncio.to_thread(front_lead_prompt_answer, factory, conv, tool_name)
+            )
+            if answer is not None:
+                decision: dict[str, Any] = {"behavior": answer}
+                if answer == "deny":
+                    decision["message"] = FRONT_LEAD_HAND_OFF_MESSAGE
                 return Response(
                     content=json.dumps(
                         {
                             "hookSpecificOutput": {
                                 "hookEventName": "PermissionRequest",
-                                "decision": {"behavior": "allow"},
+                                "decision": decision,
                             }
                         }
                     ),

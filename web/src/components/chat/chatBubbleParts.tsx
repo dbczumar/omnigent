@@ -71,6 +71,7 @@ import {
   TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { StoppedTurnLine } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
 import { TicketUpdatePreview } from "./TicketUpdateCards";
 import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
@@ -367,6 +368,8 @@ export function buildPendingBubbles(
       // which show no timestamp rather than a re-stamped render time.
       ...(p.createdAtS !== undefined ? { createdAtS: p.createdAtS } : {}),
       ...(p.uploadFailure !== undefined ? { uploadFailure: p.uploadFailure } : {}),
+      // A saved app note stays the app's note while it waits, as it does once delivered.
+      ...(p.origin !== undefined ? { origin: p.origin } : {}),
     };
   });
 }
@@ -1579,6 +1582,7 @@ function UserBubble({
   // Another session's message is never one: it keeps its sender attribution.
   if (!origin && images.length === 0 && fileChips.length === 0) {
     const parsed = parseSystemMessage(text, { origin: bubble.origin });
+    if (parsed?.kind === "interrupted") return <StoppedTurnLine itemId={bubble.itemId} />;
     if (parsed) return <SystemMessageView message={parsed} />;
   }
   if (ticketUpdate) {

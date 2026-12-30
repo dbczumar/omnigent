@@ -87,7 +87,8 @@ import {
 import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
-  MobileHeaderTitleSlot,
+  HeaderTitleSlot,
+  useHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
@@ -465,12 +466,17 @@ export function ChatHeader({
   const hasPageTitle = !conversationId && pageTitle !== undefined;
   // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
   const agentChat = agentThreadId !== null && !isChildSession;
+  const offeredHarnessEntry = useHeaderHarnessEntry(conversationId ?? null);
+  // A phone's agent chat keeps its bar for the agent's name: the harness menu opens from ⋯.
+  const harnessEntry = isMobile && agentChat ? offeredHarnessEntry : null;
   const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
     agentChat && threadAgent && threadAgent.builtin !== "omni" && canEditOmniAgent(threadAgent)
       ? threadAgent
       : null;
+  // Its owner and Managers rename it, as they share it; Omni keeps its name.
+  const renamableAgent = shareableAgent;
   const [sharingAgent, setSharingAgent] = useState(false);
   const canShare = agentChat ? shareableAgent !== null : canShareSession;
   const share = agentChat ? () => setSharingAgent(true) : onShare;
@@ -653,6 +659,8 @@ export function ChatHeader({
         agentChat={agentChat}
         agentName={threadAgent?.name ?? null}
         agentSettingsTo={isChildSession ? null : agentSettingsTo}
+        renameAgent={renamableAgent}
+        harnessEntry={harnessEntry}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -709,7 +717,7 @@ export function ChatHeader({
   // The agent stands in for the session title; a nested-agents switcher still follows it.
   const titleSlot = threadAgent ? (
     <>
-      <AgentChatTitle agent={threadAgent} />
+      <AgentChatTitle agent={threadAgent} renamable={!isMobile && renamableAgent !== null} />
       {familyMenu}
     </>
   ) : !pending && !isMobile && actionConversation && !isChildSession ? (
@@ -821,7 +829,7 @@ export function ChatHeader({
           />
         )}
         {hasPageTitle && pageTitle}
-        {isMobile && !conversationId && !hasPageTitle && !settingsMode && <MobileHeaderTitleSlot />}
+        {!conversationId && !hasPageTitle && !settingsMode && <HeaderTitleSlot />}
       </div>
 
       <MobileHeaderButtonGroup
@@ -880,7 +888,17 @@ export function ChatHeader({
           </Tooltip>
         )}
         {isMobile && !settingsMode && (
-          <MobileHeaderControlsSlot sessionId={conversationId ?? null} />
+          <MobileHeaderControlsSlot
+            sessionId={conversationId ?? null}
+            // The agent's bar's tighter gaps, so its name keeps the room.
+            className={cn(
+              agentChat && "max-md:gap-1",
+              // Still mounted, as the anchor the menu opens from, but takes no room.
+              isMobile &&
+                agentChat &&
+                "relative [&>[data-header-harness]]:invisible [&>[data-header-harness]]:absolute [&>[data-header-harness]]:right-0 [&>[data-header-harness]]:bottom-0 [&>[data-header-harness]]:size-0 [&>[data-header-harness]]:overflow-hidden",
+            )}
+          />
         )}
         {/* Other users currently viewing this session (presence).
             Self-contained — reads the chat store directly, renders

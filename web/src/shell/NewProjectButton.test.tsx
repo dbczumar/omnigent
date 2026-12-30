@@ -36,7 +36,8 @@ vi.mock("@/lib/CapabilitiesContext", async (importOriginal) => ({
   useServerInfo: () => mocks.serverInfo,
 }));
 
-vi.mock("@/hooks/useConversations", () => ({
+vi.mock("@/hooks/useConversations", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useCreateProject: () => ({
     mutate: mocks.createProject,
     isPending: mocks.projectPending,

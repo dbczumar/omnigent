@@ -1363,8 +1363,8 @@ def test_a_budget_refusal_shows_one_plain_line_not_the_gateway_text() -> None:
 
 def test_the_budget_line_names_the_models_by_their_short_names() -> None:
     assert budget_exhausted_message("cat.default.claude-opus-5-6", "claude-opus-5-5") == (
-        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5 "
-        "and is continuing."
+        "claude-opus-5-6's budget is used up, so this chat switched to claude-opus-5-5. "
+        "Retry to keep going on it."
     )
     assert budget_exhausted_message("opus", None) == (
         "opus's budget is used up. Pick another model to keep going."

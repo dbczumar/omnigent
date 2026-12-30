@@ -23,7 +23,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { writeSidebarOwnerFilter } from "@/lib/sessionFilterPreferences";
+import { writeSidebarOwnerFilter, writeSidebarAgentSessions } from "@/lib/sessionFilterPreferences";
 import type { ServerInfo } from "@/lib/capabilities";
 import { factoryKeys } from "@/lib/factoryApi";
 import * as identity from "@/lib/identity";
@@ -2138,6 +2138,8 @@ describe("two-step move menu", () => {
   it.each([false, true])(
     "does not offer project filing for a Factory role (mobile=%s)",
     (mobile) => {
+      // Agent-started sessions only list with the menu's switch on.
+      writeSidebarAgentSessions(true);
       mocks.isMobile = mobile;
       mockConversations([{ ...CONV, labels: { "omnigent.project_identity_id": "reviewer-role" } }]);
       renderSidebar(
@@ -2154,6 +2156,8 @@ describe("two-step move menu", () => {
     { mobile: true, factoryRole: false },
     { mobile: true, factoryRole: true },
   ])("offers searchable Projects and Nests (%j)", async ({ mobile, factoryRole }) => {
+    // Agent-started sessions only list with the menu's switch on.
+    writeSidebarAgentSessions(true);
     mocks.isMobile = mobile;
     mocks.projects = ["Sprint 42"];
     const destination = {

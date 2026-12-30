@@ -238,6 +238,15 @@ function hostIsThisMachine(
   return sessionHostId === desktopHostId;
 }
 
+/** The label of a terminal's input, naming the terminal: "Terminal input: claude main". */
+export function terminalInputLabel(terminalId: string): string {
+  const name = terminalId
+    .replace(/^terminal_/, "")
+    .replace(/_/g, " ")
+    .trim();
+  return name ? `Terminal input: ${name}` : "Terminal input";
+}
+
 /** The drop cue's label: what a drop on this terminal does. */
 function terminalDropLabel(takesNoDrop: boolean, typesLocalPaths: boolean): string {
   if (takesNoDrop) return TERMINAL_FILE_DROP_LABEL;
@@ -449,6 +458,10 @@ export function TerminalView({
   onInputRef.current = onInput;
   const activeRef = useRef(active);
   activeRef.current = active;
+  // A grid's unselected cell isn't shown but is on screen, taking drops, scrolls and clicks.
+  const onScreen = shown || takesDrops;
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
   const takesDropsRef = useRef(takesDrops);
   takesDropsRef.current = takesDrops;
   const focusOnConnectRef = useRef(focusOnConnect);
@@ -851,6 +864,8 @@ export function TerminalView({
           filePathLinks,
         );
         sessionRef.current = terminalSession;
+        terminalSession.setInputLabel(terminalInputLabel(terminalId));
+        terminalSession.setInputEnabled(onScreenRef.current);
         // Relay-connected with a direct URL on offer: negotiate the
         // loopback upgrade in the background. In Chrome this is what
         // raises the Local Network Access prompt; the probe socket
@@ -896,6 +911,10 @@ export function TerminalView({
   useEffect(() => {
     sessionRef.current?.setClipboardEnabled(!readOnly && active);
   }, [readOnly, active]);
+
+  useEffect(() => {
+    sessionRef.current?.setInputEnabled(onScreen);
+  }, [onScreen]);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -1162,6 +1181,8 @@ export function TerminalView({
       data-terminal-id={terminalId}
       data-terminal-theme={isDark ? "dark" : "light"}
       className="relative isolate flex min-h-0 flex-1 flex-col"
+      // Hidden behind the chat, nothing in it may take focus or input.
+      inert={!onScreen}
     >
       {visibleClipboardPrompt !== null && (
         <TerminalClipboardPrompt

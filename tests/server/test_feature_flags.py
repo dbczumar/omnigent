@@ -29,6 +29,7 @@ def test_unset_or_empty_uses_feature_defaults(environ: dict[str, str]) -> None:
     assert flags.enabled_features == frozenset(
         {
             Feature.AUTOMATION_RANDOM_MINUTE,
+            Feature.AUTOMATION_RESTART_GRACE,
             Feature.AUTOMATIONS,
             Feature.AUTOMATIONS_V2,
             Feature.CLAUDE_OSC_STATUS,
@@ -109,6 +110,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
     assert flags.enabled(Feature.HARNESS_INSTALL)
     assert flags.enabled_names() == (
         "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -148,6 +150,7 @@ def test_resolves_comma_separated_enabled_set() -> None:
     "feature",
     [
         "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -175,6 +178,7 @@ def test_explicit_disable_wins_and_preserves_other_features(override: str, featu
 
     assert set(flags.enabled_names()) == {
         "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -207,6 +211,7 @@ def test_default_off_features_can_also_be_explicitly_disabled(feature: str) -> N
 
     assert flags.enabled_names() == (
         "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "claude_osc_status",
@@ -281,6 +286,7 @@ def test_canvas_is_a_frontend_visible_feature() -> None:
     assert flags.frontend_dict()["canvas"] is True
     assert flags.enabled_names() == (
         "automation_random_minute",
+        "automation_restart_grace",
         "automations",
         "automations_v2",
         "canvas",

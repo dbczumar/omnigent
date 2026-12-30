@@ -199,6 +199,7 @@ from omnigent.server.scheduled.schedule import (
     task_timezone,
     timer_interval,
     timer_origin,
+    trigger_service_name,
 )
 from omnigent.server.scheduled.source_session import (
     MANAGER_RECOVERY,
@@ -427,6 +428,9 @@ class FireDeps:
     single_user_owner: str | None = RESERVED_USER_LOCAL
     # Embedders may retain immediate failure; the app supplies the configured grace.
     host_reconnect_grace_s: float = 0.0
+    # When this server process started, as a Unix time. Within the grace of it, hosts
+    # are still reconnecting, so a run waits for its host even without serving capacity.
+    server_started_at: float | None = None
 
 
 @dataclass
@@ -1218,7 +1222,12 @@ async def _run_fire_for_task_body(
     if task.continues_session:
         if not managed:
             try:
-                await _await_host_reconnect(deps, task)
+                conv = await asyncio.to_thread(
+                    deps.conversation_store.get_conversation, task.session_id
+                )
+                await _await_host_reconnect(
+                    deps, task, session_host_id=getattr(conv, "host_id", None)
+                )
             except _CannotLaunchScheduledFire as exc:
                 await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
                 return
@@ -2638,17 +2647,33 @@ def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
     ]
 
 
-async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | None:
-    """Wait briefly for an eligible host and return its reusable selection."""
-    flags = getattr(deps.app_state, "feature_flags", None)
-    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
-        return None
+async def _await_host_reconnect(
+    deps: FireDeps, task: ScheduledTask, *, session_host_id: str | None = None
+) -> str | None:
+    """Wait briefly for an eligible host and return its reusable selection.
+
+    :param session_host_id: The host of the session a continuing run joins, which
+        is the one host that run can use, e.g. ``"host_1"``.
+    """
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
     if registry is None or store is None or grace_s <= 0:
         return None
+    flags = getattr(deps.app_state, "feature_flags", None)
+    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
+        # A deploy restarts the server before its hosts reconnect, so a run due then
+        # would fail host_offline for every host. Wait only for what is left of that window.
+        if deps.server_started_at is None or (
+            flags is not None and not flags.enabled(Feature.AUTOMATION_RESTART_GRACE)
+        ):
+            return None
+        grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
+        if grace_s <= 0:
+            return None
 
     async def available_host() -> str | None:
+        if session_host_id is not None:
+            return session_host_id if registry.get(session_host_id) is not None else None
         if task.host_id is not None:
             return task.host_id if registry.get(task.host_id) is not None else None
         try:
@@ -4320,6 +4345,8 @@ async def _send_prompt(
         await _ensure_runner_session_initialized(
             conv.id, conv, runner_client, deps.conversation_store
         )
+    with fire_stage("mcp_reconnect", session_id=conv.id):
+        await _reconnect_failed_mcp_servers(deps, conv, task)
     with fire_stage("prompt_prepare", session_id=conv.id):
         agent_revision = await _agent_revision(deps, conv)
     with fire_stage("prompt_send", session_id=conv.id):
@@ -4359,6 +4386,100 @@ async def _send_prompt(
             if task.kind == "timer":
                 # The timer's run must say its wake never went in; nothing resends it.
                 raise RuntimeError(f"session {conv.id} did not accept the timer's wake")
+
+
+# A busy host can take a while to answer, and a reconnect can take most of a minute.
+_MCP_STATUS_TIMEOUT_S = 20.0
+_MCP_RECONNECT_TIMEOUT_S = 70.0
+_MCP_RECONNECT_MAX = 3
+# Bounds the whole stage, so a slow host costs the run this much at most.
+_MCP_RECONNECT_STAGE_TIMEOUT_S = 90.0
+
+
+def _plain_server_name(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+async def _reconnect_failed_mcp_servers(
+    deps: FireDeps, conv: Conversation, task: ScheduledTask
+) -> None:
+    """Reconnect the MCP servers a continued session's harness gave up on.
+
+    A harness that times out connecting a server, as on a loaded host, keeps it failed for
+    the rest of its life, so every later run would go without it. Some harnesses never
+    report a connection's state, so a watch's own service is reconnected too unless it's
+    known to be connected, connecting, turned off or waiting on a sign-in. Never fails the
+    run.
+    """
+    try:
+        async with asyncio.timeout(_MCP_RECONNECT_STAGE_TIMEOUT_S):
+            await _reconnect_mcp_servers(deps, conv, task)
+    except TimeoutError:
+        _logger.info("gave up reconnecting session %s's MCP servers before its run", conv.id)
+
+
+async def _reconnect_mcp_servers(deps: FireDeps, conv: Conversation, task: ScheduledTask) -> None:
+    from omnigent.server.routes.session_mcp_servers import (
+        _live_mcp_runner_request,
+        _live_mcp_servers_from_runner,
+    )
+
+    try:
+        response = await _live_mcp_runner_request(
+            deps.runner_router,
+            conv.id,
+            "GET",
+            "live-mcp-servers",
+            timeout=_MCP_STATUS_TIMEOUT_S,
+            conversation=conv,
+        )
+        if response is None or response.is_error:
+            return
+        live = _live_mcp_servers_from_runner(response)
+    except Exception:
+        _logger.info(
+            "couldn't read session %s's MCP servers before its run", conv.id, exc_info=True
+        )
+        return
+    if not live.live:
+        return
+    names = [server.name for server in live.servers if server.status == "failed"]
+    service = trigger_service_name(task.prompt)
+    wanted = _plain_server_name(service) if service else ""
+    if wanted:
+        # The harness may know it by a longer name, such as "pagerduty-mcp".
+        match = next((s for s in live.servers if wanted in _plain_server_name(s.name)), None)
+        # Connected, connecting, turned off by the person, or waiting on their sign-in.
+        settled = match is not None and match.status in (
+            "connected",
+            "pending",
+            "disabled",
+            "needs-auth",
+        )
+        if not settled:
+            name = match.name if match is not None else wanted
+            # The run's own service goes first, so other failures can't crowd it out.
+            names = [name, *(other for other in names if other != name)]
+    for name in names[:_MCP_RECONNECT_MAX]:
+        try:
+            reconnected = await _live_mcp_runner_request(
+                deps.runner_router,
+                conv.id,
+                "POST",
+                "live-mcp-servers/reconnect",
+                json={"name": name},
+                timeout=_MCP_RECONNECT_TIMEOUT_S,
+                conversation=conv,
+            )
+        except Exception:
+            _logger.info(
+                "couldn't reconnect MCP server %r for session %s", name, conv.id, exc_info=True
+            )
+            continue
+        status = None if reconnected is None else reconnected.status_code
+        _logger.info(
+            "reconnect of MCP server %r before session %s's run answered %s", name, conv.id, status
+        )
 
 
 def _make_managed_sandbox_dispatch(deps: FireDeps) -> LaunchDispatch:

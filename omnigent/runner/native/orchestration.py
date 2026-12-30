@@ -49,6 +49,7 @@ from omnigent.util.json_types import JsonObject as _JsonObject
 if TYPE_CHECKING:
     # Type-only import: the runner keeps codex deps out of its runtime import
     # graph (they are imported lazily inside the codex-native helpers).
+    from omnigent.harnesses.claude_native.forwarder import ServedClaudeModels, UnservedModelCheck
     from omnigent.harnesses.claude_native.main import ClaudeNativeUcodeConfig
     from omnigent.harnesses.codex_native.app_server import (
         CodexAppServerClient,
@@ -10869,6 +10870,93 @@ async def _load_claude_launch_metadata(
     return metadata
 
 
+def _silent_turn_model_check(
+    claude_config: ServedClaudeModels | None,
+    launch_model: str | None,
+    rediscover: Callable[[], Awaitable[ServedClaudeModels | None]],
+    answers: Callable[[str], Awaitable[bool]],
+) -> UnservedModelCheck | None:
+    """
+    The forwarder's check of a silent turn's model: still listed, and still answering.
+
+    A model can stay listed while the provider refuses or ignores it, so the check also
+    asks the model, and a served alternative (its own family's first), for a one-word
+    reply. Only the model failing while the alternative answers counts, so a provider
+    that is down for every model leaves the turn alone.
+
+    :param claude_config: The provider config the pane launched with, or ``None`` for
+        Claude's own login, which this check leaves alone.
+    :param launch_model: The model the pane launched on, used until Claude Code
+        reports one, e.g. ``"claude-opus-5-6"``.
+    :param rediscover: Resolves the provider's config again with a fresh discovery
+        of the models it serves.
+    :param answers: Whether a listed model id answers a one-word prompt in time,
+        through the pane's own auth.
+    :returns: The check, or ``None`` when the launch has no served list to compare.
+    """
+    if claude_config is None or not claude_config.routable_models:
+        _logger.info(
+            "Claude silent-turn model check off: %s",
+            "no provider config" if claude_config is None else "no served model list",
+        )
+        return None
+    launch_config = claude_config
+    from omnigent.harnesses.claude_native.forwarder import UnservedModel
+    from omnigent.harnesses.claude_native.main import (
+        claude_alternative_model,
+        claude_model_label,
+        claude_model_left_service,
+        claude_served_model_id,
+    )
+
+    async def listed_check(model: str) -> UnservedModel | None:
+        try:
+            fresh_config = await rediscover()
+        except Exception:
+            # A failed discovery says nothing about the model, so the turn keeps going.
+            _logger.warning("Claude served-model rediscovery failed", exc_info=True)
+            return None
+        left = claude_model_left_service(launch_config, fresh_config, model)
+        return UnservedModel(*left) if left is not None else None
+
+    async def answer_check(model_id: str) -> UnservedModel | None:
+        alternative = claude_alternative_model(launch_config, model_id)
+        if alternative is None:
+            _logger.info("Claude silent-turn model probe skipped: no alternative to %s", model_id)
+            return None
+        try:
+            answered, alternative_answered = await asyncio.gather(
+                answers(model_id), answers(alternative)
+            )
+        except Exception:
+            # A probe that can't run says nothing about the model; the listed check stands.
+            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
+            return None
+        _logger.info(
+            "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
+            model_id,
+            answered,
+            alternative,
+            alternative_answered,
+        )
+        if answered or not alternative_answered:
+            return None
+        return UnservedModel(
+            claude_model_label(model_id), claude_model_label(alternative), model_id
+        )
+
+    async def check(observed_model: str | None) -> UnservedModel | None:
+        model = observed_model or launch_model
+        model_id = claude_served_model_id(launch_config, model) if model else None
+        if not model or model_id is None:
+            _logger.info("Claude silent-turn model check skipped: %s is not a served model", model)
+            return None
+        left, refused = await asyncio.gather(listed_check(model), answer_check(model_id))
+        return left or refused
+
+    return check
+
+
 async def _clear_session_model_override(
     session_id: str,
     server_client: httpx.AsyncClient,
@@ -11149,11 +11237,15 @@ async def _auto_create_claude_terminal(
     _runner_auth = _RunnerDatabricksAuth(_auth_factory)
 
     from omnigent.harnesses.claude_native.main import (
+        CLAUDE_MODEL_ANSWER_PROMPT,
         _merge_default_model_arg,
         _serves_canonical_anthropic_ids,
         build_native_claude_terminal_env,
         claude_config_with_launch_model_pinned,
         claude_config_with_routed_arms_pinned,
+        claude_model_answer_args,
+        claude_model_answers,
+        claude_model_probe_invocation,
         resolve_claude_native_model_selection,
         resolve_native_claude_config,
     )
@@ -11785,6 +11877,8 @@ async def _auto_create_claude_terminal(
     # Routed launches only: the pin writes ``ANTHROPIC_CUSTOM_MODEL_OPTION``,
     # and on a plain session that displaces the workspace's own picker row for
     # no gain — nothing later re-picks the launch model there.
+    # The served list before the routed pin, to compare with a fresh discovery.
+    catalog_claude_config = claude_config
     if launch_metadata.routing_enabled:
         claude_config = claude_config_with_launch_model_pinned(claude_config, launch_model)
     timings.mark("catalog")
@@ -12536,6 +12630,25 @@ async def _auto_create_claude_terminal(
                 start_at_offset=resume_prefix_bytes,
                 auth=_runner_auth,
                 event_dispatcher=event_dispatcher,
+                unserved_model_check=_silent_turn_model_check(
+                    catalog_claude_config,
+                    launch_model,
+                    # Not the session's resolver: it keeps the config from launch.
+                    lambda: asyncio.to_thread(
+                        resolve_native_claude_config,
+                        spec=None
+                        if resolve_launch_config is None
+                        else _unwrap_resolved_spec(agent_spec),
+                    ),
+                    # The pane's own config, so the probe authenticates exactly as it does.
+                    lambda model: claude_model_answers(
+                        claude_model_probe_invocation(
+                            claude_config,
+                            claude_model_answer_args(model),
+                            prompt=CLAUDE_MODEL_ANSWER_PROMPT,
+                        )
+                    ),
+                ),
             )
         finally:
             if hook_auth_task is not None:

@@ -47,12 +47,15 @@ it("shows a waiting task's question alone, leaving its context to the task", () 
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  const question = screen.getByTestId("task-row-subtitle-t-1");
+  const question = screen.getByTestId("task-row-question-t-1");
   expect(question).toHaveTextContent(/^Which day trip\?$/);
-  expect(question.className).toContain("text-muted-foreground");
+  // It's why the row needs you, so it reads like the title rather than muted.
+  expect(question).toHaveClass("text-ui", "text-foreground");
+  // The context stays out of the row's text and its hover alike.
   const row = screen.getByTestId("global-task-t-1");
   expect(row).not.toHaveTextContent("Waiting: the final plan");
   expect(row).not.toHaveTextContent("Meanwhile: writing the tests");
+  expect(row.getAttribute("title") ?? "").not.toContain("Waiting: the final plan");
   expect(screen.queryByTestId("task-row-ask-context-t-1")).toBeNull();
 });
 
@@ -68,11 +71,11 @@ it("adds no context line to a question without one", () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(/^Which day trip\?$/);
+  expect(screen.getByTestId("task-row-question-t-1")).toHaveTextContent(/^Which day trip\?$/);
   expect(screen.queryByTestId("task-row-ask-context-t-1")).toBeNull();
 });
 
-it("names a task's agent once when it's the one the task went via", () => {
+it("names a task's agent once in its hover, when it's the one the task went via", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -93,10 +96,11 @@ it("names a task's agent once when it's the one the task went via", () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(screen.getByTestId("task-row-subtitle-t-1")).toHaveTextContent(
-    /^Drafted the plan\. · via Tester$/,
-  );
-  expect(screen.getByTestId("global-task-t-1").textContent?.match(/Tester/g)).toHaveLength(1);
+  // The hover joins the update and the via with " · "; the agent cell's name is its own title.
+  const row = screen.getByTestId("global-task-t-1");
+  expect(row.getAttribute("title")).toBe("Drafted the plan. · via Tester");
+  expect(row.getAttribute("title")?.match(/Tester/g)).toHaveLength(1);
+  expect(screen.queryByTestId("task-row-subtitle-t-1")).toBeNull();
 });
 
 describe("shortQuestion", () => {
@@ -136,7 +140,7 @@ describe("shortQuestion", () => {
   });
 });
 
-it("puts a hand-off, a cost and no progress count on one gray line", () => {
+it("puts a hand-off, a cost and no progress count in the row's hover", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -163,18 +167,14 @@ it("puts a hand-off, a cost and no progress count on one gray line", () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  // Done and in-progress rows have no second line: the hand-off, cost and the rest are the hover.
   const row = screen.getByTestId("global-task-t-1");
-  expect(row.querySelectorAll('[data-testid^="task-row-subtitle-"]')).toHaveLength(1);
-  expect(screen.queryByTestId("task-row-details-t-1")).toBeNull();
-  expect(screen.queryByTestId("task-row-hand-off-t-1")).toBeNull();
-  const line = screen.getByTestId("task-row-subtitle-t-1");
-  expect(line).toHaveTextContent(/^Handed to Builder · waiting to start · /);
-  expect(screen.getByTestId("task-row-extra-t-1")).toHaveTextContent("$2.45");
-  expect(line).toContainElement(screen.getByTestId("task-row-extra-t-1"));
+  expect(row.querySelectorAll('[data-testid^="task-row-subtitle-"]')).toHaveLength(0);
+  expect(row.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start · .*\$2\.45$/);
   expect(row.textContent).not.toMatch(/done/);
 });
 
-it("shows a stuck task's pill in hours once it has sat for hours", () => {
+it("shows an older server's stuck task without a Stuck pill, with its reason in the hover", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -194,5 +194,9 @@ it("shows a stuck task's pill in hours once it has sat for hours", () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(screen.getByTestId("task-row-stuck-t-1")).toHaveTextContent(/^Stuck 3h$/);
+  expect(screen.queryByTestId("task-row-stuck-t-1")).toBeNull();
+  expect(screen.getByTestId("global-task-t-1")).not.toHaveTextContent(/Stuck/);
+  expect(screen.getByTestId("global-task-t-1").getAttribute("title")).toBe(
+    "its thread has no machine to run on",
+  );
 });

@@ -303,6 +303,8 @@ export interface TicketAsk {
   /** The person who raised it; null when an agent did. */
   raised_by_user_id?: string | null;
   raised_by_session_id?: string | null;
+  /** The recovery ask this task's stall is part of, when it is one. */
+  recovery_id?: string | null;
 }
 
 /** Viewer-specific, recorded facts returned with a Factory ticket list row. */
@@ -1565,11 +1567,16 @@ export function commentOnTicket(
   projectId: string,
   ticketId: string,
   text: string,
+  options: { audience?: "human" | "agents" } = {},
 ): Promise<{ ticket: Ticket; comment: TicketEvent }> {
   // A comment only adds, so one the rate limiter refused waits out the limit and is sent again.
-  return send(ticketPath(projectId, ticketId, "/comments"), "POST", { text }, false, {
-    retryRateLimited: true,
-  });
+  return send(
+    ticketPath(projectId, ticketId, "/comments"),
+    "POST",
+    { text, ...(options.audience === undefined ? {} : { audience: options.audience }) },
+    false,
+    { retryRateLimited: true },
+  );
 }
 
 /** Record that the caller has read *ticketId* up to *position*. */
@@ -1585,7 +1592,9 @@ export function markTicketSeen(
 export function listSharedFactoryProjects(
   after: string | null,
   signal?: AbortSignal,
-): Promise<Page<{ id: string; name: string; owner_id?: string | null }>> {
+): Promise<
+  Page<{ id: string; name: string; owner_id?: string | null; omni_agent_id?: string | null }>
+> {
   return request(`/v1/factory/shared-projects${query({ after, limit: 200 })}`, { signal });
 }
 
@@ -2125,12 +2134,15 @@ export function setFactoryReviewers(
 /** Most labels a ticket holds; the server refuses more. */
 export const TICKET_LABELS_MAX = 20;
 
+/** A related ticket; one on another board the caller can read names that board and its stage. */
+export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+
 /** One page of the existing tickets *ticketId* lists as related, by id. */
 export function listRelatedTickets(
   projectId: string,
   ticketId: string,
   after: string | null = null,
-): Promise<Page<Ticket>> {
+): Promise<Page<RelatedTicket>> {
   return request(ticketPath(projectId, ticketId, `/related${query({ after, limit: PAGE })}`));
 }
 

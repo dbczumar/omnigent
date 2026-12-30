@@ -11,8 +11,12 @@ import * as sessionsApi from "@/lib/sessionsApi";
 import type { GlobalTask, GlobalTaskList, TaskApproval } from "@/lib/globalTasksApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { GlobalTasksPage } from "@/pages/GlobalTasksPage";
+import { formatWhen, formatWhenFull } from "@/pages/globalTasks/taskWhen";
 import { useSessionTasksActions } from "@/store/sessionTasksActions";
 import { getFocusedTask, resetTaskFocusForTesting, useTaskDetailShown } from "@/store/taskFocus";
+
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/useIsMobileViewport", () => ({ useIsMobileViewport: () => viewport.phone }));
 
 vi.mock("@/lib/identity", () => ({
   authenticatedFetch: vi.fn(),
@@ -154,12 +158,13 @@ function DetailShown({ conversationId }: { conversationId: string }) {
 
 function renderPage({
   list = listing,
-  omniThread = "c-omni",
+  taskChat = "c-omni",
   omniAgents,
   sidebarProjects,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
-  omniThread?: string | null | "forbidden";
+  /** The viewer's chat about any of Omni's tasks, or why they can't have one. */
+  taskChat?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
 } = {}) {
@@ -172,11 +177,12 @@ function renderPage({
     if (/^\/v1\/omni-agents\/[^/]+\/activate$/.test(url)) return respond({ active: true });
     if (/^\/v1\/projects\/[^/]+\/factory$/.test(url) && init?.method === "PUT")
       return respond({ enabled: true });
-    if (url === "/v1/omni-agents/p-omni/thread") {
-      if (omniThread === "forbidden") {
+    const chatOf = /^\/v1\/omni-agents\/p-omni\/tasks\/([^/]+)\/chat$/.exec(url);
+    if (chatOf) {
+      if (taskChat === "forbidden") {
         return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
       }
-      return respond({ agent_id: "p-omni", conversation_id: omniThread });
+      return respond({ agent_id: "p-omni", ticket_id: chatOf[1], conversation_id: taskChat });
     }
     if (init?.method === "POST") return respond({ id: "new", ticket: { id: "x" } });
     throw new Error(`unexpected ${url}`);
@@ -201,6 +207,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  viewport.phone = false;
   fetchMock.mockReset();
   toast.dismiss();
   resetTaskFocusForTesting();
@@ -220,13 +227,19 @@ describe("GlobalTasksPage", () => {
     expect(list.firstElementChild).toBe(needs);
 
     const done = screen.getByTestId("global-tasks-done");
-    expect(within(done).getByText("Done this week")).toBeTruthy();
+    expect(within(done).getByText("Done")).toBeTruthy();
     // One done and one canceled: the canceled one is listed but not counted as done.
     expect(within(done).getByText("1")).toBeTruthy();
+    // Done folds by default; its toggle says how many it holds.
+    expect(within(done).getByTestId("task-group-toggle-done")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     expect(within(done).queryByText("Old cleanup")).toBeNull();
-    fireEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
+    fireEvent.click(within(done).getByTestId("task-group-toggle-done"));
     expect(within(done).getByText("Old cleanup")).toBeTruthy();
-    expect(within(done).getByText("Canceled")).toBeTruthy();
+    // A canceled row's state icon says so; no word on the line does.
+    expect(within(done).getByRole("img", { name: "Canceled" })).toBeTruthy();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
       "/v1/factory/tasks?show=mine&done_days=7",
     );
@@ -278,7 +291,7 @@ describe("GlobalTasksPage", () => {
     const headings = within(list)
       .getAllByRole("heading")
       .map((heading) => heading.textContent?.replace(/\d+$/, ""));
-    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)"]);
+    expect(headings).toEqual(["Needs you", "Launch", "No project (agent tasks)", "Done"]);
     expect(within(list).queryByText("In progress")).toBeNull();
     expect(
       within(screen.getByTestId("global-tasks-group-__no_project__")).getByText(
@@ -321,7 +334,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.queryByRole("menuitemradio", { name: "Project" })).toBeNull();
   });
 
-  it("shows a handed-off task's agent and start, and why a stalled one is Stuck", async () => {
+  it("shows a handed-off task's agent and start, with no Stuck pill on a stalled one", async () => {
     const handOff = { agent: "Builder", session_id: "s-1", since: 0, stalled: false };
     renderPage({
       list: {
@@ -338,23 +351,18 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
-    expect(await screen.findByTestId("task-row-subtitle-t-waiting")).toHaveTextContent(
-      /^Handed to Builder · waiting to start · /,
-    );
+    const waiting = await screen.findByTestId("global-task-t-waiting");
+    expect(waiting.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
     expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
-    const stuck = screen.getByTestId("task-row-stuck-t-stalled");
-    expect(stuck).toHaveTextContent(/^Stuck 1m$/);
-    expect(stuck).toHaveAttribute("title", "Builder hasn't started it after 6 min");
-    // The hand-off is the row's one gray line; why it's stuck stays on the pill.
-    expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
-      /^Handed to Builder · waiting to start · /,
-    );
-    expect(screen.getByTestId("task-row-subtitle-t-stalled")).not.toHaveTextContent(
-      "hasn't started it after 6 min",
-    );
+    expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
+    expect(screen.getByTestId("global-task-t-stalled")).not.toHaveTextContent(/Stuck/);
+    // The hand-off is the row's hover; the stuck reason doesn't replace it there.
+    const stalled = screen.getByTestId("global-task-t-stalled");
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
-  it("lists a task nobody has picked up under Not started, never as in progress", async () => {
+  it("folds a task nobody has picked up into In progress, with no Not started group", async () => {
     renderPage({
       list: {
         ...listing,
@@ -369,22 +377,23 @@ describe("GlobalTasksPage", () => {
       },
     });
     const waiting = await screen.findByTestId("global-task-t-waiting");
-    expect(screen.getByRole("heading", { name: /^Not started/ })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: /^In progress/ })).toBeNull();
-    expect(within(waiting).getByTestId("task-row-state-t-waiting")).toHaveTextContent(
-      /^Not started$/,
-    );
-    expect(waiting).not.toHaveTextContent("In progress");
-    // Grouped by project, its pill still says so.
+    expect(screen.queryByRole("heading", { name: /^Not started/ })).toBeNull();
+    expect(
+      within(screen.getByTestId("global-tasks-group-in-progress")).getByTestId(
+        "global-task-t-waiting",
+      ),
+    ).toBe(waiting);
+    expect(waiting).not.toHaveTextContent("Not started");
+    // Grouped by project, it still reads as in progress: no state word on the row.
     const user = userEvent.setup();
     await user.click(screen.getByTestId("global-tasks-display"));
     await user.click(await screen.findByRole("menuitemradio", { name: "Project" }));
-    expect(
-      within(screen.getByTestId("global-task-t-waiting")).getByTestId("task-row-state-t-waiting"),
-    ).toHaveTextContent(/^Not started$/);
+    expect(screen.queryByText("Not started")).toBeNull();
+    expect(screen.getByTestId("global-task-t-waiting")).toBeInTheDocument();
   });
 
-  it("gives every row its title on two lines, then its agent and date on the gray line", async () => {
+  it("gives every row its title, then its agent and when it last moved in their cells", async () => {
+    const updated_at = Date.UTC(2026, 11, 28, 12) / 1000;
     renderPage({
       list: {
         ...listing,
@@ -400,40 +409,26 @@ describe("GlobalTasksPage", () => {
             agent: "Omni",
             agent_id: "p-omni",
             agent_builtin: "omni",
-            updated_at: Date.UTC(2026, 11, 28, 12) / 1000,
+            updated_at,
           }),
         ],
       },
     });
     const dated = await screen.findByTestId("global-task-t-dated");
-    // The title wraps to two lines in a narrow list and keeps one truncated line in a wide one.
-    expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass(
-      "line-clamp-2",
-      "@2xl:truncate",
-    );
-    expect(within(dated).getByTestId("task-row-title-t-dated")).toHaveClass("font-semibold");
-    // One gray line under the title, at every width, names who has it and when.
-    const datedMeta = within(dated).getByTestId("task-row-subtitle-t-dated");
-    expect(datedMeta).toHaveClass("text-muted-foreground/80");
-    expect(datedMeta).toHaveTextContent("Launch");
-    expect(datedMeta).toHaveTextContent(
-      new Date("2026-12-31T00:00:00").toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      }),
-    );
-    // Without a target date the row still shows a date: when it last moved.
-    const undatedMeta = screen.getByTestId("task-row-subtitle-t-undated");
-    expect(undatedMeta).toHaveTextContent("Omni");
-    expect(undatedMeta).toHaveTextContent(
-      new Date(Date.UTC(2026, 11, 28, 12)).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      }),
-    );
+    // The title truncates to one line in a wide list and wraps in a narrow one.
+    const title = within(dated).getByTestId("task-row-title-text-t-dated");
+    expect(title).toHaveClass("truncate", "@max-[640px]:whitespace-normal");
+    expect(title).toHaveClass("font-medium");
+    // Nothing else sits under the title until a question asks for it.
+    expect(within(dated).queryByTestId("task-row-subtitle-t-dated")).toBeNull();
+    // The date cell shows when the task last moved, with the full date on hover.
+    const when = screen.getByTestId("task-row-when-t-undated");
+    expect(when).toHaveTextContent(formatWhen(updated_at));
+    expect(when).toHaveAttribute("title", formatWhenFull(updated_at));
+    expect(screen.getByTestId("task-row-agent-t-undated")).toHaveAttribute("title", "Omni");
   });
 
-  it("puts every flag in a pill on the title line, Stuck included", async () => {
+  it("puts every flag beside the title, and none says Stuck", async () => {
     renderPage({
       list: {
         ...listing,
@@ -456,27 +451,23 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
-    const flags = await screen.findByTestId("task-row-flags-t-stalled");
-    // The flags sit beside the title, whatever the row has.
-    for (const id of ["t-stalled", "t-stuck", "t-late"]) {
-      const rowFlags = screen.getByTestId(`task-row-flags-${id}`);
-      expect(rowFlags).toHaveClass("contents");
-      expect(rowFlags).not.toHaveClass("basis-full");
-      expect(rowFlags.parentElement).toContainElement(screen.getByTestId(`task-row-title-${id}`));
+    await screen.findByTestId("task-row-overdue-t-stalled");
+    // The flags sit in the title cell, whatever the row has.
+    for (const id of ["t-stalled", "t-late"]) {
+      expect(screen.getByTestId(`task-row-title-${id}`)).toContainElement(
+        screen.getByTestId(`task-row-overdue-${id}`),
+      );
     }
-    for (const flag of ["stuck", "overdue"]) {
-      const pill = screen.getByTestId(`task-row-${flag}-t-stalled`);
-      expect(flags).toContainElement(pill);
-      // Muted pills: pink is only for what waits on the viewer.
-      expect(pill).toHaveClass("rounded-full", "bg-muted", "text-muted-foreground");
-    }
-    expect(screen.getByTestId("task-row-stuck-t-stuck")).toHaveTextContent(/^Stuck 1m$/);
-    // Who it went to is on the gray line, not a flag.
-    expect(flags).not.toContainElement(screen.getByTestId("task-row-subtitle-t-stalled"));
-    // A long line is cut short; its tooltip has the whole of it.
-    const line = screen.getByTestId("task-row-subtitle-t-stalled").querySelector("span");
-    expect(line).toHaveClass("line-clamp-2", "@2xl:truncate");
-    expect(line).toHaveAttribute("title", expect.stringMatching(/^Handed to Builder · waiting/));
+    // Muted chips: the pink accent is only for what waits on the viewer.
+    const pill = screen.getByTestId("task-row-overdue-t-stalled");
+    expect(pill).toHaveClass("rounded-full", "text-muted-foreground");
+    expect(pill).not.toHaveClass("bg-pink-600");
+    expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
+    // Who it went to is in the row's hover, not a chip.
+    expect(screen.getByTestId("global-task-t-stalled").getAttribute("title")).toMatch(
+      /^Handed to Builder · waiting/,
+    );
+    expect(screen.queryByTestId("task-row-subtitle-t-stalled")).toBeNull();
   });
 
   it("gives the list a page of reading width", async () => {
@@ -486,38 +477,32 @@ describe("GlobalTasksPage", () => {
     expect(list.parentElement).not.toHaveClass("max-w-6xl");
   });
 
-  it("names a long agent in full on the gray line, cut short only in a wide list", async () => {
+  it("names a long agent in full in its cell's tooltip, with no name on the row", async () => {
     const long = "Growth Marketing Manager for Launches";
     renderPage({
       list: { ...listing, data: [task({ id: "t-long", agent: long, agent_id: "a-1" })] },
     });
-    const line = await screen.findByTestId("task-row-subtitle-t-long");
-    expect(line).toHaveTextContent(long);
-    expect(within(line).getByText(new RegExp(long))).toHaveClass("line-clamp-2", "@2xl:truncate");
+    expect(await screen.findByTestId("task-row-agent-t-long")).toHaveAttribute("title", long);
+    expect(screen.getByTestId("global-task-t-long")).not.toHaveTextContent(long);
   });
 
-  it("shows the target date, else when the task last moved, on the gray line", async () => {
-    const short = (date: Date) =>
-      date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  it("dates each row by when it last moved, and flags a passed target date as Overdue", async () => {
     const updated_at = Date.UTC(2026, 10, 18, 12) / 1000;
     renderPage({
       list: {
         ...listing,
         data: [
           task({ id: "t-dated", target_date: "2099-12-31", updated_at }),
-          task({ id: "t-undated", number: 2, updated_at }),
           task({ id: "t-late", number: 3, target_date: "2020-01-02", updated_at }),
         ],
       },
     });
-    const dated = await screen.findByTestId("task-row-subtitle-t-dated");
-    expect(dated.textContent).toBe(`Launch · ${short(new Date("2099-12-31T00:00:00"))}`);
-    const undated = screen.getByTestId("task-row-subtitle-t-undated");
-    expect(undated.textContent).toBe(`Launch · ${short(new Date(updated_at * 1000))}`);
-    expect(undated).toHaveClass("text-muted-foreground/80");
-    const late = screen.getByTestId("task-row-subtitle-t-late");
-    expect(late.textContent).toBe(`Launch · ${short(new Date("2020-01-02T00:00:00"))}`);
-    // A passed target date is flagged with a pill, not by coloring the date.
+    // A target date isn't shown on the row; the date cell is when the task last moved.
+    expect(await screen.findByTestId("task-row-when-t-dated")).toHaveTextContent(
+      formatWhen(updated_at),
+    );
+    expect(screen.getByTestId("task-row-when-t-late")).toHaveTextContent(formatWhen(updated_at));
+    // A passed target date is flagged with a pill.
     expect(screen.getByTestId("task-row-overdue-t-late")).toHaveTextContent("Overdue");
     expect(screen.queryByTestId("task-row-overdue-t-dated")).toBeNull();
   });
@@ -535,9 +520,9 @@ describe("GlobalTasksPage", () => {
       return text;
     };
     expect(await unassigned()).toBe("Unassigned2");
-    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await user.click(within(done).getByTestId("task-group-toggle-done"));
     expect(await unassigned()).toBe("Unassigned4");
-    await user.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await user.click(within(done).getByTestId("task-group-toggle-done"));
     expect(await unassigned()).toBe("Unassigned2");
   });
 
@@ -557,6 +542,120 @@ describe("GlobalTasksPage", () => {
     for (const id of ["new", "show", "filter", "display"]) {
       expect(screen.getByTestId(`global-tasks-${id}`)).toHaveClass("max-md:h-11");
     }
+  });
+
+  it("sizes the search box, every menu row and New task's controls for a thumb", async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    expect(screen.getByTestId("global-tasks-search")).toHaveClass("max-md:h-11");
+    const expectMenuRowsSized = async (id: string) => {
+      await user.click(screen.getByTestId(`global-tasks-${id}`));
+      const rows = await screen.findAllByRole("menuitemradio");
+      for (const row of rows) expect(row).toHaveClass("mobile-touch-target");
+      await user.keyboard("{Escape}");
+    };
+    await expectMenuRowsSized("show");
+    await expectMenuRowsSized("display");
+    await user.click(screen.getByTestId("global-tasks-new"));
+    expect(await screen.findByTestId("new-task-title")).toHaveClass("mobile-touch-target");
+    expect(screen.getByTestId("new-task-create")).toHaveClass("mobile-touch-target");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("mobile-touch-target");
+  });
+
+  it("on a phone, opens a filter's choices in the Filter menu's place", async () => {
+    viewport.phone = true;
+    const name = "Organize and keep moving the long migration for every service we run";
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({ id: "t-long", number: 9, project_id: "p-long", project_name: name }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.queryByTestId("global-tasks-filter-agent")).toBeNull();
+    const row = await screen.findByRole("menuitemcheckbox", { name: new RegExp(name) });
+    expect(row).toHaveClass("mobile-touch-target");
+    expect(within(row).getByText(name)).toHaveClass("line-clamp-2");
+    await user.click(screen.getByTestId("global-tasks-filter-back"));
+    expect(await screen.findByTestId("global-tasks-filter-agent")).toBeInTheDocument();
+  });
+
+  it("offers no filter value with nothing in the list, unless it's picked", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    await screen.findByTestId("global-tasks-list");
+    await user.click(screen.getByTestId("global-tasks-filter"));
+    await user.click(await screen.findByTestId("global-tasks-filter-project"));
+    await screen.findByRole("menuitemcheckbox", { name: /Launch/ });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Shelved/ })).toBeNull();
+  });
+
+  it("keeps a picked value with nothing listed, and one just unpicked until the menu closes", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-shelved",
+            number: 9,
+            project_id: "p-shelved",
+            project_name: "Shelved",
+            state: "done",
+            stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+          }),
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    const shelved = () => screen.queryByRole("menuitemcheckbox", { name: /Shelved/ });
+    const openProjects = async () => {
+      await user.click(screen.getByTestId("global-tasks-filter"));
+      await user.click(await screen.findByTestId("global-tasks-filter-project"));
+      await screen.findByRole("menuitemcheckbox", { name: /No project/ });
+    };
+    const foldDone = async () =>
+      user.click(
+        within(await screen.findByTestId("global-tasks-done")).getByTestId(
+          "task-group-toggle-done",
+        ),
+      );
+    await foldDone();
+    await openProjects();
+    fireEvent.click(shelved()!);
+    await user.keyboard("{Escape}{Escape}");
+    await foldDone();
+    await openProjects();
+    // Its only task is folded away, but it's picked, so it's still offered.
+    expect(shelved()).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(shelved()!);
+    expect(shelved()).toHaveAttribute("aria-checked", "false");
+    await user.keyboard("{Escape}{Escape}");
+    await openProjects();
+    expect(shelved()).toBeNull();
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -602,10 +701,45 @@ describe("GlobalTasksPage", () => {
     });
     renderPage({ list: () => ({ ...listing, data: answered ? [] : [gatedTask()] }) });
     const needs = await screen.findByTestId("global-tasks-needs-you");
-    expect(within(needs).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    expect(screen.getByTestId("task-row-question-t-gated")).toHaveTextContent(
+      "Waiting on you · approve git checkout",
+    );
+    // The answers wait behind the row's Reply.
+    await userEvent.click(within(needs).getByTestId("task-row-reply-t-gated"));
     await userEvent.click(await within(needs).findByRole("button", { name: "Approve" }));
     expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", { action: "accept" });
     await waitFor(() => expect(screen.queryByTestId("global-task-t-gated")).toBeNull());
+  });
+
+  it("words a tool approval as the chat does, wraps it, and sizes its buttons for touch", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          gatedTask({
+            approval: {
+              session_id: "c-worker",
+              action: "approve mcp__omnigent_factory__ticket_update",
+              tool_name: "mcp__omnigent_factory__ticket_update",
+              elicitation_id: "elicit_1",
+              through_agent: true,
+              yes_no: true,
+            },
+          }),
+        ],
+      },
+    });
+    const row = await screen.findByTestId("global-task-t-gated");
+    const wait = within(row).getByTestId("task-row-question-t-gated");
+    expect(wait).toHaveTextContent("Waiting on you · approve update ticket");
+    // A narrow list wraps the question; the tool id never shows.
+    expect(wait.className).toContain("@max-[640px]:whitespace-normal");
+    expect(row).not.toHaveTextContent("mcp__");
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
+    for (const name of ["Approve", "Deny"]) {
+      // Drawn small, with a 44px hit area on a phone.
+      expect(within(row).getByRole("button", { name })).toHaveClass("mobile-hit-area");
+    }
   });
 
   it("denies a native harness's prompt with the delivery attempt its card would send", async () => {
@@ -614,6 +748,7 @@ describe("GlobalTasksPage", () => {
     );
     renderPage({ list: { ...listing, data: [gatedTask()] } });
     const row = await screen.findByTestId("global-task-t-gated");
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     await userEvent.click(await within(row).findByRole("button", { name: "Deny" }));
     expect(sessionsApi.approve).toHaveBeenCalledWith("c-worker", "elicit_1", {
       action: "decline",
@@ -646,12 +781,13 @@ describe("GlobalTasksPage", () => {
     );
     renderPage({ list: { ...listing, data: [gatedTask()] } });
     const needs = await screen.findByTestId("global-tasks-needs-you");
+    await userEvent.click(within(needs).getByTestId("task-row-reply-t-gated"));
     await waitFor(() =>
       expect(screen.getByTestId("answer-t-gated")).toHaveAttribute("data-prompt-read"),
     );
-    // Nothing on the ticket to approve or reply to, and the question needs its own card.
+    // Nothing on the ticket to approve, and the question needs its own card.
     expect(within(needs).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(needs).queryByRole("button", { name: "Reply" })).toBeNull();
+    expect(within(needs).queryByRole("button", { name: "Deny" })).toBeNull();
     await userEvent.click(within(needs).getByRole("button", { name: "Review" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/c/c-worker");
   });
@@ -676,7 +812,10 @@ describe("GlobalTasksPage", () => {
     let answered = false;
     renderPage({ list: () => ({ ...listing, data: answered ? [] : [agentGatedTask()] }) });
     const row = await screen.findByTestId("global-task-t-gated");
-    expect(within(row).getByText("Waiting on you · approve git push")).toBeInTheDocument();
+    expect(within(row).getByTestId("task-row-question-t-gated")).toHaveTextContent(
+      "Waiting on you · approve git push",
+    );
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     // The worker's session runs as the agent, so there's nothing for the person to open.
     expect(within(row).queryByRole("button", { name: "Review" })).toBeNull();
     fetchMock.mockClear();
@@ -701,6 +840,7 @@ describe("GlobalTasksPage", () => {
   it("offers no approve or deny for an agent task's prompt that asks for more", async () => {
     renderPage({ list: { ...listing, data: [agentGatedTask({ yes_no: false })] } });
     const row = await screen.findByTestId("global-task-t-gated");
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     expect(within(row).getByText("Needs more than approve or deny")).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
@@ -711,6 +851,7 @@ describe("GlobalTasksPage", () => {
       list: { ...listing, data: [agentGatedTask({ native_delivery_action: "accept" })] },
     });
     const row = await screen.findByTestId("global-task-t-gated");
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     expect(within(row).getByRole("button", { name: "Approve" })).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Deny" })).toBeNull();
   });
@@ -721,6 +862,8 @@ describe("GlobalTasksPage", () => {
   ])("only opens the session for %s", async (_case, waiting) => {
     vi.mocked(sessionsApi.getSession).mockResolvedValue(waiting);
     renderPage({ list: { ...listing, data: [gatedTask()] } });
+    const row = await screen.findByTestId("global-task-t-gated");
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-gated"));
     const answer = await screen.findByTestId("answer-t-gated");
     await waitFor(() => expect(answer).toHaveAttribute("data-prompt-read"));
     expect(within(answer).queryByRole("button", { name: "Approve" })).toBeNull();
@@ -732,15 +875,15 @@ describe("GlobalTasksPage", () => {
   it("shows an agent's own task with no project, and flags a passed target date", async () => {
     renderPage();
     const omni = await screen.findByTestId("global-task-t-omni");
-    expect(within(omni).getByTestId("task-row-subtitle-t-omni")).toHaveTextContent(/^Omni · /);
+    expect(within(omni).getByTestId("task-row-agent-t-omni")).toHaveAttribute("title", "Omni");
     expect(omni).not.toHaveTextContent("Launch");
     const late = screen.getByTestId("global-task-t-late");
     expect(within(late).getByText("Overdue")).toBeTruthy();
-    expect(within(late).getByTestId("task-row-subtitle-t-late")).toHaveTextContent(/^Reviewer · /);
+    expect(within(late).getByTestId("task-row-agent-t-late")).toHaveAttribute("title", "Reviewer");
     expect(within(omni).queryByText("Overdue")).toBeNull();
   });
 
-  it("opens an agent's task in your thread with it, focused on the task", async () => {
+  it("opens an agent's task in your chat about it, focused on the task", async () => {
     renderPage();
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
@@ -757,17 +900,19 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("starts a chat with the agent when you have no thread with it yet", async () => {
-    renderPage({ omniThread: null });
+  it("starts your chat about an agent's task on its first open", async () => {
+    renderPage({ taskChat: null });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?project=Omni&agent=p-omni"),
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?project=Omni&agent=p-omni&task-chat=t-omni",
+      ),
     );
     expect(getFocusedTask("c-omni")).toBeNull();
   });
 
   it("keeps an agent's task on its board when you can't chat with the agent", async () => {
-    renderPage({ omniThread: "forbidden" });
+    renderPage({ taskChat: "forbidden" });
     fireEvent.click(await screen.findByTestId("global-task-t-omni"));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-omni/T-5"),
@@ -781,7 +926,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
     );
-    expect(fetchMock.mock.calls.some(([path]) => String(path).includes("/thread"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/chat"))).toBe(false);
   });
 
   it("flags a task held back by its agent's monthly limit", async () => {
@@ -796,24 +941,25 @@ describe("GlobalTasksPage", () => {
     });
     const paused = await screen.findByTestId("global-task-t-paused");
     expect(within(paused).getByText("Paused · budget")).toBeTruthy();
-    // The flag sits beside a long title; it stays on one line rather than wrapping.
-    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass(
-      "shrink-0",
-      "whitespace-nowrap",
-    );
+    // The flag sits beside a long title; it keeps its place rather than shrinking.
+    expect(screen.getByTestId("task-row-paused-t-paused")).toHaveClass("shrink-0", "truncate");
     expect(
       within(screen.getByTestId("global-task-t-going")).queryByText("Paused · budget"),
     ).toBeNull();
   });
 
-  it("puts the answer inside the row, under its question", async () => {
+  it("puts the answer inside the row's Reply panel, under its question", async () => {
     renderPage();
     const row = await screen.findByTestId("global-task-t-asked");
-    const answer = within(row).getByTestId("answer-t-asked");
-    expect(answer.parentElement).toBe(row);
+    // Nothing is answered until Reply opens the answers.
+    expect(within(row).queryByTestId("answer-t-asked")).toBeNull();
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-asked"));
+    expect(within(row).getByTestId("task-row-reply-panel-t-asked")).toContainElement(
+      within(row).getByTestId("answer-t-asked"),
+    );
   });
 
-  it("leaves a long question's answers to the task: Reply opens it", async () => {
+  it("offers a long choice as a chip in place, never sending you to the task", async () => {
     const title =
       "Decide whether the spring release ships with the new billing page or waits a week";
     renderPage({
@@ -837,22 +983,19 @@ describe("GlobalTasksPage", () => {
     });
     const row = await screen.findByTestId("global-task-t-long");
     expect(within(row).getByText(title)).toBeInTheDocument();
-    // A choice too long for a button leaves only Reply, under the row's text.
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-long"));
+    // Every choice is a chip, however long, and the box takes anything else.
     const answer = within(row).getByTestId("answer-t-long");
     expect(
       within(answer)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Reply"]);
-    expect(row.lastElementChild).toBe(answer);
-    await userEvent.click(within(answer).getByRole("button", { name: "Reply" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-1"),
-    );
-    expect(screen.queryByRole("textbox", { name: `Reply to ${title}` })).toBeNull();
+    ).toEqual(["Ship it with the new billing page", "Wait until next week", "Send"]);
+    expect(within(answer).getByPlaceholderText("Something else…")).toBeInTheDocument();
+    expect(screen.getByTestId("location").textContent).toBe("/inbox");
   });
 
-  it("lists up to two short choices, the first in pink, and more leave only Reply", async () => {
+  it("offers every choice as a chip, and sends the one picked as the reply", async () => {
     renderPage({
       list: {
         ...listing,
@@ -883,36 +1026,126 @@ describe("GlobalTasksPage", () => {
         ],
       },
     });
-    const two = within(await screen.findByTestId("answer-t-two"));
+    await userEvent.click(
+      within(await screen.findByTestId("global-task-t-two")).getByTestId("task-row-reply-t-two"),
+    );
+    const two = within(screen.getByTestId("answer-t-two"));
     expect(two.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Red",
       "Green",
-      "Reply",
+      "Send",
     ]);
     const red = two.getByRole("button", { name: "Red" });
-    expect(red).toHaveClass("bg-pink-600", "text-white");
-    expect(two.getByRole("button", { name: "Green" })).not.toHaveClass("bg-pink-600");
+    // The choices are the row's primary color, never the pink of a waiting approval.
+    expect(red).toHaveClass("text-primary");
+    expect(red).not.toHaveClass("bg-pink-600");
     // A choice still wraps rather than running past the list.
     expect(red).toHaveClass("whitespace-normal", "max-w-full", "h-auto");
 
+    await userEvent.click(
+      within(await screen.findByTestId("global-task-t-three")).getByTestId(
+        "task-row-reply-t-three",
+      ),
+    );
     const three = within(screen.getByTestId("answer-t-three"));
-    expect(three.getAllByRole("button").map((button) => button.textContent)).toEqual(["Reply"]);
-    await userEvent.click(three.getByRole("button", { name: "Reply" }));
+    expect(three.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Small",
+      "Medium",
+      "Large",
+      "Send",
+    ]);
+    await userEvent.click(three.getByRole("button", { name: "Large" }));
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/projects/p-launch/T-2"),
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) =>
+            path === "/v1/projects/p-launch/tickets/t-three/comments" &&
+            init?.method === "POST" &&
+            JSON.parse(String(init.body)).text === "Large",
+        ),
+      ).toBe(true),
     );
   });
 
-  it("puts the answer below the row's text, where Reply opens a box in place", async () => {
+  it("opens Reply as a box in place below the row's text", async () => {
     renderPage();
     const row = await screen.findByTestId("global-task-t-asked");
-    const answer = within(row).getByTestId("answer-t-asked");
     expect(row).toHaveClass("flex-col");
-    expect(row.lastElementChild).toBe(answer);
-    expect(answer).not.toHaveClass("max-w-[60%]");
     await userEvent.click(within(row).getByRole("button", { name: "Reply" }));
-    expect(within(answer).getByLabelText("Reply to Pick the export format")).toBeInTheDocument();
+    const panel = within(row).getByTestId("task-row-reply-panel-t-asked");
+    expect(row.lastElementChild).toBe(panel);
+    expect(within(panel).getByLabelText("Reply to Pick the export format")).toBeInTheDocument();
     expect(screen.getByTestId("location").textContent).toBe("/inbox");
+  });
+
+  it("signs off a pull request with its two choices, never asking for a commit", async () => {
+    const signOff = {
+      id: "approved",
+      name: "Technical review",
+      stages: [],
+      applies: true,
+      recorded: false,
+      scope: "commit",
+      eligible: true,
+      action: "approve",
+      unavailable_reason: null,
+    };
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          task({
+            id: "t-pr",
+            title: "Ship the export",
+            needs_you: true,
+            ask: { reason: "approved", question: "Please review the export PR", responders: [] },
+          }),
+        ],
+      },
+    });
+    const listed = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (path, init) => {
+      if (String(path).endsWith("/tickets/t-pr/sign-offs")) {
+        return respond({
+          snapshot: "a".repeat(64),
+          last_position: 1,
+          pending: [signOff],
+          approvals: [signOff],
+          stored_commits: [],
+        });
+      }
+      return listed(path, init);
+    });
+    await userEvent.click(
+      within(await screen.findByTestId("global-task-t-pr")).getByTestId("task-row-reply-t-pr"),
+    );
+    const answer = within(await screen.findByTestId("answer-t-pr"));
+    expect(answer.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Looks good, sign it off",
+      "I have changes",
+    ]);
+    await userEvent.click(answer.getByRole("button", { name: "Looks good, sign it off" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const posted = fetchMock.mock.calls.find(
+      ([path, init]) => String(path).endsWith("/sign-offs") && init?.method === "POST",
+    );
+    // The server reads the pull request's current head, so no SHA goes with it.
+    expect(JSON.parse(String(posted?.[1]?.body))).toEqual({
+      key: "approved",
+      snapshot: "a".repeat(64),
+    });
+
+    await userEvent.click(answer.getByRole("button", { name: "I have changes" }));
+    expect(answer.getByLabelText("Reply to Ship the export")).toBeInTheDocument();
+    expect(answer.queryByRole("button", { name: "I have changes" })).toBeNull();
+    await userEvent.type(answer.getByLabelText("Reply to Ship the export"), "Rename it");
+    expect(answer.getByRole("button", { name: "Looks good, sign it off" })).toBeDisabled();
   });
 
   it("searches the list by title", async () => {
@@ -937,7 +1170,7 @@ describe("GlobalTasksPage", () => {
     );
   });
 
-  it("still flags a stalled task that is also waiting on you", async () => {
+  it("shows a stalled task that is also waiting on you as its question alone", async () => {
     renderPage({
       list: {
         ...listing,
@@ -954,16 +1187,59 @@ describe("GlobalTasksPage", () => {
       },
     });
     const row = await screen.findByTestId("global-task-t-both");
-    expect(within(row).getByTestId("task-row-state-t-both")).toHaveTextContent("Waiting on you");
-    const stuck = within(row).getByTestId("task-row-stuck-t-both");
-    expect(stuck).toHaveTextContent(/^Stuck/);
-    expect(stuck).toHaveAttribute("title", "its hand-off never started");
-    expect(within(row).getByTestId("task-row-subtitle-t-both")).toHaveTextContent(
+    expect(within(row).getByRole("img", { name: "Needs you" })).toBeInTheDocument();
+    expect(within(row).queryByTestId("task-row-stuck-t-both")).toBeNull();
+    expect(within(row).getByTestId("task-row-question-t-both")).toHaveTextContent(
       /^Which venue\?$/,
     );
   });
 
-  it("assigns to Omni by default, filing on its board", async () => {
+  it("lists each stalled task under Needs you with its cause's question and answers", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({ id: "t-r1", number: 7, title: "Index the archive", stuck: true }),
+          task({ id: "t-r2", number: 8, title: "Rebuild search", stuck: true }),
+        ],
+        recovery_asks: [
+          {
+            id: "r-1",
+            question: "It hasn't picked up new work in 5h. Restart it?",
+            options: [
+              { id: "restart_agent", label: "Restart" },
+              { id: "leave", label: "Leave it" },
+            ],
+            ticket_ids: [
+              { project_id: "p-launch", ticket_id: "t-r1" },
+              { project_id: "p-launch", ticket_id: "t-r2" },
+            ],
+            raised_at: now - 60,
+            cause: { kind: "receiver_down", agent: "Builder" },
+          },
+        ],
+      },
+    });
+    const needsYou = await screen.findByTestId("global-tasks-needs-you");
+    // Each stalled task is its own row, counted with the question already asked.
+    expect(within(needsYou).getByRole("heading")).toHaveTextContent(/^Needs you3$/);
+    for (const id of ["t-r1", "t-r2"]) {
+      const row = within(needsYou).getByTestId(`global-task-${id}`);
+      expect(within(row).getByTestId(`task-row-question-${id}`)).toHaveTextContent(
+        /^It hasn't picked up new work in 5h\. Restart it\?$/,
+      );
+      expect(within(row).getByRole("img", { name: "Needs you" })).toBeInTheDocument();
+      // The answers wait behind the row's Reply.
+      // oxlint-disable-next-line no-await-in-loop -- each row's Reply is opened one at a time.
+      await userEvent.click(within(row).getByTestId(`task-row-reply-${id}`));
+      expect(within(row).getByRole("button", { name: "Restart" })).toBeInTheDocument();
+    }
+    expect(screen.queryByTestId("global-tasks-group-stuck")).toBeNull();
+    expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
+  });
+
+  it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
     await userEvent.click(screen.getByTestId("global-tasks-new"));
@@ -975,7 +1251,7 @@ describe("GlobalTasksPage", () => {
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
-          ([path, init]) => path === "/v1/projects/p-omni/tickets" && init?.method === "POST",
+          ([path, init]) => path === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST",
         ),
       ).toBe(true),
     );
@@ -1115,7 +1391,7 @@ describe("GlobalTasksPage", () => {
       const paths = fetchMock.mock.calls
         .filter(([, init]) => init?.method === "POST")
         .map(([path]) => path);
-      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/projects/p-kv/tickets"]);
+      expect(paths).toEqual(["/v1/omni-agents/a-kv/activate", "/v1/omni-agents/a-kv/tasks"]);
     });
   });
 
@@ -1163,7 +1439,7 @@ describe("GlobalTasksPage", () => {
     });
     fetchMock.mockImplementation(
       ((inner) => async (path: Parameters<typeof authenticatedFetch>[0], init?: RequestInit) => {
-        if (String(path) === "/v1/projects/p-omni/tickets" && init?.method === "POST") {
+        if (String(path) === "/v1/omni-agents/p-omni/tasks" && init?.method === "POST") {
           filed = true;
           return respond({ id: "t-new", number: 9, title: "Plan the offsite" });
         }
@@ -1179,7 +1455,7 @@ describe("GlobalTasksPage", () => {
     const row = await screen.findByTestId("global-task-t-new");
     expect(row).toHaveAttribute("data-lit", "true");
     const group = screen.getByTestId("global-tasks-group-in-progress");
-    expect(within(group).getAllByRole("button")[0]).toBe(row);
+    expect(within(group).getAllByTestId(/^global-task-/)[0]).toBe(row);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/c/c-omni"));
   });
@@ -1268,7 +1544,8 @@ describe("GlobalTasksPage", () => {
         title: "Checkout is down",
         description: "",
         labels: [],
-        priority: "urgent",
+        // Tickets take a priority level; 1 is Urgent.
+        priority: 1,
       });
     });
   });

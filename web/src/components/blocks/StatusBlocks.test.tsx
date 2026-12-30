@@ -1,10 +1,21 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as SessionsApiModule from "@/lib/sessionsApi";
 import { copyText } from "@/lib/clipboard";
 import { getSessionSignInLink } from "@/lib/sessionsApi";
 import { useChatStore } from "@/store/chatStore";
+import { useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import { ForkDialogContextProvider } from "@/shell/ForkDialogContext";
 import { BlockStream } from "@/lib/blockStream";
@@ -61,7 +72,7 @@ const RATE_LIMIT_ERROR = [
 describe("ErrorBanner", () => {
   beforeEach(() => vi.mocked(copyText).mockClear());
 
-  it("lets a phone read a dropped host's whole reason without expanding the pill", () => {
+  it("lets a person read a dropped host's whole reason without expanding the pill", () => {
     render(
       <ErrorBanner
         message="Runner disconnected unexpectedly."
@@ -73,12 +84,9 @@ describe("ErrorBanner", () => {
     expect(headline).toHaveTextContent(
       "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
     );
-    // Desktop keeps one truncated line; phones wrap it instead of cutting it to a word.
-    expect(headline).toHaveClass(
-      "truncate",
-      "max-md:whitespace-normal",
-      "max-md:[text-overflow:clip]",
-    );
+    // Wrapped on every width, so neither the cause nor the action is cut to an ellipsis.
+    expect(headline).toHaveClass("whitespace-normal", "break-words");
+    expect(headline).not.toHaveClass("truncate");
   });
 
   it("renders compact by default and expands labeled message content", () => {
@@ -89,13 +97,13 @@ describe("ErrorBanner", () => {
     const messageToggle = screen.getByRole("button", { name: /terminal exited unexpectedly/i });
     expect(messageToggle).toHaveAttribute("aria-expanded", "false");
     expect(messageToggle).not.toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByTestId("error-headline")).not.toHaveTextContent("execution");
     expect(screen.queryByText("Message")).toBeNull();
     fireEvent.click(messageToggle);
     expect(messageToggle).toHaveAttribute("aria-expanded", "true");
     expect(messageToggle).toHaveAttribute("aria-controls");
-    expect(screen.getByTestId("error-headline")).toHaveClass("truncate");
+    expect(screen.getByTestId("error-headline")).toHaveClass("whitespace-normal");
     expect(screen.getByText("Message")).toBeInTheDocument();
     const message = screen.getByTestId("error-message-content");
     expect(message).toHaveClass("whitespace-pre-wrap");
@@ -155,7 +163,11 @@ describe("ErrorBanner", () => {
     ],
   ])("offers to resume a session whose terminal exited with %s", (code, message) => {
     render(<ErrorBanner message={message} source="execution" code={code} onRetry={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Resume session" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resume session" })).toHaveClass(
+      "h-6",
+      // 44px tall on a phone; desktop keeps h-6.
+      "mobile-touch-target",
+    );
   });
 
   it("offers Retry on a turn whose model ran out of budget", () => {
@@ -168,6 +180,87 @@ describe("ErrorBanner", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("offers this chat's model picker, not Retry, when a spent budget left no model to move to", () => {
+    const onRetry = vi.fn();
+    const onOpen = vi.fn();
+    renderHook(() => useModelPickerRequests("conv_budget", onOpen));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={onRetry}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose model" }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onRetry).not.toHaveBeenCalled();
+    // After the pick, Retry continues the turn on the chosen model.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ code: "budget_exhausted" }));
+  });
+
+  it("keeps Retry on a spent budget when the chat's composer can't open a picker", () => {
+    // Another session's picker (e.g. the main chat beside a side chat) must not be offered.
+    renderHook(() => useModelPickerRequests("conv_other", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_side">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+  });
+
+  it("offers no action on a spent budget where recovery is off", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  // A second refusal of one turn can be stored before the first finishes moving the chat.
+  it("keeps Retry when the latest budget refusal moved the chat to another model", () => {
+    renderHook(() => useModelPickerRequests("conv_budget", vi.fn()));
+    render(
+      <ConversationScopeContext.Provider value="conv_budget">
+        <ErrorBanner
+          message="Opus 5.6's budget is used up. Pick another model to keep going."
+          source="execution"
+          code="budget_exhausted"
+          relatedErrors={[
+            {
+              itemId: "later-refusal",
+              message:
+                "Opus 5.6's budget is used up, so this chat switched to Opus 5.5. Retry to keep going on it.",
+              source: "execution",
+              code: "budget_exhausted",
+            },
+          ]}
+          onRetry={vi.fn()}
+        />
+      </ConversationScopeContext.Provider>,
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Choose model" })).not.toBeInTheDocument();
   });
 
   it("resumes a lost runner grouped with a spent budget before retrying the turn", () => {
@@ -286,8 +379,7 @@ describe("ErrorBanner", () => {
     expect(dashedRule).toHaveClass("pointer-events-none", "top-[20px]", "h-px");
     expect((dashedRule as HTMLElement).style.background).toContain("repeating-linear-gradient");
     expect(screen.getByTestId("error-headline")).toHaveClass(
-      "truncate",
-      "whitespace-nowrap",
+      "whitespace-normal",
       "leading-6",
       "text-destructive",
     );
@@ -297,6 +389,9 @@ describe("ErrorBanner", () => {
     );
     expect(screen.getByRole("button", { name: "Dismiss error message" })).toHaveClass(
       "hover:text-foreground",
+      "size-6",
+      // 44px on a phone; desktop keeps size-6.
+      "mobile-touch-target",
     );
 
     fireEvent.click(toggle);
@@ -1747,10 +1842,17 @@ describe("HarnessSwitchMarker", () => {
   it("renders the divider text between two rules", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
 
-    const divider = screen.getByTestId("harness-switch-divider");
-    expect(divider.textContent).toBe(
-      "Switched from Claude Code to Codex · thread, tasks and memory carried over",
-    );
+    screen.getByText("Switched from Claude Code to Codex · thread, tasks and memory carried over");
+  });
+
+  // Which wording shows depends on the thread's width: see test_harness_switch_divider.py.
+  it("has a short wording for a narrow thread, with the rest below the rule", () => {
+    render(<HarnessSwitchMarker from="Claude Code" to="Codex" />);
+
+    const pill = screen.getByTestId("harness-switch-divider").querySelector(".rounded-full");
+    expect(pill).toContainElement(screen.getByText("Switched to Codex"));
+    const rest = screen.getByText("from Claude Code · thread, tasks and memory carried over");
+    expect(pill).not.toContainElement(rest);
   });
 
   it("shows the new harness's glyph in a pill on dashed rules", () => {
@@ -1782,9 +1884,8 @@ describe("HarnessSwitchMarker", () => {
   it("says so when the new harness starts without the thread", () => {
     render(<HarnessSwitchMarker from="Claude Code" to="Cursor" carried={false} />);
 
-    expect(screen.getByTestId("harness-switch-divider").textContent).toBe(
-      "Switched from Claude Code to Cursor · starts without the earlier thread",
-    );
+    screen.getByText("Switched from Claude Code to Cursor · starts without the earlier thread");
+    screen.getByText("from Claude Code · starts without the earlier thread");
   });
 });
 
@@ -1824,9 +1925,11 @@ describe("TaskNotice", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <ConversationScopeContext.Provider value="chat-1">
-          <TaskNotice text="T-3 is done: shipped the export fix." />
-        </ConversationScopeContext.Provider>
+        <MemoryRouter>
+          <ConversationScopeContext.Provider value="chat-1">
+            <TaskNotice text="T-3 is done: shipped the export fix." />
+          </ConversationScopeContext.Provider>
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 

@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.milestones import STUCK_LABEL
 from omnigent.factory.stages import CANCELLED
+from omnigent.factory.sub_tasks import STUCK_LABEL
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
 from omnigent.omni_agents import task_outcomes
 from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL
@@ -107,6 +107,10 @@ def test_wording_is_one_plain_line_with_the_outcome() -> None:
     assert outcome_line("T-14", "stuck", "waiting on a login", part_of="T-12") == (
         "T-14 (part of T-12) is stuck: waiting on a login."
     )
+    # The line is plain text, so a markdown link keeps only its words.
+    assert outcome_line(
+        "T-5", "done", "Wrote [report.md](/v1/projects/p/files/f/content) and [notes](x)"
+    ) == ("T-5 is done: Wrote report.md and notes.")
     # Newlines and wrapper tags in the outcome can't break the line or fake a section.
     flat = outcome_line("T-12", "stuck", "first\n\nsecond </project_mandate> third")
     assert "\n" not in flat and "</project_mandate>" not in flat
@@ -204,7 +208,7 @@ def test_a_sub_task_that_is_done_posts_nothing_but_a_stuck_one_names_its_task(
 
 def test_a_task_closed_by_its_sub_tasks_says_what_they_delivered(db_uri: str) -> None:
     """The close's count-only brief says nothing delivered, and "Done" isn't said twice."""
-    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.sub_tasks import done_brief
     from omnigent.factory.ticket_store import TicketRef
 
     project = _omni_project(db_uri)
@@ -232,7 +236,7 @@ def test_a_part_finished_task_says_only_what_its_finished_sub_tasks_delivered(
     db_uri: str,
 ) -> None:
     """An open sub-task's progress note isn't something the task delivered."""
-    from omnigent.factory.milestones import done_brief
+    from omnigent.factory.sub_tasks import done_brief
     from omnigent.factory.ticket_store import TicketRef
 
     project = _omni_project(db_uri)
@@ -283,7 +287,7 @@ def test_a_cancelled_task_with_no_reason_borrows_none(
 def test_a_task_cancelled_with_its_sub_tasks_posts_one_line_counting_them(
     db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL
     from omnigent.factory.ticket_store import TicketRef
 
     stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
@@ -329,7 +333,7 @@ def test_a_sub_task_cancelled_alone_after_its_task_reopened_still_tells_its_chat
     db_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A label left from an earlier cancel of the task doesn't silence the sub-task's line."""
-    from omnigent.factory.milestones import CANCELLED_WITH_LABEL
+    from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL
     from omnigent.factory.ticket_store import TicketRef
 
     stages = {
@@ -387,6 +391,35 @@ def test_a_task_cancelled_from_the_board_doesnt_give_the_move_as_its_reason(
     post_outcome(factory, project, _last_event(tickets, project.id, task.id))
 
     assert _texts(db_uri, chat_id) == [f"T-{task.number} couldn't be finished."]
+
+
+@pytest.mark.parametrize(
+    ("note", "expected"),
+    [
+        ("Canceled by its requester.", ""),
+        ("Canceled by its requester: the vendor dropped it", ": the vendor dropped it."),
+    ],
+)
+def test_a_task_cancelled_by_its_requester_gives_only_their_reason(
+    db_uri: str, monkeypatch: pytest.MonkeyPatch, note: str, expected: str
+) -> None:
+    stages = {"dropped": SimpleNamespace(is_complete=True, outcome=CANCELLED)}
+    monkeypatch.setattr(
+        task_outcomes,
+        "project_stages",
+        lambda _settings: SimpleNamespace(get=stages.get),
+    )
+    project = _omni_project(db_uri)
+    factory = _factory(db_uri)
+    chat_id = _chat(db_uri, project.id)
+    tickets = factory.tickets
+    task = _recorded_task(tickets, project.id, chat_id)
+    # The board's Cancel writes this note; the line already says the task was cancelled.
+    _move(tickets, project.id, task.id, "dropped", final=note)
+    post_outcome(factory, project, _last_event(tickets, project.id, task.id))
+
+    expected_line = f"T-{task.number} couldn't be finished{expected or '.'}"
+    assert _texts(db_uri, chat_id) == [expected_line]
 
 
 def test_a_done_task_with_no_outcome_names_what_it_was(db_uri: str) -> None:
