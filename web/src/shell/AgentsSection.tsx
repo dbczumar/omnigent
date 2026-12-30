@@ -532,33 +532,45 @@ function AgentRow({
             // Omni has no menu but keeps its slot, so every row's spinner shares one column.
             "pr-8 max-md:pr-12",
             caret && "pr-14 max-md:pr-[5.5rem]",
+            // Where the "…" always shows, the spinner sits one slot further in.
+            working && menu && "max-md:pr-[5.5rem] md:pointer-coarse:pr-14",
+            working && menu && caret && "max-md:pr-[8.25rem] md:pointer-coarse:pr-20",
           )}
         >
           <AgentIcon agent={agent} />
           <span className="min-w-0 truncate">{agent.name}</span>
-          {working && (
-            <span
-              data-testid={`${testId}-working`}
-              aria-label={`${agent.name} is working`}
-              role="status"
-              className="ml-auto flex shrink-0 items-center pl-1"
-            >
-              <RunningDot />
-            </span>
-          )}
           {(agent.is_new || hidesNewAgent) && (
             <span
               data-testid={`${testId}-new`}
-              className={cn(
-                !working && "ml-auto",
-                "shrink-0 rounded px-1 text-xs font-medium text-primary",
-              )}
+              className="ml-auto shrink-0 rounded px-1 text-xs font-medium text-primary"
             >
               new
             </span>
           )}
         </button>
       </AgentHoverCard>
+      {working && (
+        <span
+          data-testid={`${testId}-working`}
+          aria-label={`${agent.name} is working`}
+          role="status"
+          className={cn(
+            // A phone's slots are 44px touch targets, so the box matches them to center the dot.
+            "pointer-events-none absolute top-1/2 flex size-6 -translate-y-1/2 items-center justify-center transition-opacity max-md:size-11",
+            // At rest it holds the "…" slot, and "…" takes it back on hover, keyboard focus or an
+            // open menu, as a session row's state does. Where "…" always shows, it sits beside it.
+            // Omni has no "…", so its spinner keeps that slot, clear of its caret.
+            !menu && !caret && "right-1 max-md:right-0",
+            !menu && caret && "right-7 max-md:right-11",
+            menu && !caret && "right-1 max-md:right-11 md:pointer-coarse:right-7",
+            menu && caret && "right-7 max-md:right-[5.5rem] md:pointer-coarse:right-13",
+            menu &&
+              "md:group-hover/agent:opacity-0 md:group-has-[:focus-visible]/agent:opacity-0 md:group-has-[[data-state=open]]/agent:opacity-0",
+          )}
+        >
+          <RunningDot />
+        </span>
+      )}
       {caret && (
         <Button
           variant="ghost"
@@ -693,7 +705,7 @@ function AgentRowMenu({
             besideCaret ? "right-7 max-md:right-11" : "right-1 max-md:right-0",
             // Wide screens reveal it on hover or keyboard focus, as project and session rows do;
             // touch screens of any width have no hover, so it stays shown there.
-            "md:opacity-0 md:group-hover/agent:opacity-100 md:group-has-[:focus-visible]/agent:opacity-100 md:group-has-[[data-state=open]]/agent:opacity-100 pointer-coarse:opacity-100",
+            "md:opacity-0 md:group-hover/agent:opacity-100 md:group-has-[:focus-visible]/agent:opacity-100 md:group-has-[[data-state=open]]/agent:opacity-100 md:pointer-coarse:opacity-100",
           )}
         >
           <MoreHorizontalIcon className="ui-icon" />

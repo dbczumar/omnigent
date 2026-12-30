@@ -639,6 +639,57 @@ it("spins an agent's row while the server says one of its sessions has a turn ru
   expect(screen.queryByTestId("sidebar-agent-omni-working")).toBeNull();
 });
 
+it("holds a working agent's spinner in the row's \u2026 slot, which \u2026 takes back on hover or focus", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: ["deploys"], tasks: [] });
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-deploys-working");
+  const menu = screen.getByTestId("sidebar-agent-deploys-menu");
+  // Not beside the "…" in the row's label: a sibling of it, in the same slot.
+  expect(screen.getByTestId("sidebar-agent-deploys").contains(working)).toBe(false);
+  expect(working.parentElement).toBe(menu.parentElement);
+  for (const slot of ["absolute", "top-1/2", "right-1", "size-6"]) {
+    expect(working.classList).toContain(slot);
+    expect(menu.classList).toContain(slot);
+  }
+  // At rest on wide mouse screens "…" is hidden and the spinner shows; hover, keyboard focus
+  // and an open menu each swap them, the triggers that reveal the "…".
+  const swaps = [
+    ["group-hover/agent", "md:group-hover/agent:opacity-100"],
+    ["group-has-[:focus-visible]/agent", "md:group-has-[:focus-visible]/agent:opacity-100"],
+    ["group-has-[[data-state=open]]/agent", "md:group-has-[[data-state=open]]/agent:opacity-100"],
+  ];
+  expect(menu.classList).toContain("md:opacity-0");
+  for (const [trigger, reveal] of swaps) {
+    expect(working.classList).toContain(`md:${trigger}:opacity-0`);
+    expect(menu.classList).toContain(reveal);
+  }
+  // Touch has no hover, so "…" stays shown there and the spinner moves one slot in.
+  expect(menu.classList).toContain("md:pointer-coarse:opacity-100");
+  expect(working.classList).toContain("md:pointer-coarse:right-7");
+  expect(working.classList).toContain("max-md:right-11");
+  expect(within(working).getByTestId("running-dot")).toBeTruthy();
+});
+
+it("keeps a working Omni's spinner in its empty \u2026 slot, clear of its caret", async () => {
+  api.listOmniAgents.mockResolvedValue([
+    omni,
+    agent("deploys", { created_by: omni.id, parent_id: omni.id }),
+  ]);
+  api.getOmniAgentsWorking.mockResolvedValue({ agents: [omni.id], tasks: [] });
+  renderSection();
+
+  const working = await screen.findByTestId("sidebar-agent-omni-working");
+  const caret = screen.getByTestId("sidebar-agent-omni-caret");
+  expect(caret.classList).toContain("right-1");
+  expect(working.classList).not.toContain("right-1");
+  expect(working.classList).toContain("right-7");
+  expect(working.classList).toContain("max-md:right-11");
+  // With no "…" to make room for, nothing hides it.
+  expect(working.className).not.toMatch(/opacity-0/);
+});
+
 it("spins an agent's row from its loaded chat's turn before the next poll, and stops after", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -850,7 +901,8 @@ it("reveals an agent row's menu on hover or focus, not at rest on desktop", asyn
     "md:opacity-0",
     "md:group-hover/agent:opacity-100",
     "md:group-has-[:focus-visible]/agent:opacity-100",
-    "pointer-coarse:opacity-100",
+    // Narrow screens never hide it; a wide touch screen's reveal must outrank md:opacity-0.
+    "md:pointer-coarse:opacity-100",
   ]) {
     expect(menu).toHaveClass(cls);
   }
