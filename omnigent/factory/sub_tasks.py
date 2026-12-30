@@ -49,6 +49,7 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.tickets import require_level
 from omnigent.omni_agents import agent_block, escalation
+from omnigent.omni_agents.categories import CATEGORY_LABEL, ticket_category
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.util.uuid import parse_uuid as parse_id
 
@@ -656,12 +657,18 @@ def add_sub_task(
             f"A task can have at most {CHILDREN_MAX} sub-tasks", code=ErrorCode.INVALID_INPUT
         )
     reference = f"T-{task.number}" if task.number else "its task"
+    # A sub-task takes its task's category, as the task's own work is grouped by it.
+    category = ticket_category(task.labels)
+    labels = [
+        *([{"key": TARGET_DATE_LABEL, "value": date}] if date else []),
+        *([{"key": CATEGORY_LABEL, "value": category}] if category is not None else []),
+    ]
     created = tickets.create_ticket(
         factory,
         caller,
         title=title,
         description=f"A sub-task of {reference}, “{task.title}”, added from the task.",
-        labels=[{"key": TARGET_DATE_LABEL, "value": date}] if date else (),
+        labels=labels,
         related_ids=[task.id],
     )
     tickets.place_child(factory, caller, task.id, created["id"], position=position)

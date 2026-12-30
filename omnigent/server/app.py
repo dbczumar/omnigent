@@ -3545,6 +3545,11 @@ def create_app(
             asyncio.to_thread(running_build_commit), name="build-commit-warmup"
         )
 
+        if getattr(app_inst.state, "factory", None) is not None:
+            from omnigent.server.task_category_naming import install_task_category_naming
+
+            install_task_category_naming(app_inst, conversation_store)
+
         # Warn about dropped framing sources and log the effective policy once at startup.
         _web_ui_frame_ancestors_policy(os.environ.get(_WEB_UI_FRAME_ANCESTORS_ENV, ""))
 
