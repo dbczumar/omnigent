@@ -231,8 +231,8 @@ export function compareTasks(
   }
 }
 
-/** The server's cause for an agent whose router is down with tasks it hasn't started. */
-const NOT_STARTED_CAUSE = "not_started";
+/** Causes that are one problem for a whole agent, so each is asked once, on its oldest task. */
+const AGENT_WIDE_CAUSES: ReadonlySet<string> = new Set(["not_started", "still_down"]);
 
 export interface ActiveTaskGroup {
   key: string;
@@ -266,8 +266,8 @@ export function recoveryKey(task: Pick<GlobalTask, "project_id" | "id">): string
 /**
  * The recovery ask each open task's stall is answered through. A stall needs the requester,
  * so its task is a Needs you row like any other; answering acts on every task the ask covers.
- * A not-started ask is one cause for a whole agent, so it's asked once, on the oldest task it
- * covers; the others stay where they'd be.
+ * A not-started or still-down ask is one cause for a whole agent, so it's asked once, on the
+ * oldest task it covers; the others stay where they'd be.
  */
 export function recoveryAsksByTask(
   tasks: GlobalTask[],
@@ -279,7 +279,7 @@ export function recoveryAsksByTask(
     (a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id),
   );
   for (const [key, ask] of tasksCoveredByAsks(oldestTaskFirst, asks)) {
-    if (ask.cause.kind === NOT_STARTED_CAUSE) {
+    if (AGENT_WIDE_CAUSES.has(ask.cause.kind)) {
       if (asked.has(ask)) continue;
       asked.add(ask);
     }

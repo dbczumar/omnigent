@@ -165,7 +165,7 @@ def same_chat_duplicate(
 _ITEMS_READ = 20
 
 
-def _agent_wrote(item: Any) -> bool:
+def agent_wrote(item: Any) -> bool:
     """An item the session's own agent produced: not an input, a notice or an error."""
     if item.type in NON_CONTENT_ITEM_TYPES:
         return False
@@ -188,6 +188,16 @@ def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -
     :returns: ``False`` while the request isn't in the thread, as for a delivery that
         failed; ``None`` when the thread can't be read.
     """
+    readable, reply = hand_off_reply(store, ticket_id, thread_id)
+    return reply is not None if readable else None
+
+
+def hand_off_reply(store: ConversationStore, ticket_id: str, thread_id: str) -> tuple[bool, Any]:
+    """The receiving agent's first item after the hand-off's request, if it has written one.
+
+    :returns: ``(readable, reply)``: *reply* is ``None`` while the request isn't in the
+        thread or has no reply yet; *readable* is ``False`` when the thread can't be read.
+    """
     request_id = hand_off_item_id(ticket_id, thread_id)
     try:
         try:
@@ -195,13 +205,13 @@ def hand_off_started(store: ConversationStore, ticket_id: str, thread_id: str) -
         except StaleCursorError:
             echo = hand_off_echo(store, ticket_id, thread_id)
             if echo is None:
-                return False
+                return True, None
             after = store.list_items(thread_id, limit=_ITEMS_READ, after=echo.id)
     except Exception:
         _logger.warning("Couldn't read hand-off thread %s", thread_id, exc_info=True)
-        return None
+        return False, None
     # Another chat's hand-off or a re-send lands in the same thread; only a reply counts.
-    return any(_agent_wrote(item) for item in after.data)
+    return True, next((item for item in after.data if agent_wrote(item)), None)
 
 
 #: How a message another session sent into a chat starts; the server writes it.
@@ -212,7 +222,7 @@ _CHAT_MESSAGE_PAGES = 5
 _TASK_NUMBER = re.compile(r"\bT-(\d+)\b")
 
 
-def _message_text(item: Any) -> str:
+def message_text(item: Any) -> str:
     content = getattr(item.data, "content", None) or []
     return "".join(block.get("text") or "" for block in content if isinstance(block, dict))
 
@@ -292,7 +302,7 @@ def _batch_numbers(
                 if not after < item.created_at <= until:
                     past = True
                     break
-                text = _message_text(item)
+                text = message_text(item)
                 if getattr(item.data, "role", None) == "user" and text.startswith(header):
                     found.update(int(n) for n in _REQUEST_NUMBER.findall(text))
             if past or not page.data or not page.has_more:
@@ -346,7 +356,7 @@ def hand_off_requested(
                 break
             if item.created_at > since + _REQUEST_SENT_WITHIN_SECONDS:
                 continue
-            text = _message_text(item)
+            text = message_text(item)
             if getattr(item.data, "role", None) != "user" or not text.startswith(header):
                 continue
             match = _REQUEST_NUMBER.search(text[len(header) :])
@@ -391,7 +401,7 @@ def hand_off_acknowledgement(
         for item in _chat_messages(store, chat_id):
             if item.created_at < since - _REQUESTS_WINDOW_SECONDS:
                 break
-            if getattr(item.data, "role", None) == "user" and _message_text(item).startswith(
+            if getattr(item.data, "role", None) == "user" and message_text(item).startswith(
                 header
             ):
                 replies.append(item)
@@ -401,7 +411,7 @@ def hand_off_acknowledgement(
     answers = [
         i
         for i, item in enumerate(replies)
-        if item.created_at >= since and number in _numbers(_message_text(item)[len(header) :])
+        if item.created_at >= since and number in _numbers(message_text(item)[len(header) :])
     ]
     if not answers:
         return None
@@ -418,7 +428,7 @@ def hand_off_acknowledgement(
     )
     if requested is None:
         return ""
-    theirs = _their_number(_message_text(reply)[len(header) :], number, requested)
+    theirs = _their_number(message_text(reply)[len(header) :], number, requested)
     return f"T-{theirs}" if theirs is not None else ""
 
 
@@ -429,7 +439,7 @@ def worker_started(store: ConversationStore, session_id: str) -> bool | None:
     except Exception:
         _logger.warning("Couldn't read worker session %s", session_id, exc_info=True)
         return None
-    return any(_agent_wrote(item) for item in items.data)
+    return any(agent_wrote(item) for item in items.data)
 
 
 def worker_last_active(store: ConversationStore, session_id: str) -> int | None:

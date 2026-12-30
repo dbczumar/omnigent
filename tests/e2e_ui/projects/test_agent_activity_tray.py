@@ -244,6 +244,65 @@ def _run_task(base_url: str, db_uri: str, project_id: str, title: str) -> None:
     store.set_session_live_status(conversation_id, "running")
 
 
+def _linked_session(base_url: str, project_id: str, ticket_id: str, involvement: str) -> str:
+    """A session on the board, linked to the ticket. Returns its id."""
+    created = post_session_bundle(
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": project_id},
+        timeout=30.0,
+    )
+    created.raise_for_status()
+    session_id = str(created.json()["session_id"])
+    httpx.put(
+        f"{base_url}/v1/projects/{project_id}/tickets/{ticket_id}/sessions/{session_id}",
+        json={"involvement": involvement},
+        timeout=20.0,
+    ).raise_for_status()
+    return session_id
+
+
+def _run_sub_task_in_background(
+    base_url: str, db_uri: str, project_id: str, title: str, sub_title: str
+) -> tuple[str, str, str, str]:
+    """A task whose sub-task's worker runs a shell in the background after its turn ended.
+
+    The worker's status is idle and its runner reports background work, which is what makes
+    the board read the sub-task as running. Another labelled worker of the sub-task, linked
+    after it so it is the newest link, and a chat linked to the sub-task, not its worker, are
+    idle beside it. A client that ignored the background work would take the newest worker for
+    the running one. Returns (sub-task id, worker session id, idle worker id, linked chat id).
+    """
+    _enable_factory(base_url, project_id)
+    tickets = f"{base_url}/v1/projects/{project_id}/tickets"
+    parent = httpx.post(tickets, json={"title": title}, timeout=20.0)
+    parent.raise_for_status()
+    sub = httpx.post(tickets, json={"title": sub_title}, timeout=20.0)
+    sub.raise_for_status()
+    parent_id, sub_id = str(parent.json()["id"]), str(sub.json()["id"])
+    httpx.put(
+        f"{tickets}/{parent_id}/children",
+        json={"child_ticket_id": sub_id, "child_project_id": project_id},
+        timeout=20.0,
+    ).raise_for_status()
+    worker_id = _linked_session(base_url, project_id, sub_id, "worker")
+    # A link a second later, so the idle worker is the sub-task's newest one.
+    time.sleep(1.1)
+    idle_worker_id = _linked_session(base_url, project_id, sub_id, "worker")
+    time.sleep(1.1)
+    chat_id = _linked_session(base_url, project_id, sub_id, "discussion")
+    store = SqlAlchemyConversationStore(db_uri)
+    runner_id = f"e2e-runner-{uuid.uuid4().hex[:8]}"
+    store.set_labels(idle_worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
+    store.set_labels(worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
+    store.set_runner_id(worker_id, runner_id)
+    store.touch_runner_liveness([runner_id], int(time.time()))
+    store.set_session_live_status(worker_id, "idle")
+    store.set_background_work_running(worker_id, True)
+    return sub_id, worker_id, idle_worker_id, chat_id
+
+
 # Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
 # by its computed top and margin, and a hit test at its top and bottom edges shows the target is
 # reachable there. The tray's own box is reported too, so a target can be checked against it.
@@ -586,3 +645,70 @@ def test_phone_running_task_keeps_room_beside_long_source_labels(
     _check_touch_targets(page)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-phone-running.png"))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_worker(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id, project_id, _watch_id = _seed_agent_with_watch(base_url)
+    sub_id, worker_id, idle_worker_id, chat_id = _run_sub_task_in_background(
+        base_url, db_uri, project_id, "Ship the export", "Write the export code"
+    )
+    # The list reports the sub-task running while every session linked to it reads idle.
+    listed = httpx.get(
+        f"{base_url}/v1/factory/tasks",
+        params={"project": project_id, "show": "all", "done_days": "365"},
+        timeout=30.0,
+    )
+    listed.raise_for_status()
+    subs = [sub for row in listed.json()["data"] for sub in row.get("sub_tasks") or []]
+    sub_row = next(sub for sub in subs if sub["id"] == sub_id)
+    assert sub_row["running"] is True and sub_row["state"] == "in_progress", sub_row
+    snapshots = {
+        linked: httpx.get(f"{base_url}/v1/sessions/{linked}", timeout=20.0).json()
+        for linked in (worker_id, idle_worker_id, chat_id)
+    }
+    for linked, snapshot in snapshots.items():
+        assert snapshot["status"] == "idle", (linked, snapshot["status"])
+    # The worker's own snapshot reports its background work, so the card follows that rather
+    # than the fallback to the task's newest worker.
+    assert snapshots[worker_id]["background_work_running"] is True, snapshots[worker_id]
+    assert snapshots[worker_id]["runner_online"] is True, snapshots[worker_id]
+    assert snapshots[idle_worker_id]["background_work_running"] is False
+    # The idle worker is the sub-task's newest link, which the fallback would take.
+    assert sub_row["worker_session_ids"][1:] == [idle_worker_id, worker_id], sub_row
+
+    # Stop's requests are recorded and answered here: the seeded runner has no process to stop.
+    stopped: list[str] = []
+
+    def record_stop(route) -> None:
+        body = route.request.post_data_json or {}
+        if body.get("type") == "stop_session":
+            stopped.append(route.request.url.split("/v1/sessions/")[1].split("/")[0])
+            route.fulfill(status=200, json={"queued": False})
+            return
+        route.continue_()
+
+    page.route(re.compile(r".*/v1/sessions/[^/]+/events$"), record_stop)
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    chip = tray.get_by_test_id("agent-activity-tasks").get_by_role(
+        "button", name="Ship the export"
+    )
+    expect(chip).to_be_visible(timeout=60_000)
+    expect(chip).to_have_attribute("data-hit-kind", "running")
+    chip.hover()
+    card = page.locator("[data-radix-popper-content-wrapper]")
+    expect(card.get_by_text(re.compile(r"^Started "))).to_be_visible(timeout=30_000)
+    if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "agent-chat-tray-running-sub-task-hover.png"))
+    card.get_by_role("button", name="Stop").click()
+    deadline = time.time() + 30
+    while not stopped and time.time() < deadline:
+        page.wait_for_timeout(200)
+    # Stop sends its requests together, so a second one would have arrived by now.
+    page.wait_for_timeout(500)
+    assert stopped == [worker_id], stopped

@@ -1580,6 +1580,30 @@ describe("getSession", () => {
     },
   );
 
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, undefined],
+  ] as const)(
+    "reads background work outliving an idle turn (%s) as %s",
+    async (backgroundWorkRunning, expected) => {
+      fetchMock.mockResolvedValueOnce(
+        mockJsonResponse({
+          id: "conv_abc",
+          agent_id: "agent_xyz",
+          status: "idle",
+          created_at: 0,
+          ...(backgroundWorkRunning !== undefined
+            ? { background_work_running: backgroundWorkRunning }
+            : {}),
+        }),
+      );
+      const session = await getSession("conv_abc");
+      expect(session.status).toBe("idle");
+      expect(session.backgroundWorkRunning).toBe(expected);
+    },
+  );
+
   it("url-encodes the session id", async () => {
     fetchMock.mockResolvedValueOnce(
       mockJsonResponse({

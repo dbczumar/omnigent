@@ -842,7 +842,12 @@ def list_tasks(
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
     # Read over every row, shown or not, so each answer covers what the viewer may act on.
-    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
+    parents = {}
+    for key in children:
+        parent = families[key].parent
+        assert parent is not None
+        parents[key] = (parent.project_id, parent.ticket_id)
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id, parents=parents)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
