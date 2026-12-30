@@ -34,15 +34,20 @@ GUARDS = [
     "Before you conclude that a service has no tools here, search for them with tool search "
     "if your harness has it. If its MCP server is still connecting, wait and check again, for "
     "up to two minutes in all; only then say the service is unreachable.\n",
+    "If you couldn't do what this automation asks (something it needs is missing, "
+    "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
+    "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
+    "stopped you.\n",
 ]
 TRIGGER_SCOPE = [
-    "If this check finds more than one separate item, don't handle them here: "
+    "If this check finds one or more separate items, don't handle them here: "
     "list each on its own line,\n",
     "  MATCH: <the item's id or link and a short summary>\n",
     "and end there. Each item then runs on its own. Otherwise:\n",
 ]
 MATCH_SCOPE = [
-    "An earlier check of this automation found several items; this run handles only this one:\n  ",
+    "An earlier check of this automation found one or more items; "
+    "this run handles only this one:\n  ",
     "\nDon't check for other items, and don't list items with MATCH lines.\n",
 ]
 CLOSING = [
@@ -57,6 +62,10 @@ CLOSING = [
     "the level obvious, such as an outage\n",
     "  <what needs doing and where it stands>\n",
     "The server files the task on your board for you; don't file it yourself.\n",
+    "- If you couldn't do the check at all (its service or tools were still unreachable "
+    "after the wait), one line instead, and no task:\n",
+    "  NOT CHECKED: <which service, and what failed>\n",
+    "In journal notes and these lines, say what you did or found, not that a session started.\n",
     "If what you handled belongs to something that can come up again (an incident, a "
     "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
     "line:\n",
@@ -118,4 +127,8 @@ def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
     assert agent_run_brief(trigger) == expected("Triage incidents", "".join(TRIGGER_SCOPE))
     assert agent_run_brief(trigger, match=match) == expected(
         "Triage incidents", MATCH_SCOPE[0] + match + MATCH_SCOPE[1]
+    )
+    # A run that continues a session can't report, so the web must hide it without that line.
+    assert agent_run_brief(_task(), can_report=False) == expected("Triage incidents", "").replace(
+        GUARDS[2], ""
     )

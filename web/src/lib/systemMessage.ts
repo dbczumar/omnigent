@@ -380,7 +380,9 @@ export const AUTOMATION_CONTEXT_NOTE =
   "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. If you have the sys_journal tools, start by reading your journal with sys_journal_read; if the session has no plan, write one with sys_journal_write_plan (one step is fine); and before your final reply, write a status for each step you worked on with sys_journal_write_status. If the goal above asks for a reply of a set length or format, your final reply follows that. Otherwise, lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>";
 
 // Notes earlier servers sent, still at the end of the messages that carried them.
+// The first is also what trigger checks are still sent (see fire.py).
 export const EARLIER_AUTOMATION_CONTEXT_NOTES: readonly string[] = [
+  "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. If the goal above asks for a reply of a set length or format, your final reply follows that. Otherwise, lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>",
   "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. If you have the sys_journal tools, start by reading your journal with sys_journal_read; if the session has no plan, write one with sys_journal_write_plan (one step is fine); and before your final reply, write a status for each step you worked on with sys_journal_write_status. Lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>",
   "<omnigent-automation-context>\nNote: an Omnigent automation sent this message, and no one is watching this run. No one can answer questions, approve requests or give input, so work toward the goal above on your own. Don't ask questions, wait for confirmation or stop to request permission. When something is unclear, make a reasonable assumption only if it is easy to reverse and within the user's authorization. Record each assumption, its basis and how easily it can be changed. For decisions that are hard to reverse, involve significant trade-offs or would likely surprise the user, record the options and your recommendation, and defer the affected work. Continue independent work that does not depend on those decisions. If an action is denied or requires unavailable approval, skip that action and explain the blocker. Continue independent work and permitted alternatives. Do not change permission settings to get past the restriction. Lead your final reply with unresolved decisions and assumptions, prioritizing those the user is most likely to want to change, then summarize what you did and anything you couldn't do.\n</omnigent-automation-context>",
 ];
@@ -419,20 +421,38 @@ const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
   "up to two minutes in all; only then say the service is unreachable.\n";
+// Briefs stored before runs were told to report a job they couldn't do lack this line.
+const COULD_NOT_LINE =
+  "If you couldn't do what this automation asks (something it needs is missing, " +
+  "unreadable or unreachable), first report the run with sys_scheduled_run_report, " +
+  "blocked or failed with a one-line reason, then end with an OUTCOME line saying what " +
+  "stopped you.\n";
 // Briefs from a short-lived earlier build waited about 30 seconds instead.
 const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
   "up to two minutes in all",
   "about 30 seconds in all",
 );
 const TRIGGER_SCOPE =
+  "If this check finds one or more separate items, don't handle them here: list each on its own line,\n" +
+  "  MATCH: <the item's id or link and a short summary>\n" +
+  "and end there. Each item then runs on its own. Otherwise:\n";
+// Briefs stored before a single item was listed as a MATCH line too.
+const TRIGGER_SCOPE_BEFORE_SINGLE_ITEM =
   "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
   "  MATCH: <the item's id or link and a short summary>\n" +
   "and end there. Each item then runs on its own. Otherwise:\n";
 const MATCH_SCOPE_HEAD =
+  "An earlier check of this automation found one or more items; this run handles only this one:\n  ";
+// Match runs stored before a single item was listed said "several".
+const MATCH_SCOPE_HEAD_BEFORE_ONE =
   "An earlier check of this automation found several items; this run handles only this one:\n  ";
 const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
 const BRIEF_TASK_LINE =
   "The server files the task on your board for you; don't file it yourself.\n";
+const NOT_CHECKED_LINES =
+  "- If you couldn't do the check at all (its service or tools were still unreachable after the wait), one line instead, and no task:\n" +
+  "  NOT CHECKED: <which service, and what failed>\n" +
+  "In journal notes and these lines, say what you did or found, not that a session started.\n";
 const SAME_TITLE_SENTENCE =
   "Without a THREAD line, a task with the same title as this automation's open one " +
   "is added to that one.";
@@ -445,6 +465,7 @@ const BRIEF_CLOSE =
   "  PRIORITY: <urgent, high, medium or low>, a line to add only when what it found makes the level obvious, such as an outage\n" +
   "  <what needs doing and where it stands>\n" +
   BRIEF_TASK_LINE +
+  NOT_CHECKED_LINES +
   "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:\n" +
   "  THREAD: <its id or link>\n" +
   "A repeat of it is then added to the open task instead of making a new one. " +
@@ -456,8 +477,17 @@ const BRIEF_CLOSE_BEFORE_SAME_TITLE = BRIEF_CLOSE.replace(` ${SAME_TITLE_SENTENC
 
 // Runs stored before the brief named a thread still end with this.
 const BRIEF_CLOSE_BEFORE_THREAD =
-  BRIEF_CLOSE.slice(0, BRIEF_CLOSE.indexOf(BRIEF_TASK_LINE) + BRIEF_TASK_LINE.length) +
+  BRIEF_CLOSE.slice(0, BRIEF_CLOSE.indexOf(NOT_CHECKED_LINES) + NOT_CHECKED_LINES.length) +
   "</omni-agent-automation>";
+
+// Runs stored before the brief asked for a NOT CHECKED line end with each close without it.
+const BRIEF_CLOSES = [
+  BRIEF_CLOSE,
+  BRIEF_CLOSE_BEFORE_SAME_TITLE,
+  BRIEF_CLOSE_BEFORE_THREAD,
+].flatMap((close) =>
+  close.includes(NOT_CHECKED_LINES) ? [close, close.replace(NOT_CHECKED_LINES, "")] : [close],
+);
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -467,8 +497,9 @@ function escapeRegExp(text: string): string {
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
-    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
-    `(?:${[BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD].map(escapeRegExp).join("|")})$`,
+    `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
+    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
+    `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
 );
 
 /** Hide the canonical agent-run brief at the end of a user message; other text stays visible. */

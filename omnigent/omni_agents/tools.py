@@ -38,7 +38,6 @@ import logging
 import re
 import weakref
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import (
@@ -57,6 +56,7 @@ from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, api_identity_id, identity_key
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
+from omnigent.factory.role_memory import copy_role_memory
 from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
@@ -145,9 +145,8 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.access import FactoryCaller
-    from omnigent.factory.identity_store import ProjectIdentity
     from omnigent.factory.runtime import FactoryRuntime
-    from omnigent.planes.project_records import Ticket
+    from omnigent.planes.project_records import ProjectIdentity, Ticket
     from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
     from omnigent.stores.permission_store import PermissionStore
 
@@ -750,8 +749,12 @@ def hand_off_ask(number: int | str) -> str:
         "File it on your board as one task and reply to this session with your task number "
         "only, not whether work has started. If it's an ongoing job rather than a piece of "
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
-        "its first concrete piece; later passes watch and report, and file or change "
-        "nothing without the person's OK. If it has "
+        "its first concrete piece; each new item it finds then becomes its own task, which its "
+        "workers do. Report-only only when the person asks. In a job, send in the person's name "
+        "yourself, except to a director, VP, Senior Staff or above, or anyone whose level you "
+        "can't confirm: draft those on the task. Outside a job, nothing is sent as the person. "
+        "Other outside writes wait for their OK unless they approved that write for the job. "
+        "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
@@ -1295,7 +1298,7 @@ class OmniTaskTools:
             )
         reference = f"T-{ticket['number']}"
         recorded_title = ticket.get("title", title)
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": ticket.get("id"),
             "number": ticket["number"],
             "title": recorded_title,
@@ -2266,7 +2269,7 @@ class OmniTaskTools:
                 changes={"board_readers": [creator.id]},
             )
             if role is not None:
-                copied = _copy_role_memory(factory, creator.id, role, project.id, person)
+                copied = copy_role_memory(factory, creator.id, role, project.id, person)
         except Exception:
             # A half-made agent would be unreachable by its creator, and a retry
             # would make a second one.
@@ -2276,7 +2279,7 @@ class OmniTaskTools:
             except Exception:
                 _logger.exception("Couldn't remove half-made agent %s", project.id)
             raise
-        receipt = {
+        receipt: dict[str, Any] = {
             "id": agent.id,
             "name": project.name,
             "kind": spec.kind or specialty_kind(project.name),
@@ -2782,85 +2785,3 @@ def _pick_agents(
         if len(named) == 1:
             agent_id = named[0].id
     return agents, agent_id
-
-
-#: The most role-memory entries one conversion copies, read a page at a time.
-_ROLE_MEMORY_PAGES = 40
-
-
-def _copy_role_memory(
-    factory: FactoryRuntime,
-    board_id: str,
-    role: ProjectIdentity,
-    agent_id: str,
-    person: str | None,
-) -> tuple[int, int]:
-    """Carry role *role*'s memory on *board_id* into agent *agent_id*, by the shared rules.
-
-    The agent does only that role's kind of work, so what the role learned carries over.
-    An entry citing a source everyone can see is shared, recorded as from *person*, who
-    converted it. An uncited one, or one citing a task on the old board, goes to
-    *person*'s own memory for the agent, or is left behind without one. Checkpoints of
-    its sessions and tickets stay behind: they describe work on the old board.
-    Returns how many entries were shared and how many kept for *person*.
-    """
-    from omnigent.factory.beta.agent_memory import (
-        TASK_SOURCE_KINDS,
-        personal_path,
-        save_personal,
-    )
-    from omnigent.factory.beta.memory import MemoryList, ProjectMemory
-    from omnigent.factory.beta.store import BetaStoreError
-
-    prefix = f"/identities/{api_identity_id(role.id)}"
-    source = ProjectMemory(factory.beta, board_id)
-    paths: list[str] = []
-    token = None
-    try:
-        for _ in range(_ROLE_MEMORY_PAGES):
-            page = source.list_entries(MemoryList(path_prefix=prefix, page_token=token))
-            paths.extend(entry["path"] for entry in page["entries"])
-            token = page["next_page_token"]
-            if token is None:
-                break
-    except BetaStoreError:
-        # A board without memory has nothing to carry over.
-        return 0, 0
-    target = ProjectMemory(factory.beta, agent_id)
-    shared = kept = 0
-    today = datetime.now(UTC).date().isoformat()
-    for path in paths:
-        rest = path.removeprefix(prefix + "/")
-        if rest == "working-state" or rest.startswith("tickets/"):
-            continue
-        entry = source.read(path)
-        if entry is None:
-            continue
-        cited = entry.get("source") or {}
-        kind, ref = cited.get("kind"), cited.get("ref")
-        if not kind or not ref or kind in TASK_SOURCE_KINDS:
-            if person is None:
-                continue
-            try:
-                save_personal(factory, person, personal_path(agent_id, rest), entry["text"])
-            except Exception:
-                # Their own memory is off, or the entry doesn't fit there: it stays behind.
-                _logger.info("Left role memory %s behind for %s", rest, agent_id, exc_info=True)
-                continue
-            kept += 1
-            continue
-        record = {
-            "kind": kind,
-            "ref": ref,
-            "date": cited.get("date") or today,
-            "by": role.name,
-            "from": person,
-        }
-        try:
-            target.write(f"/project/{rest}", entry["text"], record)
-        except BetaStoreError as exc:
-            raise OmnigentError(
-                f"Couldn't copy the role's memory: {exc}", code=ErrorCode.INVALID_INPUT
-            ) from exc
-        shared += 1
-    return shared, kept

@@ -3,7 +3,8 @@
 A real ``omnigent`` server with Factory on and a real host daemon. An Omni Agent on that
 host records a task with sub-tasks and a comment, then scales it up with the person's
 ask. The new project's Lead must start on its own within a minute, and its first turn
-must carry the ask, the comment and the sub-tasks as work already under way. A later ask
+must carry the ask, the comment and the sub-tasks as work already under way, and the Lead
+may read that task and its sub-tasks, but nothing else, on the agent's board. A later ask
 about the task must reach the same Lead. A scale-up while the chat's host is reconnecting
 still briefs the Lead once the host is back, without the person asking again.
 
@@ -111,6 +112,25 @@ def _chat(
     return {ORCHESTRATION_SOURCE_HEADER: session.id, RUNNER_TUNNEL_TOKEN_HEADER: token}
 
 
+def _rebind(db_uri: str, session_id: str) -> dict[str, str]:
+    """Headers to call tools as *session_id*, rebinding it to a runner token the test holds.
+
+    No model runs the Lead's turns here, so the test makes the calls its runner would. It
+    waits for the host's own runner to bind first, then takes the binding over from it.
+    """
+    conversations = SqlAlchemyConversationStore(db_uri)
+    deadline = time.monotonic() + 60.0
+    while (session := conversations.get_conversation(session_id)) is None or not session.runner_id:
+        assert time.monotonic() < deadline, f"no runner bound to {session_id} in a minute"
+        time.sleep(0.25)
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(RESERVED_USER_LOCAL)
+    permissions.grant(RESERVED_USER_LOCAL, session_id, LEVEL_OWNER)
+    token = f"runner-{uuid.uuid4().hex}"
+    conversations.replace_runner_id(session_id, token_bound_runner_id(token))
+    return {ORCHESTRATION_SOURCE_HEADER: session_id, RUNNER_TUNNEL_TOKEN_HEADER: token}
+
+
 async def _call(
     client: httpx.AsyncClient, chat: dict[str, str], tool: str, /, **arguments: Any
 ) -> tuple[bool, Any]:
@@ -202,11 +222,13 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
     async with httpx.AsyncClient(base_url=env.url, trust_env=False, timeout=60.0) as rpc:
         failed, task = await _call(rpc, chat, "omni_task_record", title=_TITLE)
         assert not failed, task
+        sub_task_ids = []
         for position, title in enumerate(_SUB_TASKS):
             failed, child = await _call(
                 rpc, chat, "ticket_create", title=title, related_ids=[task["id"]]
             )
             assert not failed, child
+            sub_task_ids.append(child["id"])
             failed, placed = await _call(
                 rpc,
                 chat,
@@ -249,6 +271,65 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             )
             row = next(row for row in listed["data"] if row["id"] == task["id"])
             assert row["progress"]["total"] == len(_SUB_TASKS)
+
+        # The Lead reads the task it took over and its sub-tasks on the agent's board, by
+        # the ids its brief gives, though the board doesn't list the project as a reader.
+        assert f"ticket_id {task['id']}" in brief and f"project_id {board}" in brief
+        assert all(f"ticket_id {sub_task}" in brief for sub_task in sub_task_ids)
+        other = await _call(rpc, chat, "omni_task_record", title="Unrelated chore")
+        assert not other[0], other
+        lead_chat = _rebind(env.db_uri, lead)
+        failed, read = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="get",
+            ticket_id=task["id"],
+        )
+        assert not failed, read
+        assert _TITLE in read["content"]
+        failed, read = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="comments",
+            ticket_id=task["id"],
+        )
+        assert not failed and "Billing goes first." in read["content"], read
+        failed, read = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="get",
+            ticket_id=sub_task_ids[0],
+        )
+        assert not failed and _SUB_TASKS[0] in read["content"], read
+        # Nothing else on the board: not another task, and not the board's list.
+        failed, refused = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="get",
+            ticket_id=other[1]["id"],
+        )
+        assert failed and refused == "Project not found", refused
+        failed, refused = await _call(
+            rpc,
+            lead_chat,
+            "project_board_read",
+            project_id=board,
+            action="comments",
+            ticket_id=other[1]["id"],
+        )
+        assert failed and refused == "Project not found", refused
+        failed, refused = await _call(
+            rpc, lead_chat, "project_board_read", project_id=board, action="list"
+        )
+        assert failed and refused == "Project not found", refused
 
         # A later ask about the task goes to the same Lead.
         failed, again = await _call(

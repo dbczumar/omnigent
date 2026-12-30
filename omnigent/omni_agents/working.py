@@ -1,9 +1,10 @@
-"""Which of a person's agents are working right now.
+"""Which of a person's agents are working right now, and which wait on them.
 
 The sidebar's agent rows show a spinner from this. The sidebar's own session feed only
 covers the chats it has loaded, so an agent's task work and older chats would read idle
-there. An agent is busy while one of its tasks spins, read from the same list the Tasks
-page reads, so the two can't disagree.
+there. An agent is busy while one of its tasks spins, and waits on the person while one of
+its tasks needs them, both read from the same list the Tasks page reads, so the two can't
+disagree.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import os
 import threading
 import time
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from omnigent.factory.global_tasks import list_tasks
 from omnigent.factory.ticket_card_status import _agent_state
@@ -34,9 +35,24 @@ BUSY_CACHE_SECONDS = float(os.environ.get("OMNIGENT_BUSY_CACHE_SECONDS", "10"))
 #: Most (board, caller) answers held at once; the ones stale for longest go first.
 BUSY_CACHE_MAX = 512
 
+
+class _BoardRead(NamedTuple):
+    """What one board's tasks say about its agent, for one caller."""
+
+    busy: bool
+    #: Numbers of the board's own tasks that wait on the caller, oldest first.
+    needs_you: tuple[int, ...]
+    #: Where each of those waits: the ticket whose question it is, as ``project:ticket``.
+    #: A task waiting through its sub-task names the sub-task, which a child agent's row
+    #: may list too, so a group's rows count each question once.
+    asks: tuple[str, ...]
+
+
+_IDLE = _BoardRead(busy=False, needs_you=(), asks=())
+
 _busy_lock = threading.Lock()
-#: Each (board, caller)'s busy answer, with the monotonic time it goes stale.
-_busy: dict[tuple[str, str | None], tuple[float, bool]] = {}
+#: Each (board, caller)'s answer, with the monotonic time it goes stale.
+_busy: dict[tuple[str, str | None], tuple[float, _BoardRead]] = {}
 #: Counts every :func:`forget_board_busy`, on any board. A scan that began under an earlier
 #: count doesn't write its answer back over a forget. One process-wide count, not one per
 #: board, so it stays a single integer however many boards there are, and a missing entry
@@ -79,26 +95,37 @@ def working(
     tasks that spin. On one only shared with them, the owner's work isn't theirs to watch:
     only a task they asked for counts, and their own chats are in the sidebar's session feed.
 
-    :returns: ``{"agents": [agent id, ...]}``.
+    An agent waits on the caller while one of its own board's tasks has a question only
+    they can answer, or a stall asks them about it.
+
+    :returns: ``{"agents": [agent id, ...], "needs_you": {agent id: [task number, ...]},
+        "needs_you_asks": {agent id: [ask key, ...]}}``, the numbers oldest first.
     """
     by_project = {agent.project.id: agent for agent in agents}
+    running_agents: set[str] = set()
     try:
         ids = store.list_running_session_ids(list(by_project), limit=RUNNING_SESSIONS_MAX)
         sessions = store.get_conversations(ids) if ids else {}
     except Exception:  # A spinner is never worth failing the page.
         _logger.warning("Couldn't read which agents are working", exc_info=True)
-        return {"agents": []}
-    running_agents: set[str] = set()
+        sessions = {}
     for session in sessions.values():
         agent = by_project.get(session.project_id or "")
         if agent is None or not _turn_running(session, now):
             continue
         if _watches_all(agent):
             running_agents.add(agent.id)
+    needs_you: dict[str, list[int]] = {}
+    asks: dict[str, list[str]] = {}
     for agent in by_project.values():
-        if agent.id not in running_agents and _board_busy(factory, agent, user_id):
+        # Read even when the agent already runs: a running agent can still wait on you.
+        read = _board_read(factory, agent, user_id)
+        if read.busy:
             running_agents.add(agent.id)
-    return {"agents": sorted(running_agents)}
+        if read.needs_you:
+            needs_you[agent.id] = list(read.needs_you)
+            asks[agent.id] = list(read.asks)
+    return {"agents": sorted(running_agents), "needs_you": needs_you, "needs_you_asks": asks}
 
 
 def _watches_all(agent: OmniAgent) -> bool:
@@ -106,14 +133,26 @@ def _watches_all(agent: OmniAgent) -> bool:
     return agent.access in ("owner", "manager")
 
 
-def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str | None) -> bool:
-    """Whether one of the caller's watched tasks on *agent*'s own board spins.
+def _ask_keys(row: dict[str, Any]) -> list[str]:
+    """The tickets whose questions make *row* wait on the caller."""
+    if not row.get("ask_needs_you"):
+        subs = [sub for sub in row.get("sub_tasks") or () if sub.get("needs_you")]
+        if subs:
+            return [key for sub in subs for key in _ask_keys(sub)]
+    return [f"{row['project_id']}:{row['id']}"]
+
+
+def _board_read(
+    factory: FactoryRuntime | None, agent: OmniAgent, user_id: str | None
+) -> _BoardRead:
+    """Whether one of the caller's watched tasks on *agent*'s own board spins, and which of
+    its tasks wait on the caller.
 
     Each board is read on its own, so one board that fails leaves the others' spinners
     right. A failure is logged by its type only, never with the task text it came from.
     """
     if factory is None:
-        return False
+        return _IDLE
     key = (agent.project.id, user_id)
     current = time.monotonic()
     with _busy_lock:
@@ -122,32 +161,47 @@ def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str |
     if cached is not None and cached[0] > current:
         return cached[1]
     try:
-        rows = list_tasks(
+        listed = list_tasks(
             factory,
             user_id,
             project_id=agent.project.id,
             agent_filter="all",
             done_days=0,
             own_board=True,
-        )["data"]
+        )
     except Exception as exc:  # noqa: BLE001 -- one board's read must not blank the others.
         _logger.warning("Couldn't read which tasks are in hand (%s)", type(exc).__name__)
-        return False
+        return _IDLE
     # The board's own tasks only: a child agent's rows listed here via this board are that
     # child's to show in its own row.
-    busy = any(
-        row["project_id"] == agent.project.id
-        and row["spinning"]
-        and (_watches_all(agent) or row["mine"])
-        for row in rows
+    rows = [row for row in listed["data"] if row["project_id"] == agent.project.id]
+    busy = any(row["spinning"] and (_watches_all(agent) or row["mine"]) for row in rows)
+    asked = {
+        ref["ticket_id"]
+        for ask in listed.get("recovery_asks") or ()
+        for ref in ask.get("ticket_ids") or ()
+        if ref.get("project_id") == agent.project.id
+    }
+    waiting = sorted(
+        (
+            row
+            for row in rows
+            if row.get("state") != "done" and (row.get("needs_you") or row["id"] in asked)
+        ),
+        key=lambda row: (row["created_at"], row["number"]),
+    )
+    read = _BoardRead(
+        busy=busy,
+        needs_you=tuple(row["number"] for row in waiting),
+        asks=tuple(dict.fromkeys(key for row in waiting for key in _ask_keys(row))),
     )
     with _busy_lock:
         # The board changed while this scan ran, so its answer may predate the change.
         if _forgets != forgets:
-            return busy
+            return read
         for stale in [k for k, (until, _) in _busy.items() if until <= current]:
             del _busy[stale]
-        _busy[key] = (current + BUSY_CACHE_SECONDS, busy)
+        _busy[key] = (current + BUSY_CACHE_SECONDS, read)
         while len(_busy) > BUSY_CACHE_MAX:
             del _busy[next(iter(_busy))]
-    return busy
+    return read

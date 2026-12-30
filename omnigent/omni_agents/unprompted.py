@@ -113,6 +113,7 @@ READ_ONLY_FACTORY_TOOLS = frozenset(
         "identity_list",
         "project_board_read",
         "project_get",
+        "team_list",
         "ticket_children",
         "ticket_events",
         "ticket_get",

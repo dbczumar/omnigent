@@ -14,6 +14,7 @@ import pytest
 
 from omnigent.entities import MessageData, NewConversationItem, ScheduledTask, ScheduledTaskRun
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+from omnigent.native.unprompted_tools import UNPROMPTED_OMNIGENT_TOOLS
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     MATCH_TRIGGER_PREFIX,
@@ -484,8 +485,10 @@ class _BudgetTaskStore:
         error: str | None = None,
         error_code: str | None = None,
         from_status: str = "running",
-    ) -> None:
+    ) -> object | None:
         self.updates.append((run_id, status, error_code, from_status))
+        # The real store returns the flipped run; the flip's callers only test for one.
+        return object()
 
 
 def _say(db_uri: str, conversation_id: str, role: str, text: str) -> None:
@@ -651,10 +654,170 @@ def test_a_failure_that_isnt_the_budget_leaves_a_continued_run_unrecorded(
     assert _outcome(store, conversation_id, run.id) == {}
 
 
+def _unchecked_hook(
+    store: SqlAlchemyConversationStore,
+    tasks: _BudgetTaskStore,
+    factory_app: Any,
+    task: ScheduledTask,
+    runs: dict[str, ScheduledTaskRun],
+) -> Any:
+    return turn_ended_hook(
+        get_task=lambda task_id: task if task_id == task.id else None,
+        get_run=runs.get,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+
+def test_a_run_that_couldnt_reach_its_source_fails_and_its_owner_hears_once(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    thread_id = _owner_thread(db_uri, agent_project)
+    task = _task(user_id=ALICE, project_id=agent_project.id, name="Check PagerDuty")
+    runs: dict[str, ScheduledTaskRun] = {}
+    hook = _unchecked_hook(store, tasks, factory_app, task, runs)
+    for run_id in ("d" * 32, "e" * 32):
+        conversation_id = _automation_session(db_uri)
+        _say(
+            db_uri,
+            conversation_id,
+            "assistant",
+            "PagerDuty's tool server never connected.\n"
+            "NOT CHECKED: PagerDuty, its tool server timed out",
+        )
+        runs[run_id] = _run(conversation_id, run_id=run_id)
+        store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
+        hook(conversation_id)
+        _join_outcomes(run_id)
+        assert _outcome(store, conversation_id, run_id) == {
+            outcome_label_keys(run_id)[0]: "Couldn't check: PagerDuty, its tool server timed out"
+        }
+        # No task is made for a check that didn't happen.
+        assert store.get_labels(conversation_id, (outcome_label_keys(run_id)[1],)) == {}
+    assert tasks.updates == [
+        ("d" * 32, "failed", "source_unreachable", "succeeded"),
+        ("e" * 32, "failed", "source_unreachable", "succeeded"),
+    ]
+    assert _budget_notices(db_uri, thread_id) == [
+        "Check PagerDuty couldn't do its check: PagerDuty, its tool server timed out. "
+        "Its run is marked failed; it tries again at its next run."
+    ]
+
+
+class _AlreadyEndedTaskStore(_BudgetTaskStore):
+    """A store whose runs had already left ``succeeded``, so no flip applies."""
+
+    def __init__(self, run: ScheduledTaskRun) -> None:
+        super().__init__()
+        self.run = run
+
+    def update_run(self, run_id: str, **fields: Any) -> object | None:
+        super().update_run(run_id, **fields)
+        return None
+
+    def get_run(self, run_id: str) -> ScheduledTaskRun | None:
+        return self.run if run_id == self.run.id else None
+
+
+@pytest.mark.parametrize(
+    ("ended_code", "notices"),
+    [
+        ("runner_disconnected", []),
+        (
+            "agent_reported_blocked",
+            [
+                "Check PagerDuty couldn't do its check: PagerDuty timed out. "
+                "Its run is marked failed; it tries again at its next run."
+            ],
+        ),
+    ],
+)
+def test_a_run_that_already_ended_is_noticed_only_when_its_agent_reported_it(
+    db_uri: str, factory_app: Any, agent_project: Any, ended_code: str, notices: list[str]
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    thread_id = _owner_thread(db_uri, agent_project)
+    task = _task(user_id=ALICE, project_id=agent_project.id, name="Check PagerDuty")
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "NOT CHECKED: PagerDuty timed out")
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    ended = replace(run, status="failed", error_code=ended_code)
+    hook = _unchecked_hook(store, _AlreadyEndedTaskStore(ended), factory_app, task, {run.id: run})
+
+    hook(conversation_id)
+    _join_outcomes(run.id)
+
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: "Couldn't check: PagerDuty timed out"
+    }
+    assert _budget_notices(db_uri, thread_id) == notices
+
+
+def test_a_run_whose_journal_ended_a_step_failed_fails_even_when_its_reply_reads_done(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    from omnigent.server.session_journal import open_store
+
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    task = _task(user_id=ALICE, project_id=agent_project.id)
+    runs: dict[str, ScheduledTaskRun] = {}
+    hook = _unchecked_hook(store, tasks, factory_app, task, runs)
+    journal = open_store(store)
+    assert journal is not None
+    results = {"f" * 32: "failed", "a" * 32: "done"}
+    for run_id, step_status in results.items():
+        conversation_id = _automation_session(db_uri)
+        journal.append(
+            conversation_id,
+            "plan",
+            {"name": "Watch", "steps": [{"id": "check", "name": "Check for new incidents"}]},
+            idempotency_key=f"plan:{run_id}",
+            scheduled_task_run_id=run_id,
+        )
+        journal.append(
+            conversation_id,
+            "status",
+            {"status": step_status, "text": "PagerDuty: connection timeout"},
+            idempotency_key=f"status:{run_id}",
+            step="check",
+            scheduled_task_run_id=run_id,
+        )
+        _say(db_uri, conversation_id, "assistant", "OUTCOME: Skipped this check")
+        runs[run_id] = _run(conversation_id, run_id=run_id)
+        store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
+        hook(conversation_id)
+        _join_outcomes(run_id)
+        assert _outcome(store, conversation_id, run_id) == {
+            outcome_label_keys(run_id)[0]: "Skipped this check. No task"
+        }
+
+    # Only the run whose step failed is flipped; a done step leaves its run succeeded.
+    assert tasks.updates == [("f" * 32, "failed", "check_step_failed", "succeeded")]
+
+
+def test_the_not_checked_line_is_an_outcome_and_the_brief_asks_for_it() -> None:
+    assert has_outcome_line("NOT CHECKED: PagerDuty didn't connect")
+    outcome = parse_outcome("Tried twice.\nnot checked: PagerDuty didn't connect")
+    assert outcome.unchecked == "PagerDuty didn't connect"
+    assert outcome.task_title is None
+    assert outcome.line == "Couldn't check: PagerDuty didn't connect"
+    # A later TASK line wins, as the last outcome line always does.
+    later = parse_outcome("NOT CHECKED: PagerDuty\nTASK: Reconnect PagerDuty")
+    assert later.unchecked is None and later.task_title == "Reconnect PagerDuty"
+    assert "NOT CHECKED: <" in agent_run_brief(_task())
+
+
 def test_a_trigger_check_may_list_its_items_and_each_item_run_handles_only_its_own() -> None:
     trigger = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id="s")
     check_brief = agent_run_brief(trigger)
     assert "MATCH: <" in check_brief
+    # One item is listed too, so it takes the same per-item path as several.
+    assert "finds one or more separate items" in check_brief
     assert "MATCH" not in agent_run_brief(_task())
     item_brief = agent_run_brief(trigger, match="INC-7 checkout is down")
     assert "only this one:\n  INC-7 checkout is down" in item_brief
@@ -1125,6 +1288,18 @@ def test_a_run_reads_only_and_checks_for_late_mcp_tools_before_giving_up() -> No
     assert brief.index("Investigating is read-only") < brief.index("Finish your final reply")
 
 
+def test_a_run_that_could_not_do_its_job_is_told_to_report_it_as_failed() -> None:
+    """Without a report, a run whose folder or service was missing was saved as succeeded."""
+    brief = " ".join(agent_run_brief(_task()).split())
+    assert "first report the run with sys_scheduled_run_report, blocked or failed" in brief
+    assert "then end with an OUTCOME line saying what stopped you." in brief
+    assert brief.index("sys_scheduled_run_report") < brief.index("Finish your final reply")
+    # Native runs get the tool without the brief having to load it.
+    assert "sys_scheduled_run_report" in UNPROMPTED_OMNIGENT_TOOLS
+    # A run that continues a session is saved once its prompt is in; it can't report.
+    assert "sys_scheduled_run_report" not in agent_run_brief(_task(), can_report=False)
+
+
 def test_a_task_without_a_thread_adds_to_the_open_task_with_its_title(
     db_uri: str, factory_app: Any, agent_project: Any
 ) -> None:
@@ -1172,6 +1347,80 @@ def test_each_item_a_check_listed_keeps_its_own_task_whatever_its_title(
         )
         assert item["agent_ticket"]["added"] is False
     assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 2
+
+
+def test_a_check_that_finds_one_item_runs_it_and_files_one_linked_row(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(
+        db_uri, "One new incident.\nMATCH: INC-1 db slow https://pd.example.com/incidents/1"
+    )
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=task, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        assert len(requested) == 1
+        assert run_outcome_fields(store, factory, check, agent_project.id)["agent_ticket"] is None
+
+        _append_reply(db_uri, conversation_id, "OUTCOME: Restarted the db replica")
+        item_run = ScheduledTaskRun(
+            id="c" * 32,
+            scheduled_task_id=task.id,
+            status="succeeded",
+            scheduled_at=0,
+            conversation_id=conversation_id,
+            trigger_key=requested[0],
+        )
+        assert resolve_run_outcome(
+            task=task,
+            run=item_run,
+            conversation_store=store,
+            factory=factory,
+            project=agent_project,
+        )
+        fields = run_outcome_fields(store, factory, item_run, agent_project.id)
+        assert fields["agent_outcome"] == "Made a task: Restarted the db replica."
+        ticket = factory.tickets.get_ticket(agent_project.id, fields["agent_ticket"]["id"])
+        assert ticket is not None
+        assert {"key": "source_link", "value": "https://pd.example.com/incidents/1"} in (
+            ticket.labels
+        )
+        assert {"key": "source", "value": "via PagerDuty · Triage incidents"} in ticket.labels
+        assert len(factory.tickets.list_tickets(agent_project.id).items) == 1
+        # Nothing further is asked for once the only item has its run.
+        assert len(requested) == 1
+    finally:
+        install_match_run_requester(None)
+
+
+def test_a_check_that_finds_nothing_files_no_row(
+    db_uri: str, factory_app: Any, agent_project: Any
+) -> None:
+    conversation_id = _conversation_with_reply(db_uri, "OUTCOME: Nothing new to handle.")
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    task = _task(prompt=TRIGGER_PROMPT, session_mode="continue", session_id=conversation_id)
+    requested: list[str] = []
+    install_match_run_requester(lambda _task, key: requested.append(key))
+    try:
+        check = _run(conversation_id)
+        assert resolve_run_outcome(
+            task=task, run=check, conversation_store=store, factory=factory, project=agent_project
+        )
+        assert requested == []
+        assert run_outcome_fields(store, factory, check, agent_project.id) == {
+            "agent_outcome": "Nothing new to handle. No task",
+            "agent_ticket": None,
+        }
+        assert factory.tickets.list_tickets(agent_project.id).items == []
+    finally:
+        install_match_run_requester(None)
 
 
 def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:

@@ -1248,12 +1248,16 @@ class TicketWorkers:
             if not lock.locked() and self._coordinator_locks.get(key) is lock:
                 del self._coordinator_locks[key]
 
-    async def start_role(self, project: Project, identity_id: str) -> str | None:
+    async def start_role(
+        self, project: Project, identity_id: str, *, replacing: str | None = None
+    ) -> str | None:
         """Start a board role's session, or resume its current one, as a role's session starts.
 
         Goes through the identity start under the project owner's authority, so the host,
         model and permissions are the role's own. A resumable session is joined rather than
-        replaced, and the caller's brief is what brings a disconnected runner back.
+        replaced, and the caller's brief is what brings a disconnected runner back. With
+        *replacing*, that session is retired first, once a host can run the role, so a new
+        one starts.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import start_identity_session
@@ -1264,6 +1268,8 @@ class TicketWorkers:
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):
             raise NoConnectedHostForRole(identity_id)
+        if replacing is not None:
+            await self._retire_role_session(project, replacing)
         previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)

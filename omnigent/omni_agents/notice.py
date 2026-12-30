@@ -69,6 +69,15 @@ def budget_stop_notice_text(automation: str, model: str | None) -> str:
     return f"{automation} stopped: {budget} is used up. Pick another model for it to keep going."
 
 
+def unchecked_notice_text(automation: str, reason: str) -> str:
+    """The notice that an automation's run couldn't do its check."""
+    reason = reason.strip().rstrip(".")
+    return (
+        f"{automation} couldn't do its check: {reason}. "
+        "Its run is marked failed; it tries again at its next run."
+    )
+
+
 def _other_viewers(factory: FactoryRuntime, project_id: str, person: str) -> list[str] | None:
     """Who besides *person* sees the agent's whole board: its owner and its Managers.
 
@@ -165,7 +174,7 @@ def record_first_task_notice(
 def record_budget_stop_notice(
     store: ConversationStore, thread_id: str, label_key: str, text: str
 ) -> bool:
-    """Put the budget notice in *thread_id* once per *label_key*; returns whether it was put.
+    """Put an automation notice in *thread_id* once per *label_key*; returns whether it was put.
 
     The label is set atomically first, so repeated runs that hit the same budget don't
     repeat the notice. A failed append clears the label, so the next run tries again.

@@ -1,6 +1,6 @@
-// Related tickets on another board open there, named by that board's stage.
+// Related tickets show in the Sub-tasks list's rows and open in the panel the same way.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
@@ -30,39 +30,80 @@ function related(overrides: Partial<RelatedTicket>): RelatedTicket {
   };
 }
 
-it("links a ticket on another board to that board and shows its own stage", async () => {
-  listRelatedTickets.mockResolvedValue({
-    data: [
-      related({ id: "here", project_id: "board", number: 4, title: "Same board" }),
-      related({
-        id: "away",
-        project_id: "other board",
-        number: 9,
-        title: "Elsewhere",
-        stage_id: "s-other",
-        stage_name: "Shipping",
-      }),
-    ],
-    next_cursor: null,
-  });
-  const stages = [{ id: "build", name: "Build" }] as FactoryStage[];
+const STAGES = [
+  { id: "todo", name: "To do" },
+  { id: "build", name: "Build" },
+  { id: "done", name: "Done", is_complete: true, outcome: "done" },
+] as FactoryStage[];
+
+function renderRelated(tickets: RelatedTicket[]) {
+  listRelatedTickets.mockResolvedValue({ data: tickets, next_cursor: null });
+  const onOpen = vi.fn();
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <FactoryRelatedTickets
           projectId="board"
           ticketId="ticket-a"
-          relatedIds={["here", "away"]}
-          stages={stages}
+          relatedIds={tickets.map((ticket) => ticket.id)}
+          stages={STAGES}
+          onOpen={onOpen}
         />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return onOpen;
+}
 
-  const away = await screen.findByRole("link", { name: /Elsewhere/ });
-  expect(away).toHaveAttribute("href", "/projects/other%20board/T-9");
-  expect(away).toHaveTextContent("Shipping");
-  const here = screen.getByRole("link", { name: /Same board/ });
-  expect(here.getAttribute("href")).toContain("ticket=here");
-  expect(here).toHaveTextContent("Build");
+it("shows each related ticket as a sub-task row: dot, id and title, plain status, no pill", async () => {
+  renderRelated([
+    related({ id: "here", project_id: "board", number: 4, title: "Same board" }),
+    related({
+      id: "away",
+      project_id: "other board",
+      number: 9,
+      title: "Elsewhere",
+      stage_id: "s-other",
+      stage_name: "Shipping",
+    }),
+  ]);
+
+  const here = await screen.findByRole("button", { name: /Same board/ });
+  expect(here).toHaveTextContent("T-4");
+  const row = screen.getByTestId("related-ticket-here");
+  expect(row).toContainElement(here);
+  expect(row.querySelector("[data-slot=badge]")).toBeNull();
+  expect(screen.getByTestId("related-ticket-status-here")).toHaveTextContent("Build");
+  expect(screen.getByTestId("related-ticket-status-away")).toHaveTextContent("Shipping");
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("opens a related ticket in the panel, on this board or another, as a sub-task opens", async () => {
+  const onOpen = renderRelated([
+    related({ id: "here", project_id: "board", number: 4, title: "Same board" }),
+    related({ id: "away", project_id: "other board", number: 9, title: "Elsewhere" }),
+  ]);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Same board/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Elsewhere/ }));
+
+  expect(onOpen.mock.calls).toEqual([
+    [{ project_id: "board", ticket_id: "here", number: 4, title: "Same board" }],
+    [{ project_id: "other board", ticket_id: "away", number: 9, title: "Elsewhere" }],
+  ]);
+});
+
+it("strikes out a canceled related ticket like a dropped sub-task", async () => {
+  renderRelated([
+    related({
+      id: "gone",
+      project_id: "other board",
+      title: "Canceled one",
+      stage_name: "Dropped",
+      is_complete: true,
+      outcome: "cancelled",
+    }),
+  ]);
+
+  expect(await screen.findByRole("button", { name: /Canceled one/ })).toHaveClass("line-through");
 });

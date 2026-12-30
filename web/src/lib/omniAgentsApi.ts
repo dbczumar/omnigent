@@ -568,6 +568,10 @@ export async function restoreOmniAgent(agentId: string): Promise<OmniAgent> {
 export interface OmniAgentsWorking {
   agents: string[];
   tasks: { project_id: string; ticket_id: string }[];
+  /** Per agent id, the numbers of its own tasks waiting on the caller, oldest first. */
+  needs_you?: Record<string, number[]>;
+  /** Per agent id, where each of those waits, so a group's rows count a question once. */
+  needs_you_asks?: Record<string, string[]>;
 }
 
 /** Its own root, so refreshing the agent list doesn't refetch it and the reverse. */

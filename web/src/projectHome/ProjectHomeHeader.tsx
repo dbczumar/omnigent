@@ -79,6 +79,7 @@ import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
 import { ProjectHeaderChips } from "./ProjectHeaderChips";
+import { ProjectTeamChips } from "./ProjectTeamChips";
 import { projectLeadId, useProjectHeaderRead } from "./projectLead";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
@@ -180,7 +181,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const [searchParams] = useSearchParams();
   const factoryFeature = useFactoryFeature();
   const serverInfo = useServerInfo();
-  const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
+  const {
+    owner,
+    projectId: factoryProjectId,
+    betaAvailable,
+    permissionLevel,
+  } = useFactoryProject(projectName);
   // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
   const { ownerId, sharedConfig } = useProjectHeaderRead(factoryProjectId);
   const location = useLocation();
@@ -314,6 +320,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
           <ProjectHeaderChips
             targetDate={config?.target_date ?? sharedConfig?.target_date}
             leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
+          />
+        )}
+        {factoryProjectId !== null && (
+          <ProjectTeamChips
+            projectId={factoryProjectId}
+            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
           />
         )}
         {factoryProjectId !== null && betaAvailable && (
