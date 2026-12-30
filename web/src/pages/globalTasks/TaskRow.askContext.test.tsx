@@ -170,7 +170,7 @@ it("puts a hand-off, a cost and no progress count in the row's hover", () => {
   // Done and in-progress rows have no second line: the hand-off, cost and the rest are the hover.
   const row = screen.getByTestId("global-task-t-1");
   expect(row.querySelectorAll('[data-testid^="task-row-subtitle-"]')).toHaveLength(0);
-  expect(row.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start · .*\$2\.45$/);
+  expect(row.getAttribute("title")).toMatch(/^Handed to Builder, not started yet · .*\$2\.45$/);
   expect(row.textContent).not.toMatch(/done/);
 });
 

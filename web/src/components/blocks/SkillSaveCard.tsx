@@ -21,6 +21,9 @@ const DONE_LABEL = {
   discarded: "Discarded",
 } as const;
 
+// The size="sm" buttons are 28px tall; phones get the app's 44px tap height.
+const TOUCH_TARGET_CLASS = "max-md:h-11 max-md:px-4";
+
 export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
   const { agentId, saveId } = fence;
   const save = useQuery({
@@ -32,7 +35,8 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
   const answer = useMutation({
     mutationFn: (choice: OmniSkillSaveChoice) => answerOmniSkillSave(agentId, saveId, choice),
   });
-  const done = answer.data?.status;
+  // Answered here, or before a reload.
+  const done = answer.data?.status ?? save.data?.status;
   const removing = save.data?.action === "delete";
   // A refusal (e.g. a task's ask the person may not share) says why; anything else is retryable.
   const refusal =
@@ -84,12 +88,18 @@ export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
       ) : (
         save.data && (
           <div className="flex flex-wrap gap-2 pl-5">
-            <Button size="sm" disabled={answer.isPending} onClick={() => answer.mutate("everyone")}>
+            <Button
+              size="sm"
+              className={TOUCH_TARGET_CLASS}
+              disabled={answer.isPending}
+              onClick={() => answer.mutate("everyone")}
+            >
               {removing ? "Delete for everyone" : "Save for everyone"}
             </Button>
             <Button
               size="sm"
               variant="outline"
+              className={TOUCH_TARGET_CLASS}
               disabled={answer.isPending}
               onClick={() => answer.mutate("discard")}
             >
