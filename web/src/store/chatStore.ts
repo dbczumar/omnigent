@@ -6735,6 +6735,7 @@ function sessionBindingPatch(
     | "sessionModelSeeded"
     | "llmModel"
     | "sessionModelOverride"
+    | "budgetMovedModel"
     | "sandboxActionDismissed"
   >,
   launchBeforeFetch: ConversationState["mcpStartupLaunch"] | undefined,
