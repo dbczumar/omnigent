@@ -225,7 +225,7 @@ def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: s
 
 def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
     ids: list[str] = []
-    for key in ("ticket_id", "source_ticket_id"):
+    for key in ("ticket_id", "source_ticket_id", "parent_ticket_id"):
         value = arguments.get(key)
         if isinstance(value, str) and value:
             ids.append(value)
