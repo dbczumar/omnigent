@@ -269,9 +269,10 @@ def _run_sub_task_in_background(
     """A task whose sub-task's worker runs a shell in the background after its turn ended.
 
     The worker's status is idle and its runner reports background work, which is what makes
-    the board read the sub-task as running. An older worker of the sub-task, replaced by it,
-    and a chat linked to the sub-task, not its worker, are idle beside it. Returns (sub-task
-    id, worker session id, older worker id, linked chat id).
+    the board read the sub-task as running. Another labelled worker of the sub-task, linked
+    after it so it is the newest link, and a chat linked to the sub-task, not its worker, are
+    idle beside it. A client that ignored the background work would take the newest worker for
+    the running one. Returns (sub-task id, worker session id, idle worker id, linked chat id).
     """
     _enable_factory(base_url, project_id)
     tickets = f"{base_url}/v1/projects/{project_id}/tickets"
@@ -285,18 +286,21 @@ def _run_sub_task_in_background(
         json={"child_ticket_id": sub_id, "child_project_id": project_id},
         timeout=20.0,
     ).raise_for_status()
-    old_worker_id = _linked_session(base_url, project_id, sub_id, "worker")
     worker_id = _linked_session(base_url, project_id, sub_id, "worker")
+    # A link a second later, so the idle worker is the sub-task's newest one.
+    time.sleep(1.1)
+    idle_worker_id = _linked_session(base_url, project_id, sub_id, "worker")
+    time.sleep(1.1)
     chat_id = _linked_session(base_url, project_id, sub_id, "discussion")
     store = SqlAlchemyConversationStore(db_uri)
     runner_id = f"e2e-runner-{uuid.uuid4().hex[:8]}"
-    store.set_labels(old_worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
+    store.set_labels(idle_worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
     store.set_labels(worker_id, {TICKET_WORKER_LABEL_KEY: sub_id})
     store.set_runner_id(worker_id, runner_id)
     store.touch_runner_liveness([runner_id], int(time.time()))
     store.set_session_live_status(worker_id, "idle")
     store.set_background_work_running(worker_id, True)
-    return sub_id, worker_id, old_worker_id, chat_id
+    return sub_id, worker_id, idle_worker_id, chat_id
 
 
 # Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
@@ -650,7 +654,7 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
 ) -> None:
     base_url, db_uri = tray_server
     session_id, project_id, _watch_id = _seed_agent_with_watch(base_url)
-    sub_id, worker_id, old_worker_id, chat_id = _run_sub_task_in_background(
+    sub_id, worker_id, idle_worker_id, chat_id = _run_sub_task_in_background(
         base_url, db_uri, project_id, "Ship the export", "Write the export code"
     )
     # The list reports the sub-task running while every session linked to it reads idle.
@@ -665,7 +669,7 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     assert sub_row["running"] is True and sub_row["state"] == "in_progress", sub_row
     snapshots = {
         linked: httpx.get(f"{base_url}/v1/sessions/{linked}", timeout=20.0).json()
-        for linked in (worker_id, old_worker_id, chat_id)
+        for linked in (worker_id, idle_worker_id, chat_id)
     }
     for linked, snapshot in snapshots.items():
         assert snapshot["status"] == "idle", (linked, snapshot["status"])
@@ -673,7 +677,9 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     # than the fallback to the task's newest worker.
     assert snapshots[worker_id]["background_work_running"] is True, snapshots[worker_id]
     assert snapshots[worker_id]["runner_online"] is True, snapshots[worker_id]
-    assert snapshots[old_worker_id]["background_work_running"] is False
+    assert snapshots[idle_worker_id]["background_work_running"] is False
+    # The idle worker is the sub-task's newest link, which the fallback would take.
+    assert sub_row["worker_session_ids"][1:] == [idle_worker_id, worker_id], sub_row
 
     # Stop's requests are recorded and answered here: the seeded runner has no process to stop.
     stopped: list[str] = []

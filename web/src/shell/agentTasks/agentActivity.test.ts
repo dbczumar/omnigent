@@ -252,6 +252,38 @@ describe("working sessions", () => {
     expect(workersToStop(refs, sessions)).toEqual(["w"]);
   });
 
+  it("counts a working chat under every running task it's listed under", () => {
+    // The chat runs, unlabelled, under both the running parent and the running sub-task, so
+    // neither task falls back to taking the sub-task's idle worker.
+    const refs = [ref("chat", "parent"), ref("chat", "sub"), ref("w", "sub")];
+    const sessions = reads({
+      chat: session("running", { ticket: "other-task", ageS: 60 }),
+      w: session("idle", { ageS: 600 }),
+    });
+    expect(workersToStop(refs, sessions)).toEqual([]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 60) * 1000);
+  });
+
+  it("takes the newest worker in the sub-task's own link order", () => {
+    // w-old is also linked to the parent, which lists it first.
+    const refs = [ref("w-old", "parent", false), ref("w-new", "sub"), ref("w-old", "sub")];
+    const sessions = reads({
+      "w-old": session("idle", { ageS: 3600 }),
+      "w-new": session("idle", { ageS: 300 }),
+    });
+    expect(workersToStop(refs, sessions)).toEqual(["w-new"]);
+    expect(runningWorkStartedAt(refs, sessions)).toBe((NOW_S - 300) * 1000);
+  });
+
+  it("takes no idle worker when the fallback is off", () => {
+    const refs = [ref("w"), ref("bg")];
+    const sessions = reads({ w: session("idle"), bg: session("idle", { bg: true }) });
+    expect(workersToStop(refs, sessions, { fallback: false })).toEqual(["bg"]);
+    expect(workersToStop([ref("w")], reads({ w: session("idle") }), { fallback: false })).toEqual(
+      [],
+    );
+  });
+
   it("takes a session linked under both a task and its sub-task as its labelled one's", () => {
     // Listed under the parent first, labelled as the sub-task's worker.
     const refs = [ref("w", "parent", false), ref("w", "sub")];

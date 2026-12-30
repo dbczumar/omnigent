@@ -206,36 +206,49 @@ interface RunningWorker {
  * The sessions doing the running work of the tasks the list reports as running, given each
  * session as read (absent when it isn't read). An archived session never is.
  *
- * A working session is. The list can also report a task as running while none of its sessions
- * reads as working, e.g. when its runner's report is newer than the snapshot. Then, once all of
- * that task's sessions are read, its newest labelled worker is: an older one was replaced.
+ * A working session is, when any task it's listed under is reported running; it accounts for
+ * every such task. The list can also report a task as running while none of its sessions reads
+ * as working, e.g. when its runner's report is newer than the snapshot. Then, once all of that
+ * task's sessions are read, its newest labelled worker is: an older one was replaced. Pass
+ * `fallback: false` when the list may be stale, so no idle worker is taken.
  */
 export function runningWorkers(
   refs: readonly WorkerRef[],
   sessions: ReadonlyMap<string, WorkerSession | undefined>,
+  { fallback = true }: { fallback?: boolean } = {},
 ): RunningWorker[] {
-  // Each session's own task: the one its worker label names, else the first it's listed under.
-  const own: RunningWorker[] = [];
-  for (const sessionId of workerSessionIds(refs)) {
+  const usable = (sessionId: string) => {
     const session = sessions.get(sessionId);
-    if (!session || session.archived) continue;
+    return session && !session.archived ? session : undefined;
+  };
+  const found: RunningWorker[] = [];
+  const accounted = new Set<string>();
+  for (const sessionId of workerSessionIds(refs)) {
+    const session = usable(sessionId);
+    if (!session || !isWorkingSession(session)) continue;
     const listed = refs.filter((ref) => ref.sessionId === sessionId);
-    const ref = listed.find((item) => isTicketWorkerOf(session, item.ticketId)) ?? listed[0];
-    own.push({ ref, session });
+    const running = listed.filter((ref) => ref.listedRunning);
+    if (running.length === 0) continue;
+    for (const ref of running) accounted.add(ref.ticketId);
+    // Stopped under the task its worker label names, else the first running one it's under.
+    const ref = running.find((item) => isTicketWorkerOf(session, item.ticketId)) ?? running[0];
+    found.push({ ref, session });
   }
-  const found = own.filter(({ ref, session }) => ref.listedRunning && isWorkingSession(session));
-  const explained = new Set(found.map(({ ref }) => ref.ticketId));
+  if (!fallback) return found;
   const runningTickets = new Set(
     refs.filter((ref) => ref.listedRunning).map((ref) => ref.ticketId),
   );
   for (const ticketId of runningTickets) {
-    if (explained.has(ticketId)) continue;
+    if (accounted.has(ticketId)) continue;
+    // In the task's own link order, newest first.
     const listed = refs.filter((ref) => ref.ticketId === ticketId);
     if (listed.some((ref) => sessions.get(ref.sessionId) === undefined)) continue;
-    const newest = own.find(
-      ({ ref, session }) => ref.ticketId === ticketId && isTicketWorkerOf(session, ticketId),
-    );
-    if (newest) found.push(newest);
+    const newest = listed.find((ref) => {
+      const session = usable(ref.sessionId);
+      return session !== undefined && isTicketWorkerOf(session, ticketId);
+    });
+    const session = newest && usable(newest.sessionId);
+    if (newest && session) found.push({ ref: newest, session });
   }
   return found;
 }
@@ -259,8 +272,9 @@ export function runningWorkStartedAt(
 export function workersToStop(
   refs: readonly WorkerRef[],
   sessions: ReadonlyMap<string, WorkerSession | undefined>,
+  options: { fallback?: boolean } = {},
 ): string[] {
-  return runningWorkers(refs, sessions).flatMap(({ ref, session }) =>
+  return runningWorkers(refs, sessions, options).flatMap(({ ref, session }) =>
     isTicketWorkerOf(session, ref.ticketId) ? [ref.sessionId] : [],
   );
 }

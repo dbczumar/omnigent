@@ -78,7 +78,14 @@ export function AgentActivityTray({
   const agent = useBoardAgent(boardId);
   // The list the agent's Tasks panel shows: Omni's board is all of its tasks, another agent's is the viewer's.
   const filter = agent?.builtin === "omni" ? "all" : "mine";
-  const rows = useAgentTasks(boardId, filter).data?.data ?? NO_ROWS;
+  const tasks = useAgentTasks(boardId, filter);
+  const rows = tasks.data?.data ?? NO_ROWS;
+  // The task as the list reads it now, or null when that read fails or no longer lists it.
+  const refreshRow = async (id: string): Promise<GlobalTask | null> => {
+    const result = await tasks.refetch();
+    if (result.isError) return null;
+    return result.data?.data.find((row) => row.id === id) ?? null;
+  };
   const watches = watchesOfAgent(boardId, useFiledAutomations(boardId).tasks);
   const runs = useQueries({
     queries: watches.map((watch) => ({
@@ -140,6 +147,7 @@ export function AgentActivityTray({
             isNew={filedIds.has(row.id) && !opened.has(row.id)}
             conversationId={conversationId}
             onOpen={() => openTask(row)}
+            refreshRow={refreshRow}
           />
         ))}
         {shownFiled.map((row) => (
@@ -150,6 +158,7 @@ export function AgentActivityTray({
             isNew
             conversationId={conversationId}
             onOpen={() => openTask(row)}
+            refreshRow={refreshRow}
           />
         ))}
       </div>
@@ -173,6 +182,7 @@ function TaskChip({
   isNew,
   conversationId,
   onOpen,
+  refreshRow,
 }: {
   row: GlobalTask;
   running: boolean;
@@ -180,6 +190,7 @@ function TaskChip({
   isNew: boolean;
   conversationId: string | null;
   onOpen: () => void;
+  refreshRow: (id: string) => Promise<GlobalTask | null>;
 }) {
   return (
     <HoverCard openDelay={250} closeDelay={100}>
@@ -219,6 +230,7 @@ function TaskChip({
           running={running}
           conversationId={conversationId}
           onOpen={onOpen}
+          refreshRow={refreshRow}
         />
       </HoverCardContent>
     </HoverCard>
@@ -231,11 +243,14 @@ function TaskHoverDetail({
   running,
   conversationId,
   onOpen,
+  refreshRow,
 }: {
   row: GlobalTask;
   running: boolean;
   conversationId: string | null;
   onOpen: () => void;
+  /** The task as the list reads it now, or null when it can't say. */
+  refreshRow: (id: string) => Promise<GlobalTask | null>;
 }) {
   const queryClient = useQueryClient();
   // Only read while the card is open: the sessions of the task and its running sub-tasks. A
@@ -256,7 +271,7 @@ function TaskHoverDetail({
     new Map(
       sessionIds.map((sessionId, index) => {
         const query = workers[index];
-        return [sessionId, query.isFetchedAfterMount ? query.data : undefined];
+        return [sessionId, query.isFetchedAfterMount && !query.isError ? query.data : undefined];
       }),
     ),
   );
@@ -264,20 +279,27 @@ function TaskHoverDetail({
   const subtasks = row.sub_tasks ?? [];
 
   const stop = async () => {
-    // Every session of the task and its running sub-tasks, read now: only a session doing a
-    // running task's work, its turn or background work after one, and that the server labels
-    // as that task's worker, is stopped. Stopping it ends its background work too.
-    // The current chat is left alone even when it is linked to the task.
-    const reads = await Promise.allSettled(sessionIds.map((sessionId) => getSession(sessionId)));
+    // The task and its running sub-tasks as the list reads them now, so a task that has since
+    // stopped isn't stopped from an old read. When the list can't say, only sessions that read
+    // as working are stopped, never an idle worker it was reported running through.
+    const fresh = await refreshRow(row.id);
+    const refs = fresh ? workerSessionsOf(fresh) : workerRefs;
+    const ids = workerSessionIds(refs);
+    // Every session of those, read now: only a session doing a running task's work, its turn or
+    // background work after one, and that the server labels as that task's worker, is stopped.
+    // Stopping it ends its background work too. The current chat is left alone even when it is
+    // linked to the task.
+    const reads = await Promise.allSettled(ids.map((sessionId) => getSession(sessionId)));
     const failed = reads.some((read) => read.status === "rejected");
     const toStop = workersToStop(
-      workerRefs,
+      refs,
       new Map(
-        sessionIds.map((sessionId, index) => {
+        ids.map((sessionId, index) => {
           const read = reads[index];
           return [sessionId, read.status === "fulfilled" ? read.value : undefined];
         }),
       ),
+      { fallback: fresh !== null },
     ).filter((sessionId) => sessionId !== conversationId);
     if (toStop.length === 0) {
       toast.error(

@@ -86,8 +86,14 @@ function run(ticket: {
   } as unknown as ScheduledTaskRun;
 }
 
-function mockAgentTasks(rows: GlobalTask[]) {
-  vi.mocked(useAgentTasks).mockReturnValue({ data: { data: rows } } as never);
+/** The agent's task list; a refetch reads *fresh*, the same rows unless given. */
+function mockAgentTasks(rows: GlobalTask[], fresh: GlobalTask[] | Error = rows) {
+  const refetch = vi.fn(async () =>
+    fresh instanceof Error
+      ? { isError: true, error: fresh, data: { data: rows } }
+      : { isError: false, data: { data: fresh } },
+  );
+  vi.mocked(useAgentTasks).mockReturnValue({ data: { data: rows }, refetch } as never);
 }
 
 function mockAutomations(tasks: ScheduledTask[]) {
@@ -362,6 +368,83 @@ describe("AgentActivityTray", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => expect(stopSession).toHaveBeenCalledWith("sw1"));
     expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("Stop re-reads the list and leaves an idle worker of a task that has since stopped", async () => {
+    const sub = task({
+      id: "sub",
+      title: "Write the export code",
+      running: true,
+      worker_session_ids: ["sw1"],
+    });
+    const parent = task({ id: "parent", title: "Ship the export", sub_tasks: [sub] });
+    // Read now, the sub-task isn't running any more; its worker reads idle either way.
+    const stopped = { ...parent, sub_tasks: [{ ...sub, running: false }] };
+    mockAgentTasks([parent], [stopped]);
+    vi.mocked(getSession).mockImplementation(async () => worker("sw1", "sub", "idle"));
+    renderTray();
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Nothing to stop: this task's work isn't running in a worker.",
+      ),
+    );
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it("Stop takes no idle worker when the list can't be re-read, but stops working ones", async () => {
+    const rows = [
+      task({
+        id: "parent",
+        title: "Ship the export",
+        sub_tasks: [
+          task({
+            id: "sub",
+            title: "Write the export code",
+            running: true,
+            worker_session_ids: ["idle", "bg"],
+          }),
+        ],
+      }),
+    ];
+    mockAgentTasks(rows, new Error("offline"));
+    vi.mocked(getSession).mockImplementation(async (id: string) =>
+      id === "bg"
+        ? worker("bg", "sub", "idle", { backgroundWorkRunning: true })
+        : worker("idle", "sub", "idle"),
+    );
+    renderTray();
+    await hoverChip("Ship the export");
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(stopSession).toHaveBeenCalledWith("bg"));
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not bring back an earlier start when the read on open fails", async () => {
+    mockAgentTasks([
+      task({
+        id: "r1",
+        title: "Find why the stall happens",
+        running: true,
+        worker_session_ids: ["w1"],
+      }),
+    ]);
+    vi.mocked(getSession).mockRejectedValue(new Error("offline"));
+    const { client } = renderTray();
+    client.setQueryData(
+      ["agent-activity-session", "w1"],
+      worker("w1", "r1", "running", { createdAt: NOW_S - 3 * 3600 }),
+    );
+    await hoverChip("Find why the stall happens");
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+    await waitFor(() => expect(getSession).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+    });
+    expect(screen.queryByText(/^Started /)).not.toBeInTheDocument();
   });
 
   it("says so when Stop finds no worker doing the task's running work", async () => {
