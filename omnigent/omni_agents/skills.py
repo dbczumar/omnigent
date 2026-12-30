@@ -527,10 +527,11 @@ def decide_save(
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    A save a worker asked for on the person's task needs *person* to be an Editor, and
-    allowed to replace the skill (:func:`may_replace`), as for shared memory. A person's
-    own chat applies as it always has. The pending save is removed only once the change
-    is applied, so a refused write leaves it for the person to try again or discard.
+    Saving needs *person* to be an Editor. A save a worker asked for on the person's task
+    must also be one they may replace (:func:`may_replace`), as for shared memory; a
+    person's own chat otherwise applies as it always has. The pending save is removed
+    only once the change is applied, so a refused write leaves it for the person to try
+    again or discard.
 
     :param level: *person*'s level on the agent.
     :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
@@ -545,14 +546,15 @@ def decide_save(
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
-        if pending.from_task:
-            from omnigent.server.auth import LEVEL_EDIT
+        from omnigent.server.auth import LEVEL_EDIT
 
-            if (level or 0) < LEVEL_EDIT:
-                raise OmnigentError(
-                    "Only an Editor of this agent can save a skill for everyone",
-                    code=ErrorCode.FORBIDDEN,
-                )
+        # A Viewer can't share a skill, whether their chat or a worker on their task asked.
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(
+                "Only an Editor of this agent can save a skill for everyone",
+                code=ErrorCode.FORBIDDEN,
+            )
+        if pending.from_task:
             current = read_skill(factory, project_id, pending.change.name)
             if not may_replace(current, level, person):
                 raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
