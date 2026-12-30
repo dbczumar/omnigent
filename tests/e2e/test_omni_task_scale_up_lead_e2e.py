@@ -84,11 +84,18 @@ def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
         )
 
 
-def _chat(db_uri: str, project_id: str, agent_id: str) -> dict[str, str]:
-    """The agent's chat, stored as a runner-bound session is: its session id and runner token."""
+def _chat(
+    db_uri: str, project_id: str, agent_id: str, host_id: str, workspace: Path
+) -> dict[str, str]:
+    """The agent's chat on *host_id*, stored as a runner-bound session is: its session id
+    and runner token."""
     conversations = SqlAlchemyConversationStore(db_uri)
     session = conversations.create_conversation(
-        title="Chat", agent_id=agent_id, project_id=project_id
+        title="Chat",
+        agent_id=agent_id,
+        project_id=project_id,
+        host_id=host_id,
+        workspace=str(workspace),
     )
     permissions = SqlAlchemyPermissionStore(db_uri)
     permissions.ensure_user(RESERVED_USER_LOCAL)
@@ -159,17 +166,14 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         agent_id = next(
             row["id"] for row in agents["data"] if row["name"] == "omni-task-scale-up-lead-e2e"
         )
-        # The agent runs this agent on the host, so the project it scales up into does too.
+        # As on an agent people make, the board saves no host: the agent's chat runs on
+        # one, and the project it scales up into starts its lead there too.
         project = _ok(client.get(f"/v1/projects/{board}"))
-        config = {
-            **project["config"],
-            "host_id": env.host_id,
-            "workspace": str(env.workspace),
-            "agent_id": agent_id,
-        }
+        assert "host_id" not in project["config"], project["config"]
+        config = {**project["config"], "agent_id": agent_id}
         _ok(client.patch(f"/v1/projects/{board}", json={"config": config}))
 
-    chat = _chat(env.db_uri, board, agent_id)
+    chat = _chat(env.db_uri, board, agent_id, env.host_id, env.workspace)
     async with httpx.AsyncClient(base_url=env.url, trust_env=False, timeout=60.0) as rpc:
         failed, task = await _call(rpc, chat, "omni_task_record", title=_TITLE)
         assert not failed, task
@@ -207,6 +211,8 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             # The Lead starts on its own, and its first turn carries the ask, the comment
             # and the sub-tasks as work already under way.
             lead, brief = _lead_turn(client, env.db_uri, project_id, "done by March")
+            # It runs where the agent's chat does, not hostless where nothing can run it.
+            assert _ok(client.get(f"/v1/sessions/{lead}"))["host_id"] == env.host_id
             assert _TITLE in brief
             assert "Billing goes first." in brief
             assert all(title in brief for title in _SUB_TASKS)
