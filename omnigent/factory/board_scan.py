@@ -404,7 +404,7 @@ class BoardScan:
         self._scan_tick += 1
         deadline = self._monotonic() + 90
         # One line per tick, so a scan that never reaches a board shows why on a deployment.
-        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0}
+        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0, "due": 0}
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         self._tick_inactive = Counter()
         try:
@@ -415,12 +415,13 @@ class BoardScan:
         finally:
             inactive = ", ".join(f"{n} {why}" for why, n in sorted(self._tick_inactive.items()))
             _logger.info(
-                "Board scan tick %s: %s; %s board keys, %s visited, %s active%s; "
+                "Board scan tick %s: %s; %s board keys, %s visited%s, %s active%s; "
                 "branch waits %s checked, %s ended; rotation after %s",
                 self._scan_tick,
                 tick["outcome"],
                 tick["keys"],
                 tick["visited"],
+                f", {tick['due']} due" if tick["due"] else "",
                 self._tick_counts["active"],
                 f" (inactive: {inactive})" if inactive else "",
                 self._tick_counts["checked"],
@@ -585,8 +586,8 @@ class BoardScan:
     ) -> set[tuple[int, str]]:
         """Scan each board whose timed wait is due now, with its own reminder budget.
 
-        The board's waits are forgotten first and the scan reads them again, so a wait it
-        doesn't reach this time is left to the rotation rather than retried every tick.
+        A wait still due after its board's scan, because it couldn't be delivered or the scan
+        didn't reach its page, is left to the rotation rather than retried every tick.
         Returns the boards it scanned, which the rotation then passes over this tick.
         """
         due = self._due_boards()
@@ -606,11 +607,13 @@ class BoardScan:
                 break
             if not await asyncio.to_thread(self._open):
                 break
-            self._forget_waits(workspace, project_id)
             if owned is not None and project_id not in owned:
+                self._forget_waits(workspace, project_id)
                 continue
             scanned.add((workspace, project_id))
-            tick["due"] = tick.get("due", 0) + 1
+            tick["due"] += 1
+            # Read before the scan: a wait falling due mid-scan, after its page, stays noted.
+            scanned_at = self._clock()
             try:
                 with background_scope(workspace):
                     await self._project(workspace, project_id, deadline, budget)
@@ -622,12 +625,15 @@ class BoardScan:
                     exc_info=self._delivery is None,
                     extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
                 )
+            self._forget_waits(workspace, project_id, due_by=scanned_at)
         self._tick_counts["active"] = active
         return scanned
 
-    def _forget_waits(self, workspace: int, project_id: str) -> None:
-        for key in [key for key in self._timed_waits if key[:2] == (workspace, project_id)]:
-            del self._timed_waits[key]
+    def _forget_waits(self, workspace: int, project_id: str, *, due_by: float = math.inf) -> None:
+        """Forget the board's timed waits, or only those due by *due_by*."""
+        for key, at in list(self._timed_waits.items()):
+            if key[:2] == (workspace, project_id) and at <= due_by:
+                del self._timed_waits[key]
 
     def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
         """Remember when each timed wait on *page* is due, and forget the ones that ended."""
