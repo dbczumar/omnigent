@@ -28,8 +28,10 @@ over the same bridge. Both refuse outside an agent's project.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,6 +44,7 @@ from pydantic import (
     model_validator,
 )
 
+from omnigent.db.utils import now_epoch
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
@@ -83,7 +86,9 @@ from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_REF_LABEL,
     HAND_OFF_THREAD_LABEL,
+    hand_off_delivered,
     hand_off_item_id,
+    same_chat_duplicate,
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
@@ -122,6 +127,7 @@ if TYPE_CHECKING:
 
     from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.planes.project_records import Ticket
     from omnigent.server.omni_agents import OmniAgent, OmniAgentService, OmniAgentThreads
     from omnigent.stores.permission_store import PermissionStore
 
@@ -647,6 +653,26 @@ def hand_off_line(
     return f"Handed to {via}. It'll report back when it's done."
 
 
+def _existing_receipt(ticket: Ticket, handed: dict[str, Any] | None) -> dict[str, Any]:
+    """The receipt for a task the chat already recorded, marked so the model files nothing.
+
+    *handed* is the agent this call names, the one the task's thread label matched.
+    """
+    receipt: dict[str, Any] = {
+        "id": ticket.id,
+        "number": ticket.number,
+        "title": ticket.title,
+        "reference": f"T-{ticket.number}",
+        "reply": hand_off_line(ticket.title, via=handed["name"] if handed else None),
+        "existing": True,
+        "note": "This chat already recorded this task, so nothing new was filed.",
+    }
+    if handed is not None:
+        receipt["handed_to"] = handed
+        receipt["via"] = handed["name"]
+    return receipt
+
+
 _MANDATE_WRITE_ATTEMPTS = 3
 _STALE_BASE_MARKER = "changed since it was read"
 
@@ -796,6 +822,9 @@ class OmniTaskTools:
         self._factory = factory
         self._board_tools = board_tools or FactoryTools(factory)
         self._agents = agents
+        self._recording_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     def tools(self) -> list[dict[str, Any]]:
         return [
@@ -843,6 +872,51 @@ class OmniTaskTools:
             _logger.warning("Couldn't read the categories in use: %s", type(exc).__name__)
             return []
 
+    def _recording_lock(self, conversation_id: str) -> asyncio.Lock:
+        """The lock one chat's task records take; it lasts while any call holds it."""
+        lock = self._recording_locks.get(conversation_id)
+        if lock is None:
+            lock = self._recording_locks[conversation_id] = asyncio.Lock()
+        return lock
+
+    def _recorded_duplicate(
+        self,
+        conversation: Conversation,
+        project: Project,
+        title: str,
+        record: TaskRecord,
+        handed: dict[str, Any] | None,
+    ) -> Ticket | None:
+        """This chat's open task that *record* repeats, recorded moments ago, if any.
+
+        Best effort: a board read that fails files the task as new.
+        """
+        try:
+            twin = same_chat_duplicate(
+                self._factory,
+                project,
+                title=title,
+                chat_id=conversation.id,
+                at=now_epoch(),
+                labels={
+                    HAND_OFF_THREAD_LABEL: handed["session_id"] if handed else None,
+                    ASKED_BY_LABEL: record.asked_by_session,
+                    HAND_OFF_REF_LABEL: record.hand_off_ref,
+                },
+                open_only=True,
+            )
+            # A hand-off that never reached its agent is asked again, never reported as sent.
+            if (
+                twin is not None
+                and handed
+                and not hand_off_delivered(self._factory, twin.id, handed["session_id"])
+            ):
+                return None
+            return twin
+        except Exception as exc:  # noqa: BLE001 -- Filing the task matters more.
+            _logger.warning("Couldn't check for a repeated task: %s", type(exc).__name__)
+            return None
+
     def _in_agent_run(self, conversation_id: str) -> bool:
         from omnigent.omni_agents.automations import is_agent_run_turn
         from omnigent.server.session_live_state import conversation_store
@@ -888,6 +962,12 @@ class OmniTaskTools:
         title = record.title.strip()
         if not title:
             return _error("title must not be blank")
+        if not any(char.isalnum() for char in title):
+            # A title of bare punctuation files a task nobody can recognise on the board.
+            return _error(
+                "Nothing was filed: title must name the result in words, not only "
+                f"punctuation or symbols such as {title!r}"
+            )
         project_id = conversation.project_id
         project = (
             await to_thread_joined(self._factory.project, project_id, refresh_gate=False)
@@ -944,6 +1024,34 @@ class OmniTaskTools:
             # What the Tasks list and the failure watch read to tell whether it has started.
             labels.append({"key": HAND_OFF_THREAD_LABEL, "value": row["session_id"]})
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        # One chat's records are checked and filed one at a time, so two calls at once can't
+        # both file a task, and a repeat sees how the first one's hand-off went.
+        async with self._recording_lock(conversation.id):
+            return await self._file_task(
+                conversation, project, record, title, details, labels, handed, actor, request
+            )
+
+    async def _file_task(
+        self,
+        conversation: Conversation,
+        project: Project,
+        record: TaskRecord,
+        title: str,
+        details: str,
+        labels: list[dict[str, str]],
+        handed: dict[str, Any] | None,
+        actor: dict[str, str] | None,
+        request: Request | None,
+    ) -> dict[str, Any]:
+        """File *record* as checked by :meth:`call`, or return the task it repeats."""
+        # A model sometimes records the same request twice; the second call gets the
+        # first task back rather than a copy for workers to do again.
+        existing = await to_thread_joined(
+            self._recorded_duplicate, conversation, project, title, record, handed
+        )
+        if existing is not None:
+            receipt = _existing_receipt(existing, handed)
+            return {"result": {"output": json.dumps(receipt)}, "isError": False}
         # The back office decides who does the task, unless the chat already handed it off;
         # without one it waits for the coordinator.
         back_office = handed is None and await to_thread_joined(
