@@ -4,7 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type * as OmniAgentsApiModule from "@/lib/omniAgentsApi";
 import type { OmniAgent } from "@/lib/omniAgentsApi";
-import { UNNAMED_AGENT_REFETCH_MS, useOmniAgent } from "./AgentChatTitle";
+import {
+  UNNAMED_AGENT_REFETCH_MS,
+  UNNAMED_AGENT_REFETCH_WINDOW_S,
+  useOmniAgent,
+} from "./AgentChatTitle";
 
 const list = vi.hoisted(() => vi.fn());
 
@@ -20,7 +24,8 @@ afterEach(() => {
 });
 
 function agent(overrides: Partial<OmniAgent>): OmniAgent {
-  return { id: "a1", name: "New agent", icon: "pip", ...overrides } as OmniAgent;
+  const created_at = Date.now() / 1000;
+  return { id: "a1", name: "New agent", icon: "pip", created_at, ...overrides } as OmniAgent;
 }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -58,4 +63,15 @@ it("doesn't poll for an agent that already has its name", async () => {
   await flush();
   await flush(UNNAMED_AGENT_REFETCH_MS * 5);
   expect(list).toHaveBeenCalledTimes(1);
+});
+
+it("stops waiting for a name that never comes", async () => {
+  vi.useFakeTimers();
+  list.mockResolvedValue([agent({ unnamed: true })]);
+  renderHook(() => useOmniAgent("a1"), { wrapper });
+  await flush();
+  await flush(UNNAMED_AGENT_REFETCH_WINDOW_S * 1000);
+  const calls = list.mock.calls.length;
+  await flush(UNNAMED_AGENT_REFETCH_MS * 5);
+  expect(list.mock.calls.length).toBe(calls);
 });
