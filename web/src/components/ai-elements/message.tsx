@@ -851,7 +851,11 @@ export const MessageResponse = memo(
       [allowShellCommands, shellCommands, props.children],
     );
     const messageComponents = useMemo(
-      () => ({ ...components, pre: components?.pre ?? ChatCodeBlockPre, table: ChatTable }),
+      () => ({
+        ...components,
+        pre: components?.pre ?? ChatCodeBlockPre,
+        table: components?.table ?? ChatTable,
+      }),
       [components],
     );
 

@@ -6,7 +6,15 @@ from typing import Any
 
 import pytest
 
+from omnigent.entities import MessageData, NewConversationItem
 from omnigent.factory import agent_spend
+from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL
+from omnigent.omni_agents.hand_offs import (
+    ASKED_BY_LABEL,
+    HAND_OFF_CHAT_LABEL,
+    HAND_OFF_THREAD_LABEL,
+    hand_off_item_id,
+)
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_READ
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -181,6 +189,105 @@ async def test_a_sub_task_that_isnt_a_task_on_the_paying_board_keeps_its_own_cos
 
     via = (await _spend(client, omni))["tasks"]["via"]
     assert [paid["micros"] for paid in via[task]] == [750_000]
+
+
+async def _hand_off_task(
+    client: Any,
+    db_uri: str,
+    omni: str,
+    authoring: str,
+    title: str,
+) -> tuple[str, str]:
+    """A task on *omni* the chat handed to *authoring*, and the receiver filed for it there.
+
+    The server's proof of the hand-off is its request in the agent's thread, so it is
+    recorded there, as a delivered hand-off is.
+    """
+    conversations = SqlAlchemyConversationStore(db_uri)
+    chat = conversations.create_conversation(
+        title="Omni", agent_id=IDENTITY_AGENT_ID, project_id=omni
+    )
+    thread = conversations.create_conversation(
+        title="Authoring PRs", agent_id=IDENTITY_AGENT_ID, project_id=authoring
+    )
+    filed = await _file(
+        client, authoring, f"{title} request", labels=[{"key": ASKED_BY_LABEL, "value": chat.id}]
+    )
+    task = await _file(
+        client,
+        omni,
+        title,
+        labels=[
+            {"key": TASK_LABEL_KEY},
+            {"key": HAND_OFF_CHAT_LABEL, "value": chat.id},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+            {"key": HAND_OFF_TASK_LABEL, "value": f"{authoring}:{filed}"},
+        ],
+    )
+    conversations.append(
+        thread.id,
+        [
+            NewConversationItem(
+                type="message",
+                stable_id=hand_off_item_id(task, thread.id),
+                response_id="hand_off_" + task,
+                data=MessageData(role="user", content=[{"type": "input_text", "text": title}]),
+            )
+        ],
+    )
+    return task, filed
+
+
+async def test_hand_off_receivers_count_once_as_via_spend(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a ticket a task was handed to by a hand-off is charged to the agent doing
+    it, once even when a sub-task also links it, and that a hand-off label the server never
+    sent counts for nothing."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    factory.start_beta_hooks()
+    omni = await _active_agent(client, db_uri, "Omni")
+    authoring = await _active_agent(client, db_uri, "Authoring PRs")
+
+    handed, handed_pr = await _hand_off_task(
+        client, db_uri, omni, authoring, "Update the setup docs"
+    )
+    both, both_pr = await _hand_off_task(client, db_uri, omni, authoring, "Ship the release")
+    placed = await client.put(
+        f"/v1/projects/{omni}/tickets/{both}/children",
+        json={"child_ticket_id": both_pr, "child_project_id": authoring},
+        headers=HEADERS,
+    )
+    assert placed.status_code == 200, placed.text
+    unsent = await _file(client, authoring, "Open an unrequested PR")
+    forged = await _file(
+        client,
+        omni,
+        "Fix the login test",
+        labels=[
+            {"key": TASK_LABEL_KEY},
+            {"key": HAND_OFF_TASK_LABEL, "value": f"{authoring}:{unsent}"},
+        ],
+    )
+
+    conversations = SqlAlchemyConversationStore(db_uri)
+    for ticket_id, usd in ((handed_pr, 1.25), (both_pr, 1.0), (unsent, 3.0)):
+        conversation = conversations.create_conversation(
+            title="work", agent_id=IDENTITY_AGENT_ID, project_id=authoring
+        )
+        factory.tickets.link_session(authoring, ticket_id, conversation.id)
+        factory.cost_delta(conversation, None, usd)
+    factory._stores["cost_buffer"].flush()
+
+    via = (await _spend(client, omni))["tasks"]["via"]
+    paid_by_authoring = {"agent_id": authoring, "agent_name": "Authoring PRs"}
+    assert via == {
+        handed: [{**paid_by_authoring, "micros": 1_250_000}],
+        both: [{**paid_by_authoring, "micros": 1_000_000}],
+    }
+    assert forged not in via
 
 
 def test_a_paying_boards_costs_are_reused_between_cost_writes(

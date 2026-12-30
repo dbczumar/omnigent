@@ -10,7 +10,7 @@ import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import type { ScheduledTask } from "@/lib/scheduledTasksApi";
 import { automationTaskFacts } from "@/hooks/useFactoryWatcher";
-import { agentManagerLock } from "./automationAgents";
+import { agentManagerLock, recentFirstAgents } from "./automationAgents";
 import { automationAction, automationDetailActions } from "./automationDetailActions";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
 
@@ -117,5 +117,25 @@ describe("the Manager-only lock", () => {
         reason: "Only the agent's Managers can change its automations.",
       });
     }
+  });
+});
+
+describe("recentFirstAgents", () => {
+  const agents = [{ id: "omni" }, { id: "a" }, { id: "b" }, { id: "c" }];
+  const used = (omniAgentId: string | null, createdAt: number, updatedAt = createdAt) => ({
+    omniAgentId,
+    createdAt,
+    updatedAt,
+  });
+
+  it("puts the agents of the latest made or changed automations first, newest first", () => {
+    expect(
+      recentFirstAgents(agents, [used("b", 10, 50), used("c", 40), used("b", 20), used(null, 99)]),
+    ).toEqual([{ id: "b" }, { id: "c" }, { id: "omni" }, { id: "a" }]);
+  });
+
+  it("keeps the server's order without automations", () => {
+    expect(recentFirstAgents(agents, undefined)).toEqual(agents);
+    expect(recentFirstAgents(agents, [used("gone", 5)])).toEqual(agents);
   });
 });

@@ -1,0 +1,110 @@
+"""A message sent while the server is down waits for it, then reaches the transcript once.
+
+A deploy restarts the server. A message sent during that window must not vanish: it stays
+visible as one waiting line, goes out once the server is back, and is answered.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+
+import httpx
+import pytest
+from playwright.sync_api import Page, expect
+
+from tests._helpers.polling import poll_until
+from tests.e2e_ui.conftest import _server_state, configure_mock_llm
+
+_MARKER = "send-across-restart"
+_REPLY = {"text": "Answered after the restart."}
+_WAITING_TITLE = "Reconnecting to the server"
+_RESTART_TOAST = "Omnigent is restarting"
+_QUEUED_CHIP = "Waiting for server"
+
+
+def _server_reachable(base_url: str) -> bool:
+    try:
+        httpx.get(f"{base_url}/v1/me", timeout=2.0)
+    except httpx.HTTPError:
+        return False
+    return True
+
+
+def _stored_user_turns(base_url: str, session_id: str, text: str) -> int:
+    """How many user messages the server stored with *text*, however the page shows them."""
+    items = httpx.get(
+        f"{base_url}/v1/sessions/{session_id}/items", params={"limit": 100}, timeout=20.0
+    ).json()["data"]
+    return sum(
+        1
+        for item in items
+        if item.get("role") == "user"
+        and any(text in part.get("text", "") for part in item.get("content", []))
+    )
+
+
+def _stop_server(base_url: str) -> None:
+    pid = int(_server_state["pid"])  # type: ignore[arg-type]
+    os.kill(pid, signal.SIGTERM)
+    poll_until(lambda: not _server_reachable(base_url), timeout_s=60)
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_a_message_sent_during_a_server_restart_is_answered_once(
+    page: Page,
+    seeded_session: tuple[str, str],
+    mock_llm_server_url: str,
+    viewport: tuple[int, int],
+) -> None:
+    base_url, session_id = seeded_session
+    restart_server = _server_state.get("restart_server")
+    if not callable(restart_server):
+        pytest.skip("requires the locally spawned restartable server")
+    httpx.patch(
+        f"{base_url}/v1/sessions/{session_id}",
+        json={"labels": {"omni_agent_thread": "agent-board"}},
+        timeout=20.0,
+    ).raise_for_status()
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    configure_mock_llm(mock_llm_server_url, [_REPLY], match=_MARKER)
+    page.goto(f"{base_url}/c/{session_id}")
+    composer = page.get_by_role("textbox", name="Message the agent")
+    expect(composer).to_be_editable(timeout=60_000)
+
+    _stop_server(base_url)
+    text = f"Ship the deploy notes. {_MARKER}"
+    composer.fill(text)
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page.get_by_text(_WAITING_TITLE)).to_be_visible(timeout=30_000)
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    # The banner shows the restart toast after three consecutive failed requests. Report three
+    # now, the same signal the app derives from the failed sends, so the toast would show here.
+    page.evaluate(
+        "for (let i = 0; i < 3; i++) window.dispatchEvent(new Event('omnigent:server-restart'))"
+    )
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    expect(page.get_by_text(_RESTART_TOAST)).to_be_hidden()
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0)
+    expect(page.get_by_text(_QUEUED_CHIP)).to_be_visible()
+    _shot(page, viewport, "waiting")
+
+    restart_server()
+    expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=120_000)
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(0)
+    poll_until(lambda: _stored_user_turns(base_url, session_id, _MARKER) == 1, timeout_s=60)
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0, timeout=60_000)
+    _shot(page, viewport, "answered")
+
+    page.reload()
+    expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=60_000)
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0)
+    assert _stored_user_turns(base_url, session_id, _MARKER) == 1
+    _shot(page, viewport, "after-reload")
+
+
+def _shot(page: Page, viewport: tuple[int, int], moment: str) -> None:
+    shots = os.environ.get("SEND_ACROSS_RESTART_SCREENSHOT_DIR")
+    if shots:
+        page.screenshot(path=f"{shots}/{viewport[0]}-{moment}.png")

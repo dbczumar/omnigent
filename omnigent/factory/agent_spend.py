@@ -127,10 +127,12 @@ def via_costs(
     ``None`` while that board's spend isn't tracked. A board *reader* can't
     read is left out, as its sub-tasks are hidden from them on the task.
 
-    It covers the tasks among the project's most recently updated tickets, as the Tasks
-    list does.
+    A sub-task is a child of the task or the receiver of a hand-off the server sent for
+    it, each counted once. It covers the tasks among the project's most recently updated tickets,
+    as the Tasks list does.
     """
     from omnigent.factory.global_tasks import TASKS_READ_MAX
+    from omnigent.omni_agents.hand_off_link import linked_receiver
     from omnigent.omni_agents.scope import is_task
 
     if reader is None:
@@ -141,9 +143,14 @@ def via_costs(
     ):
         if not is_task(ticket):
             continue
-        for ref in family.children:
-            if ref.project_id != project_id:
-                wanted.setdefault(ref.project_id, []).append((ticket.id, ref.ticket_id))
+        # A hand-off's receiver is linked by label, not as a child; a ticket linked both
+        # ways is listed once.
+        refs = [(ref.project_id, ref.ticket_id) for ref in family.children]
+        receiver = linked_receiver(factory, ticket)
+        refs += [(receiver.project_id, receiver.id)] if receiver is not None else []
+        for ref_project_id, ref_ticket_id in dict.fromkeys(refs):
+            if ref_project_id != project_id:
+                wanted.setdefault(ref_project_id, []).append((ticket.id, ref_ticket_id))
     by_task: dict[str, dict[str, dict[str, Any]]] = {}
     shown = 0
     for board_id in sorted(wanted):

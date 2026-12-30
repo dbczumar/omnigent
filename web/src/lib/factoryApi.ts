@@ -1592,7 +1592,9 @@ export function markTicketSeen(
 /** One page of projects shared with the caller while Factory is enabled. */
 export function listSharedFactoryProjects(
   after: string | null,
-): Promise<Page<{ id: string; name: string; owner_id?: string | null }>> {
+): Promise<
+  Page<{ id: string; name: string; owner_id?: string | null; omni_agent_id?: string | null }>
+> {
   return request(`/v1/factory/shared-projects${query({ after, limit: 200 })}`);
 }
 
@@ -2114,12 +2116,15 @@ export function setFactoryReviewers(
 /** Most labels a ticket holds; the server refuses more. */
 export const TICKET_LABELS_MAX = 20;
 
+/** A related ticket; one on another board the caller can read names that board and its stage. */
+export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+
 /** One page of the existing tickets *ticketId* lists as related, by id. */
 export function listRelatedTickets(
   projectId: string,
   ticketId: string,
   after: string | null = null,
-): Promise<Page<Ticket>> {
+): Promise<Page<RelatedTicket>> {
   return request(ticketPath(projectId, ticketId, `/related${query({ after, limit: PAGE })}`));
 }
 

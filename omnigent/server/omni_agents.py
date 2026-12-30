@@ -36,13 +36,14 @@ from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
+from omnigent.omni_agents.launch_defaults import saved_launch_defaults
 from omnigent.omni_agents.slack_app import SLACK_APP_KEY
 from omnigent.planes.project_records import factory_enabled, factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
-from omnigent.stores.project_store import ProjectStore
+from omnigent.stores.project_store import ProjectStore, apply_project_order
 
 _logger = logging.getLogger(__name__)
 
@@ -61,8 +62,6 @@ OMNI_INSTRUCTIONS = (
     "list current. Answer other questions directly."
 )
 THREAD_LABEL_KEY = "omni_agent_thread"
-#: Set by the server on a person's chat about one task on the agent's board: its ticket id.
-TASK_CHAT_LABEL_KEY = "omni_agent_task_chat"
 #: Project members read per page while looking for a thread.
 THREAD_SCAN_PAGE = 256
 NAME_MAX_CHARS = 120
@@ -186,6 +185,16 @@ class OmniAgent:
         return agent_icon(self.id, self.builtin, self.stored_icon)
 
     @property
+    def saved_model(self) -> str | None:
+        """The model new chats and workers start on, or ``None`` for the harness's own pick."""
+        return saved_launch_defaults(self.project)[0]
+
+    @property
+    def saved_effort(self) -> str | None:
+        """The effort new chats and workers start on, or ``None`` for the harness's own."""
+        return saved_launch_defaults(self.project)[1]
+
+    @property
     def shared(self) -> bool:
         return self.access != "owner"
 
@@ -264,6 +273,10 @@ class OmniAgent:
             "owner": self.project.user_id,
             "identity": self.identity,
             "worker_harness": self.worker_harness,
+            "model": self.saved_model,
+            "effort": self.saved_effort,
+            "host_id": self.project.config.get("host_id"),
+            "host_type": self.project.config.get("host_type"),
             "created_by": self.created_by,
             "promoted": self.promoted,
             "parent_id": self.parent_id,
@@ -695,9 +708,10 @@ class OmniAgentService:
         return OmnigentError(message, code=ErrorCode.ALREADY_EXISTS)
 
     def list(self, user_id: str | None) -> list[OmniAgent]:
-        """The caller's agents: Omni first, then the rest by creation.
+        """The caller's agents: Omni first, then the rest in their saved order.
 
-        An agent whose creator is gone shows at the top level.
+        Agents the saved order doesn't rank follow in the store's order. An agent
+        whose creator is gone shows at the top level.
         """
         omni = self.ensure_omni(user_id)
         agents = [
@@ -708,6 +722,10 @@ class OmniAgentService:
             and agent.deleted is None
         ]
         agents = self._store_missing_icons(user_id, agents)
+        if (order := self._projects.get_agent_order(user_id=user_id)) is not None:
+            agents = apply_project_order(
+                agents, order, project_id=lambda agent: agent.id, project_name=lambda a: a.name
+            )
         listed = {omni.id, *(agent.id for agent in agents)}
         return [
             omni,
@@ -718,6 +736,14 @@ class OmniAgentService:
                 for agent in agents
             ),
         ]
+
+    def save_order(self, user_id: str | None, agent_ids: builtins.list[str]) -> None:
+        """Save the order of *user_id*'s own agents; Omni is always first, so it isn't ranked."""
+        omni = self.ensure_omni(user_id)
+        own = {agent.id for agent in self.list(user_id)} - {omni.id}
+        if len(set(agent_ids)) != len(agent_ids) or not set(agent_ids) <= own:
+            raise OmnigentError("Invalid agent order", code=ErrorCode.INVALID_INPUT)
+        self._projects.save_agent_order(agent_ids, user_id=user_id)
 
     def _store_missing_icons(
         self, user_id: str | None, agents: builtins.list[OmniAgent]
@@ -1005,6 +1031,26 @@ class OmniAgentService:
         )
         return OmniAgent.from_project(project) if project is not None else None
 
+    def set_launch_defaults(
+        self, user_id: str | None, agent_id: str, changes: dict[str, str | None]
+    ) -> OmniAgent | None:
+        """Save or clear (``None``) the agent's default ``model`` and ``effort``.
+
+        They sit at the top of the project config, where the board's session
+        defaults keep them, so chats and workers read one value.
+        """
+        agent = self.get(user_id, agent_id)
+        if agent is None:
+            return None
+        config = dict(agent.project.config)
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        project = self._projects.update(agent.id, user_id=user_id, config=config)
+        return OmniAgent.from_project(project) if project is not None else None
+
     def set_slack_app(
         self, owner: str | None, agent_id: str, app: dict[str, Any] | None
     ) -> OmniAgent | None:
@@ -1073,18 +1119,8 @@ class OmniAgentThreads:
             return "The chat isn't yours"
         return None
 
-    def _live(
-        self,
-        user_id: str | None,
-        agent: OmniAgent,
-        key: str = THREAD_LABEL_KEY,
-        value: str | None = None,
-        *,
-        any_value: bool = False,
-    ) -> list[Conversation]:
-        """The caller's live chats on the agent's project whose *key* label is *value*
-        (the agent's id by default), or set at all with *any_value*, oldest first."""
-        wanted = agent.id if value is None else value
+    def _live(self, user_id: str | None, agent: OmniAgent) -> list[Conversation]:
+        """The caller's live labeled chats on the agent's project, oldest first."""
         found: list[Conversation] = []
         after: str | None = None
         while True:
@@ -1093,15 +1129,11 @@ class OmniAgentThreads:
             )
             if not ids:
                 break
-            batch = self._conversations.get_conversations(ids, label_keys=(key,))
+            batch = self._conversations.get_conversations(ids, label_keys=(THREAD_LABEL_KEY,))
             found.extend(
                 conversation
                 for conversation in batch.values()
-                if (
-                    bool(conversation.labels.get(key))
-                    if any_value
-                    else conversation.labels.get(key) == wanted
-                )
+                if conversation.labels.get(THREAD_LABEL_KEY) == agent.id
                 and not conversation.archived
                 and conversation.project_id == agent.project.id
                 and self._is_owner(user_id, conversation.id)
@@ -1135,8 +1167,6 @@ class OmniAgentThreads:
         """
         if problem := self.problem(user_id, agent, conversation_id):
             raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
-        if self._conversations.get_labels(conversation_id, (TASK_CHAT_LABEL_KEY,)):
-            raise OmnigentError("The chat is about one task", code=ErrorCode.INVALID_INPUT)
         # An existing thread always wins, even against a chat created in the same
         # second; only simultaneous first claims fall back to the (created_at, id) order.
         existing = self.current(user_id, agent)
@@ -1147,45 +1177,6 @@ class OmniAgentThreads:
         winner = self.current(user_id, agent)
         return (winner or conversation_id), winner in (None, conversation_id)
 
-    def task_chat(self, user_id: str | None, agent: OmniAgent, ticket_id: str) -> str | None:
-        """The caller's chat about the task *ticket_id*: the oldest live one."""
-        live = self._live(user_id, agent, TASK_CHAT_LABEL_KEY, ticket_id)
-        return live[0].id if live else None
-
-    def claim_task_chat(
-        self, user_id: str | None, agent: OmniAgent, ticket_id: str, conversation_id: str
-    ) -> tuple[str, bool]:
-        """Make *conversation_id* the caller's chat about *ticket_id*, unless one exists.
-
-        The caller checks the task is theirs to read. A chat that already is the thread
-        or another task's chat can't be claimed, so each stays one conversation.
-
-        :returns: ``(chat id, claimed)``, as :meth:`claim` does; a chat that lost to an
-            existing one is archived.
-        :raises OmnigentError: ``INVALID_INPUT`` when the chat can't be the task's chat.
-        """
-        if problem := self.problem(user_id, agent, conversation_id):
-            raise OmnigentError(problem, code=ErrorCode.INVALID_INPUT)
-        labels = self._conversations.get_labels(
-            conversation_id, (THREAD_LABEL_KEY, TASK_CHAT_LABEL_KEY)
-        )
-        if labels.get(THREAD_LABEL_KEY):
-            raise OmnigentError(
-                "The chat is the thread with the agent", code=ErrorCode.INVALID_INPUT
-            )
-        if labels.get(TASK_CHAT_LABEL_KEY) not in (None, "", ticket_id):
-            raise OmnigentError("The chat is about another task", code=ErrorCode.INVALID_INPUT)
-        existing = self.task_chat(user_id, agent, ticket_id)
-        if existing is not None and existing != conversation_id:
-            self._archive(agent, conversation_id)
-            return existing, False
-        self._conversations.set_labels(conversation_id, {TASK_CHAT_LABEL_KEY: ticket_id})
-        winner = self.task_chat(user_id, agent, ticket_id)
-        return (winner or conversation_id), winner in (None, conversation_id)
-
     def archive_all(self, user_id: str | None, agent: OmniAgent) -> None:
-        """Archive the caller's thread and their chats about tasks, for a fresh start."""
         for conversation in self._live(user_id, agent):
-            self._archive(agent, conversation.id)
-        for conversation in self._live(user_id, agent, TASK_CHAT_LABEL_KEY, any_value=True):
             self._archive(agent, conversation.id)

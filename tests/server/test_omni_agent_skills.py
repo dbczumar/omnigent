@@ -39,7 +39,7 @@ from omnigent.runner.identity import (
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
-from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.omni_agents import THREAD_LABEL_KEY
 from omnigent.server.session_instructions import (
     current_session_instructions,
@@ -60,6 +60,7 @@ from tests.server.test_omni_agent_sessions import _agent_project, _register
 pytestmark = pytest.mark.asyncio
 
 CAROL = "carol@example.com"
+DAVE = "dave@example.com"
 CHECKLIST = "1. Every new column has a default.\n2. Indexes are added online.\n"
 
 
@@ -247,6 +248,8 @@ async def test_a_write_from_a_persons_chat_waits_for_their_ok(
     assert saved.status_code == 200, saved.text
     assert saved.json()["status"] == "saved"
     assert [skill.name for skill in read_skills(factory, project_id)] == ["release-checklist"]
+    reloaded = (await client.get(route, headers=_as(BOB))).json()
+    assert (reloaded["status"], reloaded["name"]) == ("saved", "release-checklist"), reloaded
     # Answered once only.
     again = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
     assert again.status_code == 404
@@ -276,6 +279,84 @@ async def test_a_write_from_a_persons_chat_waits_for_their_ok(
     deleted = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
     assert deleted.status_code == 200 and deleted.json()["status"] == "deleted", deleted.text
     assert read_skills(factory, project_id) == []
+    reloaded = (await client.get(route, headers=_as(BOB))).json()
+    assert (reloaded["status"], reloaded["action"]) == ("deleted", "delete"), reloaded
+
+
+async def test_only_the_person_asked_can_read_a_pending_skill_save(
+    app_client: Any, db_uri: str
+) -> None:
+    client = app_client
+    project_id = await _shared_agent(client, db_uri)
+    bob_chat = _session(db_uri, project_id, BOB)
+    failed, asked = await _call(
+        client,
+        bob_chat,
+        "omni_skill_write",
+        name="release-checklist",
+        description="Steps before tagging a release",
+        instructions="1. Changelog updated.\n",
+        files={"notes.md": "Tag from main."},
+    )
+    assert not failed and asked["status"] == "needs_ok", asked
+    route = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+
+    shown = await client.get(route, headers=_as(BOB))
+    assert shown.status_code == 200, shown.text
+    assert shown.json() == {
+        "id": asked["save"],
+        "name": "release-checklist",
+        "action": "save",
+        "description": "Steps before tagging a release",
+        "instructions": "1. Changelog updated.\n",
+        "files": ["notes.md"],
+        "removed_files": [],
+    }
+    # The agent can't read its own ask back, and nobody else sees it at all.
+    assert (await client.get(route, headers=bob_chat)).status_code == 403
+    for other in (ALICE, CAROL):
+        assert (await client.get(route, headers=_as(other))).status_code == 404
+    missing = f"/v1/omni-agents/{project_id}/skill-saves/{uuid.uuid4().hex}"
+    assert (await client.get(missing, headers=_as(BOB))).status_code == 404
+
+    answered = await client.post(route, json={"choice": "discard"}, headers=_as(BOB))
+    assert answered.status_code == 200, answered.text
+    # Once answered, its card still reads the answer after a reload; it can't be answered again.
+    after = await client.get(route, headers=_as(BOB))
+    assert after.status_code == 200, after.text
+    assert after.json()["status"] == "discarded"
+    for other in (ALICE, CAROL):
+        assert (await client.get(route, headers=_as(other))).status_code == 404
+    again = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
+    assert again.status_code == 404, again.text
+
+
+async def test_a_viewer_cannot_ok_a_skill_for_everyone_from_their_chat(
+    app_client: Any, db_uri: str
+) -> None:
+    client = app_client
+    project_id = await _shared_agent(client, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
+    assert project is not None
+    SqlProjectShareProvider(db_uri).grant(project, DAVE, LEVEL_READ, actor=ALICE)
+    factory = client._transport.app.state.factory
+    failed, asked = await _call(
+        client,
+        _session(db_uri, project_id, DAVE),
+        "omni_skill_write",
+        name="release-checklist",
+        description="Steps before tagging a release",
+        instructions="1. Changelog updated.\n",
+    )
+    assert not failed and asked["status"] == "needs_ok", asked
+    route = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+
+    refused = await client.post(route, json={"choice": "everyone"}, headers=_as(DAVE))
+    assert refused.status_code == 403, refused.text
+    assert read_skills(factory, project_id) == []
+    # The ask stays for them to discard.
+    discarded = await client.post(route, json={"choice": "discard"}, headers=_as(DAVE))
+    assert discarded.status_code == 200, discarded.text
 
 
 async def test_a_refused_approval_keeps_the_pending_change(app_client: Any, db_uri: str) -> None:

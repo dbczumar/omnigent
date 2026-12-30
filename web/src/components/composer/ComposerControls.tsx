@@ -444,8 +444,6 @@ export const ComposerHarnessTrigger = forwardRef<
     loading?: boolean;
     pending?: boolean;
     effort?: string;
-    /** Set a "·" between the model and the effort, e.g. "Opus · High". */
-    separateEffort?: boolean;
     icon?: ReactNode;
     testIdPrefix?: string;
     labelClassName?: string;
@@ -456,7 +454,6 @@ export const ComposerHarnessTrigger = forwardRef<
     label,
     model,
     effort,
-    separateEffort = false,
     icon,
     loading = false,
     pending = false,
@@ -528,7 +525,8 @@ export const ComposerHarnessTrigger = forwardRef<
             {model}
           </span>
         )}
-        {separateEffort && model && effort && (
+        {/* Every composer reads "Opus · High". */}
+        {model && effort && (
           <span aria-hidden="true" className="shrink-0 text-ui leading-5 text-muted-foreground">
             ·
           </span>

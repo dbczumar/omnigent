@@ -11,7 +11,7 @@ import pytest
 from omnigent.errors import OmnigentError
 from omnigent.factory.project_settings import FACTORY_CONFIG_KEY, PROJECT_MANDATE_MAX_BYTES
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY
-from omnigent.omni_agents.guidance import DEFAULT_AGENT_PURPOSE, MANDATE_TOOL_NAME, OMNI_GUIDANCE
+from omnigent.omni_agents.guidance import MANDATE_TOOL_NAME, OMNI_GUIDANCE
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_BYTES,
     MANDATE_TARGET_TOKENS,
@@ -22,6 +22,7 @@ from omnigent.omni_agents.mandate_edits import (
 )
 from omnigent.omni_agents.startup_text import startup_text_size
 from omnigent.omni_agents.tools import OmniTaskTools
+from tests._helpers.omni_guidance import assert_lives_in
 
 MANDATE = """Keep releases moving.
 
@@ -111,15 +112,19 @@ def test_over_target_signal_and_hard_limit() -> None:
 
 
 def test_guidance_keeps_the_mandate_to_standing_rules() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    section = text[text.index("### Keeping your mandate short") :]
-    assert f"about {MANDATE_TARGET_TOKENS:,} tokens" in section
-    assert "standing rules only" in section
-    assert "Procedures, reference material and facts go in memory" in section
-    assert f"`{MANDATE_TOOL_NAME}`, one section or bullet at a time" in section
-    assert "Never rewrite the whole text" in section
-    assert "sharpen that rule instead of adding another" in section
-    assert "tidy it before adding more" in section
+    # The front desk only names the skill; the mandate's limits are its procedure.
+    assert "`omni-feedback-and-memory` skill" in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-feedback-and-memory",
+        "Keeping your mandate short",
+        f"about {MANDATE_TARGET_TOKENS:,} tokens",
+        "standing rules only",
+        "Procedures, reference material and facts go in memory",
+        f"`{MANDATE_TOOL_NAME}`, one section or bullet at a time",
+        "Never rewrite the whole text",
+        "sharpen that rule instead of adding another",
+        "tidy it before adding more",
+    )
 
 
 def test_startup_text_size_splits_parts_in_order() -> None:

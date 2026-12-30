@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.system_skills import refuse_system_skill
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -353,6 +354,7 @@ def write_skill(
 
     :returns: The saved skill, and whether it was created.
     """
+    refuse_system_skill(change.name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     key = _key(change.name)
@@ -409,6 +411,7 @@ def write_skill(
 def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
     """Delete a skill; whether it existed. No access check."""
     name = skill_name(name)
+    refuse_system_skill(name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     deleted = factory.beta.delete_doc(project_id, SKILL_KIND, _key(name))
@@ -424,6 +427,7 @@ def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
 
 SAVE_BLOCK = "omni-skill-save"
 CHOICES = ("everyone", "discard")
+_ANSWERS = ("saved", "deleted", "discarded")
 
 
 @dataclass(frozen=True)
@@ -437,6 +441,9 @@ class PendingSave:
     delete: bool = False
     #: A worker on the person's task asked, so the person's rights gate the approval.
     from_task: bool = False
+    #: How the person answered (``"saved"``, ``"deleted"`` or ``"discarded"``), kept so
+    #: the chat's card still says so after a reload; ``None`` while it waits.
+    answered: str | None = None
 
 
 def ask_person(
@@ -455,6 +462,7 @@ def ask_person(
     approved, so edits made meanwhile are kept. *from_task* marks a worker's ask, which
     :func:`decide_save` holds to the requester's rights.
     """
+    refuse_system_skill(change.name)
     current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
     if delete:
         if current is None:
@@ -507,6 +515,7 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
             doc.updated_at,
             bool(doc.payload.get("delete")),
             bool(doc.payload.get("from_task")),
+            answered if (answered := doc.payload.get("answered")) in _ANSWERS else None,
         )
     except (KeyError, TypeError, OmnigentError):
         return None
@@ -523,10 +532,11 @@ def decide_save(
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    A save a worker asked for on the person's task needs *person* to be an Editor, and
-    allowed to replace the skill (:func:`may_replace`), as for shared memory. A person's
-    own chat applies as it always has. The pending save is removed only once the change
-    is applied, so a refused write leaves it for the person to try again or discard.
+    Saving needs *person* to be an Editor. A save a worker asked for on the person's task
+    must also be one they may replace (:func:`may_replace`), as for shared memory; a
+    person's own chat otherwise applies as it always has. The pending save is marked
+    answered, keeping only the skill's name, once the change is applied, so a refused
+    write leaves it for the person to try again or discard.
 
     :param level: *person*'s level on the agent.
     :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
@@ -536,19 +546,20 @@ def decide_save(
     if choice not in CHOICES:
         raise _invalid(f"choice is one of {', '.join(CHOICES)}")
     pending = read_save(factory, project_id, save_id)
-    if pending is None or pending.person != person:
+    if pending is None or pending.person != person or pending.answered is not None:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
-        if pending.from_task:
-            from omnigent.server.auth import LEVEL_EDIT
+        from omnigent.server.auth import LEVEL_EDIT
 
-            if (level or 0) < LEVEL_EDIT:
-                raise OmnigentError(
-                    "Only an Editor of this agent can save a skill for everyone",
-                    code=ErrorCode.FORBIDDEN,
-                )
+        # A Viewer can't share a skill, whether their chat or a worker on their task asked.
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(
+                "Only an Editor of this agent can save a skill for everyone",
+                code=ErrorCode.FORBIDDEN,
+            )
+        if pending.from_task:
             current = read_skill(factory, project_id, pending.change.name)
             if not may_replace(current, level, person):
                 raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
@@ -558,7 +569,28 @@ def decide_save(
         else:
             skill, _created = write_skill(factory, project_id, pending.change, by=person)
             status = "saved"
-    if not factory.beta.delete_doc(project_id, SAVE_KIND, save_id) and choice == "discard":
+    answered: dict[str, Any] = {
+        "v": _VERSION,
+        "person": pending.person,
+        "session_id": pending.session_id,
+        "change": {"name": pending.change.name},
+        "answered": status,
+    }
+    if pending.delete:
+        answered["delete"] = True
+    marked = factory.beta.update_doc(
+        project_id,
+        SAVE_KIND,
+        save_id,
+        lambda _payload: answered,
+        # A save applied the change, so it wins over a discard that raced it.
+        matches=lambda payload: (
+            payload.get("answered") in ((None, "discarded") if choice == "everyone" else (None,))
+        ),
+        # Answering never fails for a busy agent; a delete never spent a write either.
+        take_quota=False,
+    )
+    if not marked and choice == "discard":
         # Answered meanwhile; a second "everyone" re-applies the same change harmlessly.
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     return status, skill

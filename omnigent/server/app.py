@@ -3744,6 +3744,7 @@ def create_app(
                 project_store=project_store,
                 single_user_owner=RESERVED_USER_LOCAL if auth_provider is not None else None,
                 host_reconnect_grace_s=dispatch_config.host_reconnect_grace_seconds,
+                server_started_at=_SERVER_STARTED_AT,
             )
             if not automations_v2_enabled:
                 # Legacy Run now uses this fire path, including for paused tasks.
@@ -7956,7 +7957,12 @@ def create_app(
             # Off the connect path: it lists every session on the host's owner's hosts.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
-                    host_id, owner, conversation_store, host_store, host_registry
+                    host_id,
+                    owner,
+                    conversation_store,
+                    host_store,
+                    host_registry,
+                    agent_store=app.state.agent_store,
                 ),
                 name=f"budget-sweep-{host_id}",
             )

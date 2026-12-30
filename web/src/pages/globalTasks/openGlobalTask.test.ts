@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
-import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
-import { getOmniAgent, getOmniAgentTaskChat } from "@/lib/omniAgentsApi";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
-import { openAgentTaskChat, openGlobalTask } from "./openGlobalTask";
+import { getOmniAgentThread } from "@/lib/omniAgentsApi";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  takeNextAgentThreadFocus,
+} from "@/store/taskFocus";
+import { openGlobalTask } from "./openGlobalTask";
 
-// The task chat lookup is a server call; each test picks whether the chat exists yet.
-vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
-  ...(await importOriginal<typeof OmniAgentsApi>()),
-  getOmniAgentTaskChat: vi.fn(),
-  getOmniAgent: vi.fn(),
-}));
+// The thread lookup is a server call; each test picks whether the thread exists yet.
+vi.mock("@/lib/omniAgentsApi", () => ({ getOmniAgentThread: vi.fn() }));
 
 const TASK = {
   id: "t-1",
@@ -26,54 +25,27 @@ const FOCUSED = { projectId: "p-board", ticketId: "t-1", number: 7, title: "Ship
 describe("openGlobalTask", () => {
   afterEach(() => {
     resetTaskFocusForTesting();
-    vi.mocked(getOmniAgentTaskChat).mockReset();
-    vi.mocked(getOmniAgent).mockReset();
+    vi.mocked(getOmniAgentThread).mockReset();
   });
 
-  it("starts the task's own chat the first time it's opened", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockResolvedValue({ conversation_id: null } as never);
+  it("leaves the task for the agent's new chat when there's no thread yet", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: null } as never);
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
-    expect(getOmniAgentTaskChat).toHaveBeenCalledWith("agent-1", "t-1");
-    expect(navigate).toHaveBeenCalledWith("/?project=Agent%20board&agent=agent-1&task-chat=t-1");
+    expect(navigate).toHaveBeenCalledWith("/?project=Agent%20board&agent=agent-1");
+    // A thread from before the click isn't the new one, so the focus stays for that one.
+    expect(takeNextAgentThreadFocus("agent-1", Date.now() - 3600 * 1000)).toBeNull();
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toEqual(FOCUSED);
+    // It's taken once, so a later thread with the agent opens unfocused.
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toBeNull();
   });
 
-  it("brings back the task's chat, on the task", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockResolvedValue({ conversation_id: "conv_1" } as never);
+  it("focuses the existing thread directly", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "conv_1" } as never);
     const navigate = vi.fn();
     await openGlobalTask(TASK, navigate);
     expect(navigate).toHaveBeenCalledWith("/c/conv_1");
     expect(getFocusedTask("conv_1")).toEqual(FOCUSED);
-  });
-
-  it("keeps a task it can't chat about on its board", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockRejectedValue(new Error("Not found"));
-    const navigate = vi.fn();
-    await openGlobalTask(TASK, navigate);
-    expect(navigate).toHaveBeenCalledWith("/projects/p-board/T-7");
-  });
-});
-
-describe("openAgentTaskChat", () => {
-  afterEach(() => {
-    resetTaskFocusForTesting();
-    vi.mocked(getOmniAgentTaskChat).mockReset();
-    vi.mocked(getOmniAgent).mockReset();
-  });
-
-  it("stays put when opened from the task's own chat", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockResolvedValue({ conversation_id: "conv_1" } as never);
-    const navigate = vi.fn();
-    await openAgentTaskChat({ id: "agent-1" }, FOCUSED, navigate, "conv_1");
-    expect(navigate).not.toHaveBeenCalled();
-    expect(getFocusedTask("conv_1")).toEqual(FOCUSED);
-  });
-
-  it("reads the agent's name for a new chat when the caller hasn't it", async () => {
-    vi.mocked(getOmniAgentTaskChat).mockResolvedValue({ conversation_id: null } as never);
-    vi.mocked(getOmniAgent).mockResolvedValue({ id: "agent-1", name: "Omni" } as never);
-    const navigate = vi.fn();
-    await openAgentTaskChat({ id: "agent-1" }, FOCUSED, navigate, "thread_1");
-    expect(navigate).toHaveBeenCalledWith("/?project=Omni&agent=agent-1&task-chat=t-1");
+    expect(takeNextAgentThreadFocus("agent-1", Date.now())).toBeNull();
   });
 });

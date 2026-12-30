@@ -3,6 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HarnessPicker, HarnessPickerConfigRow } from "./HarnessPicker";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import type * as NativeBridge from "@/lib/nativeBridge";
+
+// The desktop app's native browser view draws over popups, so only there do flyouts keep to
+// their pane; the flag lets one test cover both shells.
+const shell = vi.hoisted(() => ({ nativeBrowser: false }));
+vi.mock("@/lib/nativeBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof NativeBridge>()),
+  supportsBrowser: () => shell.nativeBrowser,
+}));
 
 function ConfigPicker({ disabledEffort = false }: { disabledEffort?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -43,6 +52,7 @@ function ConfigPicker({ disabledEffort = false }: { disabledEffort?: boolean }) 
 
 afterEach(() => {
   cleanup();
+  shell.nativeBrowser = false;
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -129,9 +139,29 @@ describe("HarnessPickerConfigRow hover", () => {
   });
 
   it.each([
-    ["flips left to stay inside its pane", true, "left", "translate(84px, 600px)"],
-    ["opens right within the window outside a pane", false, "right", "translate(576px, 600px)"],
-  ])("%s when the right side is covered", async (_name, inPane, side, transform) => {
+    [
+      "flips left to stay inside its pane in the desktop app",
+      true,
+      true,
+      "left",
+      "translate(84px, 600px)",
+    ],
+    [
+      "opens right across the pane edge in a web browser",
+      true,
+      false,
+      "right",
+      "translate(576px, 600px)",
+    ],
+    [
+      "opens right within the window outside a pane",
+      false,
+      true,
+      "right",
+      "translate(576px, 600px)",
+    ],
+  ])("%s when the right side is covered", async (_name, inPane, nativeBrowser, side, transform) => {
+    shell.nativeBrowser = nativeBrowser;
     render(
       <div data-flyout-boundary={inPane ? "" : undefined} data-testid="pane">
         <ConfigPicker />
