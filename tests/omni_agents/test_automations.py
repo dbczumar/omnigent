@@ -551,7 +551,7 @@ def test_a_continued_run_whose_turn_the_budget_refused_fails_and_its_owner_hears
         task_store=tasks,
     )
     for run_id in ("b" * 32, "c" * 32):
-        conversation_id = _automation_session(db_uri, model="claude-opus-5-6")
+        conversation_id = _automation_session(db_uri, model="catalog.schema.gpt-6-2-astra")
         _say(db_uri, conversation_id, "assistant", BUDGET_LINE)
         runs[run_id] = _run(conversation_id, run_id=run_id)
         store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
@@ -567,7 +567,7 @@ def test_a_continued_run_whose_turn_the_budget_refused_fails_and_its_owner_hears
     ]
     # One notice per automation and model, however many runs hit the budget.
     assert _budget_notices(db_uri, thread_id) == [
-        "Check PagerDuty stopped: the model's budget (claude-opus-5-6) is used up. "
+        "Check PagerDuty stopped: the model's budget (gpt-6-2-astra) is used up. "
         "Pick another model for it to keep going."
     ]
 
