@@ -606,6 +606,38 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.queryByText("Work update")).toBeNull();
 });
 
+it("hides the board's routing labels in the agent's chat and keeps the person's", async () => {
+  server.ticket = {
+    ...server.ticket,
+    labels: [
+      ...server.ticket.labels,
+      { key: "stuck-via", value: "p1:t2" },
+      { key: "category", value: "Reviews" },
+    ],
+  };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const labels = await screen.findByTestId("factory-ticket-labels");
+  expect(labels).toHaveTextContent("category: Reviews");
+  expect(screen.getByTestId("factory-ticket-panel")).not.toHaveTextContent("stuck-via");
+});
+
+it("shows no latest update when the only one is the board's bookkeeping", async () => {
+  server.ticket = { ...server.ticket, ask: null, latest_update: "Updated the ticket" };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+  expect(screen.queryByTestId("factory-ticket-latest-update")).toBeNull();
+  expect(screen.queryByText("Updated the ticket")).toBeNull();
+});
+
+it("clamps a real latest update to two lines and keeps its full text", async () => {
+  server.ticket = { ...server.ticket, ask: null, latest_update: "Opened the retry fix as #42." };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  const update = await screen.findByTestId("factory-ticket-latest-update");
+  expect(update).toHaveTextContent("Opened the retry fix as #42.");
+  expect(update).toHaveClass("line-clamp-2");
+  expect(update).toHaveAttribute("title", "Opened the retry fix as #42.");
+});
+
 it("tells the requester of an agent's task how long it stalled, without the board's roles or wording", async () => {
   server.ticket = { ...server.ticket, ask: null };
   const scan =

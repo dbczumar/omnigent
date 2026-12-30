@@ -31,8 +31,10 @@ export const SLACK_THREAD_LABEL = "omni-slack-thread";
 /** Set by older servers while a task was stalled; its value is why. Cards hide it. */
 export const STUCK_LABEL = "stuck";
 /**
- * Bookkeeping labels an agent's board keeps on its tasks. Cards hide them; the ticket
- * panel still lists them.
+ * Bookkeeping labels an agent's board keeps on its tasks: routing and watch state the server
+ * reads back, keyed by ids, that say nothing a person acts on. Cards hide them, and so does
+ * the ticket panel in an agent's chat or on a handed-off task; the label editor still edits
+ * them. Person-facing labels, such as `category` and `needs-human`, aren't here.
  */
 export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   "omni-task",
@@ -40,7 +42,12 @@ export const AGENT_BOOKKEEPING_LABELS: ReadonlySet<string> = new Set([
   HANDED_TO_LABEL,
   "omni-via-thread",
   "omni-via-chat",
+  "omni-via-task",
   "omni-asked-by",
+  "omni-hand-off-ref",
+  "stuck-via",
+  "stuck-urgent",
+  "cancelled-with",
   VIA_SLACK_LABEL,
   SLACK_THREAD_LABEL,
   STUCK_LABEL,
