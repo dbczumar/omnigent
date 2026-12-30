@@ -89,6 +89,9 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
 // A phone splits the row into equal 44px tabs, so the longer labels shorten to fit 390px.
 const VIEW_TAB_CLASS = "h-8 flex-none px-3 max-md:h-11 max-md:flex-1";
 
+/** Shown, and announced, when automations exist but none match the search or filter. */
+const NO_RESULTS_MESSAGE = "No automations found";
+
 /** The tab's name, shortened on a phone; its aria-label keeps the full name. */
 function ViewTabLabel({ full, short }: { full: string; short: string }) {
   return (
@@ -383,7 +386,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
 
   const hasAnyTasks = (tasks ?? []).length > 0;
   const hasAnyShared = sharedTasks.length > 0;
-  const listControls = (hasAny: boolean) => (
+  const listControls = (hasAny: boolean, noResults: boolean) => (
     <TaskListControls
       search={search}
       onSearchChange={setSearch}
@@ -395,6 +398,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
       sort={sort}
       onSortChange={setSort}
       showFilters={hasAny}
+      noResults={noResults}
     />
   );
 
@@ -488,7 +492,10 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           </TabsTrigger>
         </TabsList>
         <TabsContent value="yours" className="mt-4">
-          {listControls(hasAnyTasks)}
+          {listControls(
+            hasAnyTasks,
+            !isError && !isLoading && hasAnyTasks && filtered.length === 0,
+          )}
 
           {isError ? (
             <div
@@ -540,7 +547,13 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           )}
         </TabsContent>
         <TabsContent value="shared" className="mt-4">
-          {listControls(hasAnyShared)}
+          {listControls(
+            hasAnyShared,
+            !sharedQuery.isError &&
+              !sharedQuery.isLoading &&
+              hasAnyShared &&
+              sharedFiltered.length === 0,
+          )}
           {sharedQuery.isError ? (
             <div
               role="alert"
@@ -565,8 +578,12 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
             </div>
           ) : sharedFiltered.length === 0 ? (
             <div className="py-8" data-testid="shared-tasks-empty-state">
-              <div className="py-10 text-center text-ui text-muted-foreground">
-                {hasAnyShared ? "No automations found" : "No automations are shared with you yet"}
+              {/* The search status region announces the no-results message; hidden here so it isn't read twice. */}
+              <div
+                className="py-10 text-center text-ui text-muted-foreground"
+                aria-hidden={hasAnyShared || undefined}
+              >
+                {hasAnyShared ? NO_RESULTS_MESSAGE : "No automations are shared with you yet"}
               </div>
             </div>
           ) : (
@@ -658,6 +675,7 @@ function TaskListControls({
   sort,
   onSortChange,
   showFilters,
+  noResults,
 }: {
   search: string;
   onSearchChange: (value: string) => void;
@@ -666,9 +684,15 @@ function TaskListControls({
   sort: SortOrder;
   onSortChange: (value: SortOrder) => void;
   showFilters: boolean;
+  /** The list has automations but none match the search or filter. */
+  noResults: boolean;
 }) {
   return (
     <div className="mb-4 flex flex-col gap-5">
+      {/* Always mounted so screen readers announce the message when results run out. */}
+      <div role="status" className="sr-only" data-testid="tasks-results-status">
+        {noResults ? NO_RESULTS_MESSAGE : ""}
+      </div>
       <div className="relative">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -727,7 +751,10 @@ function EmptyState({ hasAny }: { hasAny: boolean }) {
   return (
     <div className="py-8" data-testid="tasks-empty-state">
       {hasAny ? (
-        <div className="py-10 text-center text-ui text-muted-foreground">No automations found</div>
+        // The search status region announces this; hidden here so it isn't read twice.
+        <div className="py-10 text-center text-ui text-muted-foreground" aria-hidden>
+          {NO_RESULTS_MESSAGE}
+        </div>
       ) : (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
           <ClockIcon className="size-8 text-muted-foreground/50" />
