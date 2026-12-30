@@ -234,11 +234,16 @@ export function buildTranscriptTurns(
   }
 }
 
-// In an agent chat, a peer wake and a sub-agent's return add no answer: the agent's reply
-// already says what happened, so a standalone marker for either only repeats it.
+// In an agent chat, a peer wake and a sub-agent's finished return add no answer: the agent's
+// reply already says what happened, so a standalone marker for either only repeats it. A
+// failed or stopped return stays, since the agent may never get to say so.
 function isAgentChatNoiseBubble(bubble: Bubble): boolean {
   if (bubble.kind === "subagent_activity") {
-    return readSubagentActivity(bubble.data)?.phase === "returned";
+    const activity = readSubagentActivity(bubble.data);
+    return (
+      activity?.phase === "returned" &&
+      (activity.status === null || activity.status === "completed")
+    );
   }
   return bubble.kind === "user" && extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
 }

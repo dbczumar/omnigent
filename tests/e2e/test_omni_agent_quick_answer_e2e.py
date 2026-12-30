@@ -4,7 +4,7 @@ A real server and runner, Claude Code in tmux and the mock LLM behind it (the st
 learning e2e builds). A chat on a created agent runs a quick question, and the request
 Claude Code sends the model names the quick-answers skill and carries no closing line
 about tracking. The "track this" override stays in the same request, so a person can still
-ask for a task. A late helper completion after a quick answer leaves one answer in the chat.
+ask for a task. A late helper wake after a quick answer is stored once, beside the one answer.
 
 Run::
 
@@ -60,7 +60,7 @@ def test_a_quick_answer_chat_is_sent_without_a_tracking_trailer(stack: _Stack) -
         assert phrase not in sent, phrase
 
 
-def test_a_late_helper_completion_leaves_one_answer(stack: _Stack) -> None:  # noqa: F811
+def test_a_late_helper_wake_is_stored_once_beside_the_one_answer(stack: _Stack) -> None:  # noqa: F811
     """The quick answer is stored once; a helper's late completion adds no second one.
 
     What this proves: after the quick question's answer is stored, a helper's completion,

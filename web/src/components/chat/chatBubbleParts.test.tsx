@@ -3008,4 +3008,16 @@ describe("system-injected user items", () => {
     expect(screen.getByText("Lima is the capital.")).toBeInTheDocument();
     agent.unmount();
   });
+
+  it("keeps a failed or stopped sub-agent return in an agent chat", () => {
+    for (const status of ["failed", "stopped"]) {
+      const returned = bubbles[3]!;
+      if (returned.kind !== "subagent_activity") throw new Error("fixture changed");
+      const unfinished: Bubble = {
+        ...returned,
+        data: { ...returned.data, resource: { title: "Look up pricing", status } },
+      };
+      expect(visibleTranscriptBubbles([unfinished], false, true)).toEqual([unfinished]);
+    }
+  });
 });
