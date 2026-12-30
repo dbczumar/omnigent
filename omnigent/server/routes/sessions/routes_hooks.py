@@ -760,7 +760,7 @@ def register_hooks_routes(
         factory = getattr(request.app.state, "factory", None)
         if is_claude and factory is not None:
             from omnigent.omni_agents.unprompted import (
-                FRONT_LEAD_HAND_OFF_MESSAGE,
+                UNATTENDED_RUN_REFUSAL,
                 front_lead_prompt_answer,
                 is_read_only_factory_lookup,
             )
@@ -773,7 +773,7 @@ def register_hooks_routes(
             if answer is not None:
                 decision: dict[str, Any] = {"behavior": answer}
                 if answer == "deny":
-                    decision["message"] = FRONT_LEAD_HAND_OFF_MESSAGE
+                    decision["message"] = UNATTENDED_RUN_REFUSAL
                 return Response(
                     content=json.dumps(
                         {
