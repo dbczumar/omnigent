@@ -1,13 +1,14 @@
-"""On a wide window, a scrolled agent thread fades out before it passes under the orb.
+"""A scrolled agent thread fades out under the chat header instead of showing around it.
 
-Real server, built web app, at 1440x900. An agent's round orb hangs below the chat
-header, over the thread. The header's frost must reach the orb's bottom edge, so
-scrolled text is blurred out where the orb sits instead of showing around it.
+Real server, built web app. On a wide window an agent's round orb hangs below the chat
+header, over the thread, so the header's frost must reach the orb's bottom edge. On a
+phone the header is a solid bar instead, so no text shows around the agent's name.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -71,11 +72,9 @@ def agent_server(built_spa: None, tmp_path_factory: pytest.TempPathFactory) -> I
         yield base_url
 
 
-def _agent_thread_with_replies(base_url: str) -> str:
+def _agent_thread_with_replies(base_url: str, name: str = "Pager investigator") -> str:
     """A new agent's thread holding a long run of its replies."""
-    agent = httpx.post(
-        f"{base_url}/v1/omni-agents", json={"name": "Pager investigator"}, timeout=20.0
-    )
+    agent = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
     agent.raise_for_status()
     agent_body = agent.json()
     created = post_session_bundle(
@@ -135,4 +134,83 @@ def test_scrolled_agent_thread_is_frosted_down_to_the_orbs_bottom_edge(
     assert solid_until >= measured["orbBottom"] - 1, (
         f"the header's frost is solid only to {solid_until}px, above the orb's bottom "
         f"edge at {measured['orbBottom']}px, so text shows under the orb"
+    )
+
+
+_PHONE = pytest.mark.browser_context_args(
+    viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+)
+
+#: Where the phone header's frost ends, against the header's own bottom edge, and whether
+#: thread text sits under the header, in viewport pixels.
+_PHONE_FROST = """() => {
+    const header = document.querySelector('.chat-header');
+    const frost = getComputedStyle(header, '::before');
+    const box = header.getBoundingClientRect();
+    const textUnder = [...document.querySelectorAll('[data-testid="assistant-text-section"]')]
+        .some((el) => {
+            const text = el.getBoundingClientRect();
+            return text.top < box.bottom && text.bottom > box.top;
+        });
+    return {
+        glass: header.classList.contains('session-header-glass'),
+        frostBottom: box.bottom - parseFloat(frost.bottom),
+        frostMask: frost.maskImage || frost.webkitMaskImage,
+        frostFill: frost.backgroundColor,
+        frostImage: frost.backgroundImage,
+        frostBlur: frost.backdropFilter || frost.webkitBackdropFilter,
+        headerBottom: box.bottom,
+        textUnder,
+    };
+}"""
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_scrolled_agent_thread_is_hidden_behind_a_solid_phone_header(
+    page: Page, agent_server: str
+) -> None:
+    thread_id = _agent_thread_with_replies(agent_server, "Phone investigator")
+    page.goto(f"{agent_server}/c/{thread_id}")
+    expect(page.locator(".chat-header [data-factory-lead-avatar]")).to_be_attached(timeout=60_000)
+    expect(page.get_by_text("Reply 0.", exact=False)).to_be_attached(timeout=30_000)
+    # Scroll up from the latest reply, so replies sit under the header.
+    page.evaluate(
+        """() => {
+            const log = document.querySelector('.session-chat-transcript > [role="log"]');
+            log.scrollTop = Math.max(0, log.scrollHeight - log.clientHeight - 1500);
+        }"""
+    )
+    page.wait_for_function(f"() => ({_PHONE_FROST})().textUnder", timeout=10_000)
+    measured = page.evaluate(_PHONE_FROST)
+    if shots := os.environ.get("AGENT_ORB_FADE_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "phone-scrolled.png"))
+    assert measured["glass"], "the phone header of an agent's chat has no bar behind it"
+    assert f"calc(100% - {_FROST_FADE_PX}px)" in measured["frostMask"], (
+        f"the frost's mask isn't solid until its last {_FROST_FADE_PX}px: {measured['frostMask']}"
+    )
+    # A frost lets text read through at phone size, so the bar is a solid fill.
+    assert measured["frostImage"] == "none" and measured["frostBlur"] == "none", (
+        f"the phone header is frosted, not solid: {measured}"
+    )
+    _assert_opaque(measured["frostFill"], "light")
+    # The dark theme's frost rule has the same specificity, so the phone bar must follow it.
+    dark = page.evaluate(
+        f"() => {{ document.documentElement.classList.add('dark'); return ({_PHONE_FROST})(); }}"
+    )
+    assert dark["frostImage"] == "none" and dark["frostBlur"] == "none", (
+        f"the dark phone header is frosted, not solid: {dark}"
+    )
+    _assert_opaque(dark["frostFill"], "dark")
+    solid_until = measured["frostBottom"] - _FROST_FADE_PX
+    assert solid_until >= measured["headerBottom"] - 1, (
+        f"the header's frost is solid only to {solid_until}px, above its bottom edge at "
+        f"{measured['headerBottom']}px, so text shows around the agent's name"
+    )
+
+
+def _assert_opaque(color: str, theme: str) -> None:
+    alpha = re.fullmatch(r"rgba?\((?:[^,]+,){2}[^,)]+(?:,\s*([\d.]+))?\)", color)
+    assert alpha and (alpha.group(1) is None or float(alpha.group(1)) == 1), (
+        f"the {theme} phone header's fill isn't opaque: {color}"
     )

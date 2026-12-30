@@ -1251,6 +1251,22 @@
   );
 }
 
+/* On a phone an agent chat's header has no orb below it, and text read through the frost at that
+   size, so its bar is the shell's solid fill down to its bottom edge, then fades over 16px. It
+   follows the dark rule above so its fill wins in both themes. */
+.session-header-glass[data-agent-chat] {
+  @variant max-md {
+    &::before {
+      bottom: -16px;
+      background: var(--app-shell-bg, var(--background));
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
+  }
+}
+
 /* The Tasks tab's header stays pinned while tasks scroll under it.
  * Light panels are opaque, so it is too; dark panels are translucent over the
  * shell's glow, so it frosts what scrolls beneath, like the session header. */

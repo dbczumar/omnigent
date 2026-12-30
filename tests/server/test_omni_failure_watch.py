@@ -2375,6 +2375,141 @@ async def test_a_board_role_that_cannot_be_started_is_flagged_on_the_ticket_not_
     assert len(_watch_events(board.tickets, board.project_id, board.ticket.id)) == 1
 
 
+def _labels_of(board: Any, ticket_id: str) -> list[str]:
+    stored = board.tickets.get_ticket(board.project_id, ticket_id)
+    assert stored is not None
+    return [label["key"] for label in stored.labels]
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_that_cannot_be_started_is_one_question_on_the_oldest_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(board.project_id, user_id=ALICE)
+    assert project is not None
+    building = project_stages(factory_settings(project.config)).stages[1]
+    later = board.tickets.create_ticket(
+        board.project_id,
+        title="Renew the build cache",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=building.id,
+        labels=[{"key": "assignee", "value": identity_assignee(board.builder)}],
+    )
+    later_worker = _ticket_worker(db_uri, board.project_id, later.id, board.builder)
+    # Both tasks' workers fail, so each asks for the coordinator that isn't there.
+    for worker in (board.worker, later_worker):
+        board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    starts.fail = True
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    await watch.check_once()
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    assert label_value(stored, "needs-human") == (
+        "The coordinator for this board isn't running and couldn't be started, so 2 tasks "
+        "can't go on. Check its session, then remove the stuck label to let it be tried again."
+    )
+    assert STUCK_LABEL not in _labels_of(board, later.id)
+    assert "needs-human" not in _labels_of(board, later.id)
+
+
+@pytest.mark.asyncio
+async def test_a_task_the_not_started_question_covers_is_not_flagged_by_the_watch(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(board.project_id, user_id=ALICE)
+    assert project is not None
+    stages = project_stages(factory_settings(project.config))
+    done = next(stage for stage in stages.stages if stage.is_complete)
+    # The only open task hasn't started: the not-started question names it already.
+    board.tickets.update_ticket(
+        board.project_id, board.ticket.id, actor=EventActor(user_id=ALICE), stage_id=done.id
+    )
+    waiting = board.tickets.create_ticket(
+        board.project_id,
+        title="Plan the offsite",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=stages.initial.id,
+    )
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    starts.fail = True
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+    assert STUCK_LABEL not in _labels_of(board, waiting.id)
+    assert "needs-human" not in _labels_of(board, waiting.id)
+    # The task that's done isn't asked about either.
+    assert "needs-human" not in _labels_of(board, board.ticket.id)
+
+
+@pytest.mark.asyncio
+async def test_a_started_task_beside_unstarted_ones_carries_the_question_with_its_count(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(board.project_id, user_id=ALICE)
+    assert project is not None
+    stages = project_stages(factory_settings(project.config))
+    unstarted = [
+        board.tickets.create_ticket(
+            board.project_id,
+            title=title,
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=stages.initial.id,
+        )
+        for title in ("Plan the offsite", "Book the venue")
+    ]
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    starts = _RoleStarts(db_uri)
+    starts.fail = True
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=lambda: time.time(),
+    )
+
+    await watch.check_once()
+    stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert stored is not None
+    # The two unstarted tasks are the not-started question's; only the started one waits here.
+    assert "so 1 task can't go on" in (label_value(stored, "needs-human") or "")
+    for ticket in unstarted:
+        assert "needs-human" not in _labels_of(board, ticket.id)
+
+
 @pytest.mark.asyncio
 async def test_a_worker_restart_with_no_coordinator_starts_one_instead_of_returning_silently(
     client_for: Any,  # noqa: F811
