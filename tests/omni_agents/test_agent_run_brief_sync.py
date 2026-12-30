@@ -42,7 +42,8 @@ TRIGGER_SCOPE = [
     "and end there. Each item then runs on its own. Otherwise:\n",
 ]
 MATCH_SCOPE = [
-    "An earlier check of this automation found several items; this run handles only this one:\n  ",
+    "An earlier check of this automation found one or more items; "
+    "this run handles only this one:\n  ",
     "\nDon't check for other items, and don't list items with MATCH lines.\n",
 ]
 CLOSING = [

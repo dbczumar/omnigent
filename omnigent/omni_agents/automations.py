@@ -333,7 +333,7 @@ def agent_run_brief(task: ScheduledTask, *, match: str | None = None) -> str:
     """
     if match is not None:
         scope = (
-            "An earlier check of this automation found several items; this run handles "
+            "An earlier check of this automation found one or more items; this run handles "
             f"only this one:\n  {match}\n"
             "Don't check for other items, and don't list items with MATCH lines.\n"
         )
