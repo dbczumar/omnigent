@@ -143,8 +143,10 @@ def release_waits(
 
 
 #: Reads each distinct ``(owner, repo, branch)`` key's head once; see ``branch_heads``.
+#: ``fresh`` skips any reused earlier read.
 ReadBranchHeads = Callable[
-    [Sequence[tuple[str, str, str]]], Awaitable[Mapping[tuple[str, str, str], BranchHead]]
+    [Sequence[tuple[str, str, str]], bool],
+    Awaitable[Mapping[tuple[str, str, str], BranchHead]],
 ]
 
 
@@ -170,7 +172,12 @@ async def release_branch_waits(
     """End each of *waits* whose branch's head has moved, reading each branch once."""
     if not waits:
         return []
-    heads = await read_heads(list(dict.fromkeys(wait.key for _, wait in waits)))
+    heads = dict(await read_heads(list(dict.fromkeys(wait.key for _, wait in waits)), False))
+    # A reused read may predate the wait, so a wait set on a newer head would end at once.
+    # Only a fresh read ends one.
+    moved = [wait.key for _, wait in waits if branch_wait_reason(wait, heads.get(wait.key))]
+    if moved:
+        heads.update(await read_heads(list(dict.fromkeys(moved)), True))
     cleared: list[tuple[Ticket, list[TicketEvent]]] = []
     for ticket, wait in waits:
         head = heads.get(wait.key)

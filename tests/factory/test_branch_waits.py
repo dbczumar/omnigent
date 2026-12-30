@@ -98,6 +98,8 @@ def test_a_wait_on_a_branch_is_stored(value: str) -> None:
         "on owner/repo@main past " + "a" * 41,
         "on owner/repo@main past nothex1",
         "on repo@main past 7d5c73d",
+        "on ../..@main past 7d5c73d",
+        "on owner/.@main past 7d5c73d",
     ],
 )
 def test_a_branch_wait_without_a_commit_is_refused(value: str) -> None:
@@ -214,3 +216,32 @@ async def test_branch_heads_tells_a_deleted_branch_from_an_unreadable_one(github
         ("o", "r", "gone"): github_pr_status.BRANCH_DELETED,
         ("hidden", "repo", "main"): None,
     }
+
+
+async def _public(_user_id: str | None) -> tuple[str, str | None]:
+    return github_pr_status.PUBLIC_SCOPE, None
+
+
+@pytest.mark.asyncio
+async def test_a_reused_read_older_than_the_wait_never_ends_it(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    fake = _Branches()
+    worker = _scanner(board, clock, fake)
+    # Public reads are reused across ticks, so an earlier tick's head can predate a new wait.
+    worker._board_scan._github_credential = _public
+    _waiting(board, project, role, "on dbczumar/omnigent@omni-agents past 7d5c73d")
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    assert fake.reads["omni-agents"] == 1
+
+    # The branch moves; a worker sees the new head broken and waits past it.
+    fake.heads["omni-agents"] = NEW
+    value = "on dbczumar/omnigent@omni-agents past 1a2b3c4"
+    later = _waiting(board, project, role, value)
+    clock.now += 61
+    await worker._board_scan.maybe_scan(leased=False)
+    # The cached old head would end the new wait; the fresh read shows it still holds.
+    assert _wait_of(board, project, later) == value
+    assert fake.reads["omni-agents"] == 2

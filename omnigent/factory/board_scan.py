@@ -296,8 +296,9 @@ class BoardScan:
         self._merge_cursor: dict[tuple[int, str], str | None] = {}
         # Each branch's last head read by account, so every project waiting on it shares one read.
         self._branch_read: LRUCache[
-            tuple[str, tuple[str, str, str]], tuple[float, github_pr_status.BranchHead]
+            tuple[str, tuple[str, str, str]], tuple[float, int, github_pr_status.BranchHead]
         ] = LRUCache(1024)
+        self._scan_tick = 0
 
     async def _seconds_between_scans(self) -> float | None:
         """The scan interval, read off the event loop: ``None`` is off, a failed read is 60 s."""
@@ -339,6 +340,7 @@ class BoardScan:
         self._next_at = self._monotonic() + (SCAN_SECONDS if seconds is None else seconds)
         if seconds is None:
             return
+        self._scan_tick += 1
         deadline = self._monotonic() + 90
         try:
             if self._owned_projects is not None:
@@ -426,7 +428,7 @@ class BoardScan:
                     self._runtime,
                     project,
                     on_branches,
-                    lambda keys: self._branch_heads(project.user_id, keys),
+                    lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
                 )
             except Exception:
                 _logger.warning("Board scan could not check branch waits", exc_info=True)
@@ -1077,9 +1079,9 @@ class BoardScan:
                     self._merge_reminded[(*scope, ticket.id, url)] = True
 
     async def _branch_heads(
-        self, user_id: str | None, keys: Sequence[tuple[str, str, str]]
+        self, user_id: str | None, keys: Sequence[tuple[str, str, str]], *, fresh: bool = False
     ) -> dict[tuple[str, str, str], github_pr_status.BranchHead]:
-        """Each branch's head as *user_id*'s account reads it, reusing a read from this tick."""
+        """Each branch's head as *user_id*'s account reads it; *fresh* reuses only this tick's."""
         credential, token = await self._github_credential(user_id)
         now = self._monotonic()
         # Reads without credentials share a small hourly allowance, so they come less often.
@@ -1092,8 +1094,10 @@ class BoardScan:
         due = []
         for key in keys:
             read = self._branch_read.get((credential, key))
-            if read is not None and now - read[0] < reuse:
-                heads[key] = read[1]
+            if read is not None and (
+                read[1] == self._scan_tick if fresh else now - read[0] < reuse
+            ):
+                heads[key] = read[2]
             else:
                 due.append(key)
         if due:
@@ -1108,7 +1112,7 @@ class BoardScan:
             for key, head in fetched.items():
                 # A failed read is tried again next tick rather than reused.
                 if head is not None:
-                    self._branch_read[(credential, key)] = (now, head)
+                    self._branch_read[(credential, key)] = (now, self._scan_tick, head)
                 heads[key] = head
         return heads
 

@@ -191,6 +191,9 @@ def wait_branch(value: str) -> BranchWait | None:
     if match is None:
         return None
     owner, repo, branch, sha = match.groups()
+    if not owner.strip(".") or not repo.strip("."):
+        # "." and ".." would walk the API path off the repo.
+        return None
     return BranchWait(owner, repo, branch, sha.lower())
 
 
