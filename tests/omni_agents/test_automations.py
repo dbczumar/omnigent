@@ -1258,5 +1258,6 @@ def test_the_outcome_sweep_runs_after_startup_then_on_its_timer_until_cancelled(
     # The startup sweep takes any reply; the repeats wait for a finished one.
     assert sweeps[:3] == [False, True, True]
     count = len(sweeps)
+    # custom-lint: disable-next=sleep-then-assert -- window for extra sweeps after cancel
     time.sleep(0.1)
     assert len(sweeps) <= count + 1

@@ -722,6 +722,7 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     while not stopped and time.time() < deadline:
         page.wait_for_timeout(200)
     # Stop sends its requests together, so a second one would have arrived by now.
+    # custom-lint: disable-next=sleep-then-assert -- window for a second, unwanted Stop request
     page.wait_for_timeout(500)
     assert stopped == [worker_id], stopped
 

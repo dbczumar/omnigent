@@ -3838,6 +3838,7 @@ async def test_stale_tunnel_probe_drops_a_quiet_tunnel_whose_pong_never_comes(
     ws = _ProbedWS(answers_pings=False)
     monkeypatch.setattr(serve_module, "_STALE_TUNNEL_INBOUND_QUIET_S", 0.0)
     async with _live_probed_tunnel(monkeypatch, ws):
+        # custom-lint: disable-next=sleep-then-assert -- lets the tunnel go quiet before the probe
         await asyncio.sleep(0.01)
         reconnecting = await serve_module.recover_stale_runner_tunnel(quiet_since=time.monotonic())
         assert reconnecting is True

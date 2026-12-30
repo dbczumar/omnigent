@@ -223,6 +223,7 @@ async def test_a_held_ticket_lock_delays_the_move_until_it_is_released(
     task = asyncio.create_task(
         workers.replace_worker(_project(), _ticket(), "role", _worker("host_a"), True)
     )
+    # custom-lint: disable-next=sleep-then-assert -- window in which the held lock must block
     await asyncio.sleep(0.05)
     assert not task.done() and log.archived == []
     lock.release()

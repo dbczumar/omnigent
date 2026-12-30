@@ -276,6 +276,7 @@ async def test_the_scorecard_counts_each_guarded_turn_once_per_session(
 
         # The turn was stopped, leaving its mark; the person's next request is its own turn.
         # Turns are told apart by the second they started in.
+        # custom-lint: disable-next=sleep-then-assert -- turns are told apart by their start second
         await asyncio.sleep(1.1)
         SqlAlchemyConversationStore(db_uri).append(
             chat_id,
