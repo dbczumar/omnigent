@@ -480,12 +480,42 @@ def pick_default_model(
             if named and not _is_full(max(named, key=_rank)) and full:
                 return _settled_full_model(full)
             usable = named
+        else:
+            # The fallback after a budget stop never reaches a version nothing names
+            # a default: it may bill to a separate budget the organization keeps off
+            # defaults, and a newer version spends faster. Opus 5.5 running out goes
+            # to Sonnet 5.5, not Opus 5.6; with nothing else left, the session stays
+            # and the person picks.
+            usable = [row for row in usable if not _is_opt_in_version(row, rows)]
         # Claude Code runs a Claude model best: another vendor's model it also
         # lists (its rank only guessed) runs only when no full Claude model can.
         claude_full = [row for row in usable if _is_full(row) and _is_full_claude(row)]
         if claude_full:
             usable = claude_full
     return strongest_model(usable)
+
+
+def _is_opt_in_version(row: Mapping[str, Any], rows: list[Mapping[str, Any]]) -> bool:
+    """Whether *row* is a newer version of a family the host also lists an older one of
+    (see :func:`_settled_full_model`).
+
+    A row with no version in its name, such as a ``-latest`` id, is compared with nothing:
+    it can't be told older or newer than a numbered one.
+    """
+    family = _claude_family(row)
+    version = _rank(row)[2]
+    if family is None or not version:
+        return False
+    return any(
+        _claude_family(other) == family and _rank(other)[2] and _rank(other)[2] < version
+        for other in rows
+    )
+
+
+def _claude_family(row: Mapping[str, Any]) -> str | None:
+    """The row's Claude family, e.g. ``"opus"``, or ``None`` for another vendor's model."""
+    name = " ".join(str(row.get(key) or "") for key in ("id", "model", "displayName"))
+    return next((token for token in _tokens(name) if token in _FAMILY_RANK), None)
 
 
 # Fable stays opt-in, so it doesn't count here.

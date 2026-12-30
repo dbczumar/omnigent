@@ -386,6 +386,17 @@ def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> 
     return saved_worker_harness(project.config)
 
 
+def _role_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
+    """The harness a board role's start runs: its own harness override, else its worker's."""
+    from omnigent.harness_aliases import canonicalize_harness
+
+    identity = factory.identities.get_identity(project.id, role_id)
+    override = identity.session_overrides.get("harness") if identity is not None else None
+    if isinstance(override, str) and override:
+        return canonicalize_harness(override) or override
+    return _worker_harness(factory, project, role_id)
+
+
 def _task_placement(
     app: Any,
     factory: FactoryRuntime,
@@ -650,6 +661,47 @@ def _no_usable_host_reason(app: Any, project: Project, harness: str | None) -> s
     return (
         f"{NO_HARNESS_HOST_REASON_PREFIX}{name} set up. "
         "Set it up on a host, then restart the task."
+    )
+
+
+class NoConnectedHostForRole(RuntimeError):
+    """A board role's start was refused: no connected host can run its harness.
+
+    Nothing started, so the caller raises the question rather than counting a start.
+    """
+
+
+def _no_connected_host_for_role(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
+) -> bool:
+    """Whether no connected host the role starts on can run *harness*.
+
+    A role naming a host is checked on that host alone; otherwise any of the owner's
+    connected hosts counts. Nothing is ruled out when the harness isn't known, or when the
+    role runs in a sandbox or on a managed host.
+    """
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE, uses_sandbox_placement
+    from omnigent.stores.host_store import host_is_live
+
+    hosts = getattr(app.state, "host_store", None)
+    if hosts is None or harness is None or not project.user_id:
+        return False
+    if not _runs_on_owned_hosts(project):
+        return False
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    if uses_sandbox_placement(overrides, project.config):
+        return False
+    named = overrides.get("host_id") or project.config.get("host_id")
+    if named == SANDBOX_HOST_CHOICE:
+        return False
+    live = [
+        host
+        for host in hosts.list_hosts(project.user_id)
+        if host.sandbox_provider is None and host_is_live(host)
+    ]
+    return not any(
+        _host_runs_harness(host, harness) and (not named or host.host_id == named) for host in live
     )
 
 
@@ -1189,6 +1241,11 @@ class TicketWorkers:
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.server.auth import LEVEL_MANAGE
 
+        harness = await asyncio.to_thread(_role_harness, self._factory, project, identity_id)
+        if await asyncio.to_thread(
+            _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
+        ):
+            raise NoConnectedHostForRole(identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
@@ -1306,6 +1363,10 @@ class TicketWorkers:
             _logger.warning("Could not move a ticket worker; keeping it", exc_info=True)
             await self._restore_worker(project, ticket, worker, involvement)
             return None
+        if session_id is None:
+            # The start declined to place the worker, so it stays where it was.
+            await self._restore_worker(project, ticket, worker, involvement)
+            return None
         self.record_placement(target)
         record_worker_replacement()
         return session_id, old_host, target
@@ -1357,7 +1418,7 @@ class TicketWorkers:
         *,
         review: bool = False,
         placement_override: tuple[str, str | None] | None = None,
-    ) -> str:
+    ) -> str | None:
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import TicketWorker, start_identity_session
         from omnigent.omni_agents.scope import is_task
