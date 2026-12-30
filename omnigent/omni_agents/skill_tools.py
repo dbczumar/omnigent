@@ -77,10 +77,10 @@ NO_ACCESS_SKILL = (
 #: which reads wrong once the card is answered, so the result spells out how to reply.
 #: The card is the `ask` block the model writes, so the rule has to keep it.
 CHAT_REPLY_RULE = (
-    "For this change, say only `reply`, then end your reply with `ask` exactly: it shows "
-    "the card. Don't say it needs their OK, isn't saved yet, or what happens once they "
-    "approve: the card shows their answer and your words don't update. Answer anything "
-    "else they asked as usual."
+    "Answer anything else they asked first. For this change, say only `reply`, then end "
+    "your reply with `ask` exactly: it shows the card. Don't say it needs their OK, isn't "
+    "saved yet, or what happens once they approve: the card shows their answer and your "
+    "words don't update."
 )
 
 
