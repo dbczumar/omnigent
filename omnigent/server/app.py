@@ -401,6 +401,8 @@ class ServerInfoResponse(BaseModel):
     managed_sandboxes_enabled: bool
     factory_ticket_events_newest_first: bool = False
     durable_initial_input: bool = False
+    #: Whether a create bound to a host saves its ``initial_input`` like a managed one.
+    durable_host_initial_input: bool = False
     ticket_activity_push: bool = False
     factory_project_updates: bool = False
     # Whether the per-project updates socket pushes ``settings_changed`` for ``changes``.
@@ -6004,6 +6006,7 @@ def create_app(
                 "factory_ticket_events_newest_first": app.state.factory is not None
                 and app.state.feature_flags.may_be_enabled(Feature.FACTORY),
                 "durable_initial_input": startup_inputs is not None,
+                "durable_host_initial_input": factory_inputs is not None,
                 "ticket_activity_push": (
                     app.state.factory is not None and app.state.factory.may_be_enabled()
                 ),

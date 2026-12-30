@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from omnigent.db.db_models import DEFAULT_WORKSPACE_ID, workspace_scope
 from omnigent.factory import tickets
-from omnigent.factory.board_scan import SCAN_LEASE
+from omnigent.factory.board_scan import (
+    ACTIVE_BOARDS_PER_TICK,
+    CATCH_UP_BOARDS_PER_TICK,
+    SCAN_LEASE,
+)
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_branch
 from omnigent.factory.ticket_store import NOTIFICATION_QUEUED
 from omnigent.server import github_pr_status
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory import test_board_scan
-from tests.factory.test_board_scan import _owner_account, _ticket, _worker
+from tests.factory.test_board_scan import _owner_account, _reminders, _ticket, _worker
 from tests.factory.test_notifications import OWNER
 
 # The board scan's fixtures, shared by name.
@@ -229,6 +234,9 @@ async def test_a_lease_handoff_resumes_the_rotation_to_a_waiting_board(scan_boar
     fake = _Branches()
     fake.heads["omni-agents"] = NEW
     servers = [_scanner(board, clock, fake), _scanner(board, clock, fake)]
+    for server in servers:
+        # Past the startup catch-up, which would reach every board in its first tick.
+        server._board_scan._catch_up.done = True
 
     ended_at = None
     for tick in range(3):
@@ -533,3 +541,81 @@ async def test_a_pair_of_commits_is_compared_once(scan_board, github):
         clock.now += 61
         await server.maybe_scan(leased=True)
     assert fake.compares[("7d5c73d", EARLIER)] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_wait_set_before_a_restart_ends_within_two_ticks(scan_board, github):
+    # Set through the server before a deploy, so the new one never noted it. Its board is
+    # thirteenth in the rotation, several ticks away at the normal rate.
+    board, clock = scan_board
+    _boards_ahead(board, 12)
+    behind = board.project("c" * 32)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, behind, board.role(behind, "Engineer"), value)
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    restarted = _scanner(board, clock, fake)._board_scan
+
+    for _ in range(2):
+        clock.now += 61
+        await restarted.maybe_scan(leased=True)
+    assert _wait_of(board, behind, ticket) is None
+
+
+@pytest.mark.asyncio
+async def test_a_timed_wait_set_before_a_restart_wakes_on_time(scan_board, github):
+    board, clock = scan_board
+    _boards_ahead(board, 12)
+    behind = board.project("c" * 32)
+    role = board.role(behind, "Engineer")
+    ticket = _ticket(board, behind, role)
+    until = datetime.fromtimestamp(clock() + 90, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(behind, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": WAITING_LABEL, "value": until}],
+    )
+    restarted = _scanner(board, clock, _Branches())._board_scan
+
+    clock.now += 61
+    await restarted.maybe_scan(leased=True)
+    assert _reminders(board, behind, ticket) == []
+    # Due now. The first tick's catch-up read the board, so the due pass wakes it.
+    clock.now += 61
+    await restarted.maybe_scan(leased=True)
+    assert len(_reminders(board, behind, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_catch_up_rate_ends_after_one_round(scan_board, github):
+    board, clock = scan_board
+    _boards_ahead(board, 40)
+    server = _scanner(board, clock, _Branches())._board_scan
+
+    active = []
+    for _ in range(5):
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+        active.append(server._tick_counts["active"])
+    # Round once at the catch-up rate, then back to the normal one.
+    assert active == [CATCH_UP_BOARDS_PER_TICK] * 2 + [8] + [ACTIVE_BOARDS_PER_TICK] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_round_ended_by_another_lease_holder_ends_the_catch_up(scan_board, github):
+    # Two servers restarted together hand the lease back and forth, so each sees the rotation
+    # reach the end on the other's tick.
+    board, clock = scan_board
+    _boards_ahead(board, 40)
+    servers = [_scanner(board, clock, _Branches())._board_scan for _ in range(2)]
+
+    active = []
+    for tick in range(6):
+        server = servers[tick % 2]
+        clock.now += 61
+        await server.maybe_scan(leased=True)
+        with workspace_scope(DEFAULT_WORKSPACE_ID):
+            board.factory.beta.release_lease(SCAN_LEASE, server._holder)
+        active.append(server._tick_counts["active"])
+    assert active[4:] == [ACTIVE_BOARDS_PER_TICK] * 2
