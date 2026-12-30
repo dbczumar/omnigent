@@ -50,7 +50,10 @@ def test_phone_no_host_heading_is_a_whole_sentence(page: Page, live_server: str)
     expect(page.get_by_test_id("new-chat-landing-host-chip")).to_have_accessible_name(
         re.compile("No host selected"), timeout=30_000
     )
-    expect(page.get_by_role("heading", level=1)).to_have_text("Start a new session")
+    # Phones greet with the same whole sentence as desktop.
+    expect(page.get_by_role("heading", level=1)).to_have_text(
+        re.compile(r"^Good (morning|afternoon|evening)\. What should we build\?$")
+    )
     expect(page.get_by_test_id("new-chat-landing-workspace-chip")).to_have_count(0)
     if shots := os.environ.get("NO_HOST_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "no-host-phone.png"))
