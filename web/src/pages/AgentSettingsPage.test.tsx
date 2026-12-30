@@ -284,6 +284,24 @@ describe("AgentSettingsPage", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["projects"] });
   });
 
+  it("shows the instructions' headings and bullets as formatted text, not raw Markdown", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    api.readFactorySettings.mockResolvedValue({
+      enabled: true,
+      mandate: "## Release notes\n- Put breaking changes first.",
+    });
+    renderPage();
+
+    const instructions = await screen.findByTestId("agent-settings-mandate");
+    expect(
+      await within(instructions).findByRole("heading", { name: "Release notes" }),
+    ).toBeInTheDocument();
+    expect(within(instructions).getByRole("listitem")).toHaveTextContent(
+      "Put breaking changes first.",
+    );
+    expect(instructions).not.toHaveTextContent("##");
+  });
+
   it("shows owner, identity and an access button once the agent's board is on", async () => {
     api.getOmniAgent.mockResolvedValue(agent({ identity: "team-bot" }));
     api.readFactorySettings.mockResolvedValue({ enabled: true, mandate: "Ship weekly." });

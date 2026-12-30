@@ -23,6 +23,7 @@ from omnigent.factory.notifications import FactoryNotifications
 from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ASSIGNEE
+from omnigent.factory.runtime import TicketActivityChange
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import WAITING_LABEL
 from omnigent.factory.ticket_store import (
@@ -711,3 +712,77 @@ async def test_a_wake_whose_first_delivery_fails_retries_on_its_backoff(
     await board.worker.run_pass()
     assert board.sent.to() == [router]
     assert "→ Done" in board.sent.turns[0].text
+
+
+async def _placed_under(
+    board: _Board, project: Project, parent_project: Project, placer: str
+) -> tuple[dict, dict, list[TicketActivityChange]]:
+    """A ticket on *project* placed under a ticket on *parent_project* by *placer*, a session.
+
+    Returns the parent ticket, the child ticket and the writes the placement made. The
+    tickets' own creation news is delivered first, so a test sees only the placement's.
+    """
+    parent = tickets.create_ticket(
+        board.factory, board.person(parent_project), title="Ship the release"
+    )
+    child = tickets.create_ticket(board.factory, board.person(project), title="Deploy the release")
+    if parent_project.id != project.id:
+        board.factory.settings.update(
+            project.id, actor_user_id=OWNER, changes={"board_readers": [parent_project.id]}
+        )
+    await board.worker.run_pass()
+    board.sent.turns.clear()
+    placed = _written(
+        lambda: tickets.place_child(
+            board.factory,
+            board.agent(parent_project, placer),
+            parent["id"],
+            child["id"],
+            child_project_id=project.id,
+        )
+    )
+    return parent, child, placed
+
+
+async def test_a_ticket_placed_under_another_projects_ticket_tells_the_agents_coordinator(
+    board: _Board,
+) -> None:
+    project = _agent_board(board)
+    router = board.lead(project)
+    requester = board.project()
+    parent, child, placed = await _placed_under(board, project, requester, board.lead(requester))
+    await board.worker.after_write(placed)
+    assert board.sent.to() == [router]
+    [turn] = board.sent.turns
+    fence_end = turn.text.index("TICKET_EVENT>>>")
+    # The ticket's text is data inside the fence; the report duty is trusted text after it.
+    assert f"placed under ticket `{parent['id']}`" in turn.text[:fence_end]
+    assert "project_lead_report" not in turn.text[:fence_end]
+    assert turn.text[fence_end:].count(f"project_lead_report(ticket_id=`{child['id']}`)") == 1
+
+
+async def test_a_placement_under_the_same_agent_board_is_skipped_as_routine(
+    board: _Board, clock: list[int]
+) -> None:
+    project = _agent_board(board)
+    front_desk = board.session(project)
+    _, child, placed = await _placed_under(board, project, project, front_desk)
+    await board.worker.after_write(placed)
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
+    await board.worker.run_pass()
+    assert board.sent.to() == []
+    assert board.states(project, child["id"], kind="updated") == [NOTIFICATION_SKIPPED]
+
+
+async def test_a_placement_on_a_plain_board_is_skipped_as_routine(
+    board: _Board, clock: list[int]
+) -> None:
+    project = board.project()
+    board.lead(project)
+    requester = board.project()
+    _, child, placed = await _placed_under(board, project, requester, board.lead(requester))
+    await board.worker.after_write(placed)
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
+    await board.worker.run_pass()
+    assert board.sent.to() == []
+    assert board.states(project, child["id"], kind="updated") == [NOTIFICATION_SKIPPED]

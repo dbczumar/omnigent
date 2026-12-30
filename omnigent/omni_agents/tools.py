@@ -98,6 +98,7 @@ from omnigent.omni_agents.mandate_edits import (
     level_role,
     mandate_size,
     over_target_note,
+    seeded_mandate,
     worker_description_refusal,
     worker_mandate_refusal,
 )
@@ -303,8 +304,10 @@ _SCHEMA = {
 _MANDATE_SCHEMA = {
     "name": MANDATE_TOOL_NAME,
     "description": (
-        "Change one section (by its heading) or one bullet (by its text) of this Omni "
-        "Agent's mandate, leaving the rest as it is. The mandate holds standing rules "
+        "Change one section (by its heading), one bullet (by its text), or the unheaded "
+        "paragraph it opens with, of this Omni Agent's mandate, leaving the rest as it is. "
+        "When a new rule contradicts an old one, change the old one rather than adding "
+        "beside it. The mandate holds standing rules "
         f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
         "`note` when it's over that target, and `saved`: false when it was proposed for "
         "a person to accept instead. Never rewrite the whole text. Over the target, tidy "
@@ -346,8 +349,9 @@ class AgentIntroduce(BaseModel):
         max_length=4000,
         description=(
             "Your starting instructions, only on your first naming: what you do, how, and "
-            "what you never do, from what the person asked. Later changes go through "
-            f"{MANDATE_TOOL_NAME}."
+            "what you never do, from what the person asked, one rule per line. They're "
+            "saved as bullets under a heading, unless you give headings of your own. Later "
+            f"changes go through {MANDATE_TOOL_NAME}."
         ),
     )
 
@@ -1606,7 +1610,7 @@ class OmniTaskTools:
             return _error("This agent wasn't found")
         if agent.builtin is not None:
             return _error("Omni keeps its own name")
-        instructions = spec.instructions.strip()
+        instructions = seeded_mandate(spec.instructions)
         if instructions and not agent.unnamed:
             return _error(f"Your instructions are set; change them with {MANDATE_TOOL_NAME}")
         try:
