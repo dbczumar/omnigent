@@ -74,6 +74,10 @@ it("shows a closed row's question as one line of inline text, with no raw backti
   expect(question).toHaveTextContent(/^Ship main now: ship it hold for v2$/);
   expect(question.textContent).not.toContain("`");
   expect(question.textContent).not.toContain("- ");
+  // The chat renderer wraps by default; the closed row must not.
+  const root = question.querySelector(".message-markdown");
+  expect(root).toHaveClass("whitespace-nowrap");
+  expect(root).not.toHaveClass("whitespace-normal");
 });
 
 it("renders the open row's question and its listed questions with lists and code", () => {
@@ -112,4 +116,29 @@ it("keeps the options listed under a question when the row opens", () => {
     "v2",
   ]);
   expect(open).not.toHaveTextContent("I looked at both");
+});
+
+it("keeps a closed row's tables, images and rules as inline text", () => {
+  const ask = subtask(
+    "t-blocks",
+    "Compare ![chart](https://example.com/c.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n\nShip this?",
+  );
+  const task = { ...TASK, waiting_on: ask, waiting_on_all: [ask] };
+  render(wrap(<TaskRow task={task} onOpen={() => undefined} context={{ viewerId: ME }} />));
+  const closed = screen.getByTestId("task-row-question-t-1");
+  expect(closed.querySelector("table, img, hr, button")).toBeNull();
+  expect(closed).toHaveTextContent("chart");
+  expect(closed).toHaveTextContent("Ship this?");
+});
+
+it("opens a link in the question without opening the task", () => {
+  const ask = subtask("t-link", "Read [the notes](https://example.com/notes) and ship?");
+  const task = { ...TASK, waiting_on: ask, waiting_on_all: [ask] };
+  const onOpen = vi.fn();
+  render(wrap(<TaskRow task={task} onOpen={onOpen} context={{ viewerId: ME }} />));
+  const question = screen.getByTestId("task-row-question-t-1");
+  fireEvent.click(question.querySelector("a")!);
+  expect(onOpen).not.toHaveBeenCalled();
+  fireEvent.click(question);
+  expect(onOpen).toHaveBeenCalled();
 });

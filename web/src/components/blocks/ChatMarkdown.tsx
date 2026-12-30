@@ -1289,8 +1289,25 @@ function InlineFlowBlock({ children }: WithHastNode<React.ComponentPropsWithoutR
   return <span>{children} </span>;
 }
 
+/** An image in the inline mode is its alt text, so it can't grow the line. */
+function InlineFlowImage({ alt }: WithHastNode<React.ComponentPropsWithoutRef<"img">>) {
+  return alt ? <span>{alt} </span> : null;
+}
+
+function InlineFlowNothing() {
+  return null;
+}
+
 const INLINE_FLOW_COMPONENTS = {
   ...FILE_PATH_AWARE_COMPONENTS,
+  img: InlineFlowImage,
+  hr: InlineFlowNothing,
+  table: InlineFlowBlock,
+  thead: InlineFlowBlock,
+  tbody: InlineFlowBlock,
+  tr: InlineFlowBlock,
+  th: InlineFlowBlock,
+  td: InlineFlowBlock,
   p: InlineFlowBlock,
   ul: InlineFlowBlock,
   ol: InlineFlowBlock,

@@ -290,6 +290,18 @@ function TaskGroup({
   );
 }
 
+/** Keeps a click on a link or file path inside the question from also opening the task. */
+function stopFromControl(event: {
+  target: EventTarget;
+  currentTarget: Element;
+  stopPropagation: () => void;
+}) {
+  // Only a control inside the question: the row around it is a button too.
+  const control =
+    event.target instanceof Element ? event.target.closest("a, button, [role='button']") : null;
+  if (control && event.currentTarget.contains(control)) event.stopPropagation();
+}
+
 /** An ask's question alone: the sentence that asks it, without the lead-up or what follows. */
 export function shortQuestion(text: string): string {
   return questionSentence(text).replace(/\s+/g, " ");
@@ -642,7 +654,10 @@ export function TaskRow({
           data-testid={`task-row-subtitle-${task.id}`}
         >
           <span className="flex min-w-0 items-baseline gap-2">
-            <span
+            {/* A div: the question's Markdown renders block elements. */}
+            <div
+              onClick={stopFromControl}
+              onKeyDown={stopFromControl}
               className={cn(
                 // The question is why the row needs you, so it reads like the title.
                 "min-w-0 text-ui text-foreground",
@@ -659,11 +674,16 @@ export function TaskRow({
                 key={question}
                 mode="static"
                 inline={!replyOpen}
-                className={replyOpen ? undefined : "truncate @max-[640px]:whitespace-normal"}
+                // The renderer wraps by default; closed, the row stays on one line.
+                className={
+                  replyOpen
+                    ? undefined
+                    : "truncate whitespace-nowrap @max-[640px]:whitespace-normal"
+                }
               >
                 {question}
               </FilePathAwareMessageResponse>
-            </span>
+            </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
                 className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
