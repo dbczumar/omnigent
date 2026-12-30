@@ -37,6 +37,8 @@ TASK_TOOL_NAME = "omni_task_record"
 AGENT_CREATE_TOOL_NAME = "omni_agent_create"
 #: The lookup that finds the person's other agents and their threads with them.
 AGENT_LIST_TOOL_NAME = "agent_list"
+#: The pick of an existing agent as a specialist, which lets this board file work on it.
+AGENT_USE_TOOL_NAME = "omni_agent_use"
 #: Today's tool for writing into another session, which reaching an agent reuses.
 SESSION_MESSAGE_TOOL_NAME = "sys_session_message"
 #: Today's tool for reading another session, which checking on a sent message reuses.
