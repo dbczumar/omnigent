@@ -5915,6 +5915,102 @@ async def test_publish_status_idle_edge_transitions_scheduled_run_to_succeeded(
     assert row.error_code is None
 
 
+@pytest.mark.parametrize(
+    ("last_step", "want", "error_code", "error"),
+    [
+        (
+            ("failed", "The notes folder doesn't exist on this host"),
+            "failed",
+            "agent_reported_failed",
+            "1 of 2 steps failed. Count the files: The notes folder doesn't exist on this host",
+        ),
+        (("done", "Counted 12 files"), "succeeded", None, None),
+    ],
+    ids=["a-step-failed", "every-step-done"],
+)
+async def test_a_run_whose_plan_ends_with_a_failed_step_is_recorded_as_failed(
+    auth_client: httpx.AsyncClient,
+    db_uri: str,
+    last_step: tuple[str, str],
+    want: str,
+    error_code: str | None,
+    error: str | None,
+) -> None:
+    """A turn that ends normally after its agent marked a step failed didn't succeed.
+
+    The row, its history and ``last_run_status`` all say failed, while a run whose
+    steps all finished still says succeeded.
+    """
+    from omnigent.server import session_live_state
+    from omnigent.server.routes.sessions import _publish_status, _session_status_cache
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
+    task_id = (
+        await auth_client.post("/v1/scheduled-tasks", json=_create_body(), headers=_headers())
+    ).json()["id"]
+    session_id = _owned_session(db_uri)
+    run_id = uuid.uuid4().hex
+    SqlAlchemyScheduledTaskStore(db_uri).create_run(
+        run_id=run_id,
+        scheduled_task_id=task_id,
+        status="running",
+        scheduled_at=1000,
+        conversation_id=session_id,
+        fired_at=1001,
+    )
+    conversations = SqlAlchemyConversationStore(db_uri)
+    conversations.set_labels(session_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run_id})
+    conversations.append(
+        session_id, [_message("user", "resp_1", "p"), _message("assistant", "resp_1", "ok")]
+    )
+    journal = SessionJournalStore(db_uri)
+    plan = {
+        "name": "Count notes",
+        "steps": [
+            {"id": "find", "name": "Find the folder"},
+            {"id": "count", "name": "Count the files"},
+        ],
+    }
+    journal.append(session_id, "plan", plan, idempotency_key="plan", scheduled_task_run_id=run_id)
+    for key, step, (status, text) in (
+        ("s1", "find", ("done", "Looked on the run host")),
+        ("s2", "count", last_step),
+    ):
+        journal.append(
+            session_id,
+            "status",
+            {"status": status, "text": text},
+            idempotency_key=key,
+            step=step,
+            scheduled_task_run_id=run_id,
+        )
+
+    session_live_state.configure(conversations, SqlAlchemyScheduledTaskStore(db_uri))
+    # Either way the agent answered, so its reply is still recorded (an agent's outcome).
+    answered: list[str] = []
+    session_live_state.add_run_succeeded_hook(lambda run: answered.append(run.id))
+    try:
+        _publish_status(session_id, "running")
+        _publish_status(session_id, "idle", turn_completed=True)
+        row = _wait_for_run_status(db_uri, task_id, run_id, want)
+        deadline = time.monotonic() + 5
+        while not answered and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        session_live_state.configure(None)
+        _session_status_cache.pop(session_id, None)
+
+    assert row is not None
+    assert (row.status, row.error_code, row.error) == (want, error_code, error)
+    assert answered == [run_id]
+    task = (await auth_client.get(f"/v1/scheduled-tasks/{task_id}", headers=_headers())).json()
+    assert (task["last_run_status"], task["last_run_error_code"]) == (want, error_code)
+    runs = (
+        await auth_client.get(f"/v1/scheduled-tasks/{task_id}/runs", headers=_headers())
+    ).json()
+    assert [(run["id"], run["status"]) for run in runs["runs"]] == [(run_id, want)]
+
+
 async def test_publish_status_idle_after_cache_loss_completes_run(
     db_uri: str,
 ) -> None:
