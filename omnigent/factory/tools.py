@@ -63,6 +63,7 @@ from omnigent.factory.identity_store import (
     api_identity_id,
     identity_key,
 )
+from omnigent.factory.in_flight import DONE_READ_MAX, in_flight, with_work
 from omnigent.factory.intake import FileTicket, PreparedIntake, file_ticket, prepare_intake
 from omnigent.factory.notifications import OPENER_PROOF_ACTOR_KEY, tool_turn
 from omnigent.factory.project_settings import factory_settings
@@ -1061,6 +1062,30 @@ async def _file_comments(call: _Call, arguments: BaseModel) -> _ToolText:
     return _ToolText(files.fenced(comment))
 
 
+_WORK_NOTE = (
+    "Each task has work: running (being worked now), held (waiting on an open question), "
+    "stale (stuck), idle, or canceled; a task finished in the last week has shipped or "
+    "done_without_pr. A stage holds all of these, so count work in flight only from "
+    "work: running."
+)
+
+
+def _with_work(action: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """*action*'s page of tickets, each with its ``work``."""
+
+    def listed(
+        factory: FactoryRuntime, caller: FactoryCaller, *args: Any, **kwargs: Any
+    ) -> dict[str, Any]:
+        return with_work(factory, caller, action(factory, caller, *args, **kwargs))
+
+    return listed
+
+
+def _board_summary(factory: FactoryRuntime, caller: FactoryCaller) -> dict[str, Any]:
+    """The stage counts, with what the board's tasks are doing."""
+    return {**tickets.ticket_summary(factory, caller), **in_flight(factory, caller)}
+
+
 TOOLS: tuple[_Tool, ...] = (
     _Tool(
         "project_ticket_file",
@@ -1122,25 +1147,32 @@ TOOLS: tuple[_Tool, ...] = (
         "counts from when the ticket moved there), still newest filed first. That reads "
         "a bounded window of the board, so a page can hold few or none while next_cursor "
         "continues. Each ticket has its priority. With order=priority, one stage's tickets "
-        "come in the order to take them: urgent, high, medium, low, then none." + _SCOPE,
+        "come in the order to take them: urgent, high, medium, low, then none. "
+        + _WORK_NOTE
+        + _SCOPE,
         _TicketList,
-        _in_thread(tickets.list_tickets),
+        _in_thread(_with_work(tickets.list_tickets)),
     ),
     _Tool(
         "ticket_search",
         "Find tickets whose title or description holds every word of query, newest "
         "first. Each call reads a bounded window of the board, so a page can match few "
-        "or none while next_cursor continues the search." + _SCOPE,
+        "or none while next_cursor continues the search. " + _WORK_NOTE + _SCOPE,
         _TicketSearch,
-        _in_thread(tickets.search_tickets, "query"),
+        _in_thread(_with_work(tickets.search_tickets), "query"),
     ),
     _Tool(
         "ticket_summary",
         "Count the tickets in each stage, up to a bound per stage, with each stage's "
         "is_complete and outcome, and how many are in done end stages (delivered) and in "
-        "cancelled end stages. A ticket counts by the stage it's in now." + _SCOPE,
+        "cancelled end stages. A ticket counts by the stage it's in now. Also returns "
+        "in_flight: the tasks really running (in_flight.count), held on an open question "
+        "(held, with each question once in held.blockers), stale (open and stuck), and "
+        f"done_without_pr, read from the {DONE_READ_MAX} newest done tasks. "
+        "Stage counts include the held, stale and unshipped ones, so count "
+        "work in flight from in_flight, not from stages." + _SCOPE,
         _NoArguments,
-        _in_thread(tickets.ticket_summary),
+        _in_thread(_board_summary),
     ),
     _Tool(
         "ticket_get_url",
