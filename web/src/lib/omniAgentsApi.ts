@@ -158,6 +158,9 @@ export async function saveOmniAgentOrder(ids: string[]): Promise<void> {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ordered_agent_ids: ids }),
+    retryRateLimited: true,
+    // A later move sends the whole order, so it supersedes this one.
+    replaces: "omni-agents:me:order",
   });
   if (!res.ok) throw await apiErrorFromResponse(res);
 }
