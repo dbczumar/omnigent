@@ -159,7 +159,7 @@ function AgentCardBody({ agent }: { agent: OmniAgent }) {
         </p>
       )}
       <SessionCardDetailsBlock>
-        {session && <ThreadDetailRows agent={agent} session={session} />}
+        {session && <ThreadDetailRows session={session} />}
         <SessionCardDetail label="Status" icon={CircleDotIcon} testId="agent-card-status">
           <span className="flex items-center gap-1.5">
             {working && <RunningDot />}
@@ -199,7 +199,7 @@ function useThreadSnapshot(conversationId: string | null): Session | null {
 }
 
 /** The rows only a thread's snapshot can fill: its harness, model, effort, mode and host. */
-function ThreadDetailRows({ agent, session }: { agent: OmniAgent; session: Session }) {
+function ThreadDetailRows({ session }: { session: Session }) {
   const harnessLabels = useBrainHarnessLabels();
   const { data: hosts = [] } = useHosts();
   const hostsById = useMemo(
@@ -217,7 +217,7 @@ function ThreadDetailRows({ agent, session }: { agent: OmniAgent; session: Sessi
   const harnessIcon = (
     <ComposerAgentIcon
       agent={{
-        name: nativeAgent?.agentName ?? agent.name,
+        name: nativeAgent?.agentName ?? session.agentName ?? session.subAgentName ?? "",
         harness: nativeAgent?.harness ?? session.harness ?? null,
       }}
     />

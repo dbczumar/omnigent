@@ -134,6 +134,17 @@ it("gives the harness row the composer model picker's harness icon", async () =>
   expect(harness).toHaveTextContent(/^HarnessClaude Code$/);
 });
 
+it("picks the harness icon from the session's agent, as the model picker does", async () => {
+  thread.session = session({ harness: "claude-sdk", agentName: "polly", labels: {} });
+  renderCard(agent());
+  fireEvent.focus(screen.getByTestId("trigger"));
+
+  const harness = await screen.findByTestId("agent-card-harness");
+  // The picker draws the Databricks mark for this agent, not the harness's own glyph.
+  await waitFor(() => expect(harness.querySelector('path[fill="#FF3621"]')).not.toBeNull());
+  expect(harness.querySelector('[data-harness-icon="claude"]')).toBeNull();
+});
+
 it("leaves the Effort row out when the session has no effort value", async () => {
   thread.session = session({ reasoningEffort: null });
   renderCard(agent());
