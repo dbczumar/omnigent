@@ -978,6 +978,8 @@ function FactoryTicketPanelBody({
           ticketId={ticketId}
           relatedIds={ticket.related_ids ?? NO_RELATED}
           stages={stages}
+          onOpen={openSubtask}
+          canOpen={canOpenSubtask}
         />
       </div>
     </>

@@ -1,35 +1,47 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { LinkIcon } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
-import { factoryTicketPath } from "@/lib/factoryTicketReferences";
 import {
   factoryKeys,
   listRelatedTickets,
   type FactoryStage,
   type RelatedTicket,
 } from "@/lib/factoryApi";
-import { Link, useSearchParams } from "@/lib/routing";
-import { projectTicketPanelSearch } from "./projectHomeNavigation";
-import { FactoryTicketNumberLabel, factoryTicketNumberWithFallback } from "./FactoryTicketNumber";
+import type { Subtask, SubtaskStatus } from "@/lib/globalTasksApi";
+import {
+  TICKET_ROW_CLASS,
+  TICKET_ROW_LINE_CLASS,
+  TicketRowDot,
+  TicketRowStatusText,
+  TicketRowTitle,
+} from "@/shell/agentTasks/TaskSubtasks";
 import { useFactoryTicketLink } from "./useFactoryTicketLink";
 import { TICKET_SECTION_HEADING_CLASS } from "./factoryBoardStyles";
 
+/** What a related row hands the panel to open, as a sub-task row does. */
+export type RelatedTicketRef = Pick<Subtask, "project_id" | "ticket_id" | "number" | "title">;
+
+/** The tickets a ticket lists as related, in the Sub-tasks list's rows. */
 export function FactoryRelatedTickets({
   projectId,
   ticketId,
   relatedIds,
   stages,
+  onOpen,
+  canOpen,
 }: {
   projectId: string;
   ticketId: string;
   /** The ids the ticket lists as related; some may since have been deleted. */
   relatedIds: readonly string[];
   stages: readonly FactoryStage[];
+  /** Opens a related ticket the way the panel opens a sub-task, with Back. */
+  onOpen: (ticket: RelatedTicketRef) => void;
+  /** Whether *onOpen* has somewhere to take this ticket. */
+  canOpen: (ticket: RelatedTicketRef) => boolean;
 }) {
-  const [search] = useSearchParams();
   const related = useInfiniteQuery({
     // Keyed by the ids, so linking or unlinking one reads the list again.
     queryKey: [...factoryKeys.ticket(projectId, ticketId), "related", ...relatedIds],
@@ -41,34 +53,44 @@ export function FactoryRelatedTickets({
   if (relatedIds.length === 0) return null;
   const tickets = related.data?.pages.flatMap((page) => page.data) ?? [];
   if (related.isSuccess && tickets.length === 0 && !related.hasNextPage) return null;
-  const stageName = (stageId: string) =>
-    stages.find((stage) => stage.id === stageId)?.name ?? stageId;
   return (
     <section
       aria-label="Related tickets"
       className="flex flex-col gap-1.5 group-data-[columns=2]/ticket:gap-3"
     >
       <h3 className={TICKET_SECTION_HEADING_CLASS}>Related tickets</h3>
-      <ul className="flex flex-col gap-1 text-sm group-data-[columns=2]/ticket:divide-y group-data-[columns=2]/ticket:gap-0 group-data-[columns=2]/ticket:rounded-lg group-data-[columns=2]/ticket:border">
-        {tickets.map((ticket) => (
-          <li key={ticket.id}>
-            <Link
-              to={relatedTicketTarget(ticket, projectId, search)}
-              className="flex min-w-0 items-center gap-2 rounded-md py-0.5 underline-offset-2 hover:underline group-data-[columns=2]/ticket:p-3"
+      <ul className="flex flex-col empty:hidden">
+        {tickets.map((ticket) => {
+          const ref: RelatedTicketRef = {
+            project_id: ticket.project_id ?? projectId,
+            ticket_id: ticket.id,
+            number: ticket.number ?? null,
+            title: ticket.title,
+          };
+          const status = relatedStatus(ticket, projectId, stages);
+          return (
+            <li
+              key={`${ref.project_id}:${ticket.id}`}
+              data-testid={`related-ticket-${ticket.id}`}
+              className={TICKET_ROW_CLASS}
             >
-              <FactoryTicketNumberLabel number={ticket.number} className="shrink-0" />
-              <span
-                className="min-w-0 flex-1 truncate group-data-[columns=2]/ticket:whitespace-normal"
-                title={factoryTicketNumberWithFallback(ticket.number, ticket.title)}
-              >
-                {ticket.title}
-              </span>
-              <Badge variant="outline" className="shrink-0">
-                {ticket.stage_name ?? stageName(ticket.stage_id)}
-              </Badge>
-            </Link>
-          </li>
-        ))}
+              <div className={TICKET_ROW_LINE_CLASS}>
+                <TicketRowDot status={status} />
+                <TicketRowTitle
+                  reference={ticket.number ? `T-${ticket.number}` : null}
+                  title={ticket.title}
+                  onOpen={canOpen(ref) ? () => onOpen(ref) : null}
+                  struck={status === "dropped"}
+                  unavailable="This ticket is on another board and has no number to open it by."
+                />
+                <span aria-hidden="true" className="hidden max-md:block max-md:basis-full" />
+                <TicketRowStatusText testId={`related-ticket-status-${ticket.id}`}>
+                  {relatedStageName(ticket, stages)}
+                </TicketRowStatusText>
+              </div>
+            </li>
+          );
+        })}
       </ul>
       {related.isError && (
         <div role="alert" className="text-sm text-muted-foreground">
@@ -99,16 +121,26 @@ export function FactoryRelatedTickets({
   );
 }
 
-/** Opens a related ticket over this board, or on its own board when it lives elsewhere. */
-function relatedTicketTarget(
+function relatedStageName(ticket: RelatedTicket, stages: readonly FactoryStage[]): string {
+  return (
+    ticket.stage_name ??
+    stages.find((stage) => stage.id === ticket.stage_id)?.name ??
+    ticket.stage_id
+  );
+}
+
+/** The dot a sub-task in the same state would show. */
+function relatedStatus(
   ticket: RelatedTicket,
   projectId: string,
-  search: URLSearchParams,
-): string {
-  const board = ticket.project_id;
-  if (!board || board === projectId) return projectTicketPanelSearch(ticket.id, search);
-  if (ticket.number) return factoryTicketPath(board, `T-${ticket.number}`);
-  return `/projects/${encodeURIComponent(board)}${projectTicketPanelSearch(ticket.id)}`;
+  stages: readonly FactoryStage[],
+): SubtaskStatus {
+  const here = !ticket.project_id || ticket.project_id === projectId;
+  const stage = here ? stages.find((it) => it.id === ticket.stage_id) : undefined;
+  const complete = ticket.is_complete ?? stage?.is_complete ?? false;
+  if (complete) return (ticket.outcome ?? stage?.outcome) === "cancelled" ? "dropped" : "done";
+  if (ticket.ask) return "waiting";
+  return here && stages[0]?.id === ticket.stage_id ? "not_started" : "in_progress";
 }
 
 /** Copies the absolute link that opens this ticket on its project's board. */

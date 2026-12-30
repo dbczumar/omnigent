@@ -9,7 +9,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
-import type { FactoryStage, Ticket, TicketEvent, TicketSession } from "@/lib/factoryApi";
+import type {
+  FactoryStage,
+  RelatedTicket,
+  Ticket,
+  TicketEvent,
+  TicketSession,
+} from "@/lib/factoryApi";
 import { globalTaskKeys, type Subtask, type TaskSubtasks } from "@/lib/globalTasksApi";
 import { LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ } from "@/lib/permissionsApi";
 import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
@@ -95,6 +101,8 @@ interface FakeServer {
   subtaskBoardLevels?: Record<string, number>;
   /** Sub-tasks' events, by their ticket's path. */
   subtaskEvents?: Record<string, TicketEvent[]>;
+  /** The tickets GET …/related returns. */
+  related?: RelatedTicket[];
 }
 
 const OMNI = {
@@ -232,6 +240,8 @@ beforeEach(() => {
     if (path === "/v1/info") return json(FALLBACK_SERVER_INFO);
     if (path === "/v1/omni-agents") return json({ data: server.onAgentBoard ? [OMNI] : [] });
     if (path === `${TICKET}/sessions`) return json({ data: server.sessions, next_cursor: null });
+    if (path === `${TICKET}/related`)
+      return json({ data: server.related ?? [], next_cursor: null });
     if (path === TICKET && method === "GET") return json(server.ticket);
     const subtaskBoard = /^\/v1\/projects\/([^/]+)\/factory$/.exec(path)?.[1];
     const subtaskLevel = subtaskBoard && server.subtaskBoardLevels?.[subtaskBoard];
@@ -1130,6 +1140,42 @@ it("lists the task's sub-tasks, adds one by title with +, and moves, drops and o
     ticketId: "m2",
     number: 21,
     title: "Released",
+  });
+});
+
+it("opens a related ticket in the detail's place, as a sub-task row opens", async () => {
+  server.ticket = { ...server.ticket, ask: null, related_ids: ["r1"] };
+  server.related = [
+    {
+      ...ticket(),
+      id: "r1",
+      project_id: "agent2",
+      number: 31,
+      title: "Related fix",
+      stage_name: "Review",
+      ask: null,
+    },
+  ];
+  const onOpenTask = vi.fn();
+  mount(
+    <TaskDetail
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      onBack={() => undefined}
+      onOpenTask={onOpenTask}
+    />,
+  );
+  const section = await screen.findByRole("region", { name: "Related tickets" });
+  expect(within(section).queryByRole("link")).toBeNull();
+  expect(within(section).getByTestId("related-ticket-status-r1")).toHaveTextContent("Review");
+  await userEvent
+    .setup()
+    .click(within(section).getByRole("button", { name: /^T-31\s*Related fix$/ }));
+  expect(onOpenTask).toHaveBeenCalledWith({
+    projectId: "agent2",
+    ticketId: "r1",
+    number: 31,
+    title: "Related fix",
   });
 });
 
