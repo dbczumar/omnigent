@@ -859,23 +859,31 @@ class HostListDiskStatusResponse(BaseModel):
     hosts: list[HostDiskStatusResponse] = Field(default_factory=list)
 
 
-def host_load_view(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
+def host_load_view(
+    host_registry: HostRegistry, host_id: str, stored: Host | None = None
+) -> dict[str, Any] | None:
     """A host's latest load report, or ``None`` when it hasn't reported one recently.
 
+    The live connection answers when this replica holds the host's tunnel; otherwise the
+    sample the host stored on its heartbeat does, so any replica gives the same answer.
     Read-only and advisory: the fields a host didn't send are ``None``, and a host that
     predates load reporting never has a value at all.
     """
+    now = time.time()
+
+    def fresh(load: Any, at: float | None) -> bool:
+        return load is not None and at is not None and now - at <= HOST_LOAD_STALE_S
+
     conn = host_registry.get(host_id)
-    if (
-        conn is None
-        or conn.host_load is None
-        or conn.host_load_at is None
-        or time.time() - conn.host_load_at > HOST_LOAD_STALE_S
-    ):
+    # A quiet tunnel here can lag the host's reports through another replica.
+    if conn is not None and fresh(conn.host_load, conn.host_load_at):
+        load, checked_at = conn.host_load, conn.host_load_at
+    elif stored is not None and fresh(stored.load_sample, stored.load_sample_at):
+        load, checked_at = stored.load_sample, stored.load_sample_at
+    else:
         return None
-    load = conn.host_load
     return {
-        "checked_at": conn.host_load_at,
+        "checked_at": checked_at,
         "load1": load.load1,
         "cpu_count": load.cpu_count,
         "mem_total_bytes": load.mem_total_bytes,
@@ -1133,7 +1141,7 @@ def create_hosts_router(
             conn = host_registry.get(host.host_id)
             item: dict[str, Any] = {
                 "disk_status": _disk_status(host_registry, host.host_id),
-                "load": host_load_view(host_registry, host.host_id),
+                "load": host_load_view(host_registry, host.host_id, host),
                 "host_id": host.host_id,
                 "name": host.name,
                 "owner": host.user_id,
@@ -1212,7 +1220,7 @@ def create_hosts_router(
         server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
-            "load": host_load_view(host_registry, host.host_id),
+            "load": host_load_view(host_registry, host.host_id, host),
             "host_id": host.host_id,
             "name": host.name,
             "owner": host.user_id,

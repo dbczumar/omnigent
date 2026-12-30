@@ -2048,6 +2048,13 @@ class SqlHost(OmnigentBase):
         host has never reported it (older host build) — unknown, not
         "nothing configured". Surfaced via ``GET /v1/hosts`` so the web
         agent picker can warn about unconfigured harnesses.
+    :param load_sample: JSON-encoded load the host last reported, e.g.
+        ``'{"load1": 0.42, "cpu_count": 8}'``. Written on the tunnel
+        heartbeat so placement on any replica can rank the host, not
+        just the replica holding its tunnel. ``NULL`` when never reported.
+    :param load_sample_at: Unix epoch seconds the ``load_sample`` was
+        taken on the host. A sample older than the placement staleness
+        window is treated as unknown.
     :param build_commit: Full commit the host's code was built from, from its
         last ``host.hello`` frame, e.g. ``"06936ea9..."``. Rewritten on every
         connect, so ``NULL`` (an older host, or none reported) is never a value
@@ -2084,6 +2091,9 @@ class SqlHost(OmnigentBase):
     deleted_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Opaque; never SQL-filtered — stored compressed (CompressedText).
     configured_harnesses: Mapped[str | None] = mapped_column(CompressedText, nullable=True)
+    # Placement reads these on every replica, so they are plain columns, not compressed.
+    load_sample: Mapped[str | None] = mapped_column(Text, nullable=True)
+    load_sample_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     build_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (

@@ -16,7 +16,9 @@ from omnigent.server.host_placement import (
     HOST_LOAD_STALE_S,
     PlacementCandidate,
     candidate_for_connection,
+    candidate_for_stored_host,
     pick_placement_host,
+    rank_owned_hosts,
     rank_placement_hosts,
 )
 from omnigent.server.host_registry import HostRegistry
@@ -366,3 +368,90 @@ def test_an_unattended_session_skips_a_host_that_needs_sign_in() -> None:
     # A person can sign in on the idle host; a worker can't, so it takes the busier one.
     assert attended == "host_auth"
     assert unattended == "host_ready"
+
+
+def _stored(host_id: str, *, load1: float | None, updated_at: float, load_at: float | None) -> Any:
+    """A host record as the store returns it, carrying the sample from its last heartbeat."""
+    load = None if load1 is None else HostLoad(load1=load1, cpu_count=8)
+    return SimpleNamespace(
+        host_id=host_id,
+        updated_at=int(updated_at),
+        configured_harnesses=None,
+        load_sample=load,
+        load_sample_at=None if load_at is None else int(load_at),
+    )
+
+
+def test_a_stored_sample_older_than_the_staleness_window_is_unknown() -> None:
+    now = 10_000.0
+    fresh = candidate_for_stored_host(
+        _stored("fresh", load1=2.0, updated_at=now, load_at=now - HOST_LOAD_STALE_S + 5),
+        0,
+        now=now,
+    )
+    stale = candidate_for_stored_host(
+        _stored("stale", load1=2.0, updated_at=now, load_at=now - HOST_LOAD_STALE_S - 5),
+        0,
+        now=now,
+    )
+    untimed = candidate_for_stored_host(
+        _stored("untimed", load1=2.0, updated_at=now, load_at=None), 0, now=now
+    )
+    assert fresh.load is not None and fresh.load.load1 == 2.0
+    assert stale.load is None
+    assert untimed.load is None
+
+
+def test_owned_hosts_rank_by_stored_sample_when_no_replica_holds_them() -> None:
+    now = 10_000.0
+    owned = [
+        _stored("hot", load1=60.0, updated_at=now, load_at=now),
+        _stored("cool", load1=0.5, updated_at=now - 10, load_at=now),
+    ]
+    ranked = rank_owned_hosts(owned, registry=HostRegistry(), conversations=_Counts(), now=now)
+    assert ranked == ["cool", "hot"]
+
+
+def test_owned_hosts_rank_a_live_connection_here_by_its_own_sample() -> None:
+    registry = HostRegistry()
+    _register(registry, "held", load=HostLoad(load1=60.0, cpu_count=8), load_at=_now())
+    owned = [_stored("held", load1=0.1, updated_at=_now(), load_at=_now())]
+    # The live sample wins over what the store last saw.
+    other = _stored("other", load1=3.0, updated_at=_now() - 5, load_at=_now())
+    ranked = rank_owned_hosts([*owned, other], registry=registry, conversations=_Counts())
+    assert ranked == ["other", "held"]
+
+
+def test_a_quiet_live_connection_falls_back_to_the_fresher_stored_sample() -> None:
+    registry = HostRegistry()
+    stale_at = _now() - HOST_LOAD_STALE_S - 30
+    _register(registry, "moved", load=HostLoad(load1=0.1, cpu_count=8), load_at=stale_at)
+    owned = [
+        _stored("moved", load1=60.0, updated_at=_now(), load_at=_now()),
+        _stored("other", load1=3.0, updated_at=_now() - 5, load_at=_now()),
+    ]
+    ranked = rank_owned_hosts(owned, registry=registry, conversations=_Counts())
+    assert ranked == ["other", "moved"]
+
+
+def test_owned_hosts_skip_a_live_connection_that_cannot_run_the_harness() -> None:
+    registry = HostRegistry()
+    _register(registry, "auth", configured={"claude-native": "needs-auth"})
+    owned = [_stored("auth", load1=None, updated_at=_now(), load_at=None)]
+    ranked = rank_owned_hosts(
+        owned,
+        registry=registry,
+        conversations=_Counts(),
+        harness="claude-native",
+        unattended=True,
+    )
+    assert ranked == []
+
+
+def test_owned_hosts_without_a_registry_still_rank_from_the_store() -> None:
+    now = _now()
+    owned = [
+        _stored("warm", load1=4.0, updated_at=now, load_at=now),
+        _stored("idle", load1=0.2, updated_at=now - 10, load_at=now),
+    ]
+    assert rank_owned_hosts(owned, registry=None, conversations=_Counts()) == ["idle", "warm"]

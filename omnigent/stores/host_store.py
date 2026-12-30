@@ -18,7 +18,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import batched
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import Engine, bindparam, case, func, or_, select, true, update
 from sqlalchemy import delete as sql_delete
@@ -47,6 +47,7 @@ from omnigent.db.utils import (
 )
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.harness_availability import HarnessAvailability, is_harness_availability
+from omnigent.host.host_load import HostLoad, host_load_to_wire, parse_host_load
 from omnigent.server.feature_flags import (
     managed_resume_single_flight_enabled,
     rotation_moves_scheduled_tasks_enabled,
@@ -170,6 +171,10 @@ class Host:
         ``{"claude-sdk": True, "codex": False}``. ``None`` when the
         host has never reported it (older host build) — unknown, not
         "nothing configured".
+    :param load_sample: The host's last reported load, stored by the tunnel
+        heartbeat so any replica can rank the host. ``None`` when never
+        reported. Not aged here: placement decides whether it is fresh.
+    :param load_sample_at: Unix epoch seconds the ``load_sample`` was taken.
     :param build_commit: Full commit the host's code was built from, as
         reported by its latest connect, e.g. ``"06936ea9..."``. ``None`` when
         that connect didn't report one.
@@ -187,6 +192,8 @@ class Host:
     terminating_sandbox_id: str | None = None
     deleted_at: int | None = None
     account_generation: str | None = None
+    load_sample: HostLoad | None = None
+    load_sample_at: int | None = None
     build_commit: str | None = None
 
 
@@ -250,6 +257,26 @@ def _parse_configured_harnesses(raw: str | None) -> dict[str, HarnessAvailabilit
     return {k: v for k, v in parsed.items() if isinstance(k, str) and is_harness_availability(v)}
 
 
+def _parse_load_sample(raw: str | None) -> HostLoad | None:
+    """
+    Parse the JSON-encoded ``hosts.load_sample`` column.
+
+    Tolerant like :func:`_parse_configured_harnesses`: a corrupt value reads as
+    unknown load, never as a failed host listing.
+
+    :param raw: The raw column value, e.g. ``'{"load1": 0.42, "cpu_count": 8}'``.
+    :returns: The decoded sample, or ``None`` when absent or unparseable.
+    """
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        _logger.warning("Ignoring malformed hosts.load_sample value")
+        return None
+    return parse_host_load(parsed)
+
+
 def _row_to_host(row: SqlHost) -> Host:
     """
     Convert a :class:`SqlHost` ORM row to a :class:`Host` entity.
@@ -270,6 +297,8 @@ def _row_to_host(row: SqlHost) -> Host:
         deleted_at=row.deleted_at,
         account_generation=row.account_generation,
         configured_harnesses=_parse_configured_harnesses(row.configured_harnesses),
+        load_sample=_parse_load_sample(row.load_sample),
+        load_sample_at=row.load_sample_at,
         build_commit=row.build_commit,
     )
 
@@ -945,6 +974,8 @@ class HostStore:
         token_ttl_s: int | None = None,
         observed_at: int | None = None,
         cancelled: Callable[[], bool] | None = None,
+        load: HostLoad | None = None,
+        load_at: float | None = None,
     ) -> None:
         """
         Refresh a host's last-seen timestamp while its tunnel is alive.
@@ -967,10 +998,18 @@ class HostStore:
             ``None`` persists only liveness, keeping the existing expiry.
         :param observed_at: Timestamp captured before dispatching the heartbeat.
         :param cancelled: Whether the originating tunnel abandoned this write.
+        :param load: The host's latest load sample, or ``None`` to leave the stored
+            sample as it is. Written on the same row update, so it adds no extra write.
+        :param load_at: Epoch seconds the sample was taken; without it the sample is stored
+            untimed, which placement reads as unknown, as it does a live untimed sample.
         """
         if token_ttl_s is not None and (managed_token is None or token_ttl_s <= 0):
             raise ValueError("token renewal requires a managed token and a positive TTL")
         updated_at = now_epoch() if observed_at is None else observed_at
+        values: dict[str, Any] = {"updated_at": updated_at}
+        if load is not None:
+            values["load_sample"] = json.dumps(host_load_to_wire(load), sort_keys=True)
+            values["load_sample_at"] = int(load_at) if load_at is not None else None
 
         def write(session: Session) -> None:
             if cancelled is not None and cancelled():
@@ -982,7 +1021,7 @@ class HostStore:
                     SqlHost.host_id == host_id,
                     SqlHost.deleted_at.is_(None),
                 )
-                .values(updated_at=updated_at)
+                .values(**values)
             )
             if managed_token is not None:
                 statement = statement.where(

@@ -751,7 +751,7 @@ def _hosts(
             "host_id": host.host_id,
             "name": host.name,
             "online": host_is_live(host, now, ttl_s),
-            "load": host_load_view(registry, host.host_id) if registry is not None else None,
+            "load": host_load_view(registry, host.host_id, host) if registry is not None else None,
             "active_sessions": active.get(host.host_id, 0),
         }
         for host in owned
