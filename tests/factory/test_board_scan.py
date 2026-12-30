@@ -1680,6 +1680,34 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
 
 
 @pytest.mark.asyncio
+async def test_a_server_without_the_lease_keeps_no_timed_wait_notes(scan_board):
+    # Every server sees the writes it serves, but only the lease holder wakes waits: the
+    # others drop their notes rather than keep one for every wait set through them.
+    board, clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    first = board.worker
+    second = _worker(board, clock)
+    await _flush_usage(board)
+    await first._board_scan.maybe_scan(leased=True)
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    assert second._board_scan._timed_waits
+    await second._board_scan.maybe_scan(leased=True)
+    assert second._board_scan._timed_waits == {}
+    clock.now += 61
+    await first._board_scan.maybe_scan(leased=True)
+    await second._board_scan.maybe_scan(leased=True)
+    assert len(_reminders(board, project, ticket)) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_scan_tick_says_why_the_boards_it_visited_were_inactive(scan_board, caplog):
     # A tick that visits boards but finds none active must say which gate shut them.
     board, clock = scan_board

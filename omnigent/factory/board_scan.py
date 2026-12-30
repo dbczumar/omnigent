@@ -505,6 +505,9 @@ class BoardScan:
                     # A wait set through this server is known only here, so it is still
                     # rechecked; ending one is idempotent under the ticket's lock.
                     await self._scan_branch_boards(None, deadline, tick)
+                    # Timed waits wake only with the lease: the holder's rotation reads
+                    # those set through here, so notes kept meanwhile would only pile up.
+                    self._timed_waits.clear()
                     return
             elif renew is not None and not await asyncio.to_thread(renew):
                 tick["outcome"] = "lost the outbox lease"
@@ -597,7 +600,8 @@ class BoardScan:
             self._project_after = None
 
     def _due_boards(self) -> list[tuple[int, str]]:
-        """Boards with a timed wait the scan has read that is due now, oldest first."""
+        """Boards with a timed wait the scan has read or a write set that is due now, oldest
+        first."""
         now = self._clock()
         due: dict[tuple[int, str], float] = {}
         # A copy: a ticket write notes waits from its own thread.
@@ -659,7 +663,10 @@ class BoardScan:
         """Forget the board's timed waits, or only those due by *due_by*."""
         for key, at in list(self._timed_waits.items()):
             if key[:2] == (workspace, project_id) and at <= due_by:
-                del self._timed_waits[key]
+                # Only if unchanged: a write may have reset or dropped it since, from its
+                # own thread.
+                if self._timed_waits.get(key) == at:
+                    self._timed_waits.pop(key, None)
 
     def _note_waits(self, workspace: int, project_id: str, page: Sequence[Ticket]) -> None:
         """Remember when each timed wait on *page* is due, and forget the ones that ended."""
@@ -675,7 +682,8 @@ class BoardScan:
 
         A timed wait is noted for the due pass, and a board whose write set a branch wait
         is rechecked. Runs on the writer's thread, so a wait set after its board's last
-        rotation read still wakes on time on the server it was set through.
+        rotation read still wakes on time when the server it was set through holds the
+        scan lease.
         """
         board = (change.workspace_id, change.project_id)
         for event in change.events:
@@ -687,14 +695,16 @@ class BoardScan:
             waits = [
                 label
                 for label in labels
-                if isinstance(label, dict) and label.get("key") == WAITING_LABEL
+                if isinstance(label, dict)
+                and label.get("key") == WAITING_LABEL
+                and isinstance(label.get("value", ""), str)
             ]
             timed = parse_wait(waits)
             if timed is None:
                 self._timed_waits.pop((*board, change.ticket_id), None)
             else:
                 self._timed_waits[(*board, change.ticket_id)] = timed[1]
-            if any(wait_branch(str(label.get("value", ""))) is not None for label in waits):
+            if any(wait_branch(label.get("value", "")) is not None for label in waits):
                 self._branch_boards[board] = next(self._branch_notes)
 
     async def _wait_stages(self, project: Project) -> Stages | None:
