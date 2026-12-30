@@ -251,7 +251,7 @@ function selectView(name: "Your automations" | "Templates") {
 }
 
 describe("TasksPage list", () => {
-  it("reopens the guide from the info button beside the heading", async () => {
+  it("returns focus to New automation when the guide closes, with no info button", async () => {
     vi.mocked(useViewerId).mockReturnValue("alice");
     setTasks([]);
     render(
@@ -264,15 +264,8 @@ describe("TasksPage list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Maybe later" }));
     await waitFor(() => expect(screen.getByTestId("new-task-button")).toHaveFocus());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "About automations" }));
-    expect(screen.getByRole("dialog", { name: "Introducing Automations" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "See examples" }));
-    expect(screen.getByRole("dialog", { name: "Example automations" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "About automations" })).toHaveFocus(),
-    );
+    expect(screen.queryByRole("button", { name: "About automations" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("tasks-intro-button")).not.toBeInTheDocument();
   });
 
   it("waits for the first task load and keeps the guide's step through a failed refetch", () => {
@@ -305,15 +298,16 @@ describe("TasksPage list", () => {
     expect(screen.getByText(step!)).toBeVisible();
   });
 
-  it("renders the shared page header with its info button and New button", () => {
+  it("renders the shared page header with its New automation button and no info button", () => {
     setTasks([task()]);
     renderPage();
     expectSharedPageHeader({
       title: "Automations",
       subtitle: "Work that runs on a schedule or when something happens.",
-      newButton: "New",
+      newButton: "New automation",
     });
-    expect(screen.getByRole("button", { name: "About automations" })).toBeInTheDocument();
+    expect(screen.getByTestId("new-task-button")).toHaveTextContent("New automation");
+    expect(screen.queryByTestId("tasks-intro-button")).not.toBeInTheDocument();
   });
 
   it("renders the title and task rows with schedule text", () => {
@@ -614,7 +608,7 @@ describe("New automation entry", () => {
   it("opens the setup form directly", () => {
     setTasks([]);
     renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     expect(screen.getByTestId("manual-dialog-open")).toHaveAttribute("data-initial-name", "");
     expect(screen.getByTestId("manual-dialog-open")).toHaveAttribute("data-initial-prompt", "");
     expect(screen.getByTestId("manual-dialog-open")).toHaveAttribute("data-initial-trigger", "");
@@ -634,7 +628,7 @@ describe("New automation entry", () => {
   it("opens setup even when the task list failed to load", () => {
     setTasks([], { isError: true });
     renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     expect(screen.getByTestId("manual-dialog-open")).toBeInTheDocument();
   });
 });
@@ -692,10 +686,7 @@ describe("automation view navigation", () => {
   it("opens both creation paths from a directly linked Templates tab even when tasks fail to load", () => {
     setTasks(undefined, { isError: true });
     renderPage("/automations?view=templates");
-    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
-      active: false,
-      loadIfMissing: false,
-    });
+    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({ active: false });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("suggestion-trigger-github"));
     expect(screen.getByTestId("manual-dialog-open")).toHaveAttribute(
@@ -724,16 +715,13 @@ describe("after creating an automation", () => {
       "aria-selected",
       "true",
     );
-    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
-      active: true,
-      loadIfMissing: false,
-    });
+    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({ active: true });
     expect(showToast).toHaveBeenCalledExactlyOnceWith("Automation created");
   });
 
   it("stays on the list when created from the list", () => {
     renderPage("/automations");
-    fireEvent.click(screen.getAllByRole("button", { name: "New" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "New automation" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Create setup" }));
     expect(screen.getByRole("tab", { name: "Your automations" })).toHaveAttribute(
       "aria-selected",
@@ -1043,10 +1031,7 @@ describe("automations shared with the viewer", () => {
   it("lists them on their own tab, naming each owner", () => {
     setSharedPages([{ tasks: [shared()], nextCursor: null }]);
     openSharedTab();
-    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
-      active: false,
-      loadIfMissing: false,
-    });
+    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({ active: false });
     expect(hooks.useSharedScheduledTasks).toHaveBeenLastCalledWith(true);
     expect(screen.getByRole("tab", { name: "Shared with me" })).toHaveAttribute(
       "aria-selected",
@@ -1057,17 +1042,6 @@ describe("automations shared with the viewer", () => {
     expect(within(row).getByText("Team digest")).toBeInTheDocument();
     expect(within(row).getByTestId("task-owner")).toHaveTextContent("Shared by Alice");
     expect(within(list).queryByText("Mine")).toBeNull();
-  });
-
-  it("can still open About automations from the shared tab", () => {
-    setSharedPages([{ tasks: [], nextCursor: null }]);
-    openSharedTab();
-    fireEvent.click(screen.getByRole("button", { name: "About automations" }));
-    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
-      active: false,
-      loadIfMissing: true,
-    });
-    expect(screen.getByRole("dialog", { name: "Introducing Automations" })).toBeVisible();
   });
 
   it("shows every action disabled with why, and takes none", async () => {
@@ -1143,10 +1117,7 @@ describe("automations shared with the viewer", () => {
     openSharedTab(info);
     expect(screen.queryByRole("tab", { name: "Shared with me" })).toBeNull();
     expect(hooks.useSharedScheduledTasks).toHaveBeenLastCalledWith(false);
-    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({
-      active: true,
-      loadIfMissing: false,
-    });
+    expect(hooks.useScheduledTasks).toHaveBeenLastCalledWith({ active: true });
     expect(screen.getByRole("tab", { name: "Your automations" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -1208,7 +1179,7 @@ describe("trigger templates", () => {
     renderPage("/automations?view=templates", "", { ...TRIGGER_INFO, ...overrides });
     expect(screen.getByText(/Automation templates are not available on this server/)).toBeVisible();
     expect(screen.queryByTestId("tasks-suggestions")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "New" }));
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
     const dialog = screen.getByTestId("manual-dialog-open");
     expect(dialog).toHaveAttribute("data-initial-name", "");
     expect(dialog).toHaveAttribute("data-initial-prompt", "");
