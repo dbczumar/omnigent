@@ -213,16 +213,30 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         parent_ticket = tickets.get_ticket(board, parent["id"])
         assert parent_ticket is not None and parent_ticket.stage_id == "in_progress"
 
-        # A repeat of the same report is the same delivery, so it lands once.
+        # A repeat of the same report is the same delivery, so it lands once. Agents may send
+        # the note as `message`; that is the same report.
         failed, _ = await _call(
             client,
             deploys_lead,
             LEAD_REPORT_TOOL_NAME,
             ticket_id=filed["id"],
-            note="Staging is green.",
+            message="Staging is green.",
         )
         assert not failed
         assert deliveries.turns[-1][1].stable_id == turn.stable_id
+
+        # Two different notes under both names are refused before anything is delivered.
+        delivered = len(deliveries.turns)
+        failed, refused = await _call(
+            client,
+            deploys_lead,
+            LEAD_REPORT_TOOL_NAME,
+            ticket_id=filed["id"],
+            note="Staging is green.",
+            message="Production is green.",
+        )
+        assert failed and "not two different texts" in refused
+        assert len(deliveries.turns) == delivered
     finally:
         for undo in unregister:
             undo()
