@@ -9526,8 +9526,9 @@ def _user_prompt_visible(pane: str) -> bool:
     lines = [line for line in pane.splitlines() if line.strip()]
     rules = [i for i, line in enumerate(lines) if _is_box_rule(line)]
     region = "\n".join(lines[rules[-2] + 1 :] if len(rules) >= 2 else lines)
-    # Narrow panes can wrap inside the decision footer's words.
-    footer = "".join(region.split())
+    # The footer is the dialog's last rows, so transcript text above can't pass for it. Narrow
+    # panes can wrap inside its words, and 2.1.358 lowercases them.
+    footer = "".join("".join(region.splitlines()[-3:]).split()).lower()
     # A short pane can clip the plan decision's footer entirely.
     plan_region = "\n".join(lines[rules[-1] + 1 :]) if rules else ""
     plan_exit = re.search(
@@ -9543,8 +9544,8 @@ def _user_prompt_visible(pane: str) -> bool:
         or "Do you want to " in region
         or "Yes, and don't ask again" in region
         or (
-            any(hint in footer for hint in ("Entertoselect", "Entertosubmit"))
-            and "Esctocancel" in footer
+            any(hint in footer for hint in ("entertoselect", "entertosubmit"))
+            and "esctocancel" in footer
         )
     )
 
@@ -10127,7 +10128,7 @@ def _dialog_controls_below_composer(pane: str) -> bool:
     # A status line or sub-agent row can quote the footer under a live box, so it counts only
     # with a selected option between the dialog's top rule (or the pane top) and the box.
     tail_compact = "".join("".join(tail).split())
-    if "Esctocancel" in tail_compact:
+    if "esctocancel" in tail_compact.lower():
         dialog_top = rules[-3] + 1 if len(rules) >= 3 else 0
         above_box = lines[dialog_top : rules[-2]]
         if any(_SELECTED_DIALOG_OPTION_RE.match(line) for line in above_box):
