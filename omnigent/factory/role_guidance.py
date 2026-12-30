@@ -108,6 +108,7 @@ move never grants an approval or answers a question.
   `remove_labels` removes by key; other labels stay.
 - A `waiting` label names what the ticket waits on, and the server refuses any other form:
   an ISO time with a timezone (optionally a note), which reminds whoever set it;
+  `go`, a task the person said not to start yet, left until they say go;
   `question` or `budget`; `on T-12`, ended once that ticket is done; or
   `on owner/repo@branch past <sha>`, ended once the branch moves past it. Blocked by a break
   on a branch you don't fix, wait on the branch, not the fixing ticket, so any fix wakes you.

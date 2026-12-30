@@ -157,7 +157,7 @@ export function useActivityTrayFit(
   };
   const refitRef = useRef(refit);
   refitRef.current = refit;
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every commit by design
+  // Runs after every commit by design.
   useLayoutEffect(() => refitRef.current());
   // The row is mounted with the hook's component, so it is there from the first effect on.
   useLayoutEffect(() => {

@@ -10,7 +10,15 @@ from omnigent.errors import OmnigentError
 from omnigent.factory import tickets
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import CANCELLED, project_stages
-from omnigent.factory.stall import WAITING_LABEL, check_wait_value, parse_wait, wait_ticket_number
+from omnigent.factory.stall import (
+    WAITING_LABEL,
+    check_wait_value,
+    held_for_go,
+    parse_wait,
+    stall_watched,
+    untimed_wait_watched,
+    wait_ticket_number,
+)
 from omnigent.factory.waits import release_waits
 from tests.factory.test_notifications import _Board
 
@@ -23,6 +31,7 @@ from tests.factory.test_notifications import _Board
         "2030-01-01T10:00:00-05:00   Ask the vendor",
         "question",
         "budget",
+        "go",
         "on T-12",
         "  on T-7  ",
         "on Engineer, which does it",
@@ -33,6 +42,7 @@ from tests.factory.test_notifications import _Board
         "iso-offset-with-note",
         "question",
         "budget",
+        "go",
         "on-ticket",
         "on-ticket-padded",
         "hand-off",
@@ -71,6 +81,21 @@ def test_free_text_waits_are_refused_naming_the_accepted_forms(value: str) -> No
     message = str(refused.value)
     for form in ("ISO time with a timezone", "question", "budget", "on T-12"):
         assert form in message
+
+
+def test_a_task_held_until_the_persons_go_is_never_reminded() -> None:
+    role = "0" * 31 + "2"
+    roles = {role: "Back office"}
+    watched = {"open": "Open", "doing": "Doing"}
+    assignee = {"key": "assignee", "value": f"identity:{role}"}
+    held = [assignee, {"key": "waiting", "value": "go"}]
+    question = [assignee, {"key": "waiting", "value": "question"}]
+    assert held_for_go(held) and not held_for_go(question)
+    # A role's untimed first-stage wait is reminded; one the person holds never is.
+    assert stall_watched(question, "open", watched, roles, linked=True, prose_wait_ok=True)
+    assert not stall_watched(held, "open", watched, roles, linked=True, prose_wait_ok=True)
+    assert untimed_wait_watched(question, "doing", "open", watched, roles)
+    assert not untimed_wait_watched(held, "doing", "open", watched, roles)
 
 
 def test_a_wait_on_a_ticket_names_its_number() -> None:

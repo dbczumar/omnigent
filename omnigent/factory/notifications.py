@@ -3513,6 +3513,11 @@ class FactoryNotifications:
         )
         if worker is not None:
             return worker.id
+        from omnigent.factory.stall import held_for_go
+
+        if held_for_go(ticket.labels):
+            # Not started until the person says go, so no role session takes it up meanwhile.
+            return None
         session = self._role_session(project, role)
         return session.id if session is not None else None
 

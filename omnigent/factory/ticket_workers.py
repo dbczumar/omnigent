@@ -46,7 +46,7 @@ from omnigent.factory.identity_store import (
 from omnigent.factory.priority import PRIORITY_NONE, priority_pace, priority_title
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import project_stages, review_stage
-from omnigent.factory.stall import HANDED_OFF_LABEL
+from omnigent.factory.stall import HANDED_OFF_LABEL, held_for_go
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
@@ -133,6 +133,19 @@ def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str
     Unlike a ticket link or a hand-off label, nobody but the server can make one.
     """
     return {session.id for session, _involvement in _workers(factory, project, ticket_id)}
+
+
+def first_worker_at(factory: FactoryRuntime, project: Project, ticket_id: str) -> float | None:
+    """When the ticket's first worker was made, or ``None`` before it has had one.
+
+    A task held until the person said go gets its first worker then, not when it was filed.
+    """
+    times = [
+        session.created_at
+        for session, involvement in _workers(factory, project, ticket_id)
+        if not _reviews(involvement)
+    ]
+    return min(times) if times else None
 
 
 def _reviews(involvement: str | None) -> bool:
@@ -748,6 +761,9 @@ class TicketWorkers:
                 await self._archive(project, ticket, session, involvement)
         if ended:
             return None
+        if current is None and held_for_go(ticket.labels):
+            # The person said not to start it yet; removing the wait starts it.
+            role_id = None
         worker = (
             await self._reconcile_one(project, ticket, role_id, current, review=None)
             if role_id is not None

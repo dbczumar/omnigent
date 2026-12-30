@@ -180,6 +180,7 @@ export async function claimWarmOmniAgent(agentId: string): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/claim-warm`, {
       method: "POST",
+      retryRateLimited: true,
     }),
   );
 }
@@ -195,6 +196,7 @@ export async function discardWarmOmniAgent(
   await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/discard-warm`, {
     method: "POST",
     keepalive,
+    retryRateLimited: true,
   });
 }
 

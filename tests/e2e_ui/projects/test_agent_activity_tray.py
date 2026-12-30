@@ -1229,15 +1229,46 @@ def _check_activity_tray_clears_task_focus_tray(page: Page, name: str) -> None:
     _shoot(page, name)
 
 
+def _check_desktop_stack_above_workspace_bar(page: Page, name: str) -> None:
+    """On desktop the chips row sits above the task focus tray, and the tray tucks onto the bar.
+
+    The tray tucks 16px under the element after it, which is the workspace bar, so the bar's top
+    edge lands 16px above the tray's bottom edge with no gap between them.
+    """
+    task_tray = page.get_by_test_id("composer-task-tray")
+    expect(task_tray).to_contain_text("Chatting about", timeout=60_000)
+    activity = page.get_by_test_id("agent-activity-tray")
+    chips = activity.get_by_test_id("agent-activity-tasks").locator(":scope > *")
+    expect(chips.first).to_be_visible(timeout=60_000)
+    bar = page.get_by_test_id("composer-workspace-controls")
+    expect(bar).to_be_visible(timeout=60_000)
+
+    tray_box = task_tray.bounding_box()
+    row_box = activity.bounding_box()
+    bar_box = bar.bounding_box()
+    assert tray_box and row_box and bar_box, (tray_box, row_box, bar_box)
+    row_bottom = row_box["y"] + row_box["height"]
+    tray_top = tray_box["y"]
+    tray_bottom = tray_box["y"] + tray_box["height"]
+    print(
+        f"{name}: activity_row y={row_box['y']:.1f}-{row_bottom:.1f} "
+        f"task_tray y={tray_top:.1f}-{tray_bottom:.1f} "
+        f"workspace_bar y={bar_box['y']:.1f}-{bar_box['y'] + bar_box['height']:.1f}"
+    )
+    assert row_bottom <= tray_top + 0.5, (row_box, tray_box)
+    assert abs(bar_box["y"] - (tray_bottom - 16)) <= 0.5, (bar_box, tray_box)
+    _shoot(page, name)
+
+
 @_DESKTOP
 @pytest.mark.timeout(300)
-def test_activity_tray_sits_below_task_focus_tray_on_desktop(
+def test_activity_tray_sits_above_task_focus_tray_on_desktop(
     page: Page, tray_server: tuple[str, str]
 ) -> None:
     base_url, db_uri = tray_server
     session_id = _seed_busy_agent(base_url, db_uri)
     _open_chat_focused_on_task(page, base_url, session_id)
-    _check_activity_tray_clears_task_focus_tray(page, "task-focus-desktop.png")
+    _check_desktop_stack_above_workspace_bar(page, "task-focus-desktop.png")
 
 
 @_PHONE

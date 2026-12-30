@@ -120,7 +120,7 @@ function renderHeader(props: {
   onOpenAgentTasks?: () => void;
   showFilesPanel?: boolean;
   pending?: boolean;
-  mobileMenu?: typeof mobileMenu;
+  mobileMenu?: ComponentProps<typeof ChatHeader>["mobileMenu"];
   onOpenSidebar?: (peek?: boolean) => void;
   onFork?: () => void;
   settingsMode?: boolean;

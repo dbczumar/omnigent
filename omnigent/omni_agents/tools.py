@@ -50,7 +50,7 @@ from omnigent.factory import agent_spend
 from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.priority import priority_level, priority_title
 from omnigent.factory.role_guidance import HANDED_OFF_LABEL_KEY
-from omnigent.factory.stall import WAITING_LABEL
+from omnigent.factory.stall import WAIT_FOR_GO, WAITING_LABEL
 from omnigent.factory.tools import FactoryTools
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import OMNI_AGENT_CONFIG_KEY, agent_block
@@ -252,6 +252,14 @@ class TaskRecord(BaseModel):
             "The task's priority, only when the person made it clear: urgent for "
             '"urgent", "ASAP", "right away" or an outage; low for "no rush" or '
             '"whenever". A hand-off message\'s Priority line counts too. Left out otherwise.'
+        ),
+    )
+    wait_for_go: bool = Field(
+        default=False,
+        description=(
+            "True when the person said not to start it until they say so. Nothing starts "
+            "until then. When they say go, remove its `waiting` label with "
+            "`omnigent_factory__ticket_update`; that starts it."
         ),
     )
 
@@ -653,13 +661,15 @@ def hand_off_line(
     failure: str | None = None,
     paused: bool = False,
     held: bool = False,
+    waits_for_go: bool = False,
 ) -> str:
     """The chat's whole reply once a task is recorded, in the person's terms.
 
     *via* names the agent doing it, when it isn't this one; *failure* is why the request
     never reached that agent. *paused* says the doing agent's spend limit holds it; the
     paused line the tool writes beside the reply names the limit and how to go on. *held*
-    says this agent's own limit keeps it from being sent to *via* yet. Board
+    says this agent's own limit keeps it from being sent to *via* yet. *waits_for_go* says
+    it waits for the person to say go. Board
     numbers and the routing reason are never part of it: the person sees neither anywhere
     else, and a hand-off reads the same whatever was handed.
     """
@@ -668,6 +678,8 @@ def hand_off_line(
         recorded = f'I\'ve added "{title}" to your tasks.'
         if paused:
             return f"{recorded} It's paused for budget, so no work starts yet."
+        if waits_for_go:
+            return f"{recorded} It won't start until you say go."
         # Recorded isn't started, so the line promises a report rather than progress.
         return f"{recorded} It'll report back when it's done."
     if failure is not None:
@@ -1042,6 +1054,13 @@ class OmniTaskTools:
             details = f"Asked by {asker}.\n\n{details}" if details else f"Asked by {asker}."
         elif record.hand_off_ref is not None:
             return _error("hand_off_ref needs asked_by_session")
+        if record.wait_for_go:
+            if record.handed_to is not None:
+                return _error(
+                    "Nothing was filed: wait_for_go is for your own workers' tasks. Record it "
+                    "with handed_to once the person says go."
+                )
+            labels.append({"key": WAITING_LABEL, "value": WAIT_FOR_GO})
         handed: dict[str, Any] | None = None
         if record.handed_to is not None:
             # Resolved before filing, so a task is never labeled for an agent it can't reach.
@@ -1151,7 +1170,11 @@ class OmniTaskTools:
             "number": ticket["number"],
             "title": recorded_title,
             "reference": reference,
-            "reply": hand_off_line(recorded_title, via=handed["name"] if handed else None),
+            "reply": hand_off_line(
+                recorded_title,
+                via=handed["name"] if handed else None,
+                waits_for_go=record.wait_for_go,
+            ),
         }
         # The set the next task picks from, so the agent reuses a name before adding one.
         categories = sorted({*in_use, *([category] if category else [])}, key=str.casefold)
@@ -2212,7 +2235,7 @@ class OmniTaskTools:
                         agent.id,
                         exc_info=True,
                     )
-            if thread is not None:
+            if thread is not None and factory.conversation_store is not None:
                 ensure_thread_presentation(factory.conversation_store, thread, factory.agent_store)
             rows.append(
                 {

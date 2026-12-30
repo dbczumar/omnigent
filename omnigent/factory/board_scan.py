@@ -45,6 +45,7 @@ from omnigent.factory.stall import (
     assignee_role,
     check_wait_value,
     genuine_activity,
+    held_for_go,
     needs_link,
     parse_wait,
     positive_minutes,
@@ -945,6 +946,7 @@ class BoardScan:
                 invalid_waits += sum(
                     any(label["key"] == "waiting" for label in ticket.labels)
                     and parse_wait(ticket.labels) is None
+                    and not held_for_go(ticket.labels)
                     and not stall_watched(
                         ticket.labels,
                         ticket.stage_id,

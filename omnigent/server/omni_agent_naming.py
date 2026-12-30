@@ -35,10 +35,9 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-#: Past this the agent's own introduction has usually named it, so the attempt stops.
-NAMING_TIMEOUT_S = 20.0
-#: How long to wait for a session still starting to have a runner to ask.
-RUNNER_WAIT_S = 15.0
+#: The whole attempt, waiting for the runner included. Past this a host is too slow for
+#: the name to beat the agent's own introduction, so the introduction names it instead.
+NAMING_TIMEOUT_S = 8.0
 _RUNNER_POLL_S = 0.5
 #: The same limits the agent's introduction tool holds its own naming to.
 NAME_MAX_CHARS = 40
@@ -57,7 +56,9 @@ NAMING_INSTRUCTIONS = (
 )
 
 # Agents with an attempt under way in this process, so a second message doesn't start another.
+# custom-lint: disable-next=workspace-scoped-cache -- keyed by globally unique project id
 _in_flight: set[str] = set()
+# custom-lint: disable-next=workspace-scoped-cache -- holds task objects
 _tasks: set[asyncio.Task[None]] = set()
 
 
@@ -141,14 +142,14 @@ def _unnamed_owner(
 async def _generate(
     runner_router: RunnerRouter, conversation: Conversation, prompt: str
 ) -> str | None:
-    """Ask the session's runner for the naming line, waiting briefly for a starting runner."""
-    deadline = time.monotonic() + RUNNER_WAIT_S
+    """Ask the session's runner for the naming line, waiting for a starting runner.
+
+    The caller's timeout bounds the wait.
+    """
     while (
         await asyncio.to_thread(runner_router.client_for_existing_conversation, conversation.id)
         is None
     ):
-        if time.monotonic() >= deadline:
-            return None
         await asyncio.sleep(_RUNNER_POLL_S)
     generator = RunnerBackgroundTitleGenerator(runner_router, timeout_seconds=NAMING_TIMEOUT_S)
     return await generator(

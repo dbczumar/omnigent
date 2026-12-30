@@ -315,7 +315,7 @@ def create_omni_agents_router(
             "data": [{**agent.to_response(), **details[agent.id]} for agent in agents],
         }
 
-    async def sweep_warm(request: Request, user_id: str, agent_ids: list[str]) -> None:
+    async def sweep_warm(request: Request, user_id: str | None, agent_ids: list[str]) -> None:
         """Discard stale warm starts nobody used; end the warm start of any that were."""
         for agent_id in agent_ids:
             try:
@@ -732,7 +732,7 @@ def create_omni_agents_router(
         return True
 
     async def purge(
-        request: Request, user_id: str, agent_id: str, *, only_if_unused: bool = False
+        request: Request, user_id: str | None, agent_id: str, *, only_if_unused: bool = False
     ) -> bool:
         """Purge *agent_id*; with *only_if_unused*, only while :func:`unused` holds."""
         deleting = deletion(request)
