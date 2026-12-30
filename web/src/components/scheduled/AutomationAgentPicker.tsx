@@ -157,7 +157,7 @@ export function AutomationAgentPicker({
                 data-testid={`task-omni-agent-option-${agent.id}`}
               >
                 <span className="flex min-w-0 items-start gap-2">
-                  <AutomationAgentIcon agent={agent} className="mt-0.5 size-4" />
+                  <AutomationAgentIcon agent={agent} className="mt-0.5 size-4" size={16} />
                   <span className="flex min-w-0 flex-col">
                     <span className="truncate">{agent.name}</span>
                     <AgentEntryLine

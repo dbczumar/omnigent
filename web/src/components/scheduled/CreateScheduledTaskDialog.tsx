@@ -488,6 +488,7 @@ function ScheduledTaskDialogContent({
           id: editingTask.omniAgent.id,
           name: editingTask.omniAgent.name,
           builtin: editingTask.omniAgent.builtin,
+          icon: editingTask.omniAgent.icon,
         }
       : null);
   const startsFromSessionId = fromSession?.id ?? editingTask?.sourceSessionId ?? null;
@@ -2706,7 +2707,11 @@ function ScheduledTaskDialogContent({
                                 >
                                   Agent
                                 </span>
-                                <AutomationAgentIcon agent={agentTarget} className="size-4" />
+                                <AutomationAgentIcon
+                                  agent={agentTarget}
+                                  className="size-4"
+                                  size={16}
+                                />
                               </>
                             }
                             className={`${AUTOMATION_CONTROL_TRIGGER_CLASS_NAME} w-full`}
