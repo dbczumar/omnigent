@@ -578,13 +578,13 @@ def hand_off_line(
         recorded = f'I\'ve added "{title}" to your tasks.'
         if paused:
             return f"{recorded} It's paused for budget, so no work starts yet."
-        # Recorded isn't started: whether work runs is the tray's to show, as it happens.
-        return f"{recorded} Follow along in the tray."
+        # Recorded isn't started, so the line promises a report rather than progress.
+        return f"{recorded} It'll report back when it's done."
     if failure is not None:
         return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
     if paused:
-        return f"Handed to {via}, but it's paused for budget, so no work starts yet."
-    return f"Handed to {via}."
+        return f"Handed to {via}. It's paused for budget, so no work starts yet."
+    return f"Handed to {via}. It'll report back when it's done."
 
 
 _MANDATE_WRITE_ATTEMPTS = 3

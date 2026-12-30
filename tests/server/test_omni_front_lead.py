@@ -43,7 +43,7 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
     assert "**Here:**" in here
     for kind in ("read-only", "a question", "a lookup", "a summary", "a draft"):
         assert kind in here
-    assert "helper" in here and "Don't record a task" in here
+    assert "helper" in here and "so don't record one" in here
     assert "you did it here" in here
     # Work that others see, that takes long or that waits is filed first, then one line.
     for kind in ("pull request", "message", "another board", "few minutes", "wait on someone"):
@@ -69,9 +69,9 @@ def test_guidance_never_blocks_the_chat() -> None:
 
 def test_hand_off_line_is_one_line_naming_the_task() -> None:
     line = hand_off_line("Open a PR for the export fix.")
-    assert (
-        line
-        == 'I\'ve added "Open a PR for the export fix" to your tasks. Follow along in the tray.'
+    assert line == (
+        'I\'ve added "Open a PR for the export fix" to your tasks. '
+        "It'll report back when it's done."
     )
     assert "\n" not in line
 
@@ -82,7 +82,7 @@ def test_hand_off_line_at_the_limit_says_paused_not_started() -> None:
     assert own == (
         "I've added \"Open a PR\" to your tasks. It's paused for budget, so no work starts yet."
     )
-    assert handed == "Handed to Auto J, but it's paused for budget, so no work starts yet."
+    assert handed == "Handed to Auto J. It's paused for budget, so no work starts yet."
     assert all("started" not in line for line in (own, handed))
 
 
@@ -129,7 +129,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
             'I\'ve added "Open a PR for the session export fix" to your tasks. '
-            "Follow along in the tray."
+            "It'll report back when it's done."
         )
         assert "\n" not in receipt["reply"]
     finally:

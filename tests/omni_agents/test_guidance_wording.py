@@ -25,6 +25,8 @@ from omnigent.omni_agents.guidance import (
     SPECIALIST_CHAT_GUIDANCE,
     agent_purpose,
 )
+from omnigent.omni_agents.skills import SKILL_FILE
+from omnigent.omni_agents.system_skills import SYSTEM_SKILLS_DIR
 
 
 @pytest.mark.parametrize(
@@ -66,12 +68,32 @@ def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance
     assert "the question goes on its ticket as its ask" in text
 
 
-def test_a_job_with_several_steps_is_handed_off_not_run_in_the_chat() -> None:
-    # Only a recorded task shows in the agent's Tasks tab and on the Tasks page.
+def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
+    # A task is for work that needs tracking; a few minutes of local work needs none.
     _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
+    here = " ".join(modes.partition("- **Here:**")[2].partition("\n- ")[0].split())
+    assert "work only the person sees that the chat can finish in a few minutes" in here
+    assert "so don't record" in here
     hand_off = " ".join(modes.partition("- **Hand off:**")[2].partition("\n- ")[0].split())
-    assert "that has several steps" in hand_off
-    assert "never planned or worked through in this chat" in hand_off
+    assert "longer than a few minutes or has to wait on someone" in hand_off
+    assert "several steps" not in hand_off
+    assert "never planned or worked through in this chat" not in OMNI_GUIDANCE
+
+
+def test_a_follow_up_goes_on_its_task_or_the_chat_not_a_new_task() -> None:
+    _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
+    follow_up = " ".join(modes.partition("- **Follow-ups:**")[2].partition("\n- ")[0].split())
+    assert "a change to work done here is done here, unrecorded" in follow_up
+    assert "goes on that task, not a new one" in follow_up
+    assert "`omni-hand-off` skill" in follow_up
+
+
+def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
+    # The person doesn't know the word; a task's whereabouts is its own Tasks view.
+    assert re.search(r"\btray\b", OMNI_GUIDANCE, re.IGNORECASE) is None
+    assert "It'll report back when it's done." in OMNI_GUIDANCE
+    hand_off_skill = (SYSTEM_SKILLS_DIR / "omni-hand-off" / SKILL_FILE).read_text(encoding="utf-8")
+    assert re.search(r"\btray\b", hand_off_skill, re.IGNORECASE) is None
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
