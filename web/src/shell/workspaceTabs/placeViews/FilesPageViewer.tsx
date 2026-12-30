@@ -67,6 +67,8 @@ import { useChatStore } from "@/store/chatStore";
 
 import { WORKSPACE_SIDEBAR_LAYOUT, WORKSPACE_TOOLBAR_CLASS } from "../WorkspaceSidebarLayout";
 import { FileActionsMenu } from "./FileActionsMenu";
+import { ProjectFileTabViewer } from "@/projectHome/ProjectFileViewer";
+import { parseProjectFileTabPath } from "@/projectHome/projectFileViewerScope";
 
 export const SHOW_CHANGES_LABEL = "Show changes";
 
@@ -101,7 +103,23 @@ export interface FilesPageViewerProps {
   onOpenComment?: (commentId: string) => void;
 }
 
-export function FilesPageViewer({
+/** A project file's tab shows its project viewer; any other path shows the workspace file. */
+export function FilesPageViewer(props: FilesPageViewerProps) {
+  const projectFile = parseProjectFileTabPath(props.path);
+  if (projectFile)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <ProjectFileTabViewer
+          {...projectFile}
+          onClose={props.onClose}
+          toolbarTrailing={props.toolbarTrailing}
+        />
+      </div>
+    );
+  return <WorkspaceFilesPageViewer {...props} />;
+}
+
+function WorkspaceFilesPageViewer({
   conversationId,
   path,
   position,

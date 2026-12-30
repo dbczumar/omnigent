@@ -59,7 +59,7 @@ from omnigent.factory.recovery_asks import (
     STILL_DOWN_ASK_LABEL,
     router_is_down,
 )
-from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.runtime import IDENTITY_START_TIMEOUT_SECONDS, FactoryRuntime
 from omnigent.factory.stages import Stages, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
@@ -79,6 +79,7 @@ from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
 from omnigent.factory.ticket_card_status import _agent_state
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
+    TICKET_WORKER_LABEL_KEY,
     NoConnectedHostForRole,
     first_worker_at,
     open_ticket_worker,
@@ -136,6 +137,7 @@ from omnigent.stores.conversation_store import (
     RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
     ConversationStore,
+    runner_seen_is_fresh,
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY, is_session_closed
@@ -160,6 +162,9 @@ BOARD_REVIVE_WINDOW_S = 60 * 60
 #: deploy cuts it, is resumed without counting toward the cap: it wasn't failing on its own.
 #: Only so many such resumes in a window go uncounted, so a host that keeps dropping is flagged.
 BOARD_CUT_AFTER_S = 10 * 60
+#: How recently a board role must have written in its own session to count as still at work
+#: when its runner's signals say it stopped: a stale heartbeat mid-turn isn't a stop.
+BOARD_BUSY_WITHIN_S = 10 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
 _CHECK_SECONDS = 60
@@ -434,6 +439,9 @@ _RETRY_REPLY = re.compile(
 _NOT_A_RETRY = re.compile(r"\b(?:don'?t|do not|not yet|cancel)\b", re.IGNORECASE)
 #: How the watch's Stuck reason starts for a failure a restart wouldn't fix.
 _STOPPED_REASON = "Work on it stopped: "
+#: Stuck after a person's retry, until the restarted worker runs: a restart alone isn't
+#: recovery, and a worker that fails again is flagged and asked about afresh.
+_RETRYING_REASON = "Retrying, not running yet: "
 
 
 #: The start of the error a runner fails to start with when no host of the person's can run
@@ -493,6 +501,35 @@ def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int, what: str = "") -> st
     if what:
         seed = f"{seed}:{what}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+#: How many of a project's newest sessions are read for a role's other open sessions.
+_ROLE_SESSION_SCAN = 50
+
+
+def role_sessions(conversations: Any, project: Project, identity_id: str) -> list[Conversation]:
+    """The role's open sessions in *project*, most recently active first."""
+    if not project.user_id or not project.name:
+        return []
+    page = conversations.list_conversations(
+        limit=_ROLE_SESSION_SCAN,
+        kind="default",
+        owned_by=project.user_id,
+        project=project.name,
+        sort_by="updated_at",
+        order="desc",
+    )
+    return [
+        session
+        for session in page.data
+        if session.project_id == project.id
+        and (session.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY) == identity_id
+        # A ticket's own worker carries the role's label too, but isn't the role's session.
+        and TICKET_WORKER_LABEL_KEY not in (session.labels or {})
+        and session.parent_conversation_id is None
+        and not session.archived
+        and not is_session_closed(session.labels, session.title, conversation_id=session.id)
+    ]
 
 
 def _worker_item(item: Any) -> bool:
@@ -654,9 +691,12 @@ class FailureWatch:
         owned_projects: OwnedProjects | None = None,
         budget: BudgetWatch | None = None,
         start_role: StartRole | None = None,
+        repin_budget_stopped: Callable[[str], Awaitable[object]] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._factory = factory
+        # Moves a session whose last turn ran out of budget onto a model with budget.
+        self._repin_budget_stopped = repin_budget_stopped
         self._budget = budget
         self._conversations = conversations
         self._delivery = delivery
@@ -862,18 +902,47 @@ class FailureWatch:
                             _logger.warning("Failure watch couldn't read a reply", exc_info=True)
                         continue
                     role = assignee_role(ticket.labels)
-                    if (
+                    unworked = (
                         not role
                         # A task handed to another agent has no worker here: that agent owns it.
                         or label_value(ticket, HANDED_OFF_LABEL) is not None
                         or role in roles.retired
                         or role not in roles.names
+                    )
+                    if _retrying(ticket) and (
+                        unworked
                         or (
-                            has_label(ticket, STUCK_LABEL)
-                            and not has_label(ticket, URGENT_ASK_LABEL)
-                            # Read on, only so the flag lifts once its worker is back.
-                            and not _restart_flagged(ticket)
+                            ticket.stage_id == initial
+                            and not await asyncio.to_thread(
+                                worker_still_on, self._factory, project, ticket.id, role
+                            )
                         )
+                    ):
+                        # No worker here will run it, so the retry has nothing to wait for.
+                        await self._lift_retrying(
+                            project,
+                            ticket,
+                            EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+                            read_cycle(
+                                (
+                                    await asyncio.to_thread(
+                                        self._factory.tickets.list_events,
+                                        project.id,
+                                        ticket.id,
+                                        newest_first=True,
+                                        limit=_EVENTS_READ,
+                                    )
+                                ).items
+                            ).key,
+                            "No longer retrying: no worker here picks it up.",
+                        )
+                        continue
+                    if unworked or (
+                        has_label(ticket, STUCK_LABEL)
+                        and not has_label(ticket, URGENT_ASK_LABEL)
+                        # Read on, only so the flag lifts once its worker is back.
+                        and not _restart_flagged(ticket)
+                        and not _retrying(ticket)
                     ):
                         continue
                     # A first-stage ticket nobody started has no worker to keep up yet.
@@ -939,11 +1008,15 @@ class FailureWatch:
             # Under the lock: a flag changed since it was read is someone else's to settle.
             if expected is None or label_value(locked, STUCK_LABEL) != expected:
                 return TicketChange()
+            cause = expected.removeprefix(_STOPPED_REASON)
             return TicketChange(
                 labels=[
-                    label
-                    for label in locked.labels
-                    if label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL)
+                    *(
+                        label
+                        for label in locked.labels
+                        if label.get("key") not in (STUCK_LABEL, NEEDS_HUMAN_LABEL)
+                    ),
+                    {"key": STUCK_LABEL, "value": f"{_RETRYING_REASON}{cause}"[:200]},
                 ],
                 payload={
                     "text": "Trying it again, as asked.",
@@ -967,10 +1040,24 @@ class FailureWatch:
         worker = await self._worker(project, ticket, role, roles) if role else None
         if worker is not None:
             try:
-                await asyncio.to_thread(undo_budget_fallback, self._conversations, worker.id)
+                moved = await asyncio.to_thread(
+                    undo_budget_fallback, self._conversations, worker.id
+                )
             except Exception:
                 _logger.warning("Couldn't move a retried worker back", exc_info=True)
+                moved = None
+            if moved is None:
+                await self._repin_worker(worker.id)
         return True
+
+    async def _repin_worker(self, session_id: str) -> None:
+        """Move a worker still pinned to a model out of budget onto one with budget."""
+        if self._repin_budget_stopped is None:
+            return
+        try:
+            await self._repin_budget_stopped(session_id)
+        except Exception:
+            _logger.warning("Couldn't move a worker off a model out of budget", exc_info=True)
 
     async def _end_wait(self, project: Project, stages: Stages, ticket: Ticket) -> Ticket:
         """*ticket* with its wait cleared when the wait is over, else as it was.
@@ -1845,6 +1932,7 @@ class FailureWatch:
         progress = genuine_activity(events)
         last_progress = progress.created_at if progress is not None else ticket.created_at
         worker = await self._worker(project, ticket, role, roles)
+        seen = None
         if worker is not None:
             # A worker that is busy in its session, opening a pull request or running tools,
             # is making progress though it hasn't written on the ticket yet.
@@ -1901,6 +1989,34 @@ class FailureWatch:
                 )
             return
         if found.health == "ok":
+            if _retrying(ticket):
+                # Up isn't enough after a retry: only a turn shows the failure is past.
+                # Since its restart, or since the retry when it wasn't down to restart.
+                since = (
+                    (cycle.last_try_at, cycle.last_try_position)
+                    if cycle.tries
+                    else _retried_at(events)
+                )
+                if since is not None and (
+                    (worker is not None and _agent_state(worker, int(now)) == "running")
+                    # Times are whole seconds, and the restart comes a pass after the failure.
+                    or (seen is not None and seen >= since[0])
+                    # Only the worker's own lines: a person's or coordinator's aren't a turn.
+                    or (
+                        progress is not None
+                        and progress.position > since[1]
+                        and worker is not None
+                        and progress.actor.session_id == worker.id
+                    )
+                ):
+                    await self._lift_retrying(
+                        project,
+                        ticket,
+                        actor,
+                        cycle.key,
+                        "Not stuck: the worker is running again.",
+                    )
+                return
             # Running again isn't enough: a stalled worker can run and still do nothing.
             if (
                 cycle.tries
@@ -2056,6 +2172,9 @@ class FailureWatch:
         *wait_ended* is why the ticket's wait on another ticket ended while its worker was
         down, which the restarted worker is told rather than woken for separately.
         """
+        if worker is not None:
+            # A model the worker is pinned to whose budget ran out would only fail it again.
+            await self._repin_worker(worker.id)
         if self._reconcile is not None and (worker is None or worker.archived):
             try:
                 await self._reconcile(project.id, ticket.id)
@@ -2264,10 +2383,17 @@ class FailureWatch:
             key = (project.id, identity_id)
             session_id = roles.sessions.get(identity_id)
             session = await self._session(session_id) if session_id else None
+            if session is None or (session.host_id is None and session.runner_id is None):
+                runnable = await self._adopt_runnable(project, identity_id, label, session)
+                if runnable is not None:
+                    session_id, session = runnable.id, runnable
+                    revived = True
             # The same judgement a worker gets: a missing, closed, archived or disconnected
             # session is down; an idle one is fine.
             now = self._clock()
             found = assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
+            if found.health == "dead" and await self._still_at_work(session, now):
+                found = Assessment("ok")
             if found.health != "dead":
                 self._gave_up.discard(key)
                 self._no_host_asked.discard(key)
@@ -2365,6 +2491,65 @@ class FailureWatch:
         if not revived:
             return roles
         return await asyncio.to_thread(project_roles, self._factory.identities, project)
+
+    async def _adopt_runnable(
+        self, project: Project, identity_id: str, label: str, current: Conversation | None
+    ) -> Conversation | None:
+        """Point the role at another of its open sessions that is at work, when its own has none.
+
+        A role has one session. One left without its pointer, or replaced by a session that
+        never got a host, would otherwise run beside a new start or not run at all. The
+        hostless session it replaces has no runner to stop, so it is archived.
+        """
+        try:
+            sessions = await asyncio.to_thread(
+                role_sessions, self._conversations, project, identity_id
+            )
+        except Exception:
+            _logger.warning("Failure watch couldn't list the %s's sessions", label, exc_info=True)
+            return None
+        now = self._clock()
+        if current is not None and now - current.created_at < IDENTITY_START_TIMEOUT_SECONDS:
+            # A start still binding its host isn't hostless yet.
+            return None
+        runnable = None
+        for session in sessions:
+            if session.host_id is None or (current is not None and session.id == current.id):
+                continue
+            fresh = session.runner_id is not None and runner_seen_is_fresh(
+                session.runner_last_seen, int(now)
+            )
+            seen = None if fresh else await self._worker_seen(session.id)
+            if fresh or (seen is not None and now - seen < BOARD_BUSY_WITHIN_S):
+                runnable = session
+                break
+        if runnable is None:
+            return None
+        if not await asyncio.to_thread(
+            self._factory.identities.set_active_session,
+            project.id,
+            identity_id,
+            runnable.id,
+            expected=current.id if current is not None else None,
+        ):
+            return None
+        _logger.info("Failure watch gave the %s back its running session %s", label, runnable.id)
+        if current is not None and not current.archived:
+            await asyncio.to_thread(
+                self._conversations.update_conversation, current.id, archived=True
+            )
+        return await self._session(runnable.id)
+
+    async def _still_at_work(self, session: Conversation | None, now: float) -> bool:
+        """Whether a board role whose runner looks gone still wrote in its session lately.
+
+        Only the runner's own signals, a stale heartbeat or a dropped connection, are doubted:
+        a closed, archived or failed session is down whatever it wrote.
+        """
+        if session is None or _agent_state(session, int(now)) not in ("unknown", "disconnected"):
+            return False
+        seen = await self._worker_seen(session.id)
+        return seen is not None and now - seen < BOARD_BUSY_WITHIN_S
 
     def _cooling(self, project_id: str, identity_id: str) -> bool:
         """Whether *identity_id* was revived less than a cooldown ago on this project."""
@@ -2929,6 +3114,30 @@ class FailureWatch:
         if written is not None and written[1]:
             self._factory.ticket_events_written(written[0], written[1])
 
+    async def _lift_retrying(
+        self, project: Project, ticket: Ticket, actor: EventActor, cycle: str, text: str
+    ) -> None:
+        """Lift a retried task's Stuck flag: its restarted worker runs, or none here will."""
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not _retrying(locked):
+                return TicketChange()
+            return TicketChange(
+                labels=[label for label in locked.labels if not _retrying_label(label)],
+                payload={
+                    "text": text,
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    # Ends the cycle, so a later failure gets its restarts again.
+                    MARKER_KEY: {"kind": "recovered", "cycle": cycle},
+                },
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
     async def _withdraw_restart_flag(
         self, project: Project, ticket: Ticket, actor: EventActor, flag: TicketEvent
     ) -> None:
@@ -2977,13 +3186,15 @@ class FailureWatch:
             # Under the ticket's lock, so concurrent passes flag it once. An Urgent ticket's
             # early ask gives way to the flag that follows it, which says what happened since.
             urgent_ask = has_label(locked, URGENT_ASK_LABEL)
-            if not urgent_ask and (
-                has_label(locked, STUCK_LABEL) or has_label(locked, NEEDS_HUMAN_LABEL)
+            # A retry's flag gives way to what happened since, with a new ask.
+            current = [label for label in locked.labels if not _retrying_label(label)]
+            if not urgent_ask and any(
+                label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in current
             ):
                 return TicketChange()
             if urgent_ask and marker.get("kind") == "urgent_asked":
                 return TicketChange()
-            labels = _without_urgent_ask(locked.labels) if urgent_ask else [*locked.labels]
+            labels = _without_urgent_ask(current) if urgent_ask else current
             if any(label.get("key") in (STUCK_LABEL, NEEDS_HUMAN_LABEL) for label in labels):
                 # Someone asked their own question since: it stands, and the ask just ends.
                 return TicketChange(labels=labels)
@@ -3055,6 +3266,26 @@ class FailureWatch:
 
 def _tries(count: int) -> str:
     return f"{count} restart{'s' if count != 1 else ''}"
+
+
+def _retrying_label(label: dict[str, Any]) -> bool:
+    return label.get("key") == STUCK_LABEL and str(label.get("value") or "").startswith(
+        _RETRYING_REASON
+    )
+
+
+def _retried_at(events: Sequence[TicketEvent]) -> tuple[int, int] | None:
+    """When and at which position a person's retry was written, newest first."""
+    for event in sorted(events, key=lambda event: event.position, reverse=True):
+        marker = event.payload.get(MARKER_KEY) if isinstance(event.payload, dict) else None
+        if isinstance(marker, dict) and marker.get("kind") == "retry":
+            return event.created_at, event.position
+    return None
+
+
+def _retrying(ticket: Ticket) -> bool:
+    """*ticket* was retried by a person and its restarted worker hasn't run yet."""
+    return any(_retrying_label(label) for label in ticket.labels)
 
 
 def _may_retry_on_reply(ticket: Ticket) -> bool:

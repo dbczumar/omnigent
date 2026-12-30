@@ -607,7 +607,8 @@ describe("AgentActivityTray", () => {
     mockAutomations([automation({ id: "g1", name: "Gmail emails" })]);
     renderTray();
     const tray = screen.getByTestId("agent-activity-tray");
-    expect(within(tray).getAllByRole("button")).toHaveLength(5);
+    // Five task chips and the source chip, which opens its automation.
+    expect(within(tray).getAllByRole("button")).toHaveLength(6);
     expect(within(tray).getByTestId("agent-activity-watch")).toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-more")).toBeNull();
   });
@@ -868,8 +869,15 @@ describe("AgentActivityTray", () => {
     // The full automation name is the chip's title, and its accessible name also carries the
     // visible age, so a screen reader hears what is shown.
     expect(watch).toHaveAttribute("title", "Gmail emails");
-    expect(screen.getByRole("img", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
+    expect(screen.getByRole("button", { name: "Gmail emails, checked 4m ago" })).toBe(watch);
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
+  });
+
+  it("opens the watch's automation, with its runs, from its chip", async () => {
+    mockAutomations([automation({ id: "g 1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
+    renderTray();
+    await userEvent.click(screen.getByRole("button", { name: "Gmail emails, checked 4m ago" }));
+    expect(navigate).toHaveBeenCalledWith("/automations/g%201");
   });
 
   it("shows the spinner in place of the icon and no age while a check runs", () => {
@@ -878,7 +886,49 @@ describe("AgentActivityTray", () => {
     const watch = screen.getByTestId("agent-activity-watch");
     expect(within(watch).getByTestId("running-dot")).toBeInTheDocument();
     expect(within(watch).queryByText("4m")).toBeNull();
-    expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
+    expect(screen.getByRole("button", { name: "Gmail emails, checking" })).toBe(watch);
+  });
+
+  it("shows a scheduled watch of a source beside an event watch", () => {
+    mockAutomations([
+      automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 }),
+      automation({
+        id: "s1",
+        name: "Weekday Slack watch",
+        prompt: "Check my Slack for work I need to do.",
+        sessionMode: "new",
+        rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0",
+        lastCheckedAt: null,
+        lastRunAt: NOW_S - 120,
+        nextRunAt: "2026-12-31T17:00:00Z",
+      }),
+    ]);
+    renderTray();
+    const watches = screen.getAllByTestId("agent-activity-watch");
+    expect(watches.map((watch) => watch.textContent)).toEqual(["Gmail4m", "Slack2m"]);
+    expect(screen.getByRole("button", { name: "Weekday Slack watch, checked 2m ago" })).toBe(
+      watches[1],
+    );
+  });
+
+  it("counts a scheduled watch in Watching N on a phone", () => {
+    vi.mocked(useIsMobileViewport).mockReturnValue(true);
+    mockAutomations([
+      automation({ id: "g1" }),
+      automation({
+        id: "s1",
+        name: "Weekday Slack watch",
+        prompt: "Check my Slack.",
+        sessionMode: "new",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        lastRunStatus: "running",
+      }),
+    ]);
+    // Too narrow for both source chips, so a phone merges them.
+    layOutTray(120);
+    renderTray();
+    const watching = screen.getByRole("button", { name: "Watching 2 sources, checking" });
+    expect(within(watching).getByTestId("running-dot")).toBeInTheDocument();
   });
 
   it("leaves out watches of other agents and automations that aren't triggers", () => {
@@ -906,7 +956,7 @@ describe("AgentActivityTray", () => {
     );
   });
 
-  it("puts task chips left of source chips, and a source chip is not a button", async () => {
+  it("puts task chips left of source chips", async () => {
     mockAutomations([automation({ id: "g1", name: "Omnigent PagerDuty on-call investigator" })]);
     vi.mocked(listScheduledTaskRuns).mockResolvedValue([run({ id: "t9", added: false })]);
     mockAgentTasks([
@@ -922,7 +972,9 @@ describe("AgentActivityTray", () => {
       await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
     ).toBeVisible();
     expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
-    expect(within(sources).queryByRole("button")).toBeNull();
+    expect(within(sources).getAllByRole("button")).toEqual([
+      within(sources).getByTestId("agent-activity-watch"),
+    ]);
     // The task group comes before the source group in the DOM, which is the left-to-right order.
     expect(tasks.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

@@ -50,6 +50,7 @@ from omnigent.server.routes._sessions.helpers import (
     _apply_pending_policy_ask_writes,
     _persist_approval_card_permission_mode,
     _save_card_standing_approval,
+    _save_card_verdict,
 )
 from omnigent.server.routes._sessions.orchestration import (
     _resolve_elicitation,
@@ -113,6 +114,9 @@ async def answer_elicitation(
         conversation_store=conversation_store,
     )
     await _save_card_standing_approval(factory, conv, card, resolve_data, user_id=user_id)
+    await _save_card_verdict(
+        session_id, card, resolve_data, user_id=user_id, conversation_store=conversation_store
+    )
     await settle_pending_count_writes()
     # Apply any policy writes deferred by the relay tool-call ASK gate
     # (e.g. a cost-budget checkpoint) now that the verdict is in.

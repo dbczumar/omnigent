@@ -415,6 +415,46 @@ async def test_an_uncited_skill_write_on_an_editors_task_waits_for_the_requester
             stop()
 
 
+async def test_citing_a_task_shares_a_skill_only_on_a_managers_task(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, project_id, unregister = await _setup(client_for, db_uri)
+    try:
+        factory = client._transport.app.state.factory
+        alice_task = await _task(client, _session(db_uri, project_id, ALICE), "Sign in to GTM")
+        bob_task = await _task(client, _session(db_uri, project_id, BOB), "Sign in to CRM")
+        for task, kind in ((bob_task, "ticket"), (bob_task, "work_result")):
+            failed, asked = await _call(
+                client,
+                worker_for(db_uri, project_id, task),
+                "omni_skill_write",
+                name=f"crm-sign-in-{kind.replace('_', '-')}",
+                description="Signing in to the CRM",
+                instructions="1. Open the CRM.\n",
+                source={"kind": kind, "ref": task},
+            )
+            # Only Bob and Managers see his task, so the skill waits for his OK.
+            assert not failed and asked["status"] == "needs_ok", asked
+        names = [s.name for s in read_skills(factory, project_id)]
+        assert not [name for name in names if name.startswith("crm-sign-in")]
+
+        failed, made = await _call(
+            client,
+            worker_for(db_uri, project_id, alice_task),
+            "omni_skill_write",
+            name="gtm-sign-in",
+            description="Signing in to GTM",
+            instructions="1. Use the gtm profile.\n",
+            source={"kind": "ticket", "ref": alice_task},
+        )
+        assert not failed and made["status"] == "created", made
+        assert "gtm-sign-in" in [s.name for s in read_skills(factory, project_id)]
+    finally:
+        for stop in unregister:
+            stop()
+
+
 async def test_a_cited_skill_write_on_a_task_applies_but_cannot_replace_a_managers_skill(
     client_for: Any,  # noqa: F811
     db_uri: str,

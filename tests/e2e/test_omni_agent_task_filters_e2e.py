@@ -2,8 +2,9 @@
 
 Starts a real ``omnigent server`` subprocess with Factory on and header auth, shares one
 agent with two requesters, and drives ``/v1/factory/tasks`` over HTTP: Mine is only the
-caller's requests, All is a Manager's view of everyone's with who asked, an Editor can't
-get All, and Omni, which the panel shows no filters for, is its owner's central list.
+caller's requests, All is a Manager's view of everyone's with who asked, an Editor's All is
+only their own requests, and Omni, which the panel shows no filters for, is its owner's
+central list.
 """
 
 from __future__ import annotations
@@ -70,8 +71,10 @@ async def test_a_shared_agents_task_filters_keep_each_requesters_tasks_their_own
         erins: EDITOR,
     }
 
-    refused = await _tasks(client, board, "all", EDITOR)
-    assert refused.status_code == 403, refused.text
+    # An Editor's All is their own requests and their projects' tasks, not others' requests.
+    editors = await _tasks(client, board, "all", EDITOR)
+    assert editors.status_code == 200, editors.text
+    assert {row["id"] for row in editors.json()["data"]} == {erins}
 
     # Omni is its owner's alone; the panel shows no filters.
     listed = await client.get("/v1/omni-agents", headers=_as(ALICE))

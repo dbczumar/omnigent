@@ -11,12 +11,14 @@ import { useBoardAgent } from "@/shell/agentTasks/useBoardAgent";
 import { useAgentTasks } from "@/shell/agentTasks/AgentTasksPanel";
 import {
   checkedAgeLabel,
+  isWatchChecking,
   runningTasksOf,
   runningWorkStartedAt,
   startedAgoLabel,
   tasksFiledByWatches,
   watchSourceLabel,
   watchAccessibleName,
+  watchCheckedAt,
   watchSourceOf,
   workerSessionIds,
   workerSessionsOf,
@@ -51,7 +53,7 @@ const NO_ROWS: readonly GlobalTask[] = [];
 const CHIP_CLASS =
   "flex min-w-[4.5rem] shrink items-center justify-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
 
-/** A source chip is display only. Its label truncates when the row is too narrow for it. */
+/** A source chip opens its automation. Its label truncates when the row is too narrow for it. */
 const WATCH_CHIP_CLASS =
   "flex min-w-0 shrink items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
 
@@ -235,7 +237,9 @@ function AgentActivityRow({
           {fit.sourcesMerged ? (
             <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} setHold={setHold} />
           ) : (
-            watches.map((watch) => <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />)
+            watches.map((watch) => (
+              <WatchChip key={watch.id} watch={watch} nowMs={nowMs} navigate={navigate} />
+            ))
           )}
         </div>
       )}
@@ -445,29 +449,39 @@ function TaskHoverDetail({
   );
 }
 
-function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
+/** A watch's chip; it opens the automation, whose page lists its runs. */
+function WatchChip({
+  watch,
+  nowMs,
+  navigate,
+}: {
+  watch: ScheduledTask;
+  nowMs: number;
+  navigate: (to: string) => void;
+}) {
   const source = watchSourceOf(watch);
   const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
   // A check in progress shows its spinner, and no age until it finishes.
   // An empty age, from a timestamp that can't be read, shows nothing, as no age does.
-  const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs) || null;
-  const accessibleName = watchAccessibleName(watch.name, age, watch.checking === true);
+  const age = isWatchChecking(watch) ? null : checkedAgeLabel(watchCheckedAt(watch), nowMs) || null;
+  const accessibleName = watchAccessibleName(watch.name, age, isWatchChecking(watch));
   return (
-    <span
-      role="img"
+    <button
+      type="button"
       data-testid="agent-activity-watch"
       title={watch.name}
       aria-label={accessibleName}
-      className={WATCH_CHIP_CLASS}
+      className={cn(WATCH_CHIP_CLASS, "cursor-pointer hover:text-foreground", TOUCH_TARGET_CLASS)}
+      onClick={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
     >
-      {watch.checking ? (
+      {isWatchChecking(watch) ? (
         <RunningDot className="size-3" />
       ) : (
         <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
       )}
       <span className="min-w-0 truncate">{watchSourceLabel(watch)}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
-    </span>
+    </button>
   );
 }
 
@@ -633,7 +647,7 @@ function WatchingMenu({
 }) {
   useReleaseHoldOnUnmount("watching", setHold);
   const isMobile = useIsMobileViewport();
-  const checking = watches.some((watch) => watch.checking);
+  const checking = watches.some(isWatchChecking);
   return (
     <DropdownMenu onOpenChange={(open) => setHold("watching", open)}>
       <DropdownMenuTrigger asChild>
@@ -670,7 +684,7 @@ function WatchingMenu({
               className="mobile-touch-target"
               onSelect={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
             >
-              {watch.checking ? (
+              {isWatchChecking(watch) ? (
                 <RunningDot className="size-3" />
               ) : (
                 <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
@@ -693,9 +707,10 @@ function WatchingMenu({
 
 /** "Checking now", "2 min ago", or "Not checked yet". */
 function lastCheckedLabel(watch: ScheduledTask, nowMs: number): string {
-  if (watch.checking) return "Checking now";
-  if (watch.lastCheckedAt == null) return "Not checked yet";
-  return startedAgoLabel(watch.lastCheckedAt * 1000, nowMs);
+  if (isWatchChecking(watch)) return "Checking now";
+  const checkedAt = watchCheckedAt(watch);
+  if (checkedAt == null) return "Not checked yet";
+  return startedAgoLabel(checkedAt * 1000, nowMs);
 }
 
 /**
@@ -725,7 +740,9 @@ function TraySizers({
         </span>
       ))}
       {watches.map((watch) => {
-        const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs) || null;
+        const age = isWatchChecking(watch)
+          ? null
+          : checkedAgeLabel(watchCheckedAt(watch), nowMs) || null;
         return (
           <span key={`source-${watch.id}`} data-tray-size="source" className={WATCH_CHIP_CLASS}>
             <span className="size-3 shrink-0" />

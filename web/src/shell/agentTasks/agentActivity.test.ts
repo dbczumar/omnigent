@@ -12,14 +12,17 @@ import {
   checkedAgeLabel,
   isTicketWorkerOf,
   isWatchAutomation,
+  isWatchChecking,
   isWorkingSession,
   JUST_FILED_MS,
   runningTasksOf,
   runningWorkStartedAt,
+  scheduledWatchSource,
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
   watchAccessibleName,
+  watchCheckedAt,
   watchSourceLabel,
   watchSourceOf,
   oldestStampedBlockS,
@@ -88,6 +91,76 @@ describe("watches", () => {
   it("finds the source template a watch reads", () => {
     expect(watchSourceOf(task({ prompt: GMAIL }))?.source).toBe("gmail");
     expect(watchSourceOf(task({ prompt: "Plain prompt." }))).toBeNull();
+  });
+});
+
+describe("scheduled watches", () => {
+  const WEEKDAYS = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9,13,17;BYMINUTE=0";
+  const slack = task({
+    id: "slack",
+    name: "Weekday Slack watch: what needs me",
+    prompt: "Check my messages for work I need to do.",
+    rrule: WEEKDAYS,
+    nextRunAt: "2026-12-31T17:00:00Z",
+    omniAgentId: "b",
+  });
+  const scheduled = (overrides: Partial<ScheduledTask>) =>
+    task({ rrule: WEEKDAYS, nextRunAt: "2026-12-31T17:00:00Z", ...overrides });
+
+  it("counts a recurring automation that names a source as watching it", () => {
+    expect(scheduledWatchSource(slack)).toBe("slack");
+    expect(scheduledWatchSource(scheduled({ prompt: "Look through my gmail inbox." }))).toBe(
+      "gmail",
+    );
+    expect(
+      scheduledWatchSource(scheduled({ prompt: "Check new invites on Google  Calendar." })),
+    ).toBe("google_calendar");
+    expect(scheduledWatchSource(scheduled({ prompt: "Monitor my linear tickets." }))).toBe(
+      "linear",
+    );
+    expect(watchSourceOf(slack)?.source).toBe("slack");
+  });
+
+  it("takes the source the name names before the prompt's, and the first one named", () => {
+    const both = scheduled({ name: "Check Jira and Slack", prompt: "Check Gmail." });
+    expect(scheduledWatchSource(both)).toBe("jira");
+    expect(scheduledWatchSource(scheduled({ name: "Daily", prompt: "Check Gmail." }))).toBe(
+      "gmail",
+    );
+  });
+
+  it("leaves out one-time runs, unscheduled automations and ones that name no source", () => {
+    expect(scheduledWatchSource({ ...slack, rrule: "FREQ=DAILY;COUNT=1" })).toBeNull();
+    expect(scheduledWatchSource({ ...slack, rrule: null })).toBeNull();
+    expect(
+      scheduledWatchSource(task({ prompt: "Summarize the week.", rrule: WEEKDAYS })),
+    ).toBeNull();
+    // "linear" as an everyday word is not the service.
+    expect(
+      scheduledWatchSource(task({ prompt: "Fit a linear model to sales.", rrule: WEEKDAYS })),
+    ).toBeNull();
+  });
+
+  it("keeps the scheduled watches filed on the agent's board", () => {
+    const filed = task({ ...slack, id: "filed", omniAgentId: null, projectId: "b" });
+    const other = task({ ...slack, id: "other", omniAgentId: "x", projectId: "x" });
+    // Another agent's automation filed on this board is that agent's watch.
+    const onBoard = task({ ...slack, id: "on-board", omniAgentId: "x", projectId: "b" });
+    expect(watchesOfAgent("b", [slack, filed, other, onBoard]).map((t) => t.id)).toEqual([
+      "slack",
+      "filed",
+    ]);
+  });
+
+  it("checks its source each time it runs", () => {
+    const ran = { ...slack, lastRunAt: NOW_S - 60, lastCheckedAt: null };
+    expect(watchCheckedAt(ran)).toBe(NOW_S - 60);
+    expect(isWatchChecking({ ...ran, lastRunStatus: "running" })).toBe(true);
+    expect(isWatchChecking({ ...ran, lastRunStatus: "succeeded" })).toBe(false);
+    // A trigger reports its own checks, which its runs don't stand for.
+    const trigger = task({ prompt: GMAIL, sessionMode: "continue", lastRunAt: NOW_S - 60 });
+    expect(watchCheckedAt(trigger)).toBeNull();
+    expect(isWatchChecking({ ...trigger, lastRunStatus: "running" })).toBe(false);
   });
 });
 
