@@ -2,14 +2,15 @@ r"""UI journey: an in-session effort pick must not replay onto the next created 
 
 A user changes the reasoning-effort picker *inside* an existing claude-native
 session, then creates a brand-new Claude Code session from the new-chat
-composer with its effort left at Default. The created session must come up
-with no effort override — only choices made in the create composer may
-configure it — and the initial prompt must be delivered into its terminal.
+composer with its effort left at the composer's preselected level (Medium for a
+plain chat, since #279). The created session must come up with that level only
+— choices made in the create composer may configure it, never the in-session
+pick — and the initial prompt must be delivered into its terminal.
 
 While the bug lives, the in-session pick is saved as an app-global sticky
 preference and silently re-applied to the newly created session right after
-creation: its persisted ``reasoning_effort`` flips from unset to the stale
-level even though the create composer showed Default, and the claude-native
+creation: its persisted ``reasoning_effort`` flips from the composer's level to the stale
+level even though the create composer showed Medium, and the claude-native
 launch picks the override up (the pane greets with "... with medium"; when the
 pane is already up the override arrives as an unrequested ``/effort`` command
 instead). The stays-unset assertion below fails exactly there.
@@ -49,8 +50,11 @@ _SEED_IN_PANE_TIMEOUT_S = 120.0
 # replay lands before/at bind — well before the pane settles — so this window
 # only pads the healthy path.
 _EFFORT_SETTLE_S = 10.0
-# The stale level picked in the existing session; any non-default level works.
-_STALE_EFFORT = "medium"
+# The stale level picked in the existing session. It must differ from the level a
+# new chat preselects, or a replay could not be told apart from the healthy path.
+_STALE_EFFORT = "high"
+# A plain new chat preselects the host's strongest model at Medium (#279).
+_LANDING_EFFORT = "medium"
 
 _EFFORT_PILL = '[data-testid="composer-agent-effort-value"]'
 
@@ -240,14 +244,15 @@ def test_created_session_keeps_default_effort_after_in_session_pick(
     native_claude_mock_session: tuple[str, str],
     local_host: subprocess.Popen[str],
 ) -> None:
-    """A new session created with Default effort must not inherit a stale pick.
+    """A new session must not inherit an effort picked in another session.
 
-    Journey: in claude-native session B change the Effort picker to Medium →
-    open the new-chat composer, keep effort at Default, type an initial prompt,
-    create the session → the created session keeps ``reasoning_effort`` unset,
-    its composer shows no effort override, and the initial prompt reaches its
-    terminal. Fails while the stale in-session pick is replayed onto the
-    created session right after creation.
+    Journey: in claude-native session B change the Effort picker to High →
+    open the new-chat composer, keep its preselected effort, type a prompt,
+    create the session → the created session keeps the create composer's
+    Medium effort (never the in-session High), its composer does not show the
+    stale level, and the initial prompt reaches its terminal. Fails while the
+    stale in-session pick is replayed onto the created session right after
+    creation.
     """
     base_url, session_b = native_claude_mock_session
     marker = f"seedmark-{os.urandom(4).hex()}"
@@ -272,14 +277,14 @@ def test_created_session_keeps_default_effort_after_in_session_pick(
     selected_model = page.get_by_test_id("new-chat-landing-agent-models").locator(
         '[role="menuitemcheckbox"][aria-checked="true"]'
     )
-    effort_default = page.get_by_test_id("new-chat-landing-agent-effort-default")
+    effort_landing = page.get_by_test_id(f"new-chat-landing-agent-effort-{_LANDING_EFFORT}")
     expect(selected_model).to_have_count(1, timeout=30_000)
     expect(selected_model).to_be_visible()
-    expect(effort_default).to_be_visible(timeout=30_000)
-    expect(effort_default).to_have_attribute("aria-checked", "true")
+    expect(effort_landing).to_be_visible(timeout=30_000)
+    expect(effort_landing).to_have_attribute("aria-checked", "true")
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
-    _log.info("landing composer: Claude Code selected, model + effort left at Default")
+    _log.info("landing composer: Claude Code selected, model + effort left at the preselect")
 
     landing_input.fill(f"Context marker {marker}. Summarize this repository's README.")
     submit = page.get_by_test_id("new-chat-landing-submit")
@@ -321,20 +326,21 @@ def test_created_session_keeps_default_effort_after_in_session_pick(
 
         # The reported failure: the created session's persisted effort is
         # rewritten to the stale in-session pick right after creation, even
-        # though the create composer showed Default.
+        # though the create composer showed Medium.
         deadline = time.time() + _EFFORT_SETTLE_S
         while time.time() < deadline:
             leaked = _session_effort(base_url, created_id)
-            if leaked is not None:
+            if leaked is not None and leaked != _LANDING_EFFORT:
                 pill = page.locator(_EFFORT_PILL)
                 pill_text = pill.inner_text() if pill.count() else "(no effort pill)"
                 raise AssertionError(
                     f"created session {created_id} had its reasoning effort silently "
                     f"set to {leaked!r} after creation (composer effort pill shows "
                     f"{pill_text!r}): the previous session's in-session pick was "
-                    "replayed onto it although the create composer showed Default"
+                    f"replayed onto it although the create composer showed {_LANDING_EFFORT!r}"
                 )
             time.sleep(0.5)
+        assert _session_effort(base_url, created_id) == _LANDING_EFFORT
 
         # The composer must not claim the stale level either. The pill renders
         # only when a session effort is set, so the healthy path has no pill.
