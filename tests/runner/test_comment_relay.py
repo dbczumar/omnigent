@@ -41,6 +41,7 @@ from omnigent.harnesses.claude_native import bridge
 from omnigent.harnesses.claude_native.bridge import (
     BRIDGE_ID_LABEL_KEY,
     bridge_dir_for_bridge_id,
+    claude_connected_to_bridge,
     prepare_bridge_dir,
 )
 from omnigent.inner.datamodel import TerminalEnvSpec
@@ -2153,6 +2154,96 @@ async def test_first_claude_turn_waits_until_claude_lists_the_new_relay(
                 assert relist_waits[0] > 0
             finally:
                 relisted.set()
+                await client.delete(f"/v1/sessions/{session_id}")
+    finally:
+        shutil.rmtree(bridge_dir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_claude_turn_waits_until_claude_connects_to_the_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh Claude's first prompt waits until Claude has connected to serve-mcp.
+
+    Claude Code takes a prompt while its MCP servers still connect, and until then it
+    can't find the Omnigent tools even by search. A Claude that never connects costs
+    one bounded wait, not one per turn.
+    """
+    from omnigent.runner import app as runner_app_mod
+
+    monkeypatch.setattr(runner_app_mod, "CLAUDE_MCP_CONNECT_WAIT_S", 2.0)
+    session_id = f"conv_{uuid.uuid4().hex[:12]}"
+    bridge_id = f"bridge_{uuid.uuid4().hex[:12]}"
+    bridge_dir = prepare_bridge_dir(bridge_id, workspace=tmp_path)
+    connected_at_delivery: list[bool] = []
+
+    class RecordingHarness(_ScriptedHarnessClient):
+        def stream(self, method: str, url: str, *, json: dict[str, Any], timeout: Any) -> Any:
+            connected_at_delivery.append(claude_connected_to_bridge(bridge_dir))
+            return super().stream(method, url, json=json, timeout=timeout)
+
+    events = [
+        _sse({"type": "response.created", "response": {"id": "resp_1"}}),
+        _sse({"type": "response.completed", "response": {"id": "resp_1"}}),
+    ]
+    harness = RecordingHarness(events * 3)
+    registry = _ReapableStubResourceRegistry(tmp_path)
+    claude_pane = make_test_terminal_instance("claude", "main", tmp_path)
+    registry.terminal_registry.get = (  # type: ignore[method-assign]
+        lambda conv, name, key: claude_pane if (conv, name) == (session_id, "claude") else None
+    )
+    spec = AgentSpec(
+        spec_version=1,
+        executor=ExecutorSpec(type="omnigent", config={"harness": "claude-native"}),
+    )
+    app = _switch_app(
+        tmp_path,
+        _SwitchableServerClient("agent", bridge_id),
+        {"agent": ResolvedSpec(spec=spec, workdir=tmp_path)},
+        process_manager=_FakeProcessManager(harness),
+        resource_registry=registry,
+    )
+
+    async def send_turn(client: httpx.AsyncClient) -> float:
+        started = asyncio.get_running_loop().time()
+        response = await client.post(
+            f"/v1/sessions/{session_id}/events",
+            json={
+                "type": "message",
+                "role": "user",
+                "agent_id": "agent",
+                "content": [{"type": "input_text", "text": "Introduce yourself"}],
+            },
+        )
+        assert response.status_code == 202, response.text
+        turn = app.state.active_turns.get(session_id)
+        if turn is not None:
+            await asyncio.wait_for(turn, timeout=10.0)
+        return asyncio.get_running_loop().time() - started
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runner"
+        ) as client:
+            try:
+                await _launch_bridged(client, session_id)
+                # serve-mcp is up; Claude answers its first tools/list half a second later.
+                (bridge_dir / "server.json").write_text('{"pid": 4242}')
+                asyncio.get_running_loop().call_later(
+                    0.5, (bridge_dir / "tools_listed.json").write_text, '{"pid": 4242}'
+                )
+                await send_turn(client)
+                assert connected_at_delivery == [True]
+
+                # A restarted serve-mcp that Claude never connects to: one wait, then none.
+                await asyncio.sleep(0.01)
+                (bridge_dir / "server.json").write_text('{"pid": 4343}')
+                assert not claude_connected_to_bridge(bridge_dir)
+                assert await send_turn(client) >= 2.0
+                assert await send_turn(client) < 1.0
+                assert connected_at_delivery[1:] == [False, False]
+            finally:
                 await client.delete(f"/v1/sessions/{session_id}")
     finally:
         shutil.rmtree(bridge_dir, ignore_errors=True)
