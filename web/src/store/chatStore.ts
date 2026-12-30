@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -3984,7 +3984,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       const serverOutage =
         !opts?.external &&
         posting &&
-        isServerOutage(err) &&
+        (isServerOutage(err) || isRunnerReattaching(err)) &&
         holdTarget !== null &&
         !opensSideChat &&
         !compacts &&

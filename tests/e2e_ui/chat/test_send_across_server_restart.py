@@ -1,13 +1,16 @@
 """A message sent while the server is down waits for it, then reaches the transcript once.
 
 A deploy restarts the server. A message sent during that window must not vanish: it stays
-visible as one waiting line, goes out once the server is back, and is answered.
+visible as one waiting line, goes out once the server is back, and is answered. A deploy can
+keep the server down for tens of seconds, and the runner reattaching after it refuses the resend
+as ``wrong_replica`` until it does, so the wait must hold through both.
 """
 
 from __future__ import annotations
 
 import os
 import signal
+import time
 
 import httpx
 import pytest
@@ -21,6 +24,8 @@ _REPLY = {"text": "Answered after the restart."}
 _WAITING_TITLE = "Reconnecting to the server"
 _RESTART_TOAST = "Omnigent is restarting"
 _QUEUED_CHIP = "Waiting for server"
+# Past the ten-second mark a deploy restart can reach.
+_LONG_OUTAGE_S = 20
 
 
 def _server_reachable(base_url: str) -> bool:
@@ -102,6 +107,57 @@ def test_a_message_sent_during_a_server_restart_is_answered_once(
     expect(page.get_by_test_id("working-indicator")).to_have_count(0)
     assert _stored_user_turns(base_url, session_id, _MARKER) == 1
     _shot(page, viewport, "after-reload")
+
+
+@pytest.mark.timeout(420)
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
+def test_a_message_sent_during_a_long_server_restart_is_answered_once(
+    page: Page,
+    seeded_session: tuple[str, str],
+    mock_llm_server_url: str,
+    viewport: tuple[int, int],
+) -> None:
+    base_url, session_id = seeded_session
+    restart_server = _server_state.get("restart_server")
+    if not callable(restart_server):
+        pytest.skip("requires the locally spawned restartable server")
+    httpx.patch(
+        f"{base_url}/v1/sessions/{session_id}",
+        json={"labels": {"omni_agent_thread": "agent-board"}},
+        timeout=20.0,
+    ).raise_for_status()
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+    configure_mock_llm(mock_llm_server_url, [_REPLY], match=_MARKER)
+    page.goto(f"{base_url}/c/{session_id}")
+    composer = page.get_by_role("textbox", name="Message the agent")
+    expect(composer).to_be_editable(timeout=60_000)
+
+    text = f"Ship the deploy notes. {_MARKER}"
+    composer.fill(text)
+    _stop_server(base_url)
+    page.get_by_role("button", name="Send", exact=True).click()
+    expect(page.get_by_text(_WAITING_TITLE)).to_be_visible(timeout=30_000)
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    _shot(page, viewport, "long-waiting")
+
+    time.sleep(_LONG_OUTAGE_S)
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(1)
+    expect(page.get_by_text(_QUEUED_CHIP)).to_be_visible()
+
+    restart_server()
+    expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=120_000)
+    expect(page.get_by_text(_WAITING_TITLE)).to_have_count(0)
+    expect(page.get_by_text("Something went wrong")).to_have_count(0)
+    expect(page.get_by_text("Send failed")).to_have_count(0)
+    poll_until(lambda: _stored_user_turns(base_url, session_id, _MARKER) == 1, timeout_s=60)
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0, timeout=60_000)
+    _shot(page, viewport, "long-answered")
+
+    page.reload()
+    expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=60_000)
+    expect(page.get_by_test_id("working-indicator")).to_have_count(0)
+    assert _stored_user_turns(base_url, session_id, _MARKER) == 1
+    _shot(page, viewport, "long-after-reload")
 
 
 def _shot(page: Page, viewport: tuple[int, int], moment: str) -> None:
