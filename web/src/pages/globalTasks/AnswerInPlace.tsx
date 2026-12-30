@@ -140,7 +140,8 @@ function AnswerApproval({
     <div
       className={cn(
         "flex flex-wrap items-center gap-2",
-        inline ? "shrink-0 justify-end" : "mt-1.5",
+        // On phones the 44px hit areas need a 20px gap from Reply's, or a tap between them is ambiguous.
+        inline ? "shrink-0 justify-end" : "mt-1.5 max-md:mt-2.5",
       )}
       data-testid={`answer-${taskId}`}
       data-prompt-read={loaded || undefined}
@@ -208,7 +209,8 @@ function AnswerThroughAgent({
     <div
       className={cn(
         "flex flex-wrap items-center gap-2",
-        inline ? "shrink-0 justify-end" : "mt-1.5",
+        // On phones the 44px hit areas need a 20px gap from Reply's, or a tap between them is ambiguous.
+        inline ? "shrink-0 justify-end" : "mt-1.5 max-md:mt-2.5",
       )}
       data-testid={`answer-${task.id}`}
       onClick={stop}
