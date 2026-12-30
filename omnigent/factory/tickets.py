@@ -200,6 +200,13 @@ _Hit = TypeVar("_Hit")
 _CODE_OR_LINK = re.compile(r"`[^`]*`|https?://\S+|\S*/\S+")
 _IDENTIFIER = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b", re.IGNORECASE)
 _PROSE_WORD = re.compile(r"[A-Za-z][A-Za-z'’-]+")
+#: A session named by its id, which a person can neither open nor act on. Hex ids hold a
+#: letter and numeric ones are long, so a count in prose isn't taken for one.
+_SESSION_ID_REFERENCE = re.compile(
+    r"\b(?:session|chat|conversation|thread)s?(?:\s+id)?\s*[:=#]?\s*[`'\"(]?"
+    r"(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,}|\d{10,})\b",
+    re.IGNORECASE,
+)
 _MENTION_AT = re.compile(r"(?<![\w@])@(?=[^\s@])")
 #: What an agent's text becomes when the secret scan fails, and the rule its audit names.
 _REDACTED_ALL = redaction.REDACTED_TEXT
@@ -489,8 +496,15 @@ def _audience(caller: FactoryCaller, requested: str | None, *, final: bool) -> s
     return "agents" if caller.source_session_id is not None else "human"
 
 
+def names_a_session(text: str) -> bool:
+    """Whether *text* names a session by its id."""
+    return _SESSION_ID_REFERENCE.search(text) is not None
+
+
 def final_update_problem(text: str) -> str | None:
     """Why *text* doesn't read as a final update written for a person, or ``None``."""
+    if names_a_session(text):
+        return "naming a session by its id, which they can't open or act on"
     if len(text.strip()) < FINAL_UPDATE_MIN_CHARS:
         return "too short to cover what was delivered, what it means, caveats and evidence"
     prose = _IDENTIFIER.sub(" ", _CODE_OR_LINK.sub(" ", text))
@@ -505,7 +519,8 @@ def _require_final_prose(text: str) -> None:
         raise _invalid(
             f"A final update is for the human, so it wasn't posted: it reads as {problem}. "
             "Say in a few plain sentences what was delivered or decided, what it means "
-            "for them, any caveats or follow-ups, and where the evidence is."
+            "for them, any caveats or follow-ups, and where the evidence is. Put a delivery "
+            "problem only engineers can fix in a comment for agents instead."
         )
 
 
