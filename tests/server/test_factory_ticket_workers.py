@@ -816,25 +816,3 @@ async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_on
     assert _coordinator(factory, project_id) == second
     restarted = conversations.get_conversation(second)
     assert restarted is not None and not restarted.archived
-
-
-async def test_a_board_role_start_replacing_its_live_session_starts_a_new_one(
-    client_for: Any,  # noqa: F811
-    db_uri: str,
-) -> None:
-    """A session that never ran the turn it was sent is set aside for a new one."""
-    client = client_for("factory")
-    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
-    factory = app.state.factory
-    conversations = SqlAlchemyConversationStore(db_uri)
-    project = factory.project(project_id)
-    assert project is not None
-    workers = TicketWorkers(app, factory)
-    first = _coordinator(factory, project_id)
-    assert first is not None
-
-    second = await workers.start_role(project, LEAD_IDENTITY_UUID, replacing=first)
-    assert second is not None and second != first
-    assert _coordinator(factory, project_id) == second
-    replaced = conversations.get_conversation(first)
-    assert replaced is not None and replaced.archived

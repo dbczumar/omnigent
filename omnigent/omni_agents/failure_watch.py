@@ -165,18 +165,6 @@ BOARD_CUT_AFTER_S = 10 * 60
 #: How recently a board role must have written in its own session to count as still at work
 #: when its runner's signals say it stopped: a stale heartbeat mid-turn isn't a stop.
 BOARD_BUSY_WITHIN_S = 10 * 60
-#: An idle coordinator with a ticket assigned to it untouched in the first stage this long
-#: is stalled, since a new ticket wakes it at once: it's woken, and started again if the
-#: wake moves nothing.
-LEAD_BACKLOG_S = 60
-#: A coordinator woken for its waiting tickets that neither runs nor touches them this long
-#: after is started fresh, since the turn it was sent never ran. Longer than one pass.
-LEAD_WAKE_GRACE_S = 2 * 60
-#: A ticket the coordinator was woken for is named in another wake only after this long, so
-#: one it leaves waiting on purpose isn't raised on every pass.
-LEAD_REWAKE_S = 60 * 60
-_LEAD_GAVE_UP_CAUSE = "doesn't take the tickets assigned to it, even when started again"
-_LEAD_GAVE_UP_REASON = f"the coordinator {_LEAD_GAVE_UP_CAUSE}"
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
 _CHECK_SECONDS = 60
@@ -245,10 +233,9 @@ ReplaceWorker = Callable[
 ]
 #: Sends a session's saved inputs on, starting its runner if it's gone: (session id).
 ResumeInputs = Callable[[str], Awaitable[Any]]
-#: Starts or resumes a board role's session: (project, identity id), and with ``replacing``
-#: a session id, retires that one so a new session starts. Returns the session id, or
-#: ``None`` when none was started.
-StartRole = Callable[..., Awaitable[str | None]]
+#: Starts or resumes a board role's session: (project, identity id). Returns the session id,
+#: or ``None`` when none was started.
+StartRole = Callable[[Project, str], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
@@ -675,34 +662,6 @@ def _reference(ticket: Ticket) -> str:
     return f"T-{ticket.number}" if ticket.number else f"ticket {ticket.id}"
 
 
-def lead_backlog_brief(tickets: Sequence[Ticket]) -> str:
-    """The turn that wakes a coordinator for the *tickets* assigned to it and left waiting."""
-    named = ", ".join(
-        f"{_reference(t)} “{' '.join(defuse_tags(t.title, WRAPPER_TAGS).split())[:120]}”"
-        for t in tickets[:10]
-    )
-    more = f" and {len(tickets) - 10} more" if len(tickets) > 10 else ""
-    return (
-        f"{watch_notice_header('Tickets waiting on you')}\n"
-        f"These tickets are assigned to you and haven't started: {named}{more}. "
-        "Hand each one, now, to whoever does that work, as your guidance says, or say on "
-        "the ticket why it waits."
-    )
-
-
-def _lead_handed_to_person(tickets: Sequence[Ticket]) -> bool:
-    """Whether a ticket carries the question that the coordinator never takes its tickets."""
-    return any(
-        (label_value(ticket, STUCK_LABEL) or "").startswith(_LEAD_GAVE_UP_REASON)
-        for ticket in tickets
-    )
-
-
-def _assignee_is(ticket: Ticket, identity_id: str) -> bool:
-    role = assignee_role(ticket.labels)
-    return bool(role) and identity_key(role) == identity_key(identity_id)
-
-
 def _anchor_ticket(tickets: Sequence[Ticket]) -> Ticket:
     """The task a board role's line or flag goes on: the oldest not already flagged.
 
@@ -756,16 +715,6 @@ class FailureWatch:
         self._gave_up: set[tuple[str, str]] = set()
         # Board roles no connected host can run: asked about once, until one can start again.
         self._no_host_asked: set[tuple[str, str]] = set()
-        # Each coordinator woken for its waiting tickets: when, its session then, and the
-        # tickets, by (project, identity); and when each ticket was last
-        # named in a wake.
-        self._lead_woken: dict[tuple[str, str], tuple[float, str, frozenset[str]]] = {}
-        self._lead_named_at: dict[tuple[str, str], float] = {}
-        # Coordinators handed to a person for leaving their tickets, until the flag is cleared.
-        self._lead_gave_up: set[tuple[str, str]] = set()
-        #: Coordinators whose restart started nothing, as when no connected host can run
-        #: them: when, and the session left in place, which keeps its flag until it works.
-        self._lead_unreplaced: dict[tuple[str, str], tuple[float, str]] = {}
         # Board roles whose revives and flag were read back from their tickets since start.
         self._revives_loaded: set[tuple[str, str]] = set()
         # Each board's open tasks and first stage as of this pass, for a board role's one flag.
@@ -2443,28 +2392,12 @@ class FailureWatch:
             # session is down; an idle one is fine.
             now = self._clock()
             found = assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
-            mid_turn = found.health == "dead" and await self._still_at_work(session, now)
-            if mid_turn:
+            if found.health == "dead" and await self._still_at_work(session, now):
                 found = Assessment("ok")
             if found.health != "dead":
                 self._gave_up.discard(key)
                 self._no_host_asked.discard(key)
-                if not (
-                    label == "coordinator"
-                    and session is not None
-                    and self._lead_flag_held(key, session.id, page.items)
-                ):
-                    await self._clear_board_flag(project, identity_id, label, page.items)
-                if label == "coordinator" and initial is not None and session is not None:
-                    try:
-                        if not mid_turn and await self._keep_lead_at_work(
-                            workspace, project, identity_id, session, page.items, initial, now
-                        ):
-                            revived = True
-                    except Exception:
-                        _logger.warning(
-                            "Failure watch couldn't check a coordinator's tickets", exc_info=True
-                        )
+                await self._clear_board_flag(project, identity_id, label, page.items)
                 continue
             await self._load_revives(project, identity_id, session_id, page.items)
             if key in self._gave_up or self._cooling(*key):
@@ -2558,152 +2491,6 @@ class FailureWatch:
         if not revived:
             return roles
         return await asyncio.to_thread(project_roles, self._factory.identities, project)
-
-    def _lead_flag_held(
-        self, key: tuple[str, str], session_id: str, tickets: Sequence[Ticket]
-    ) -> bool:
-        """Whether the coordinator's flag stays though its session reads healthy: it was
-        handed to a person, or the session a restart couldn't replace is still the one."""
-        unreplaced = self._lead_unreplaced.get(key)
-        return _lead_handed_to_person(tickets) or (
-            unreplaced is not None and unreplaced[1] == session_id
-        )
-
-    async def _keep_lead_at_work(
-        self,
-        workspace: int,
-        project: Project,
-        identity_id: str,
-        session: Conversation,
-        tickets: Sequence[Ticket],
-        initial: str,
-        now: float,
-    ) -> bool:
-        """Wake an idle coordinator that left tickets assigned to it in the first stage.
-
-        An idle session with a host reads as healthy, but one whose turn ended on a host
-        drop or a refused tool takes no new ticket on its own. It's woken with the tickets
-        named; if the turn never runs, it's started fresh. Returns whether it was started.
-        """
-        key = (project.id, identity_id)
-        present = {ticket.id for ticket in tickets}
-        for named_key in [k for k in self._lead_named_at if k[0] == project.id]:
-            if named_key[1] not in present:
-                del self._lead_named_at[named_key]
-        if _lead_handed_to_person(tickets):
-            # Read from the board, so it holds across restarts: tried again only once the
-            # person clears the question.
-            self._lead_gave_up.add(key)
-            return False
-        if key in self._lead_gave_up:
-            self._lead_gave_up.discard(key)
-            for named_key in [k for k in self._lead_named_at if k[0] == project.id]:
-                del self._lead_named_at[named_key]
-        unreplaced = self._lead_unreplaced.get(key)
-        if unreplaced is not None:
-            tried_at, stale = unreplaced
-            seen = await self._worker_seen(session.id) if stale == session.id else None
-            if stale == session.id and (seen is None or seen < tried_at):
-                # Its flag says why; waking it again would only queue more turns for it.
-                return False
-            self._lead_unreplaced.pop(key, None)
-        waiting = [
-            ticket
-            for ticket in tickets
-            if ticket.stage_id == initial
-            and _assignee_is(ticket, identity_id)
-            and not has_label(ticket, STUCK_LABEL)
-            and not has_label(ticket, NEEDS_HUMAN_LABEL)
-            and not has_label(ticket, WAITING_LABEL)
-            and now - ticket.updated_at >= LEAD_BACKLOG_S
-        ]
-        busy = _agent_state(session, int(now)) in ("running", "waiting for approval")
-        woken = self._lead_woken.get(key)
-        if woken is not None:
-            at, woken_session, named = woken
-            untouched = [t for t in waiting if t.id in named and t.updated_at < at]
-            if woken_session != session.id or len(untouched) < len(named):
-                # Another session took over, or the turn ran and touched a named ticket.
-                self._lead_woken.pop(key, None)
-                return False
-            if busy:
-                return False
-            seen = await self._worker_seen(session.id)
-            if seen is not None and seen >= at:
-                # The turn ran, whatever it decided about the tickets.
-                self._lead_woken.pop(key, None)
-                return False
-            if now - at < LEAD_WAKE_GRACE_S:
-                return False
-            self._lead_woken.pop(key, None)
-            if self._cooling(*key):
-                for ticket in untouched:
-                    self._lead_named_at.pop((project.id, ticket.id), None)
-                return False
-            await self._load_revives(project, identity_id, session.id, tickets)
-            for ticket in untouched:
-                self._lead_named_at.pop((project.id, ticket.id), None)
-            if self._revives_used(key, now) >= BOARD_REVIVES_PER_WINDOW:
-                await self._give_up(
-                    project, untouched[0], "coordinator", identity_id, _LEAD_GAVE_UP_CAUSE
-                )
-                return False
-            # Its own session took the wake and never ran it, so resuming that one would
-            # only hold the next brief the same way.
-            started = await self._revive(
-                workspace, project, identity_id, "coordinator", untouched[0], replacing=session.id
-            )
-            if started is None:
-                self._lead_unreplaced[key] = (now, session.id)
-            return started is not None
-        # A turn that ended on a host drop can leave the session reading idle or unknown;
-        # either way it isn't at work, so only a running or asking one is left alone. Just
-        # started again, it has its brief to read the board.
-        if busy or self._cooling(*key):
-            return False
-        fresh = [
-            ticket
-            for ticket in waiting
-            if (named_at := self._lead_named_at.get((project.id, ticket.id))) is None
-            or now - named_at >= LEAD_REWAKE_S
-            # Changed since, as when handed back to it.
-            or ticket.updated_at > named_at
-        ]
-        if not fresh:
-            return False
-        # The same tickets named to the same session within a rewake period are one turn,
-        # however often a deferred delivery is sent again.
-        named_ids = ",".join(sorted(ticket.id for ticket in fresh))
-        stable_id = hashlib.sha256(
-            f"failure-watch-lead-wake-v2:{project.id}:{session.id}:{named_ids}:"
-            f"{int(now // LEAD_REWAKE_S)}".encode()
-        ).hexdigest()[:32]
-        try:
-            accepted = await self._delivery.deliver(
-                session.id,
-                TurnDeliveryRequest(
-                    workspace_id=workspace,
-                    project_id=project.id,
-                    user_id=project.user_id,
-                    stable_id=stable_id,
-                    text=lead_backlog_brief(fresh),
-                    automatic=FAILURE_WATCH_ORIGIN,
-                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
-                ),
-            )
-        except Exception:
-            # Deferred or failed: nothing was taken, so the next pass sends it again.
-            _logger.warning("Failure watch could not wake a coordinator", exc_info=True)
-            return False
-        if accepted is False:
-            # Refused, as at the spend limit: starting it again wouldn't help.
-            return False
-        for ticket in fresh:
-            self._lead_named_at[(project.id, ticket.id)] = now
-        # Held for a host that's away counts as taken, as does any retry the plane asks for:
-        # either way the session didn't run it, which the grace then decides on.
-        self._lead_woken[key] = (now, session.id, frozenset(ticket.id for ticket in fresh))
-        return False
 
     async def _adopt_runnable(
         self, project: Project, identity_id: str, label: str, current: Conversation | None
@@ -2882,11 +2669,8 @@ class FailureWatch:
         *,
         existing: str | None = None,
         cut_at: int | None = None,
-        replacing: str | None = None,
     ) -> str | None:
         """Start a board role's session, or brief its *existing* one, and say so on *ticket*.
-
-        With *replacing*, that session is retired and a new one started in its place.
 
         A revive for a runner cut at *cut_at* doesn't count toward the cap. A start that fails
         is flagged on *ticket* instead. Returns the session id, or ``None``.
@@ -2900,11 +2684,7 @@ class FailureWatch:
         started = existing
         if started is None and self._start_role is not None:
             try:
-                started = (
-                    await self._start_role(project, identity_id, replacing=replacing)
-                    if replacing is not None
-                    else await self._start_role(project, identity_id)
-                )
+                started = await self._start_role(project, identity_id)
             except NoConnectedHostForRole:
                 # Nothing started, so this try doesn't count against the cap, and the role
                 # isn't marked as having failed to start. A person is asked once, not per try.
