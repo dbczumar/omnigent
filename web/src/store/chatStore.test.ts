@@ -5926,6 +5926,113 @@ describe("chatStore — session configuration scope", () => {
     );
   });
 
+  it("adopts the model a budget fallback moved the session to, live and on a reload", async () => {
+    const moved = {
+      model_override: "claude-opus-5-5",
+      labels: { "omni_agent.budget_moved_model": "claude-opus-5-5" },
+    };
+    let snapshot: Record<string, unknown> = { model_override: "claude-opus-5-6" };
+    seedSession("conv_budget", []);
+    seedSession("conv_budget_reload", []);
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const id = /^\/v1\/sessions\/(conv_budget(?:_reload)?)(?:\?|$)/.exec(url)?.[1];
+      if (id !== undefined && (init?.method ?? "GET") === "GET") {
+        return mockResponse({
+          id,
+          agent_id: "agent_xyz",
+          status: "idle",
+          created_at: 0,
+          items: [],
+          harness: "claude-native",
+          llm_model: "claude-opus-5-6",
+          ...(id === "conv_budget" ? snapshot : moved),
+        });
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().switchTo("conv_budget");
+    expect(useChatStore.getState().budgetMovedModel).toBeNull();
+    // The server moves the session before it reports the refused turn.
+    snapshot = moved;
+    handleSessionEvent({
+      type: "session_status",
+      conversationId: "conv_budget",
+      status: "failed",
+      error: { code: "budget_exhausted", message: "This model's budget is used up." },
+    });
+    await waitFor(() => expect(useChatStore.getState().budgetMovedModel).toBe("claude-opus-5-5"));
+    expect(useChatStore.getState().sessionModelOverride).toBe("claude-opus-5-5");
+    // A relaunch re-reporting the spent model leaves the move pending.
+    handleSessionEvent({
+      type: "session_model",
+      conversationId: "conv_budget",
+      model: "claude-opus-5-6",
+    });
+    expect(useChatStore.getState().budgetMovedModel).toBe("claude-opus-5-5");
+    // The pane's report of the model it runs settles the pending move.
+    handleSessionEvent({
+      type: "session_model",
+      conversationId: "conv_budget",
+      model: "claude-opus-5-5",
+    });
+    expect(useChatStore.getState().budgetMovedModel).toBeNull();
+
+    await useChatStore.getState().switchTo("conv_budget_reload");
+    expect(useChatStore.getState().budgetMovedModel).toBe("claude-opus-5-5");
+    expect(useChatStore.getState().llmModel).toBe("claude-opus-5-6");
+  });
+
+  it("keeps a pick made while it reads a budget fallback", async () => {
+    seedSession("conv_budget_pick", []);
+    let releaseRead: (() => void) | null = null;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (/^\/v1\/sessions\/conv_budget_pick(?:\?|$)/.test(url)) {
+        const body = {
+          id: "conv_budget_pick",
+          agent_id: "agent_xyz",
+          status: "idle",
+          created_at: 0,
+          items: [],
+          harness: "claude-native",
+          llm_model: "claude-opus-5-6",
+        };
+        if (init?.method === "PATCH") return mockResponse({ ...body, model_override: "sonnet" });
+        if (releaseRead === null)
+          return mockResponse({ ...body, model_override: "claude-opus-5-6" });
+        // The fallback read answers from before the pick.
+        return new Promise<Response>((resolve) => {
+          releaseRead = () =>
+            resolve(
+              mockResponse({
+                ...body,
+                model_override: "claude-opus-5-5",
+                labels: { "omni_agent.budget_moved_model": "claude-opus-5-5" },
+              }),
+            );
+        });
+      }
+      return defaultFetchHandler(input, init);
+    });
+    await useChatStore.getState().switchTo("conv_budget_pick");
+    releaseRead = () => {};
+    handleSessionEvent({
+      type: "session_status",
+      conversationId: "conv_budget_pick",
+      status: "failed",
+      error: { code: "budget_exhausted", message: "This model's budget is used up." },
+    });
+    await tick();
+    await useChatStore.getState().setModel("sonnet");
+    releaseRead!();
+    await tick();
+    await tick();
+    expect(useChatStore.getState().sessionModelOverride).toBe("sonnet");
+    expect(useChatStore.getState().budgetMovedModel).toBeNull();
+  });
+
   it("does not move the visible session when a bind lands after a switch away", async () => {
     seedSession("conv_slow_bind", []);
     seedSession("conv_now_visible", []);
