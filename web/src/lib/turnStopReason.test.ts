@@ -128,7 +128,8 @@ describe("turnEndedWithReply", () => {
   });
 
   it("says a newer message waiting for its turn is still starting, and a stop is not", () => {
-    const said = { type: "user_message", ctx, content: [] } as unknown as AnyBlock;
+    const said = { type: "user_message", ctx, content: [], stableKey: "p0" } as unknown as AnyBlock;
+    const reloaded = { type: "user_message", ctx, content: [] } as unknown as AnyBlock;
     const run = {
       sessionStatus: "idle",
       activeResponse: { state: "completed" },
@@ -141,6 +142,12 @@ describe("turnEndedWithReply", () => {
     expect(newTurnStillStarting([reply(), end("completed")], queued)).toBe(true);
     expect(newTurnStillStarting([reply(), end("completed"), said, reasoning], run)).toBe(true);
     expect(newTurnStillStarting([reply(), end("completed")], run)).toBe(false);
+    expect(newTurnStillStarting([reply(), end("completed"), reloaded], run)).toBe(false);
+    const interrupt = {
+      ...(said as object),
+      content: [{ type: "input_text", text: "[Request interrupted by user]" }],
+    } as unknown as AnyBlock;
+    expect(newTurnStillStarting([reply(), interrupt], run)).toBe(false);
     expect(newTurnStillStarting([said, reply()], run)).toBe(false);
     expect(newTurnStillStarting([said, end("failed")], run)).toBe(false);
     expect(newTurnStillStarting([said], { ...run, sessionStatus: "failed" })).toBe(false);
