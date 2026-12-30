@@ -69,7 +69,8 @@ import {
   type ProjectFileAction,
 } from "./ProjectFiles";
 import { ProjectLinkForm } from "./ProjectLinks";
-import { useFactoryFeature } from "./useFactoryProject";
+import { readFactorySettings, useFactoryFeature } from "./useFactoryProject";
+import { isLastingRefusal } from "@/lib/queryRetry";
 
 import { allowedVideoType } from "@/lib/videoFetch";
 import { FACTORY_MEDIA_MAX_BYTES } from "./factoryTicketMediaFormat";
@@ -667,7 +668,7 @@ function ProjectDocumentBody({
   /** Controls shown beside the close button, such as a panel's own toggle. */
   toolbarTrailing?: ReactNode;
   onReadDenied: (refusedAt?: number) => void;
-  registerLeaveGuard: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
 }) {
   const owner = useWorkspaceDraftOwner();
   const client = useQueryClient();
@@ -863,25 +864,43 @@ function ProjectDocumentBody({
 
 /**
  * A project file shown in a workspace panel tab, with the viewer the dialog uses. The panel
- * has no project permission of its own, so the file reads at the ticket-link level.
+ * is not on the project page, so the caller's level comes from the project's Factory
+ * settings, the same read the page uses; read-only while that read is pending, after a
+ * lasting refusal, and on other failures.
  */
 export function ProjectFileTabViewer({
   projectId,
   fileId,
   onClose,
   toolbarTrailing,
+  registerLeaveGuard,
 }: {
   projectId: string;
   fileId: string;
   onClose: () => void;
   /** The panel's own controls, kept beside the file's toolbar. */
   toolbarTrailing?: ReactNode;
+  /** The host's registrar, which asks before the tab leaves unsaved edits. */
+  registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
 }) {
   const file = useQuery({
     queryKey: factoryKeys.file(projectId, fileId),
     queryFn: () => getProjectFile(projectId, fileId),
     retry: false,
   });
+  const featureOn = useFactoryFeature();
+  const settings = useQuery({
+    queryKey: factoryKeys.settings(projectId),
+    queryFn: () => readFactorySettings(projectId),
+    enabled: featureOn,
+    staleTime: 30_000,
+    retry: false,
+  });
+  // A refused read may still hold the last level; a refusal means no write access now.
+  const level =
+    featureOn && !isLastingRefusal(settings.error) && settings.data?.permission_level != null
+      ? settings.data.permission_level
+      : LEVEL_READ;
   const revalidateReadDenial = useProjectFileReadRevalidation(projectId, fileId);
   const [readRevision, setReadRevision] = useState(0);
   const { refetch } = file;
@@ -913,7 +932,7 @@ export function ProjectFileTabViewer({
           <FileBody
             projectId={projectId}
             file={file.data}
-            level={LEVEL_READ}
+            level={level}
             onDeleted={onClose}
             onReadDenied={revalidateReadDenial}
             initialAction="view"
@@ -927,7 +946,7 @@ export function ProjectFileTabViewer({
       inDialog={false}
       projectId={projectId}
       file={file.data}
-      level={LEVEL_READ}
+      level={level}
       portalContainer={null}
       onRetryRead={retryRead}
       readRecoveryPending={false}
@@ -936,14 +955,11 @@ export function ProjectFileTabViewer({
       onDeleted={onClose}
       fullScreen={false}
       toolbarTrailing={toolbarTrailing}
-      registerLeaveGuard={noopLeaveGuard}
+      registerLeaveGuard={registerLeaveGuard}
       onReadDenied={revalidateReadDenial}
     />
   );
 }
-
-/** A panel tab has no edits to guard, so leaving it never waits on a decision. */
-const noopLeaveGuard = () => () => undefined;
 
 /** Titles of the project files open as panel tabs, from the same cache the viewer reads. */
 export function useProjectFileTabTitles(paths: readonly string[]): ReadonlyMap<string, string> {
