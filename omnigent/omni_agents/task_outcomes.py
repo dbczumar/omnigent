@@ -26,6 +26,7 @@ from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
 from omnigent.omni_agents.hand_off_link import is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -175,6 +176,15 @@ def _since_reopened(events: Sequence[TicketEvent]) -> list[TicketEvent]:
     return kept
 
 
+def _worktree_notice(text: str) -> bool:
+    """Whether *text* is the server's note on where a worker started, posted as the worker.
+
+    It says nothing about what was delivered. Matched on its opening words, which every
+    wording shares and the board's cut latest update keeps.
+    """
+    return text.strip().startswith(NO_WORKTREE_COMMENT.split(":", 1)[0])
+
+
 def _own_update(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, full: bool = False
 ) -> str:
@@ -184,9 +194,13 @@ def _own_update(
     what was delivered, so none of those counts. With *full*, the latest update is the
     whole comment it was cut from.
     """
-    events = _since_reopened(
-        factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
-    )
+    events = [
+        event
+        for event in _since_reopened(
+            factory.tickets.list_events(project.id, ticket.id, newest_first=True, limit=50).items
+        )
+        if not (event.kind == "comment" and _worktree_notice(str(event.payload.get("text") or "")))
+    ]
     written = [
         str(event.payload["text"]).strip()
         for event in events
@@ -211,6 +225,8 @@ def _own_update(
         and event.payload.get("text")
     ]
     latest = (ticket.latest_update or "").strip()
+    if _worktree_notice(latest):
+        latest = ""
     if full and latest:
         # The board keeps only the start of a comment as the latest update.
         whole = next((text for text in written if text.startswith(latest)), None)

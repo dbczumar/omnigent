@@ -18,6 +18,7 @@ import httpx
 import pytest
 import yaml
 
+from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
@@ -486,3 +487,34 @@ async def test_a_finished_tasks_whole_result_reaches_its_chat_and_its_final_upda
             rolled = await final_of(third)
             assert rolled["state"] == "present", rolled
             assert rolled["result"]["text"] == detail, rolled
+
+            # A sub-task closed by a bare move: the server's note on where its worker started
+            # isn't what it delivered.
+            fourth = await record("Explain the export job's retries")
+            made_part = await client.post(
+                f"/v1/projects/{omni['id']}/tickets", json={"title": "Explain the retries"}
+            )
+            assert made_part.status_code in (200, 201), made_part.text
+            part = made_part.json()
+            placed = await client.put(
+                f"/v1/projects/{omni['id']}/tickets/{fourth['id']}/children",
+                json={"child_ticket_id": part["id"]},
+            )
+            assert placed.status_code == 200, placed.text
+            explained = "A failed upload waits and retries three times before it gives up."
+            for text in (explained, NO_WORKTREE_COMMENT):
+                said = await client.post(
+                    f"/v1/projects/{omni['id']}/tickets/{part['id']}/comments",
+                    json={"text": text, "audience": "human"},
+                )
+                assert said.status_code in (200, 201), said.text
+            moved = await client.patch(
+                f"/v1/projects/{omni['id']}/tickets/{part['id']}", json={"stage_id": "done"}
+            )
+            assert moved.status_code == 200, moved.text
+            poll_until(lambda: line_for(fourth) is not None, timeout_s=120)
+            line = line_for(fourth)
+            assert line is not None
+            assert "worktree" not in line["text"], line
+            assert "worktree" not in (line.get("detail") or ""), line
+            assert "retries three times" in line["text"], line
