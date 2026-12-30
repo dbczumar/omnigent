@@ -2278,6 +2278,36 @@ async def test_a_board_coordinator_that_lost_its_runner_is_revived_once_on_the_t
 
 
 @pytest.mark.asyncio
+async def test_an_agent_coordinator_is_revived_for_a_task_it_has_not_started_yet(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    project = SqlAlchemyProjectStore(db_uri).get(board.project_id, user_id=ALICE)
+    assert project is not None
+    first = project_stages(factory_settings(project.config)).stages[0]
+    board.tickets.update_ticket(
+        board.project_id, board.ticket.id, actor=EventActor(user_id=ALICE), stage_id=first.id
+    )
+    board.conversations.set_labels(
+        board.coordinator, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "disconnected"}
+    )
+    starts = _RoleStarts(db_uri)
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=starts,
+        clock=time.time,
+    )
+
+    # Only the router starts a new task, so a board with nothing past its first stage still
+    # gets its router back.
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+
+
+@pytest.mark.asyncio
 async def test_a_board_back_office_that_is_archived_is_started_again_on_the_timer(
     client_for: Any,  # noqa: F811
     db_uri: str,
