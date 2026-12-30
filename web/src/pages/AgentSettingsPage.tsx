@@ -7,6 +7,8 @@ import { PageScroll } from "@/components/PageScroll";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentIconPalette } from "@/components/omniAgents/AgentIconPalette";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
+import { useHosts, type Host } from "@/hooks/useHosts";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
 import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
@@ -21,7 +23,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { normalizeEffortLabel } from "@/lib/composerModelLabel";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
+import { SANDBOX_HOST_CHOICE } from "@/lib/hostPreferences";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
 import {
@@ -57,6 +61,7 @@ import {
   type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
+import { ALL_EFFORTS } from "@/projectHome/FactorySessionDefaults";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
@@ -470,6 +475,8 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         </p>
       </SettingsGroup>
 
+      <ModelSettings agent={agent} canEdit={canEdit} saving={saving} onSave={save} />
+
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
       <SkillsSettings agent={agent} canEdit={canEdit} />
@@ -808,6 +815,138 @@ function SlackSettings({ agentId }: { agentId: string }) {
           )}
         </div>
       </Row>
+    </SettingsGroup>
+  );
+}
+
+/** Select value for "Default": the server's pick, which is the strongest model at Medium. */
+const DEFAULT_CHOICE = "__default__";
+
+/** Where the agent's host is named, as the Factory defaults name it. */
+function hostLabel(agent: OmniAgent, hosts: Host[] | undefined): string {
+  if (agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed")) {
+    return "Sandbox";
+  }
+  if (!agent.host_id) return "Not set";
+  // A Manager's own hosts don't include the owner's, so that host reads by role.
+  return hosts?.find((host) => host.host_id === agent.host_id)?.name ?? "The owner's host";
+}
+
+/** The host the agent runs on, and the model and effort its new chats and workers start on. */
+function ModelSettings({
+  agent,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  agent: OmniAgent;
+  canEdit: boolean;
+  saving: boolean;
+  onSave: (patch: { model?: string | null; effort?: string | null }) => Promise<boolean>;
+}) {
+  const hosts = useHosts({ enabled: canEdit });
+  // Live model lists come from the agent's own host, when this viewer can reach it.
+  const catalogHostId =
+    canEdit && agent.host_id
+      ? ((hosts.data ?? []).find(
+          (host) => host.host_id === agent.host_id && host.status === "online",
+        )?.host_id ?? null)
+      : null;
+  const harness = agent.worker_harness ?? DEFAULT_WORKER_HARNESS;
+  const choices = useAgentModelChoices({ name: agent.name, harness }, catalogHostId, {
+    poll: false,
+  });
+  const model = agent.model ?? null;
+  const effort = agent.effort ?? null;
+  // A saved model or level the lists don't offer still shows, so nothing is lost silently.
+  const modelMissing = model !== null && !choices.modelOptions.some((m) => m.id === model);
+  const effortOptions = choices.knownEffortLevels(model) ?? ALL_EFFORTS;
+  const effortMissing = effort !== null && !effortOptions.some((e) => e.value === effort);
+  const modelLabel =
+    model === null ? "Default" : (choices.modelOptions.find((m) => m.id === model)?.label ?? model);
+
+  return (
+    <SettingsGroup title="Model" testId="agent-settings-model">
+      <Row label="Host">
+        <span data-testid="agent-settings-host">{hostLabel(agent, hosts.data)}</span>
+      </Row>
+      <Row label="Default model">
+        {!canEdit ? (
+          <span data-testid="agent-settings-model-value">{modelLabel}</span>
+        ) : (
+          <Select
+            value={model ?? DEFAULT_CHOICE}
+            disabled={saving}
+            onValueChange={(next) => {
+              const picked = next === DEFAULT_CHOICE ? null : next;
+              if (picked === model) return;
+              // A level the new model lacks goes too, so the pair never disagrees.
+              const clearEffort = effort !== null && choices.effortClearsOnModel(effort, picked);
+              void onSave({ model: picked, ...(clearEffort ? { effort: null } : {}) });
+            }}
+            componentId="agents.settings.model"
+            valueHasNoPii
+          >
+            <SelectTrigger
+              aria-label="Default model"
+              data-testid="agent-settings-model-trigger"
+              className="w-64"
+            >
+              <SelectValue placeholder="Default" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
+              {choices.modelOptions.map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              {modelMissing && <SelectItem value={model}>{model}</SelectItem>}
+            </SelectContent>
+          </Select>
+        )}
+      </Row>
+      <Row label="Default effort">
+        {!canEdit ? (
+          <span data-testid="agent-settings-effort-value">
+            {effort === null ? "Default" : normalizeEffortLabel(effort)}
+          </span>
+        ) : (
+          <Select
+            value={effort ?? DEFAULT_CHOICE}
+            disabled={saving}
+            onValueChange={(next) => {
+              const picked = next === DEFAULT_CHOICE ? null : next;
+              if (picked !== effort) void onSave({ effort: picked });
+            }}
+            componentId="agents.settings.effort"
+            valueHasNoPii
+          >
+            <SelectTrigger
+              aria-label="Default effort"
+              data-testid="agent-settings-effort-trigger"
+              className="w-64"
+            >
+              <SelectValue placeholder="Default" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
+              {effortOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              {effortMissing && (
+                <SelectItem value={effort}>{normalizeEffortLabel(effort)}</SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        )}
+      </Row>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Default picks the strongest model the host offers, at Medium effort. Running chats keep
+        theirs.
+      </p>
     </SettingsGroup>
   );
 }

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/lib/apiError";
+import type * as HostsApi from "@/hooks/useHosts";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type * as OmniAgentsApi from "@/lib/omniAgentsApi";
 import type {
@@ -27,6 +28,7 @@ const api = vi.hoisted(() => ({
   purgeOmniAgent: vi.fn(),
   getWorkerHarness: vi.fn(),
   setWorkerHarness: vi.fn(),
+  useHosts: vi.fn(),
   getOmniAgentSlackApp: vi.fn(),
   addOmniAgentToSlack: vi.fn(),
   removeOmniAgentFromSlack: vi.fn(),
@@ -65,6 +67,11 @@ vi.mock("@/lib/factoryApi", async (importOriginal) => ({
 vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => api.viewerId() }));
 vi.mock("@/projectHome/useFactoryProject", () => ({
   readFactorySettings: api.readFactorySettings,
+}));
+// The page reads the owner's hosts for the Model group; the host list is set per test.
+vi.mock("@/hooks/useHosts", async (importOriginal) => ({
+  ...(await importOriginal<typeof HostsApi>()),
+  useHosts: api.useHosts,
 }));
 // The real dialogs have their own suites; here only that the page opens them matters.
 vi.mock("@/projectHome/FactoryMandateDialog", () => ({
@@ -175,6 +182,7 @@ beforeEach(() => {
   api.getOmniAgentSources.mockResolvedValue([]);
   api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
   api.listOmniAgentSkills.mockResolvedValue([]);
+  api.useHosts.mockReturnValue({ data: [], isPending: false });
 });
 
 describe("AgentSettingsPage", () => {
@@ -884,6 +892,88 @@ function skillDetail(overrides: Partial<OmniAgentSkillDetail> = {}): OmniAgentSk
     ...overrides,
   };
 }
+
+describe("AgentSettingsPage model", () => {
+  const studio = {
+    host_id: "h-studio",
+    name: "Studio Mac",
+    owner: "me@example.com",
+    status: "online",
+  };
+
+  it("shows the agent's host and the default model and effort a Manager can change", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ model: "sonnet", effort: "low", host_id: "h-studio" }),
+    );
+    api.useHosts.mockReturnValue({ data: [studio], isPending: false });
+    renderPage();
+
+    const group = await screen.findByTestId("agent-settings-model");
+    expect(within(group).getByTestId("agent-settings-host")).toHaveTextContent("Studio Mac");
+    expect(within(group).getByRole("combobox", { name: "Default model" })).toHaveTextContent(
+      "Sonnet",
+    );
+    expect(within(group).getByRole("combobox", { name: "Default effort" })).toHaveTextContent(
+      "Low",
+    );
+  });
+
+  it("saves a picked model and goes back to the default one", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ model: "sonnet" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    const trigger = await screen.findByRole("combobox", { name: "Default model" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "Opus" }));
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { model: "opus" }));
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Default model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Default" }));
+    await waitFor(() =>
+      expect(api.updateOmniAgent).toHaveBeenLastCalledWith("a1", { model: null }),
+    );
+  });
+
+  it("saves a picked effort, and the default", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ effort: "high" }));
+    api.updateOmniAgent.mockImplementation(async (_id: string, patch: Partial<OmniAgent>) =>
+      agent({ ...patch }),
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("combobox", { name: "Default effort" }));
+    fireEvent.click(screen.getByRole("option", { name: "Low" }));
+    await waitFor(() => expect(api.updateOmniAgent).toHaveBeenCalledWith("a1", { effort: "low" }));
+  });
+
+  it("names the host as the owner's when a Manager can't list it, and Not set without one", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", access: "manager", host_id: "h-ann" }),
+    );
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-host")).toHaveTextContent("The owner's host");
+    cleanup();
+
+    api.getOmniAgent.mockResolvedValue(agent({ host_id: null }));
+    renderPage();
+    expect(await screen.findByTestId("agent-settings-host")).toHaveTextContent("Not set");
+  });
+
+  it("shows an Editor the model, effort and host read-only", async () => {
+    api.getOmniAgent.mockResolvedValue(
+      agent({ owner: "ann.lee@example.com", access: "editor", model: "opus", effort: "medium" }),
+    );
+    renderPage();
+
+    expect(await screen.findByTestId("agent-settings-model-value")).toHaveTextContent("Opus");
+    expect(screen.getByTestId("agent-settings-effort-value")).toHaveTextContent("Medium");
+    expect(screen.queryByRole("combobox", { name: "Default model" })).not.toBeInTheDocument();
+    expect(api.updateOmniAgent).not.toHaveBeenCalled();
+  });
+});
 
 describe("AgentSettingsPage skills", () => {
   it("lists each skill by name and description", async () => {

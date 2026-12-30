@@ -129,3 +129,47 @@ def test_a_fresh_agents_settings_keep_people_short_and_move_the_rest_down(
     _screenshot(page, f"{shot}-top")
     manage.scroll_into_view_if_needed()
     _screenshot(page, f"{shot}-bottom")
+
+
+@pytest.mark.parametrize(
+    ("viewport", "phone"),
+    [({"width": 1280, "height": 800}, False), ({"width": 390, "height": 844}, True)],
+    ids=["desktop", "phone"],
+)
+def test_agent_settings_show_its_model_effort_and_host(
+    page: Page, seeded_session: tuple[str, str], viewport: dict[str, int], phone: bool
+) -> None:
+    """The Model group names the agent's host and holds its default model and effort, editable."""
+    base_url, _ = seeded_session
+    page.set_viewport_size(viewport)
+    created = httpx.post(
+        f"{base_url}/v1/omni-agents",
+        json={"name": f"Model agent {uuid.uuid4().hex[:6]}"},
+        timeout=10.0,
+    )
+    created.raise_for_status()
+    agent = created.json()
+
+    page.goto(f"{base_url}/agents/{agent['id']}")
+    model = page.get_by_test_id("agent-settings-model")
+    model_trigger = model.get_by_role("combobox", name="Default model")
+    effort_trigger = model.get_by_role("combobox", name="Default effort")
+    expect(model_trigger).to_be_visible(timeout=30_000)
+    expect(effort_trigger).to_be_visible()
+    expect(model.get_by_test_id("agent-settings-host")).to_be_visible()
+    if phone:
+        for trigger in (model_trigger, effort_trigger):
+            box = trigger.bounding_box()
+            assert box is not None
+            assert box["height"] >= 44, box
+
+    shot = f"agent-settings-model-{'phone' if phone else 'desktop'}"
+    _screenshot(page, f"{shot}-closed")
+
+    # Picking the first real model saves it on the agent, and the page keeps it.
+    model_trigger.click()
+    page.get_by_role("option").nth(1).click()
+    expect(model_trigger).not_to_have_text("Default", timeout=30_000)
+    saved = httpx.get(f"{base_url}/v1/omni-agents/{agent['id']}", timeout=10.0).json()
+    assert saved["model"], saved
+    _screenshot(page, f"{shot}-picked")

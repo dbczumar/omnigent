@@ -393,6 +393,14 @@ def test_project_harness_aliases_preserve_only_matching_launch_defaults(
     assert merged.get("harness") == (project_harness if expected else None)
 
 
+def test_an_agents_saved_model_and_effort_reach_its_workers() -> None:
+    """A worker takes its agent's saved model and effort, from the project config's top level."""
+    from omnigent.factory.session_overlay import with_project_defaults
+
+    merged = with_project_defaults({}, {"model": "sonnet", "effort": "low"})
+    assert (merged["model"], merged["effort"]) == ("sonnet", "low")
+
+
 @pytest.mark.parametrize("dashed", [False, True])
 def test_project_harness_reads_use_cached_specs_or_native_agent_names(
     board: Any, db_uri: str, dashed: bool
