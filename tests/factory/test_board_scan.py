@@ -205,6 +205,37 @@ async def test_a_due_timed_wait_wakes_on_the_next_tick_not_the_boards_next_turn(
 
 
 @pytest.mark.asyncio
+async def test_a_timed_wait_set_after_its_boards_read_wakes_on_the_next_tick(scan_board):
+    # The rotation has just read the board, so its next read is a whole rotation away. A
+    # wait set after that read must still wake within a tick of its time.
+    board, clock = scan_board
+    projects = [board.project(f"{index:x}" * 32) for index in range(1, 13)]
+    roles = {project.id: board.role(project, "Engineer") for project in projects}
+    for project in projects:
+        _ticket(board, project, roles[project.id])
+    waiting_board = projects[4]
+    role = roles[waiting_board.id]
+    ticket = _ticket(board, waiting_board, role)
+    scan = board.worker._board_scan
+    for _ in range(2):  # The second tick reads the waiting board, with no wait on it yet.
+        await scan.maybe_scan(leased=False)
+        clock.now += 61
+    until = datetime.fromtimestamp(clock() + 50, UTC).isoformat() + " Re-check the tip"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(waiting_board, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": "waiting", "value": until}],
+    )
+    await scan.maybe_scan(leased=False)
+    assert _reminders(board, waiting_board, ticket) == []
+    clock.now += 61
+    # Due now; the rotation reads other boards this tick.
+    await scan.maybe_scan(leased=False)
+    assert len(_reminders(board, waiting_board, ticket)) == 1
+
+
+@pytest.mark.asyncio
 async def test_an_undeliverable_due_wait_is_left_to_the_rotation_after_one_early_scan(
     scan_board, monkeypatch
 ):
