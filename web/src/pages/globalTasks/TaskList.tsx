@@ -214,8 +214,11 @@ export function TaskList({
           state={group.state}
           icon={
             group.kind === "project" ? (
-              <ProjectRowIcon className="text-muted-foreground" />
-            ) : group.kind === "agent" ? null : undefined
+              <ProjectRowIcon className="size-[15px]" />
+            ) : group.kind === "agent" ? (
+              // Keeps the title in line with the other groups' titles.
+              <span aria-hidden="true" className="size-[15px] shrink-0" />
+            ) : undefined
           }
           count={group.tasks.length}
         >
@@ -272,7 +275,7 @@ function TaskGroup({
   testId?: string;
   title: string;
   state: RowState;
-  /** Replaces the state icon; `null` shows none. A project or agent group mixes states. */
+  /** Replaces the state icon, for a project or agent group, which mixes states. */
   icon?: ReactNode;
   count: number;
   /** Done's bar: no fill, gray text. */
