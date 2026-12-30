@@ -23,9 +23,9 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.auth import RESERVED_USER_LOCAL, AuthProvider
 from omnigent.server.feature_flags import Feature
+from omnigent.server.routes._agent_origin import is_agent_connection
 from omnigent.server.routes._auth_helpers import require_user
 from omnigent.server.session_orchestration import require_private_bound_source
 from omnigent.stores.conversation_store import Conversation, ConversationStore
@@ -256,7 +256,9 @@ def create_memory_router(
 
     async def resolve_call(request: Request) -> tuple[MemoryActor, str | None]:
         """The memory's owner, and the subtree the calling session is held to."""
-        agent_call = bool((request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip())
+        # Any runner header marks an agent's call: one carrying only the runner's token
+        # names no session, so it is refused rather than treated as the person's own.
+        agent_call = is_agent_connection(request)
         check_preference = agent_call and user_settings_store is not None
         return await asyncio.to_thread(checked_actor, request, agent_call, check_preference)
 
@@ -321,7 +323,7 @@ def create_memory_router(
     async def batch_delete_entries(
         request: Request, body: MemoryBatchDeleteRequest | MemoryBatchDeleteByIdRequest
     ) -> MemoryBatchDeleteResponse:
-        if (request.headers.get(ORCHESTRATION_SOURCE_HEADER) or "").strip():
+        if is_agent_connection(request):
             raise OmnigentError(
                 "Batch deletion is available only for memory management",
                 code=ErrorCode.FORBIDDEN,
