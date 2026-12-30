@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { MessageCircleIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate, useReplaceSearchParams, useSearchParams } from "@/lib/routing";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { FactoryAvatar } from "./FactoryAvatar";
 import {
   projectBoardSessionPanelSearch,
   projectToolSearch,
@@ -187,7 +188,7 @@ export function useProjectLeadRequest(projectId: string) {
   ]);
 }
 
-/** The phone header's Lead button, since phones don't show the board's tool rail. */
+/** The phone header's Chat with the Lead, since phones don't show the board's tool rail. */
 export function ProjectLeadButton({
   projectId,
   onOpen,
@@ -199,28 +200,25 @@ export function ProjectLeadButton({
 }) {
   const { lead, sessionId, open, toggle } = useProjectLeadToggle(projectId, { onOpen });
   if (!lead || !sessionId) return null;
-  const name = lead.name;
-  const label = open ? `Close ${name} chat` : `Open ${name} chat`;
-
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           type="button"
           variant={plain ? "ghost" : "outline"}
-          className={plain ? "border-none bg-transparent shadow-none" : undefined}
+          className={cn("mobile-touch-target", plain && "border-none bg-transparent shadow-none")}
           size="icon"
-          aria-label={label}
+          aria-label="Chat"
           aria-expanded={open}
           aria-controls={open ? "project-session-panel" : undefined}
           data-testid="project-lead-button"
           {...{ [PROJECT_LEAD_TRIGGER_ATTRIBUTE]: "" }}
           onClick={() => void toggle()}
         >
-          <FactoryAvatar name={name} colorKey={lead.id} />
+          <MessageCircleIcon />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
+      <TooltipContent side="bottom">Chat</TooltipContent>
     </Tooltip>
   );
 }

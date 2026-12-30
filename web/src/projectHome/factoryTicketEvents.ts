@@ -292,9 +292,9 @@ function subtaskPhrase(change: {
     const references = Array.isArray(change.references)
       ? change.references.filter((reference): reference is string => typeof reference === "string")
       : [];
-    if (references.length === 0) return "cancelled its open sub-tasks with it";
+    if (references.length === 0) return "canceled its open sub-tasks with it";
     const noun = references.length === 1 ? "sub-task" : "sub-tasks";
-    return `cancelled its ${noun} with it: ${references.join(", ")}`;
+    return `canceled its ${noun} with it: ${references.join(", ")}`;
   }
   if (change.action === "renamed" && typeof change.title === "string")
     return `renamed a sub-task to “${change.title}”`;
@@ -304,8 +304,8 @@ function subtaskPhrase(change: {
       : "cleared a sub-task’s target date";
   if (change.action === "dropped")
     return typeof change.reason === "string"
-      ? `dropped a sub-task: ${change.reason}`
-      : "dropped a sub-task";
+      ? `canceled a sub-task: ${change.reason}`
+      : "canceled a sub-task";
   return "changed a sub-task";
 }
 

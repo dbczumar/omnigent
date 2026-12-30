@@ -690,6 +690,14 @@ def budget_exhausted_message(model: str | None, fallback_model: str | None) -> s
     return f"{subject} is used up. Pick another model to keep going."
 
 
+def is_budget_exhausted_reply(text: str | None) -> bool:
+    """Whether a turn's final reply is the plain line a budget refusal leaves in the transcript.
+
+    :param text: The reply's text, or ``None`` when the turn left none.
+    """
+    return text is not None and _PLAIN_BUDGET_LINE.match(text) is not None
+
+
 def model_unavailable_message(model: str, suggestion: str | None) -> str:
     """The one line a chat shows when its model stopped being served mid-session.
 

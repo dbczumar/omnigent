@@ -83,7 +83,7 @@ const DEFAULT_ICONS = new Map([
 // Only the web draws a cancelled stage's default; it isn't a stored choice.
 const CANCELLED_ICON: StageIconChoice = {
   value: "cancelled",
-  label: "Cancelled",
+  label: "Canceled",
   component: CircleSlashIcon,
 };
 
