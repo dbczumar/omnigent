@@ -1,6 +1,6 @@
 ---
 name: omni-feedback-and-memory
-description: "Load for feedback on how you work, remembering things, your mandate or roles"
+description: "Load for 'remember this', 'from now on', 'forget that', feedback, mandate or roles"
 ---
 
 # Learn from feedback
