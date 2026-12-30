@@ -2281,12 +2281,15 @@ async def _fire_unpinned_run(
     noted: list[tuple[str, str]],
     spec_model: str | None = None,
     rows: list[dict[str, Any]] = _UNPINNED_ROWS,
-) -> list[Any]:
-    """Fire an unpinned run on host_9 and return the model_override writes it made."""
+) -> tuple[list[Any], int]:
+    """Fire an unpinned run on host_9; return its model_override writes and option calls."""
     from omnigent.omni_agents import launch_defaults
     from omnigent.server.routes import _host_model_options
 
+    option_calls: list[str] = []
+
     async def _options(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        option_calls.append("asked")
         return {"status": "ok", "models": rows}
 
     monkeypatch.setattr(_host_model_options, "request_host_model_options", _options)
@@ -2312,7 +2315,8 @@ async def _fire_unpinned_run(
     )
     await on_fire(0, "task_1")
     await _drain()
-    return [u["model_override"] for u in conv_store.updated if "model_override" in u]
+    writes = [u["model_override"] for u in conv_store.updated if "model_override" in u]
+    return writes, len(option_calls)
 
 
 @pytest.mark.asyncio
@@ -2320,7 +2324,8 @@ async def test_unpinned_run_starts_on_a_working_model_when_its_harness_default_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A run with no pinned model starts on the host's pick, not the spent default."""
-    assert await _fire_unpinned_run(monkeypatch, noted=[_SPENT]) == [_WORKING]
+    writes, _calls = await _fire_unpinned_run(monkeypatch, noted=[_SPENT])
+    assert writes == [_WORKING]
 
 
 @pytest.mark.asyncio
@@ -2328,13 +2333,40 @@ async def test_unpinned_run_stays_unpinned_while_its_default_is_healthy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A skip recorded for some other model leaves a healthy default run unpinned."""
-    assert await _fire_unpinned_run(monkeypatch, noted=["some-other-model"]) == []
+    writes, _calls = await _fire_unpinned_run(monkeypatch, noted=["some-other-model"])
+    assert writes == []
 
 
 @pytest.mark.asyncio
 async def test_unpinned_run_respects_a_spec_pinned_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """The spec's healthy model wins over the host's default pick."""
-    assert await _fire_unpinned_run(monkeypatch, noted=[_SPENT], spec_model=_WORKING) == []
+    writes, _calls = await _fire_unpinned_run(monkeypatch, noted=[_SPENT], spec_model=_WORKING)
+    assert writes == []
+
+
+@pytest.mark.asyncio
+async def test_spec_alias_whose_concrete_model_is_spent_is_pinned_to_the_working_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spec's family alias runs its concrete row, so a spent row must still pin the run."""
+    spent, working = "gw.claude-opus-5-5", "gw.claude-sonnet-5-5"
+    rows = [
+        {"id": spent, "model": spent, "isDefault": True},
+        {"id": working, "model": working},
+    ]
+    writes, _calls = await _fire_unpinned_run(
+        monkeypatch, noted=[spent], spec_model="opus", rows=rows
+    )
+    assert writes == [working]
+
+
+@pytest.mark.asyncio
+async def test_unpinned_run_on_a_host_with_nothing_noted_asks_no_model_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no skip recorded for the host, the run is unpinned without a host round-trip."""
+    writes, calls = await _fire_unpinned_run(monkeypatch, noted=[])
+    assert (writes, calls) == ([], 0)
 
 
 @pytest.mark.asyncio

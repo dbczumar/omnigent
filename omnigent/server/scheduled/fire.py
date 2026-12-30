@@ -2886,6 +2886,7 @@ async def _unpinned_run_model(
     from omnigent.omni_agents.launch_defaults import (
         answered_model,
         default_model,
+        is_model_spent,
         saved_launch_defaults,
         skipped_models,
     )
@@ -2916,9 +2917,14 @@ async def _unpinned_run_model(
     would_use = (
         agent_model or saved_model or await default_model(canonical, options, proven=proven)
     )
-    if would_use is None or would_use.lower() not in skip:
+    if would_use is None:
         return None
-    working_saved = saved_model if saved_model and saved_model.lower() not in skip else None
+    rows = await options(canonical)
+    if not is_model_spent(rows, would_use, skip):
+        return None
+    working_saved = (
+        saved_model if saved_model and not is_model_spent(rows, saved_model, skip) else None
+    )
     return await default_model(
         canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
     )

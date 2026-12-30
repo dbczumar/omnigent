@@ -8477,6 +8477,7 @@ def _sessions_on_host(conversation_store: ConversationStore, host_id: str) -> li
         found = conversation_store.get_conversations(
             ids,
             label_keys=(
+                _LAST_TASK_ERROR_AT_LABEL_KEY,
                 _LAST_TASK_ERROR_CODE_LABEL_KEY,
                 _LAST_TASK_ERROR_MESSAGE_LABEL_KEY,
                 BUDGET_MOVED_FROM_LABEL_KEY,
@@ -8523,13 +8524,22 @@ def _note_persisted_budget_exhaustion(
     """Record each failed session's out-of-budget model on *host_id*'s launch picks.
 
     The process-local record is empty after a restart, so without this a new run
-    could still pick a model the sessions already found out of budget.
+    could still pick a model the sessions already found out of budget. A later
+    running turn clears the error label, so a label still set is the latest status;
+    one older than the skip window has already expired and is not re-noted.
     """
-    from omnigent.omni_agents.launch_defaults import note_budget_exhausted
+    from omnigent.omni_agents.launch_defaults import BUDGET_EXHAUSTED_SKIP_S, note_budget_exhausted
 
+    now = time.time()
     for conv in failed:
         model = _budget_failed_model(conv)
         if model is None:
+            continue
+        try:
+            failed_at = int(conv.labels.get(_LAST_TASK_ERROR_AT_LABEL_KEY) or 0)
+        except ValueError:
+            continue
+        if now - failed_at > BUDGET_EXHAUSTED_SKIP_S:
             continue
         harness = _resolve_harness(
             conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store

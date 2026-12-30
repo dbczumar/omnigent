@@ -283,6 +283,34 @@ def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> s
     return str(max(matches, key=_rank)["id"]) if matches else None
 
 
+def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> bool:
+    """Whether *model* runs a row the host skips, so a pick must move off it.
+
+    A family alias such as ``"opus"`` runs the newest row of its family, so that
+    row decides, the same way :func:`pick_default_model` treats it.
+
+    :param rows: The host's model-options rows for the harness.
+    :param model: A concrete id or a family alias, in any case.
+    :param skip: Lowercased models to pass over.
+    """
+    from omnigent.models.claude_model_vocabulary import claude_model_alias
+
+    if not skip:
+        return False
+    if model.lower() in skip:
+        return True
+    key = _model_key(model)
+    named = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        names = [str(row.get(k) or "") for k in ("id", "model") if row.get(k)]
+        family = claude_model_alias(str(row.get("model") or row.get("id") or ""), env={})
+        if any(_model_key(name) == key for name in names) or family == model.lower():
+            named.append(row)
+    return bool(named) and _is_exhausted(max(named, key=_rank), skip)
+
+
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
     # A family alias such as "opus" runs its concrete model, so either name counts.
     return any(str(row.get(key) or "").lower() in skip for key in ("id", "model"))

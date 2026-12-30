@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -1092,6 +1093,7 @@ async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out
 ) -> None:
     """A restart forgets the in-process record; the persisted failure still steers picks."""
     from omnigent.server.routes._sessions.helpers import (
+        _LAST_TASK_ERROR_AT_LABEL_KEY,
         move_host_sessions_off_budget_exhausted_models,
     )
 
@@ -1114,13 +1116,50 @@ async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out
         )
         # The host's default model ran out of budget in a run before the restart.
         store.update_conversation_with_changes(
-            conv.id, model_override=DEFAULT_OPUS, label_updates=_BUDGET_ERROR
+            conv.id,
+            model_override=DEFAULT_OPUS,
+            label_updates={**_BUDGET_ERROR, _LAST_TASK_ERROR_AT_LABEL_KEY: str(int(time.time()))},
         )
         launch_defaults._budget_exhausted.clear()
         sweep = (host_id, ALICE, store, HostStore(db_uri), app.state.host_registry)
         assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 1
 
         assert await default_model("claude-native", model_options, host_id=host_id) == NEWER_OPUS
+
+
+def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> None:
+    """An old failure already expired, so a reconnect must not restart its six hours."""
+    import time
+    from types import SimpleNamespace
+
+    from omnigent.server.routes._sessions.helpers import (
+        _LAST_TASK_ERROR_AT_LABEL_KEY,
+        _note_persisted_budget_exhaustion,
+    )
+
+    launch_defaults._budget_exhausted.clear()
+    host = uuid.uuid4().hex
+
+    def failed(model: str, at: float) -> Any:
+        return SimpleNamespace(
+            id=f"session-{model}",
+            labels={_LAST_TASK_ERROR_AT_LABEL_KEY: str(int(at))},
+            model_override=model,
+            harness_override="claude-native",
+            agent_id=None,
+        )
+
+    now = time.time()
+    stale = failed("stale-model", now - launch_defaults.BUDGET_EXHAUSTED_SKIP_S - 60)
+    recent = failed("recent-model", now - 60)
+    store = SimpleNamespace(get_conversation=lambda _id: None)
+    _note_persisted_budget_exhaustion(store, host, [stale, recent], None)
+    try:
+        assert launch_defaults.budget_exhausted_models(host, "claude-native") == frozenset(
+            {"recent-model"}
+        )
+    finally:
+        launch_defaults._budget_exhausted.clear()
 
 
 async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
