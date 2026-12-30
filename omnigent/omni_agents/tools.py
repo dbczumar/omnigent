@@ -92,11 +92,14 @@ from omnigent.omni_agents.hand_offs import (
 )
 from omnigent.omni_agents.mandate_edits import (
     MANDATE_TARGET_TOKENS,
+    SKILL_IN_MANDATE_REFUSAL,
     MandateEdit,
     access_role,
     apply_mandate_edit,
     level_role,
     mandate_size,
+    mentions_skills,
+    names_a_skill,
     over_target_note,
     seeded_mandate,
     worker_description_refusal,
@@ -2059,6 +2062,17 @@ class OmniTaskTools:
         refusal = await to_thread_joined(_mandate_refusal, self._factory, conversation, project)
         if refusal is not None:
             return _error(refusal)
+        # Only what the edit writes: a new heading, or new text. Removals stay allowed.
+        heading = edit.section if edit.operation == "add_section" else None
+        written_text = "\n".join(part for part in (heading, edit.text) if part)
+        if mentions_skills(written_text):
+            from omnigent.omni_agents.skills import skill_names
+
+            def _names_a_skill() -> bool:
+                return names_a_skill(written_text, skill_names(self._factory, project_id))
+
+            if await to_thread_joined(_names_a_skill):
+                return _error(SKILL_IN_MANDATE_REFUSAL)
         for _attempt in range(_MANDATE_WRITE_ATTEMPTS):
             current = _mandate_of(project)
             try:
