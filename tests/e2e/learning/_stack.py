@@ -29,7 +29,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +46,7 @@ from tests._helpers.server_runner import ServerRunner, server_runner
 from tests._helpers.system_config import system_config_module_bootstrap
 from tests.e2e._native_tool_prompts import process_env
 from tests.e2e.helpers import model_base_url
+from tests.e2e.learning._fake_mcp import FakeMcp, FakeMcpService, fake_mcp
 
 #: Slow real-model turns; a whole task can take several.
 TURN_TIMEOUT_S = 600.0
@@ -108,6 +109,8 @@ class AgentStack:
     _env: dict[str, str] = field(default_factory=dict)
     _root: Path = field(default_factory=Path)
     _resources: ExitStack | None = None
+    #: The canned outside accounts passed as ``mcp_services``, if any.
+    mcp: FakeMcp | None = None
 
     # -- people and hosts -------------------------------------------------------------
 
@@ -529,6 +532,7 @@ def agent_stack(
     *,
     agent_name: str = "Learning test agent",
     instructions: str = "",
+    mcp_services: Sequence[FakeMcpService] = (),
 ) -> Iterator[AgentStack]:
     """Boot a server, create a throwaway agent owned by the first person, and yield it.
 
@@ -538,13 +542,19 @@ def agent_stack(
         ``{"manager": "manager@example.com", "editor": "editor@example.com"}``.
     :param agent_name: The agent's name.
     :param instructions: The agent's starting mandate.
+    :param mcp_services: Outside accounts to fake in the operator's MCP catalog, such as
+        Slack, so a run can reach them with no real account (see :mod:`._fake_mcp`).
     """
     env = _base_env(gateway)
     emails = list(people.values())
     owner = emails[0]
     with ExitStack() as resources:
+        mcp = (
+            resources.enter_context(fake_mcp(root / "mcp", mcp_services)) if mcp_services else None
+        )
+        server_env = {**env, "OMNIGENT_MCP_REGISTRY": str(mcp.registry_path)} if mcp else env
         stack = resources.enter_context(
-            server_runner(root / "stack", base_env=process_env(), server_env=env)
+            server_runner(root / "stack", base_env=process_env(), server_env=server_env)
         )
         clients = {
             email: resources.enter_context(
@@ -565,6 +575,7 @@ def agent_stack(
             _env=env,
             _root=root,
             _resources=resources,
+            mcp=mcp,
         )
         created = clients[owner].post(
             "/v1/omni-agents", json={"name": agent_name, "instructions": instructions}
