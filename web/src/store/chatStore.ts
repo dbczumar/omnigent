@@ -8250,20 +8250,23 @@ function withoutRebuiltUserInputCards(
   historyBlocks: AnyBlock[],
 ): AnyBlock[] {
   const rebuilt = new Set<string>();
-  // A card rebuilt from its saved verdict keeps the live card's own id.
-  const rebuiltIds = new Set<string>();
+  // A card rebuilt from its saved verdict keeps the live card's id and
+  // message. Both are matched, since a harness can reuse an id for a later card.
+  const rebuiltCards = new Set<string>();
+  const savedCardKey = (b: ElicitationBlock): string =>
+    JSON.stringify([b.elicitationId, b.message]);
   const cardKey = (b: ElicitationBlock): string | null =>
     userInputElicitationKey(b) ?? unansweredPermissionCardKey(b);
   for (const b of historyBlocks) {
     if (b.type !== "elicitation") continue;
-    rebuiltIds.add(b.elicitationId);
+    rebuiltCards.add(savedCardKey(b));
     const key = cardKey(b);
     if (key !== null) rebuilt.add(key);
   }
-  if (rebuiltIds.size === 0) return liveBlocks;
+  if (rebuiltCards.size === 0) return liveBlocks;
   return liveBlocks.filter((b) => {
     if (b.type !== "elicitation" || b.status !== "responded") return true;
-    if (rebuiltIds.has(b.elicitationId)) return false;
+    if (rebuiltCards.has(savedCardKey(b))) return false;
     const key = cardKey(b);
     return key === null || !rebuilt.has(key);
   });

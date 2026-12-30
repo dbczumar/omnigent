@@ -14498,6 +14498,37 @@ describe("chatStore — elicitations across stream drops and re-publishes", () =
     await closeLoop(sinks, loop);
   });
 
+  it("keeps a new answered card whose reused id matches an older saved verdict", async () => {
+    seedSession("conv_reused_id", []);
+    const { sinks, loop } = await openLoop("conv_reused_id");
+    sinks[0]!.push(elicitationReqFrame("elic_reused", "Claude wants to call **Edit**"));
+    await drainAsync();
+    await useChatStore.getState().submitApproval("elic_reused", "decline");
+
+    // History holds an earlier card that a harness published under the same id.
+    seedSession("conv_reused_id", [
+      {
+        id: "item_older_verdict",
+        type: "approval_verdict",
+        response_id: "elicit_elic_reused",
+        status: "completed",
+        elicitation_id: "elic_reused",
+        action: "accept",
+        request: pendingElicitationRaw("elic_reused", "Claude wants to call **Bash**"),
+      },
+    ] as unknown as ConversationItem[]);
+    sinks[0]!.error();
+    await drainAsync();
+
+    const cards = elicitationCards();
+    expect(cards.map((c) => [c.message, c.response?.action]).sort()).toEqual([
+      ["Claude wants to call **Bash**", "accept"],
+      ["Claude wants to call **Edit**", "decline"],
+    ]);
+
+    await closeLoop(sinks, loop);
+  });
+
   it("keeps an answered card closed when reconnect could join an older snapshot request", async () => {
     seedSession("conv_old_snapshot", []);
     seedPendingElicitations("conv_old_snapshot", [

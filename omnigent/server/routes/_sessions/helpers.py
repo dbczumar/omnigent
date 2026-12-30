@@ -4067,7 +4067,11 @@ async def _save_card_verdict(
     """Keep an approved or declined card in the chat, so a reload still shows it.
 
     The card rode an elicitation, which is never persisted. Answering the same
-    card twice writes one item: its id is derived from the session and card.
+    card twice writes one item: its id is derived from the session and the card
+    as published, since a harness can reuse an elicitation id for a later card
+    (Codex ids hash a JSON-RPC request id that restarts with its app-server).
+    Question and plan cards are rebuilt from their tool items, so they are
+    skipped.
 
     :param session_id: The answered session.
     :param pending_event: The card as published, read before it resolved.
@@ -4083,6 +4087,18 @@ async def _save_card_verdict(
         elicitation_id, str
     ):
         return
+    params = pending_event.get("params")
+    if isinstance(params, Mapping) and (
+        params.get("ask_user_question") or params.get("exit_plan_mode")
+    ):
+        return
+    request = dict(pending_event)
+    if isinstance(params, Mapping):
+        # Delivery state is for the live runner, not the saved card.
+        request["params"] = {k: v for k, v in params.items() if k != "native_delivery"}
+    card_digest = hashlib.sha256(
+        json.dumps(request, sort_keys=True, default=str).encode()
+    ).hexdigest()
     content = data.get("content")
     item = NewConversationItem(
         type="approval_verdict",
@@ -4090,11 +4106,11 @@ async def _save_card_verdict(
         data=ApprovalVerdictData(
             elicitation_id=elicitation_id,
             action=action,
-            request=dict(pending_event),
+            request=request,
             content=dict(content) if isinstance(content, Mapping) else None,
         ),
         created_by=user_id,
-        stable_id=hashlib.sha256(f"{session_id}:{elicitation_id}".encode()).hexdigest()[:32],
+        stable_id=hashlib.sha256(f"{session_id}:{card_digest}".encode()).hexdigest()[:32],
     )
     try:
         await asyncio.to_thread(conversation_store.append, session_id, [item])
