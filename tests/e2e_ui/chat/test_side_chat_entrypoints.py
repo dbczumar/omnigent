@@ -111,7 +111,9 @@ def _wait_for_blocked_reply(page: Page, mock_url: str, who: str) -> None:
 
 def _start_side_chat(page: Page, entrypoint: str, question: str) -> None:
     if entrypoint == "slash":
-        page.get_by_placeholder("Send a message…").fill(f"/side {question}")
+        # A phone shows the short "Reply…" hint.
+        composer = page.get_by_placeholder(re.compile(r"^(Send a message…|Reply…)$"))
+        composer.fill(f"/side {question}")
         page.get_by_role("button", name="Send", exact=True).click()
     else:
         open_right_rail(page)
