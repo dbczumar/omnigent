@@ -325,6 +325,20 @@ _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 _RATE_LIMITED_RETRY_AFTER_S = 60
 
 
+async def _repin_budget_stopped_worker(
+    app: FastAPI, conversation_store: ConversationStore, session_id: str
+) -> str | None:
+    """Move a worker whose last turn ran out of budget onto a model with budget."""
+    from omnigent.server.routes._sessions.helpers import repin_budget_exhausted_session
+
+    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+    if conv is None:
+        return None
+    return await repin_budget_exhausted_session(
+        conv, conversation_store, getattr(app.state, "host_registry", None)
+    )
+
+
 def _rate_limited_retry_after_s(exc: OmnigentError) -> int:
     """
     Return the ``Retry-After`` a ``RATE_LIMITED`` error sends.
@@ -4042,6 +4056,9 @@ def create_app(
                     ticket_workers.replace_worker if ticket_workers is not None else None
                 ),
                 start_role=ticket_workers.start_role if ticket_workers is not None else None,
+                repin_budget_stopped=partial(
+                    _repin_budget_stopped_worker, app, conversation_store
+                ),
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
                     if getattr(app.state, "session_inputs", None) is not None
