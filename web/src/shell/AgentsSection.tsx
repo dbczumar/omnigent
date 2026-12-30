@@ -37,6 +37,7 @@ import { useSaveOmniAgentOrder } from "@/hooks/useOmniAgentOrder";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
+import { useAgentsWithRunningAutomation } from "@/shell/agentTasks/useAgentAutomationRuns";
 import { cn } from "@/lib/utils";
 import {
   NEW_AGENT_CHAT_PATH,
@@ -149,9 +150,16 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   });
   // A warm start is a New agent page's, still being typed; it's listed once sent.
   const agents = useMemo(() => listed.filter((agent) => !agent.warm), [listed]);
-  const { agentWorking, agentNeedsYou, questionsWaiting } = useOmniAgentsWorking({
+  const {
+    agentWorking: taskWorking,
+    agentNeedsYou,
+    questionsWaiting,
+  } = useOmniAgentsWorking({
     enabled: agents.length > 0,
   });
+  // An agent spins while a turn or task is in hand, or one of its automations' runs is going.
+  const automationRunning = useAgentsWithRunningAutomation(agents);
+  const agentWorking = (agentId: string) => taskWorking(agentId) || automationRunning.has(agentId);
   const { conversationId: activeConversationId } = useParams<{ conversationId: string }>();
   const threadAgentId = useOmniAgentThreadId(activeConversationId ?? null);
   // Before its thread exists an agent's page is the new chat in its project (see
