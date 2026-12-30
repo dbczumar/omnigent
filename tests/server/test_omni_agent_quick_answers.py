@@ -99,4 +99,4 @@ async def test_small_inline_work_runs_in_the_foreground_without_meanwhile_narrat
         "Say what you did once it's done",
     )
     # The always-loaded guidance never invites a "meanwhile" line for chat work.
-    assert "Meanwhile I'll" not in flat(OMNI_GUIDANCE)
+    assert "meanwhile i'll" not in flat(OMNI_GUIDANCE).lower()
