@@ -2,7 +2,7 @@ import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionJournalModule from "@/hooks/useSessionJournal";
 import type * as CapabilitiesModule from "@/lib/CapabilitiesContext";
 
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChildSessions } from "@/hooks/useChildSessions";
 import { useSessionJournal } from "@/hooks/useSessionJournal";
@@ -130,6 +130,51 @@ describe("useSessionTasks paused label", () => {
 
   it("keeps a turn that really stopped mid-plan at Stopped", () => {
     expect(pausedWith([marker, turnStopped])).toBe("Stopped");
+  });
+
+  const livePreview = (interrupted: boolean) =>
+    ({
+      type: "text_done",
+      ctx: { ...ctx, itemId: "live:m1" },
+      fullText: "Which one?",
+      phase: "final_answer",
+      ...(interrupted ? { previewInterrupted: true } : {}),
+    }) as unknown as AnyBlock;
+  const persistedReply = {
+    type: "text_done",
+    ctx: { ...ctx, itemId: "msg-1" },
+    fullText: "Which one?",
+    phase: "final_answer",
+  } as unknown as AnyBlock;
+
+  it("never reads Stopped while a live reply settles into the persisted text", () => {
+    vi.mocked(useSessionJournal).mockReturnValue({
+      entries,
+      isLoading: false,
+      error: null,
+      hasOlder: false,
+      loadingOlder: false,
+      loadOlder: vi.fn(),
+      retry: vi.fn(),
+    });
+    const state = conversationRegistry.acquire("conv");
+    state.setState({
+      sessionStatus: "running",
+      backgroundTaskCount: 0,
+      todos: [],
+      blocks: [marker, livePreview(false)],
+    });
+    const { result } = renderHook(() => useSessionTasks("conv", true));
+    const seen: (string | null)[] = [];
+    act(() => state.setState({ sessionStatus: "idle" }));
+    seen.push(result.current.paused);
+    act(() => state.setState({ blocks: [marker, persistedReply] }));
+    seen.push(result.current.paused);
+    expect(seen).toEqual([null, "Waiting on you"]);
+  });
+
+  it("keeps an interrupted live reply at idle Stopped", () => {
+    expect(pausedWith([marker, livePreview(true)])).toBe("Stopped");
   });
 
   it("says Waiting on you, not Stopped, when a question is pending before the journal records it", () => {

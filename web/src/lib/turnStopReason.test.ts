@@ -5,6 +5,7 @@ import {
   TURN_STOP_REASONS,
   turnEndedWithoutReply,
   turnEndedWithReply,
+  turnReplyStillSettling,
   turnStopCause,
   turnStoppedHeadline,
 } from "./turnStopReason";
@@ -102,6 +103,20 @@ describe("turnEndedWithReply", () => {
     expect(turnEndedWithReply([reply({ interrupted: true }), end("completed")])).toBe(false);
     expect(turnEndedWithReply([reply({ phase: "commentary" }), end("completed")])).toBe(false);
     expect(turnEndedWithReply([reply(), toolCall, end("completed")])).toBe(false);
+  });
+
+  it("says a live, uninterrupted reply is still settling, and a stop is not", () => {
+    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } })])).toBe(true);
+    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } }), end("completed")])).toBe(
+      true,
+    );
+    expect(
+      turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" }, previewInterrupted: true })]),
+    ).toBe(false);
+    expect(turnReplyStillSettling([reply({ ctx: { itemId: "live:m1" } }), end("cancelled")])).toBe(
+      false,
+    );
+    expect(turnReplyStillSettling([reply()])).toBe(false);
   });
 
   it("is false while a native harness's reply is still a live preview", () => {

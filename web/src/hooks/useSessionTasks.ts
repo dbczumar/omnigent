@@ -10,7 +10,7 @@ import { isFeatureEnabled } from "@/lib/capabilities";
 import { hasPendingOwnElicitation } from "@/lib/blocks";
 import { parentIdFromLabels } from "@/lib/sessionHost";
 import { messagedSinceLastTaskMarker } from "@/lib/taskActivity";
-import { turnEndedWithReply } from "@/lib/turnStopReason";
+import { turnEndedWithReply, turnReplyStillSettling } from "@/lib/turnStopReason";
 import {
   isPlanComplete,
   pausedLabel,
@@ -95,6 +95,11 @@ export function useSessionTasks(
         (block.targetSessionId == null || block.targetSessionId === conversationId),
     ),
   );
+  // A reply still streaming as a live preview at the idle edge: the persisted text
+  // replaces it, so the turn isn't stopped yet.
+  const replySettling = useConversationEntryValue(conversationId ?? null, (state) =>
+    turnReplyStillSettling(state.blocks),
+  );
   const messagedSinceMarker = useConversationEntryValue(conversationId ?? null, (state) =>
     messagedSinceLastTaskMarker(state.blocks),
   );
@@ -111,13 +116,15 @@ export function useSessionTasks(
     journalSupported,
     loading: serverInfo === "loading" || journal.isLoading,
     sessionWorking,
-    paused: pausedLabel(
-      tasks.progress,
-      entries,
-      sessionWorking,
-      undefined,
-      endedWithReply || questionPending,
-    ),
+    paused: replySettling
+      ? null
+      : pausedLabel(
+          tasks.progress,
+          entries,
+          sessionWorking,
+          undefined,
+          endedWithReply || questionPending,
+        ),
     finishedEarlier:
       messagedSinceMarker &&
       (isPlanComplete(tasks.progress, planGraphRevision(entries)) ||
