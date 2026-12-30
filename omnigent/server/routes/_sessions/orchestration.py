@@ -17871,7 +17871,10 @@ async def _create_session_from_existing_agent(
     elif selected_harness == "codex-native":
         # Codex reports its preset only once it emits thread settings.
         launch_preset = codex_permission_preset_from_launch_args(validated_launch_args)
-        if launch_preset is not None:
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (initial_labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
             initial_labels = {
                 **(initial_labels or {}),
                 _CODEX_NATIVE_APPROVAL_MODE_LABEL_KEY: launch_preset,
@@ -18494,7 +18497,10 @@ def _create_session_from_bundle(
     elif _spec_harness(spec) == "codex-native":
         # Codex reports its preset only once it emits thread settings.
         launch_preset = codex_permission_preset_from_launch_args(metadata.terminal_launch_args)
-        if launch_preset is not None:
+        # A sandbox bypass overrides the args, so Codex wouldn't run in that preset.
+        if launch_preset is not None and (
+            (metadata.labels or {}).get(CODEX_NATIVE_BYPASS_SANDBOX_LABEL_KEY) != "1"
+        ):
             metadata = metadata.model_copy(
                 update={
                     "labels": {

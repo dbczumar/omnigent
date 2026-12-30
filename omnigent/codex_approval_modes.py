@@ -13,8 +13,8 @@ rendered popup because row positions vary by platform and configuration.
 Read Only is absent from the default macOS/Linux popup, but appears on Windows
 and with permission profiles. The full-bypass launch flag has no popup row.
 
-Kept dependency-free so the server routes, the runner, and the web contract can
-all agree on the same list.
+Kept free of server and runner imports so the server routes, the runner, and
+the web contract can all agree on the same list.
 """
 
 from __future__ import annotations

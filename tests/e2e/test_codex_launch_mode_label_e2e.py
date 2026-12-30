@@ -62,3 +62,25 @@ def test_a_codex_agent_session_labels_the_mode_its_launch_args_pin(tmp_path: Pat
         body = session.json()
         assert body.get("terminal_launch_args") == launch_args
         assert (body.get("labels") or {}).get(_APPROVAL_MODE_LABEL) == "approve-for-me"
+
+
+def test_a_sandbox_bypass_gets_no_preset_label(tmp_path: Path) -> None:
+    launch_args = PERMISSION_LAUNCH_ARGS["codex-native"]["approve-for-me"]
+    with (
+        isolated_local_server(tmp_path / "server") as base_url,
+        httpx.Client(base_url=base_url, trust_env=False, timeout=30) as client,
+    ):
+        created = create_native_session(
+            client,
+            base_url,
+            harness="codex",
+            metadata={
+                "terminal_launch_args": launch_args,
+                "labels": {"omnigent.codex_native.bypass_sandbox": "1"},
+            },
+        )
+        session = client.get(f"/v1/sessions/{created['session_id']}")
+        assert session.status_code == 200, session.text
+        labels = session.json().get("labels") or {}
+        assert labels.get("omnigent.codex_native.bypass_sandbox") == "1"
+        assert _APPROVAL_MODE_LABEL not in labels
