@@ -208,6 +208,59 @@ def note_budget_exhausted(
         _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic() - failed_ago_s
 
 
+def clear_budget_exhausted(host_id: str | None, model: str | None) -> None:
+    """Forget that *model* ran out of budget on *host_id*: a turn just answered on it."""
+    if not host_id or not model:
+        return
+    key = _model_key(model)
+    for entry in [e for e in _budget_exhausted if e[0] == host_id and _model_key(e[2]) == key]:
+        del _budget_exhausted[entry]
+
+
+# 'Budget "name" has reached its limit', quoted either way or not at all.
+_REFUSED_BUDGET = re.compile(
+    r"\bbudget\s+(?:[\"'`](?P<quoted>[^\"'`]+)[\"'`]|(?P<bare>[\w.-]+))\s+(?:\([^)]*\)\s*)?has\b",
+    re.IGNORECASE,
+)
+# A Claude model id, bare or as a gateway route ("catalog.schema.claude-...").
+_REFUSED_MODEL = re.compile(r"\b(?:[a-z0-9_]+\.)*claude-[a-z0-9-]*[a-z0-9]", re.IGNORECASE)
+
+
+def _budget_token(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def attribute_budget_refusal(text: str | None, model: str | None) -> tuple[str | None, bool]:
+    """Which model a budget refusal is about, and whether that is certain.
+
+    A gateway refusal names a budget, which can be another route's or a shared
+    one, so it says nothing certain about the session's model unless it names
+    the model or the budget its route bills to (the route's catalog, or its
+    catalog and schema). Only a certain model is passed over host-wide; an
+    uncertain one only moves the refused session.
+
+    :param text: The gateway's refusal text.
+    :param model: The session's model.
+    :returns: The model refused (a model the text names, else *model*), and
+        whether the text ties the refusal to it.
+    """
+    text = text or ""
+    budget = _REFUSED_BUDGET.search(text)
+    rest = text if budget is None else text[: budget.start()] + text[budget.end() :]
+    named = _REFUSED_MODEL.search(rest)
+    if named is not None:
+        # The session's own spelling, when it's the same model, is the one skipped.
+        same = model is not None and _model_key(named.group(0)) == _model_key(model)
+        return (model if same else named.group(0)), True
+    if budget is None or model is None:
+        return model, False
+    name = _budget_token(budget.group("quoted") or budget.group("bare") or "")
+    parts = model.split(".")
+    if len(parts) < 3 or not name:
+        return model, False
+    return model, name in {_budget_token(parts[0]), _budget_token(".".join(parts[:2]))}
+
+
 def budget_exhausted_models(host_id: str | None, harness: str | None) -> frozenset[str]:
     """The models of *harness* recently seen out of budget on *host_id*, lowercased."""
     if not host_id or not harness:
@@ -361,7 +414,25 @@ def pick_default_model(
             if named and not _is_full(max(named, key=_rank)) and full:
                 return _settled_full_model(full)
             usable = named
+        # Claude Code runs a Claude model best: another vendor's model it also
+        # lists (its rank only guessed) runs only when no full Claude model can.
+        claude_full = [row for row in usable if _is_full(row) and _is_full_claude(row)]
+        if claude_full:
+            usable = claude_full
     return strongest_model(usable)
+
+
+# Fable stays opt-in, so it doesn't count here.
+_FULL_CLAUDE_FAMILIES = frozenset({"opus", "sonnet"})
+
+
+def _is_full_claude(row: Mapping[str, Any]) -> bool:
+    name = " ".join(str(row.get(key) or "") for key in ("id", "model", "displayName"))
+    return any(token in _FULL_CLAUDE_FAMILIES for token in _tokens(name))
+
+
+def _names_claude(text: str) -> bool:
+    return any(token in _FAMILY_RANK or token.startswith("claude") for token in _tokens(text))
 
 
 def _is_full(row: Mapping[str, Any]) -> bool:
@@ -409,6 +480,7 @@ async def default_model(
     host_id: str | None = None,
     proven: str | None = None,
     saved: str | None = None,
+    avoid: Iterable[str] = (),
 ) -> str | None:
     """The strongest launchable model the host lists for *harness*, or ``None``.
 
@@ -419,12 +491,18 @@ async def default_model(
     :param saved: The model the agent's owner saved as its default. It wins only when
         the host lists it, so a retired pick or another harness's model doesn't fail
         the launch; while the host lists nothing yet, the usual retry applies.
+    :param avoid: Models to pass over for this session only, such as the one its
+        turn was just refused on.
     """
     try:
         rows = await _usable_rows(harness, model_options)
         if saved is not None and _lists(rows, saved):
             return saved
-        skip = skipped_models(host_id, harness)
+        skip = skipped_models(host_id, harness) | {model.lower() for model in avoid}
+        if harness.startswith("claude") and proven is not None and not _names_claude(proven):
+            # An agent's answer on another vendor's model (a fallback, or another
+            # harness's session) doesn't make it a Claude session's start.
+            proven = None
         return _answered_row(rows, proven, skip) or pick_default_model(harness, rows, skip=skip)
     except Exception:
         _logger.debug("model options unavailable for %s", harness, exc_info=True)
@@ -612,6 +690,36 @@ The next message hands it to the pane in-band, then clears it.
 """
 BUDGET_MOVED_FROM_LABEL_KEY = "omni_agent.budget_moved_from"
 """The model, out of budget, that a session was moved off. Kept as a record."""
+BUDGET_SPENT_MODEL_LABEL_KEY = "omni_agent.budget_spent_model"
+"""The model a session's last budget refusal named for certain, so a restarted
+server skips it on the host again. Unset when the refusal was uncertain."""
+
+
+def note_budget_refusal(
+    conv: Conversation,
+    conversation_store: ConversationStore | None,
+    harness: str | None,
+    refusal: str | None,
+) -> bool:
+    """Record a budget refusal of *conv*'s turn. Blocking; never raises.
+
+    A model the refusal ties itself to is passed over on the session's host and
+    kept on the session for a restart; an uncertain one is recorded nowhere.
+
+    :returns: Whether the refusal may be about the session's own model.
+    """
+    failed = conv.model_override
+    blamed, certain = attribute_budget_refusal(refusal, failed)
+    if certain:
+        note_budget_exhausted(conv.host_id, harness, blamed)
+    try:
+        if conversation_store is not None and certain and blamed:
+            conversation_store.set_labels(conv.id, {BUDGET_SPENT_MODEL_LABEL_KEY: blamed})
+        elif conversation_store is not None and BUDGET_SPENT_MODEL_LABEL_KEY in conv.labels:
+            conversation_store.delete_label(conv.id, BUDGET_SPENT_MODEL_LABEL_KEY)
+    except Exception:
+        _logger.warning("Couldn't record session %s's budget refusal", conv.id, exc_info=True)
+    return not certain or failed is None or _model_key(blamed or "") == _model_key(failed)
 
 
 async def repin_retired_pick(
@@ -722,7 +830,7 @@ async def repin_off_budget_exhausted_model(
         return None
     # The harness's own default never moves, so a session already on it
     # stays put while the error from its earlier model is still shown.
-    target = await default_model(harness, model_options, host_id=conv.host_id)
+    target = await default_model(harness, model_options, host_id=conv.host_id, avoid=(failed,))
     if target is None or target.lower() == failed.lower():
         return None
     try:
@@ -753,13 +861,14 @@ async def move_sessions_off_budget_exhausted_models(
 ) -> tuple[int, bool]:
     """Move every session pinned to an out-of-budget model onto its harness's default.
 
-    Idle and running sessions alike move now, so none waits for its next turn
-    to fail first. A running pane keeps its model until its next message, which
-    switches it (see :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). No turn is resent.
+    The caller passes only sessions whose own turn was refused: a refusal can name
+    a budget the session's model doesn't bill to, so it doesn't move the rest. A
+    running pane keeps its model until its next message, which switches it (see
+    :data:`BUDGET_MOVED_MODEL_LABEL_KEY`). No turn is resent.
     A harness whose default is itself out of budget leaves its sessions put.
     Never raises.
 
-    :param sessions: Candidate sessions, e.g. every session on one host.
+    :param sessions: Candidate sessions, e.g. one host's refused sessions.
     :param exhausted: Model ids whose budget is used up, in any case.
     :param harness_of: Blocking lookup of a session's harness.
     :param model_options: Awaitable factory returning the host's rows for a harness.
@@ -807,21 +916,25 @@ async def fall_back_from_exhausted_budget(
     conversation_store: ConversationStore,
     harness: str | None,
     model_options: Callable[[str], Any],
+    refusal: str | None = None,
 ) -> str | None:
     """Move a session whose model ran out of budget to the harness's next default.
 
-    The out-of-budget model is recorded for the host either way, so later picks skip
-    it. A session moves once; a second refusal leaves the choice to the person. Its
-    next message hands the pane the new model (see :data:`BUDGET_MOVED_MODEL_LABEL_KEY`).
+    When the refusal ties itself to a model (see :func:`attribute_budget_refusal`),
+    that model is recorded for the host, so later picks skip it; otherwise only this
+    session moves off its model. A session moves once; a second refusal leaves the
+    choice to the person. Its next message hands the pane the new model (see
+    :data:`BUDGET_MOVED_MODEL_LABEL_KEY`).
     Never raises.
 
     :param conv: The session whose turn the gateway refused.
     :param harness: The harness it runs, e.g. ``"claude-native"``.
     :param model_options: Awaitable factory returning the host's rows for a harness.
+    :param refusal: The gateway's refusal text.
     :returns: The model the session moved to, or ``None`` when it didn't move.
     """
     try:
-        return await _fall_back(conv, conversation_store, harness, model_options)
+        return await _fall_back(conv, conversation_store, harness, model_options, refusal)
     except Exception:
         _logger.warning("Couldn't move an agent session off a model out of budget", exc_info=True)
         return None
@@ -832,11 +945,18 @@ async def _fall_back(
     conversation_store: ConversationStore,
     harness: str | None,
     model_options: Callable[[str], Any],
+    refusal: str | None,
 ) -> str | None:
+    import asyncio
+
     failed = conv.model_override
     if harness is None or failed is None:
         return None
-    note_budget_exhausted(conv.host_id, harness, failed)
+    if not await asyncio.to_thread(
+        note_budget_refusal, conv, conversation_store, harness, refusal
+    ):
+        # The refusal names another model: this session's model isn't the one spent.
+        return None
     if BUDGET_FALLBACK_LABEL_KEY in conv.labels or conv.id in _falling_back:
         return None
     # Two refusals reported together must not both move and continue the session.
@@ -856,7 +976,7 @@ async def _move(
 ) -> str | None:
     import asyncio
 
-    target = await default_model(harness, model_options, host_id=conv.host_id)
+    target = await default_model(harness, model_options, host_id=conv.host_id, avoid=(failed,))
     if target is None or target.lower() == failed.lower():
         return None
 
@@ -937,7 +1057,10 @@ def _latest_reply(conversation_store: ConversationStore, conversation_id: str) -
 
 
 def note_answered_turn(conversation_store: ConversationStore, conversation_id: str) -> None:
-    """Record the model an agent's session answered on, once its turn ended with a reply.
+    """Record the model a session answered on, once its turn ended with a reply.
+
+    The model's budget mark on the session's host is cleared, and an agent's
+    session also records the model for its agent's next launches.
 
     Wired as a turn-ended and run-succeeded hook, so it runs on the live-state
     worker and must stay quick. A reply that is Claude Code's own error text
@@ -949,9 +1072,11 @@ def note_answered_turn(conversation_store: ConversationStore, conversation_id: s
     try:
         conv = conversation_store.get_conversation(conversation_id)
         model = None if conv is None else conv.reported_model or conv.model_override
-        if conv is None or model is None or not conv.project_id:
+        if conv is None or model is None:
             return
-        if not _is_agent_session(conv):
+        agent_session = bool(conv.project_id) and _is_agent_session(conv)
+        # Any session's answer clears its host's budget mark; only agents track the rest.
+        if not agent_session and not any(key[0] == conv.host_id for key in _budget_exhausted):
             return
         reply = _latest_reply(conversation_store, conversation_id)
         if reply is None or _credited_replies.get(conversation_id) == reply.id:
@@ -964,6 +1089,9 @@ def note_answered_turn(conversation_store: ConversationStore, conversation_id: s
         if len(_credited_replies) >= _CREDITED_REPLIES_MAX:
             _credited_replies.clear()
         _credited_replies[conversation_id] = reply.id
-        note_model_answered(conv.project_id, model)
+        # An answer proves the model has budget on this host, whatever a refusal said.
+        clear_budget_exhausted(conv.host_id, model)
+        if agent_session:
+            note_model_answered(conv.project_id, model)
     except Exception:
         _logger.debug("couldn't record %s's answering model", conversation_id, exc_info=True)

@@ -4321,12 +4321,16 @@ def register_events_routes(
                         classified_code = CODEX_COMPACTION_MODEL_FAILED
                 message = turn_error_display_message(classified_code, output.strip())
                 if classified_code == "budget_exhausted" and harness == "claude-native":
-                    failed_model = conv.model_override
+                    from omnigent.omni_agents.launch_defaults import attribute_budget_refusal
+
+                    # The refusal names a budget, maybe not the one this model bills to.
+                    failed_model, _ = attribute_budget_refusal(output, conv.model_override)
                     fallback_model = await fall_back_agent_from_exhausted_budget(
                         conv,
                         conversation_store,
                         getattr(request.app.state, "host_registry", None),
                         harness,
+                        output,
                     )
                     message = budget_exhausted_message(failed_model, fallback_model)
                 status_error = ErrorDetail(

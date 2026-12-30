@@ -7954,13 +7954,11 @@ def create_app(
                 move_host_sessions_off_budget_exhausted_models,
             )
 
-            # Off the connect path: it lists every session on the host's owner's hosts.
+            # Off the connect path: it lists every session on the host.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
                     host_id,
-                    owner,
                     conversation_store,
-                    host_store,
                     host_registry,
                     agent_store=app.state.agent_store,
                 ),
