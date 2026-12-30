@@ -43,7 +43,7 @@ from omnigent.omni_agents.skills import (
     write_skill,
 )
 from omnigent.omni_agents.system_skills import is_system_skill, system_skill, system_skills
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -91,6 +91,10 @@ def _chat_reply(change: SkillChange) -> str:
     wrong once the person discards it.
     """
     return f"Here's the {change.name} skill:"
+
+
+#: Sources only a task's requester and Managers can see.
+_TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
 
 
 class SkillSource(BaseModel):
@@ -141,8 +145,9 @@ _SCHEMAS = [
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
-            "for, the change waits for that person's OK; on a task, a `source` shares it "
-            "at once. Tell them with the result's one-line `reply`."
+            "for, the change waits for that person's OK; on a task, a `source` everyone can "
+            "see (on a Manager's task, its ticket too) shares it at once. Tell them with "
+            "the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -165,9 +170,10 @@ _SCHEMAS = [
                 "source": {
                     **SkillSource.model_json_schema(),
                     "description": (
-                        "On a task: what the skill cites, a file, CI run, doc, PR, ticket or "
-                        "work result that everyone with access can see. Cited, it's shared "
-                        "at once; uncited, the task's requester OKs it first."
+                        "On a task: what the skill cites, a file, CI run, doc or PR everyone "
+                        "with access can see, or on a Manager's task its ticket or work "
+                        "result. Cited, it's shared at once; otherwise the task's requester "
+                        "OKs it first."
                     ),
                 },
             },
@@ -322,8 +328,9 @@ class OmniSkillTools:
         """A write by a worker on a task: it acts with the requester's rights.
 
         The requester must be an Editor, or a Manager, as a shared memory write needs. A
-        cited write is shared at once, and replacing a skill takes a Manager or the person
-        who last wrote it. Otherwise it waits for the requester's OK.
+        write citing something everyone can see, or on a Manager's task its ticket, is
+        shared at once, and replacing a skill takes a Manager or the person who last wrote
+        it. Otherwise it waits for the requester's OK.
         """
         factory = self._factory
         person = acting.person
@@ -333,11 +340,17 @@ class OmniSkillTools:
             return _error(NO_ACCESS_SKILL)
         if acting.level < LEVEL_EDIT:
             return _error(NOT_AN_EDITOR_SKILL.format(role=level_role(acting.level)))
+        cited: SkillSource | None = None
         if source is not None and not delete:
             try:
                 cited = SkillSource.model_validate(source)
             except ValidationError as error:
                 return _error(f"Invalid source: {error.errors(include_url=False)}")
+        # Only a task's requester and Managers see it, so on anyone else's task citing it
+        # doesn't make the skill something everyone could check: it waits for their OK.
+        if cited is not None and (
+            cited.kind not in _TASK_SOURCE_KINDS or acting.level >= LEVEL_MANAGE
+        ):
             if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
             skill, created = write_skill(factory, project.id, change, by=person)
