@@ -72,6 +72,23 @@ NO_ACCESS_SKILL = (
 )
 
 
+def _chat_reply(change: SkillChange, *, delete: bool) -> str:
+    """The one line a chat replies with beside the save card.
+
+    The card asks for the person's OK and then shows their answer, so this line says only
+    what the skill does: a line about its pending state would contradict the card once
+    it's answered.
+    """
+    if delete:
+        return f"This removes the skill `{change.name}` for everyone who uses this agent."
+    if change.description:
+        return (
+            f"The skill `{change.name}`, for everyone who uses this agent: "
+            f"{change.description.rstrip('.')}."
+        )
+    return f"This updates the skill `{change.name}` for everyone who uses this agent."
+
+
 class SkillSource(BaseModel):
     """What a worker's skill cites, as a shared memory fact does.
 
@@ -120,8 +137,8 @@ _SCHEMAS = [
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
-            "for, the change waits for that person's OK, and the result says so; on a "
-            "task, a `source` shares it at once."
+            "for, the change waits for that person's OK; on a task, a `source` shares it "
+            "at once. In a chat, reply with the result's `reply` line: the card shows the OK."
         ),
         "inputSchema": {
             "type": "object",
@@ -257,20 +274,13 @@ class OmniSkillTools:
                 session_id=conversation.id,
                 delete=delete,
             )
-            shared = (
-                f"The skill `{change.name}` is shared with everyone who uses this agent, "
-                "so it's deleted once you OK it."
-                if delete
-                else f"The skill `{change.name}` will be shared with everyone who uses "
-                "this agent, so it's saved once you OK it."
-            )
             return _result(
                 {
                     "status": "needs_ok",
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": shared,
+                    "reply": _chat_reply(change, delete=delete),
                 }
             )
         project = self._factory.project(project_id, refresh_gate=False)
