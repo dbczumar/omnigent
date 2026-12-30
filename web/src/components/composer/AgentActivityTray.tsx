@@ -68,9 +68,11 @@ const TOUCH_TARGET_CLASS =
 /**
  * On a phone the row is a 44px box with its chips centred, so every tap target fits inside it.
  * Its top margin is cleared, because the composer's -mt-1 would pull the tray into the element
- * above it.
+ * above it. The phone composer overlays the scrolling chat, so the row takes the page background
+ * to hide the chat text that passes under it.
  */
-const TRAY_ROW_CLASS = "max-md:min-h-11 max-md:mt-0 max-md:items-center max-md:py-0";
+const TRAY_ROW_CLASS =
+  "max-md:min-h-11 max-md:mt-0 max-md:items-center max-md:bg-background max-md:py-0";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source

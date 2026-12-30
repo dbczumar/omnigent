@@ -35,8 +35,12 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.beta.store import PAGE_MAX
-from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
+from omnigent.factory.skill_docs import (
+    is_revision_conflict,
+    is_store_error,
+    page_max,
+    skill_max_bytes,
+)
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.system_skills import refuse_system_skill
 
@@ -505,7 +509,7 @@ def skill_names(factory: FactoryRuntime, project_id: str) -> list[str]:
     names = [skill.name for skill in read_skills(factory, project_id)]
     after: str | None = None
     for _ in range(PENDING_NAMES_PAGES):
-        page = factory.beta.list_docs(project_id, SAVE_KIND, after=after, limit=PAGE_MAX)
+        page = factory.beta.list_docs(project_id, SAVE_KIND, after=after, limit=page_max())
         for doc in page.items:
             change = doc.payload.get("change")
             name = change.get("name") if isinstance(change, dict) else None

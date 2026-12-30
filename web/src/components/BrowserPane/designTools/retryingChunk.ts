@@ -1,5 +1,8 @@
 import { lazy, useSyncExternalStore, type ComponentType } from "react";
 
+import { reloadAfterChunkError } from "@/lib/chunkLoadRecovery";
+import { fetchServerStartedAt } from "@/lib/capabilities";
+
 /** After a chunk first fails to load, how long before trying it again. */
 export const CHUNK_RETRY_MS = 5_000;
 /** The longest wait between tries: each failed one doubles it, and a load resets it. */
@@ -19,8 +22,26 @@ export interface RetryingChunk<P> {
  * (a deploy replaced it, the network dropped) is tried again later, less often each time,
  * and only while something shows it.
  */
+export interface RetryingChunkOptions {
+  /**
+   * Reload the page when a try fails while the server answers. A deploy replaced the chunk then,
+   * and the old page's tries would never load it.
+   */
+  reloadOnStaleBuild?: boolean;
+}
+
+/** Whether the server answers, so a chunk that still fails is gone from the current build. */
+async function serverAnswers(): Promise<boolean> {
+  try {
+    return (await fetchServerStartedAt()) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function retryingChunk<P extends object>(
   load: () => Promise<ComponentType<P>>,
+  options: RetryingChunkOptions = {},
 ): RetryingChunk<P> {
   let retryMs = CHUNK_RETRY_MS;
   let missing = false;
@@ -50,7 +71,14 @@ export function retryingChunk<P extends object>(
   function failedAgain(error: unknown): void {
     if (!warned) console.warn("A part of the app couldn't load; trying again later.", error);
     warned = true;
-    retryLater();
+    if (!options.reloadOnStaleBuild) {
+      retryLater();
+      return;
+    }
+    void serverAnswers().then((answers) => {
+      // The reload's cooldown stops a loop; until then, keep trying.
+      if (!answers || !reloadAfterChunkError()) retryLater();
+    });
   }
 
   function retryLater(): void {
