@@ -192,12 +192,57 @@ async def test_a_launch_with_no_other_model_is_not_asked() -> None:
     assert asked == []
 
 
-async def test_no_check_without_a_served_list_at_launch() -> None:
+_UNLISTED_LAUNCHES = [
+    # Claude's own login, or a route Claude Code's managed settings own.
+    pytest.param(None, id="no-provider-config"),
+    pytest.param(dataclasses.replace(_LAUNCH, routable_models=()), id="no-served-list"),
+]
+
+
+@pytest.mark.parametrize("launch", _UNLISTED_LAUNCHES)
+async def test_without_a_served_list_a_model_that_doesnt_answer_is_named_with_one_that_does(
+    launch: ServedClaudeModels | None,
+) -> None:
+    # Nothing to rediscover, so only the answer probe can tell, against another family.
+    rediscover, calls = _rediscovering()
+    answers, asked = _answering("claude-opus-5-6")
+    check = _silent_turn_model_check(launch, "opus", rediscover, answers)
+    assert check is not None
+
+    assert await check("claude-opus-5-6") == UnservedModel("Opus 5.6", "Sonnet", "claude-opus-5-6")
+    assert sorted(asked) == ["claude-opus-5-6", "sonnet"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("launch", _UNLISTED_LAUNCHES)
+@pytest.mark.parametrize(
+    "refused",
+    [
+        # A long turn on a model that still answers keeps going.
+        pytest.param((), id="model-answers"),
+        pytest.param(("claude-sonnet-5-6", "opus"), id="nothing-answers"),
+    ],
+)
+async def test_without_a_served_list_a_turn_is_left_alone_unless_only_its_model_fails(
+    launch: ServedClaudeModels | None, refused: tuple[str, ...]
+) -> None:
     rediscover, _ = _rediscovering()
-    answers, _ = _answering()
-    assert _silent_turn_model_check(None, "opus", rediscover, answers) is None
-    unlisted = dataclasses.replace(_LAUNCH, routable_models=())
-    assert _silent_turn_model_check(unlisted, "opus", rediscover, answers) is None
+    answers, asked = _answering(*refused)
+    check = _silent_turn_model_check(launch, None, rediscover, answers)
+    assert check is not None
+
+    assert await check("claude-sonnet-5-6") is None
+    assert sorted(asked) == ["claude-sonnet-5-6", "opus"]
+
+
+async def test_without_a_served_list_or_a_known_model_nothing_is_asked() -> None:
+    rediscover, _ = _rediscovering()
+    answers, asked = _answering()
+    check = _silent_turn_model_check(None, None, rediscover, answers)
+    assert check is not None
+
+    assert await check(None) is None
+    assert asked == []
 
 
 async def test_a_probe_that_cannot_run_keeps_the_listed_verdict() -> None:
@@ -222,16 +267,20 @@ async def test_each_reason_the_check_stands_aside_is_logged(
     answers, _ = _answering()
     caplog.set_level("INFO", logger="omnigent.runner.app")
 
-    assert _silent_turn_model_check(None, "opus", rediscover, answers) is None
+    assert _silent_turn_model_check(None, "opus", rediscover, answers) is not None
     unlisted = dataclasses.replace(_LAUNCH, routable_models=())
-    assert _silent_turn_model_check(unlisted, "opus", rediscover, answers) is None
+    assert _silent_turn_model_check(unlisted, "opus", rediscover, answers) is not None
     check = _silent_turn_model_check(_LAUNCH, "opus", rediscover, answers)
     assert check is not None
     assert await check("some-other-gateway-model") is None
+    unknown = _silent_turn_model_check(None, None, rediscover, answers)
+    assert unknown is not None
+    assert await unknown(None) is None
 
     logged = [record.getMessage() for record in caplog.records]
-    assert "Claude silent-turn model check off: no provider config" in logged
-    assert "Claude silent-turn model check off: no served model list" in logged
+    assert "Claude silent-turn model check: answer probe only, no provider config" in logged
+    assert "Claude silent-turn model check: answer probe only, no served model list" in logged
+    assert "Claude silent-turn model check skipped: no model reported yet" in logged
     assert (
         "Claude silent-turn model check skipped: some-other-gateway-model is not a served model"
         in logged

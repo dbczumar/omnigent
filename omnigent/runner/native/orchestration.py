@@ -10875,7 +10875,7 @@ def _silent_turn_model_check(
     launch_model: str | None,
     rediscover: Callable[[], Awaitable[ServedClaudeModels | None]],
     answers: Callable[[str], Awaitable[bool]],
-) -> UnservedModelCheck | None:
+) -> UnservedModelCheck:
     """
     The forwarder's check of a silent turn's model: still listed, and still answering.
 
@@ -10884,22 +10884,26 @@ def _silent_turn_model_check(
     reply. Only the model failing while the alternative answers counts, so a provider
     that is down for every model leaves the turn alone.
 
+    Without a served list (Claude's own login, or a route Claude Code's managed settings
+    own), only the answer probe runs, against another Claude family's alias, which that
+    login resolves itself.
+
     :param claude_config: The provider config the pane launched with, or ``None`` for
-        Claude's own login, which this check leaves alone.
+        Claude's own login.
     :param launch_model: The model the pane launched on, used until Claude Code
         reports one, e.g. ``"claude-opus-5-6"``.
     :param rediscover: Resolves the provider's config again with a fresh discovery
         of the models it serves.
-    :param answers: Whether a listed model id answers a one-word prompt in time,
-        through the pane's own auth.
-    :returns: The check, or ``None`` when the launch has no served list to compare.
+    :param answers: Whether a model id answers a one-word prompt in time, through the
+        pane's own auth.
+    :returns: The check.
     """
     if claude_config is None or not claude_config.routable_models:
         _logger.info(
-            "Claude silent-turn model check off: %s",
+            "Claude silent-turn model check: answer probe only, %s",
             "no provider config" if claude_config is None else "no served model list",
         )
-        return None
+        return _unlisted_silent_turn_model_check(launch_model, answers)
     launch_config = claude_config
     from omnigent.harnesses.claude_native.forwarder import UnservedModel
     from omnigent.harnesses.claude_native.main import (
@@ -10953,6 +10957,50 @@ def _silent_turn_model_check(
             return None
         left, refused = await asyncio.gather(listed_check(model), answer_check(model_id))
         return left or refused
+
+    return check
+
+
+def _unlisted_silent_turn_model_check(
+    launch_model: str | None,
+    answers: Callable[[str], Awaitable[bool]],
+) -> UnservedModelCheck:
+    """
+    The silent-turn check for a pane with no served list: does only its model fail?
+
+    :param launch_model: The model the pane launched on, used until Claude Code
+        reports one.
+    :param answers: Whether a model id answers a one-word prompt, through the pane's auth.
+    :returns: The check; it names the model only when it fails and the alternative answers.
+    """
+    from omnigent.harnesses.claude_native.forwarder import UnservedModel
+    from omnigent.harnesses.claude_native.main import claude_model_label
+    from omnigent.models.claude_model_vocabulary import normalized_model_id
+
+    async def check(observed_model: str | None) -> UnservedModel | None:
+        model = observed_model or launch_model
+        if not model:
+            _logger.info("Claude silent-turn model check skipped: no model reported yet")
+            return None
+        # Another family, since this login may point the same family's alias at this model.
+        alternative = "sonnet" if "opus" in normalized_model_id(model).split("-") else "opus"
+        try:
+            answered, alternative_answered = await asyncio.gather(
+                answers(model), answers(alternative)
+            )
+        except Exception:
+            _logger.warning("Claude silent-turn model probe failed", exc_info=True)
+            return None
+        _logger.info(
+            "Claude silent-turn model probe: model=%s answered=%s alternative=%s answered=%s",
+            model,
+            answered,
+            alternative,
+            alternative_answered,
+        )
+        if answered or not alternative_answered:
+            return None
+        return UnservedModel(claude_model_label(model), claude_model_label(alternative), model)
 
     return check
 
