@@ -14,9 +14,10 @@ const hostProbe = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/useHosts", () => ({
   useHosts: () => ({ data: undefined }),
-  useHostModelOptions: (_hostId: string | null, harness: string) => {
+  // Like the real query, a probe with no host or turned off answers nothing.
+  useHostModelOptions: (hostId: string | null, harness: string, enabled = true) => {
     hostProbe.harness = harness;
-    return { data: hostProbe.options };
+    return { data: hostId !== null && enabled ? hostProbe.options : undefined };
   },
 }));
 vi.mock("@/lib/agentLabels", async (importOriginal) => ({
@@ -116,4 +117,27 @@ it("prefers the host's probed catalog over the launch preview, unless the sessio
   expect(configured.result.current.codexModelOptions).toBe(
     useChatStore.getState().codexModelOptions,
   );
+});
+
+it("probes the seeded host for a chat still being created, before it has a snapshot", () => {
+  const PROBED = [{ id: "claude-opus-5-5", displayName: "Opus 5.5" }];
+  hostProbe.options = PROBED;
+  useChatStore.setState({
+    conversationId: "temp:new",
+    codexModelOptions: [],
+    sessionHostId: "host-1",
+    sessionHarness: "claude-native",
+  });
+
+  const { result } = renderHook(() =>
+    useSessionPickerInputs(undefined, null, {
+      capabilitySource: {
+        labels: { "omnigent.wrapper": "claude-code-native-ui" },
+        harness: "claude-native",
+        parentSessionId: null,
+      },
+    }),
+  );
+  expect(hostProbe.harness).toBe("claude-native");
+  expect(result.current.codexModelOptions).toBe(PROBED);
 });
