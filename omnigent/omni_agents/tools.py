@@ -65,7 +65,7 @@ from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.guidance import (
     AGENT_CREATE_TOOL_NAME,
     AGENT_LIST_TOOL_NAME,
-    BUDGET_PAUSED_RULE,
+    BUDGET_PAUSED_NOTE,
     BUDGET_TOOL_NAME,
     DESCRIBE_TOOL_NAME,
     HAND_OFF_LINK_TOOL_NAME,
@@ -1003,7 +1003,7 @@ class OmniTaskTools:
                 receipt["reply"] = hand_off_line(
                     recorded_title, via=handed["name"] if handed else None, paused=True
                 )
-                receipt["paused"] = BUDGET_PAUSED_RULE
+                receipt["paused"] = BUDGET_PAUSED_NOTE
         # A person's first task tells them who else manages the agent and so sees it.
         notice = await to_thread_joined(
             record_first_task_notice, self._factory, conversation, receipt["id"]
