@@ -21,8 +21,8 @@ const DONE_LABEL = {
   discarded: "Discarded",
 } as const;
 
-// The size="sm" buttons are 28px tall, too small a target for a finger.
-const TOUCH_TARGET_CLASS = "pointer-coarse:h-10 pointer-coarse:px-4";
+// The size="sm" buttons are 28px tall; phones get the app's 44px tap height.
+const TOUCH_TARGET_CLASS = "max-md:h-11 max-md:px-4";
 
 export function SkillSaveCard({ fence }: { fence: SkillSaveFence }) {
   const { agentId, saveId } = fence;
