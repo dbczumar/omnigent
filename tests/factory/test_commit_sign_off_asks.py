@@ -71,7 +71,7 @@ def test_the_stored_event_reads_as_the_sign_off_with_no_label_or_sha_in_its_ques
         # Ticket, automation and commit-like ids without sign-off wording stay questions.
         ("CI fails at 3f2124356a on main; should I rebase or revert?", True, ()),
         ("Which automation, a05b02e914c74715aed580a869c20453 or the other?", True, ()),
-        ("Should I reuse ticket 68f51998-79ee-4120-8931-5e31726d4356?", True, ()),
+        ("Should I reuse run 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d?", True, ()),
         ("defaced", True, ()),
     ],
 )
