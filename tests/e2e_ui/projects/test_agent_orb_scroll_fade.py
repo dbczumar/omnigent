@@ -46,6 +46,7 @@ _FROST_AND_ORB = """(orbSelector) => {
         });
     return {
         frostBottom: headerBox.bottom - parseFloat(frost.bottom),
+        frostMask: frost.maskImage || frost.webkitMaskImage,
         orbBottom: orbBox.bottom,
         textUnder,
     };
@@ -127,6 +128,9 @@ def test_scrolled_agent_thread_is_frosted_down_to_the_orbs_bottom_edge(
     measured = page.evaluate(_FROST_AND_ORB, _ORB)
     if shots := os.environ.get("AGENT_ORB_FADE_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "scrolled.png"))
+    assert f"calc(100% - {_FROST_FADE_PX}px)" in measured["frostMask"], (
+        f"the frost's mask isn't solid until its last {_FROST_FADE_PX}px: {measured['frostMask']}"
+    )
     solid_until = measured["frostBottom"] - _FROST_FADE_PX
     assert solid_until >= measured["orbBottom"] - 1, (
         f"the header's frost is solid only to {solid_until}px, above the orb's bottom "

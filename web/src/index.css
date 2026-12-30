@@ -1231,11 +1231,15 @@
    stays solid down to its bottom edge, then fades over 16px, so no scrolled text shows under it. */
 .session-header-glass:has(> [data-factory-lead-avatar="round"]):not(
     :has(~ main[data-session-id] [data-chat-pane-body-host])
-  )::before {
+  ) {
+  /* The variant sits on the header, not ::before: its desktop-app branch adds a :where() that
+     is invalid after a pseudo-element. */
   @variant md {
-    bottom: -100px;
-    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    &::before {
+      bottom: -100px;
+      -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+      mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+    }
   }
 }
 
