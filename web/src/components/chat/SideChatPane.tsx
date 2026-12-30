@@ -181,6 +181,7 @@ import {
 import { interrupt } from "@/lib/sessionsApi";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import { useIsFactoryLeadSession } from "@/projectHome/useFactorySessionRole";
+import { isFinishedBackgroundWakeBubble } from "@/components/chat/finishedBackgroundWake";
 
 /** The block field that marks it as copied into a side chat. */
 interface CopiedBlock {
@@ -571,7 +572,7 @@ export function SideChatPane({
         ),
       ),
       subagentRoutingOverride,
-    );
+    ).filter((bubble) => !isFinishedBackgroundWakeBubble(bubble));
     // A session opened in a grid shows its undelivered startup messages too.
     // Inherited items stay as invisible anchors even when their bubbles are hidden.
     const author = getCurrentAuthorId();
@@ -828,7 +829,7 @@ export function SideChatPane({
               )}
             </div>
           ) : (
-            <div ref={listRef} className="flex flex-col gap-4">
+            <div ref={listRef} className="flex flex-col gap-6">
               <EditSentMessageContext.Provider
                 value={readOnly || starting ? null : editSentMessage}
               >
@@ -1872,6 +1873,8 @@ function SideChatComposer({
             dismissMention();
           },
           placeholder: fullSession ? "Reply to this session..." : "Ask a side question...",
+          // Named like the main composer's box, but distinct from it, as both can be on screen.
+          "aria-label": fullSession ? "Reply to this session" : "Ask a side question",
           rows: gridComposer ? 1 : undefined,
           heightMode: quotes.length ? "unbounded" : "compact",
           disabled: !ready,

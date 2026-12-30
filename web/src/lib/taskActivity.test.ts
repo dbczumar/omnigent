@@ -7,6 +7,7 @@ import {
   planChangeText,
   readTaskActivity,
   repeatsTaskMarker,
+  stepCount,
   taskMarkerId,
   taskMarkerLabel,
   taskMarkerTarget,
@@ -74,9 +75,9 @@ describe("planChangeText", () => {
     }) as Extract<TaskActivity, { kind: "plan" }>;
 
   it("says in one line how the plan changed", () => {
-    expect(planChangeText(plan({ change: "made" }))).toBe("Made a plan: Ship it · 4 tasks");
+    expect(planChangeText(plan({ change: "made" }))).toBe("Made a plan: Ship it · 4 steps");
     expect(planChangeText(plan({ change: "replaced", name: "Fix the test", tasks: 1 }))).toBe(
-      "Replaced the plan with Fix the test · 1 task",
+      "Replaced the plan with Fix the test · 1 step",
     );
     expect(planChangeText(plan({ change: "renamed", name: "Ship it now" }))).toBe(
       "Renamed the plan to Ship it now",
@@ -86,9 +87,16 @@ describe("planChangeText", () => {
     ).toBe("Updated the plan: added Pre-warm the pool, removed Overlap the check");
     // Past a few names it counts them, and a change that adds or removes none says only that.
     expect(planChangeText(plan({ added: ["a", "b", "c", "d", "e", "f"] }))).toBe(
-      "Updated the plan: added 6 tasks",
+      "Updated the plan: added 6 steps",
     );
     expect(planChangeText(plan({}))).toBe("Updated the plan");
+  });
+
+  it("counts a plan's items as steps", () => {
+    expect(planChangeText(plan({ change: "made", tasks: 1 }))).toBe(
+      "Made a plan: Ship it · 1 step",
+    );
+    expect([0, 1, 2].map(stepCount)).toEqual(["0 steps", "1 step", "2 steps"]);
   });
 
   it("leads a marker with what happened to the task", () => {

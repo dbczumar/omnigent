@@ -304,10 +304,23 @@ export type Bubble =
       text: string;
       outcome?: string;
       ticketId?: string;
+      detail?: string;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
     }
   | { kind: "subagent_activity"; itemId: string; data: Record<string, unknown> }
+  /** A task a watch filed on the agent's board, as a line in the agent's chat. */
+  | {
+      kind: "filed_task";
+      itemId: string;
+      ticketId: string;
+      projectId: string;
+      title: string;
+      /** The source the watch reads, e.g. "Gmail". */
+      source: string;
+      /** Epoch seconds the run that filed the task was scheduled. */
+      filedAt: number;
+    }
   | {
       kind: "routing_decision";
       itemId: string;
@@ -1133,6 +1146,7 @@ function walkBubbles(
         text: b.text,
         outcome: b.outcome,
         ticketId: b.ticketId,
+        detail: b.detail,
       });
       i += 1;
       continue;
@@ -1257,6 +1271,7 @@ function walkBubbles(
           text: nb.text,
           outcome: nb.outcome,
           ticketId: nb.ticketId,
+          detail: nb.detail,
         });
       }
     }
@@ -2317,11 +2332,25 @@ export function bubblesEqual(a: Bubble, b: Bubble): boolean {
     return a.itemId === b.itemId && a.from === b.from && a.to === b.to && a.carried === b.carried;
   }
   if (a.kind === "task_notice" && b.kind === "task_notice") {
-    return a.itemId === b.itemId && a.text === b.text && a.resolved === b.resolved;
+    return (
+      a.itemId === b.itemId &&
+      a.text === b.text &&
+      a.detail === b.detail &&
+      a.resolved === b.resolved
+    );
   }
   if (a.kind === "routing_decision" && b.kind === "routing_decision") {
     // Verdict fields are immutable per item, so the id alone identifies it.
     return a.itemId === b.itemId;
+  }
+  if (a.kind === "filed_task" && b.kind === "filed_task") {
+    return (
+      a.itemId === b.itemId &&
+      a.title === b.title &&
+      a.source === b.source &&
+      a.filedAt === b.filedAt &&
+      a.projectId === b.projectId
+    );
   }
   if (a.kind === "subagent_activity" && b.kind === "subagent_activity") {
     return a.itemId === b.itemId && a.data === b.data;

@@ -24,19 +24,54 @@ export function RenameSessionDialog({
   inputTestId?: string;
 }) {
   const rename = useRenameConversation();
-  const [title, setTitle] = useState(conversation.title ?? "");
+  return (
+    <RenameDialog
+      name={conversation.title ?? ""}
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Rename session"
+      label="Session name"
+      maxLength={USER_SESSION_TITLE_MAX_CHARS}
+      pending={rename.isPending}
+      onRename={(title) => rename.mutate({ id: conversation.id, title })}
+      inputTestId={inputTestId}
+    />
+  );
+}
+
+/** The rename dialog sessions and agents share; *onRename* gets a changed, trimmed name. */
+export function RenameDialog({
+  name,
+  open,
+  onOpenChange,
+  title,
+  label,
+  maxLength,
+  pending,
+  onRename,
+  inputTestId,
+}: {
+  name: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  label: string;
+  maxLength: number;
+  pending: boolean;
+  onRename: (name: string) => void;
+  inputTestId: string;
+}) {
+  const [value, setValue] = useState(name);
   const nameField = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) setTitle(conversation.title ?? "");
-  }, [conversation.title, open]);
+    if (!open) setValue(name);
+  }, [name, open]);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const trimmed = title.trim();
-    if (trimmed && trimmed !== (conversation.title ?? "")) {
-      rename.mutate({ id: conversation.id, title: trimmed });
-    }
+    const trimmed = value.trim();
+    if (trimmed && trimmed !== name) onRename(trimmed);
     onOpenChange(false);
   };
 
@@ -52,16 +87,16 @@ export function RenameSessionDialog({
       >
         <form onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>Rename session</DialogTitle>
+            <DialogTitle>{title}</DialogTitle>
             <DialogDescription>Choose a short name that is easy to find later.</DialogDescription>
           </DialogHeader>
           <input
             ref={nameField}
-            aria-label="Session name"
+            aria-label={label}
             data-testid={inputTestId}
-            maxLength={USER_SESSION_TITLE_MAX_CHARS}
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
+            maxLength={maxLength}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
               if (event.key === "Escape") onOpenChange(false);
             }}
@@ -79,7 +114,7 @@ export function RenameSessionDialog({
             <Button
               type="submit"
               className="mobile-touch-target mobile-app:w-full"
-              disabled={!title.trim() || rename.isPending}
+              disabled={!value.trim() || pending}
             >
               Rename
             </Button>

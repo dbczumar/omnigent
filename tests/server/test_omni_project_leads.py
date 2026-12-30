@@ -32,7 +32,7 @@ from omnigent.omni_agents.project_leads import (
     ProjectLeadTools,
 )
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -84,6 +84,10 @@ async def _daves_shared_agent(client: Any, db_uri: str, board: str) -> str:
     project = SqlAlchemyProjectStore(db_uri).get(deploys, user_id=DAVE)
     assert project is not None
     SqlProjectShareProvider(db_uri).grant(project, ALICE, LEVEL_EDIT, actor=DAVE)
+    # Board readers must be readable by whoever changes them.
+    board_project = SqlAlchemyProjectStore(db_uri).get(board, user_id=ALICE)
+    assert board_project is not None
+    SqlProjectShareProvider(db_uri).grant(board_project, DAVE, LEVEL_READ, actor=ALICE)
     changed = await client.patch(
         f"/v1/projects/{deploys}/factory/settings",
         headers=daves,
@@ -128,6 +132,7 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         board = _plain_board(db_uri)
         deploys = await _daves_shared_agent(client, db_uri, board)
         release_lead = _lead(db_uri, board, ALICE)
+        deploys_lead = _lead(db_uri, deploys, DAVE)
 
         # The Release Lead finds Deploys among the agents Alice can use, open to filing.
         failed, listed = await _call(client, release_lead, AGENT_LIST_FOR_LEAD_TOOL_NAME)
@@ -166,8 +171,20 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         child = tickets.get_ticket(deploys, filed["id"])
         assert child is not None and child.requested_by == ALICE
 
+        # Deploys' Lead hears of the placement at once, with the parent it reports to.
+        [placement] = [
+            turn
+            for session_id, turn in deliveries.turns
+            if session_id == deploys_lead[ORCHESTRATION_SOURCE_HEADER]
+            and "placed under" in turn.text
+        ]
+        # The placement's data is inside the ticket fence; the report duty is trusted text after.
+        fence_end = placement.text.index("TICKET_EVENT>>>")
+        assert f"placed under ticket `{parent['id']}`" in placement.text[:fence_end]
+        assert "project_lead_report" not in placement.text[:fence_end]
+        assert f"project_lead_report(ticket_id=`{filed['id']}`)" in placement.text[fence_end:]
+
         # Deploys' Lead moves its ticket and reports; the report reaches the Release Lead.
-        deploys_lead = _lead(db_uri, deploys, DAVE)
         failed, moved = await _call(
             client, deploys_lead, "ticket_update", ticket_id=filed["id"], stage_id="in_progress"
         )
@@ -196,16 +213,30 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
         parent_ticket = tickets.get_ticket(board, parent["id"])
         assert parent_ticket is not None and parent_ticket.stage_id == "in_progress"
 
-        # A repeat of the same report is the same delivery, so it lands once.
+        # A repeat of the same report is the same delivery, so it lands once. Agents may send
+        # the note as `message`; that is the same report.
         failed, _ = await _call(
             client,
             deploys_lead,
             LEAD_REPORT_TOOL_NAME,
             ticket_id=filed["id"],
-            note="Staging is green.",
+            message="Staging is green.",
         )
         assert not failed
         assert deliveries.turns[-1][1].stable_id == turn.stable_id
+
+        # Two different notes under both names are refused before anything is delivered.
+        delivered = len(deliveries.turns)
+        failed, refused = await _call(
+            client,
+            deploys_lead,
+            LEAD_REPORT_TOOL_NAME,
+            ticket_id=filed["id"],
+            note="Staging is green.",
+            message="Production is green.",
+        )
+        assert failed and "not two different texts" in refused
+        assert len(deliveries.turns) == delivered
     finally:
         for undo in unregister:
             undo()

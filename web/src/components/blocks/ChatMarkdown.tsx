@@ -113,7 +113,11 @@ import {
   sessionGithubHosts,
   sessionPullRequestTarget,
 } from "@/lib/pullRequestReferences/reference";
-import { type CodeHostPullRequest, parseCodeHostPullRequestUrl } from "@/lib/codeHosts";
+import {
+  type CodeHostPullRequest,
+  parseCodeHostPullRequestUrl,
+  pullRequestLinkParts,
+} from "@/lib/codeHosts";
 import { isTempConvId } from "@/lib/tempConversationId";
 import { usePullRequestsV2 } from "@/lib/workspaceSurfaces";
 import { useChatPullRequestLinkBehavior } from "@/shell/pullRequestLinks/chatPullRequestLinkBehavior";
@@ -882,7 +886,12 @@ interface ChatPullRequestReferenceLook {
  * plain click opens the PR where the user chose; a side chat's links act for the side chat's own
  * session, which reaches the sidebar on screen through the opener its menu registers.
  */
-function WithChatPullRequestMenu({
+function WithChatPullRequestMenu(props: React.ComponentProps<typeof ChatPullRequestMenu>) {
+  if (!props.resolved && (!props.href || !pullRequestLinkParts(props.href))) return props.children;
+  return <ChatPullRequestMenu {...props} />;
+}
+
+function ChatPullRequestMenu({
   href,
   resolved = null,
   reference,
@@ -1281,6 +1290,46 @@ function LeadingCommandToken({ children }: WithHastNode<React.ComponentPropsWith
 
 const LEADING_COMMAND_COMPONENTS = { ...FILE_PATH_AWARE_COMPONENTS, kbd: LeadingCommandToken };
 
+/**
+ * Stands in for a block element in the inline mode. The trailing space keeps the
+ * next block's text from running into this one on the same line.
+ */
+function InlineFlowBlock({ children }: WithHastNode<React.ComponentPropsWithoutRef<"span">>) {
+  return <span>{children} </span>;
+}
+
+/** An image in the inline mode is its alt text, so it can't grow the line. */
+function InlineFlowImage({ alt }: WithHastNode<React.ComponentPropsWithoutRef<"img">>) {
+  return alt ? <span>{alt} </span> : null;
+}
+
+function InlineFlowNothing() {
+  return null;
+}
+
+const INLINE_FLOW_COMPONENTS = {
+  ...FILE_PATH_AWARE_COMPONENTS,
+  img: InlineFlowImage,
+  hr: InlineFlowNothing,
+  table: InlineFlowBlock,
+  thead: InlineFlowBlock,
+  tbody: InlineFlowBlock,
+  tr: InlineFlowBlock,
+  th: InlineFlowBlock,
+  td: InlineFlowBlock,
+  p: InlineFlowBlock,
+  ul: InlineFlowBlock,
+  ol: InlineFlowBlock,
+  li: InlineFlowBlock,
+  blockquote: InlineFlowBlock,
+  h1: InlineFlowBlock,
+  h2: InlineFlowBlock,
+  h3: InlineFlowBlock,
+  h4: InlineFlowBlock,
+  h5: InlineFlowBlock,
+  h6: InlineFlowBlock,
+};
+
 // How often the live (growing) assistant bubble re-parses its markdown. The
 // store pump commits a new, longer text up to once per animation frame (~60/s);
 // without this the whole accumulated message is re-parsed on every commit. ~10/s
@@ -1610,6 +1659,18 @@ function remarkLeadingCommand(token: string) {
   };
 }
 
+/** Fenced code becomes inline code, so the inline mode keeps its text on one line. */
+function remarkFencedCodeAsInline() {
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "code") {
+      node.type = "inlineCode";
+      node.value = (node.value ?? "").replace(/\s*\n\s*/g, " ").trim();
+    }
+    node.children?.forEach(visit);
+  };
+  return visit;
+}
+
 /** Turns raw HTML nodes into text nodes holding the same source. */
 function remarkHtmlAsText() {
   const visit = (node: MarkdownNode) => {
@@ -1642,11 +1703,15 @@ function remarkHtmlAsText() {
  *
  * `leadingCommand` tints that token where it opens the text, without changing
  * how the rest parses. Only for text whose raw HTML renders as text.
+ *
+ * `inline` flattens blocks (paragraphs, lists, headings, quotes, fenced code) into
+ * one run of inline text, for a single-line preview of a Markdown source.
  */
 export function FilePathAwareMessageResponse({
   children,
   breaks = false,
   literalHtml = false,
+  inline = false,
   leadingCommand,
   isStreaming = false,
   linkPullRequestRefs = false,
@@ -1664,6 +1729,7 @@ export function FilePathAwareMessageResponse({
   personMentions?: readonly PersonMentionForm[];
   roleMentions?: readonly RoleMentionForm[];
   leadingCommand?: string;
+  inline?: boolean;
 }) {
   const outputPathMenu = useOutputFilePathMenu();
   const ticketScope = useFactoryTicketLinks();
@@ -1673,10 +1739,13 @@ export function FilePathAwareMessageResponse({
     [roleMentions, personMentions],
   );
   const components = useMemo(() => {
-    const defaults =
-      leadingCommand === undefined ? FILE_PATH_AWARE_COMPONENTS : LEADING_COMMAND_COMPONENTS;
+    const defaults = inline
+      ? INLINE_FLOW_COMPONENTS
+      : leadingCommand === undefined
+        ? FILE_PATH_AWARE_COMPONENTS
+        : LEADING_COMMAND_COMPONENTS;
     return componentOverrides ? { ...defaults, ...componentOverrides } : defaults;
-  }, [leadingCommand, componentOverrides]);
+  }, [inline, leadingCommand, componentOverrides]);
   const [videoRow, setVideoRow] = useState<HTMLElement | null>(null);
   const personMentionMarker = useMemo(() => `${PERSON_MENTION_TITLE_PREFIX}${randomUUID()}:`, []);
   const inlineCodeUrlMarker = useMemo(() => `${INLINE_CODE_URL_TITLE_PREFIX}${randomUUID()}`, []);
@@ -1716,6 +1785,7 @@ export function FilePathAwareMessageResponse({
         : []),
       ...(ticketProjectId ? [remarkFactoryTicketReferences] : []),
       ...(literalHtml ? [remarkHtmlAsText] : []),
+      ...(inline ? [remarkFencedCodeAsInline] : []),
       ...(leadingCommand !== undefined
         ? [[remarkLeadingCommand, leadingCommand] as [typeof remarkLeadingCommand, string]]
         : []),
@@ -1724,6 +1794,7 @@ export function FilePathAwareMessageResponse({
     [
       breaks,
       literalHtml,
+      inline,
       linkPullRequestRefs,
       ticketProjectId,
       mentionForms,

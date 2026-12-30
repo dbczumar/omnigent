@@ -59,6 +59,7 @@ export type SystemMessageKind =
   | "interrupted"
   | "reminder"
   | "watch_notice"
+  | "host_note"
   | "generic";
 
 export interface ParsedSystemMessage {
@@ -107,6 +108,15 @@ const WATCH_NOTICE_RE =
 const BACKGROUND_TASK_RE = /^background task (\S+) (completed|failed|cancelled|finished)$/;
 const TASK_NOTIFICATION_MARKERS = ["<task-notification>", "<task-id>", "</task-notification>"];
 
+// The host's record of a turn it stopped or other host event. It is posted as role=user with no
+// origin, so the header is its only provenance, and the match stays exact like the reminders'.
+const HOST_NOTE_RE = /^\[Host note: (.+)\]$/;
+const HOST_NOTE_CUT_RE = /^cut by a restart\b/;
+
+// What a Claude peer wake leaves in the chat; must match PEER_MESSAGE_WAKE_TEXT in
+// omnigent/harnesses/claude_native/__init__.py. Agent chats hide it (see Transcript).
+export const PEER_MESSAGE_WAKE_TEXT = "[System: Message from another session]";
+
 const TASK_KIND_LABEL: Record<string, string> = {
   tool: "Tool",
   sub_agent: "Sub-agent",
@@ -131,6 +141,9 @@ export function parseSystemMessage(
 
   const reminder = parseReminderHeader(text);
   if (reminder) return reminder;
+
+  const hostNote = HOST_NOTE_RE.exec(firstLine);
+  if (hostNote) return parseHostNote(hostNote[1]!, body);
 
   const headerMatch = HEADER_RE.exec(firstLine);
   if (!headerMatch) return null;
@@ -212,6 +225,12 @@ export function parseSystemMessage(
   return { kind: "generic", label: inner, body };
 }
 
+/** A host note's text is its header's inner text plus any lines after it. */
+function parseHostNote(note: string, rest: string): ParsedSystemMessage {
+  const label = HOST_NOTE_CUT_RE.test(note) ? "Interrupted by an update" : "Host note";
+  return { kind: "host_note", label, body: rest ? `${note}\n${rest}` : note };
+}
+
 /** Whole-minute UTC stamp in a reminder header, as epoch seconds. */
 function reminderEpochSeconds(utcStamp: string): number {
   return Date.parse(`${utcStamp.replace(" ", "T")}:00Z`) / 1000;
@@ -270,16 +289,25 @@ export function withoutAttachedMarkers(text: string): string {
  * :param content: A user message block's content array.
  * :returns: ``true`` for a system marker, ``false`` for a real user message.
  */
-export function isSystemUserContent(content: MessageContentBlock[]): boolean {
+function parseSystemUserContent(content: MessageContentBlock[]): ParsedSystemMessage | null {
   const hasAttachments = content.some((c) => c.type === "input_image" || c.type === "input_file");
-  if (hasAttachments) return false;
+  if (hasAttachments) return null;
   const text = withoutAttachedMarkers(
     content
       .filter(isTextBlock)
       .map((c) => c.text)
       .join(""),
   );
-  return parseSystemMessage(text) !== null;
+  return parseSystemMessage(text);
+}
+
+export function isSystemUserContent(content: MessageContentBlock[]): boolean {
+  return parseSystemUserContent(content) !== null;
+}
+
+/** The marker a runner leaves where the person stopped a turn. */
+export function isInterruptMarkerContent(content: MessageContentBlock[]): boolean {
+  return parseSystemUserContent(content)?.kind === "interrupted";
 }
 
 /**

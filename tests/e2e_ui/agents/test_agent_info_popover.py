@@ -40,7 +40,8 @@ from tests.e2e_ui.collaboration._multi_user_server import (
 )
 from tests.e2e_ui.conftest import fetch_with_retry
 
-_COMPOSER = "Send a message…"
+# A phone shows the short "Reply…" hint.
+_COMPOSER = re.compile(r"^(Send a message…|Reply…)$")
 _AGENT_INFO_TRIGGER = '[data-testid="agent-info-trigger"]'
 _AGENT_INFO_PANEL = '[data-testid="agent-info-panel"]'
 _REPO_ROOT = Path(__file__).resolve().parents[3]

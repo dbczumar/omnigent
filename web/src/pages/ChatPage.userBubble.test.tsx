@@ -314,14 +314,13 @@ describe("UserBubble system messages", () => {
     expect(screen.getByTestId("message-waiting")).toBeInTheDocument();
   });
 
-  it("renders a steering interrupt as a muted marker and its uploads as their own bubble", () => {
+  it("renders a steering interrupt as a Stopped line and its uploads as their own bubble", () => {
     // The two items a mid-tool-use steer produces, once the pending-input
     // drain stops handing the uploads to the marker: Claude's own interrupt
     // record (text-only) and the user's attachments-only message.
     renderBubble(userBubble("[Request interrupted by user for tool use]"));
-    const marker = screen.getByTestId("system-message");
-    expect(marker.getAttribute("data-system-kind")).toBe("interrupted");
-    expect(marker).toHaveTextContent("Interrupted");
+    // Outside a transcript nothing allows Continue, so the line is the word alone.
+    expect(screen.getByTestId("turn-stopped-by-you")).toHaveTextContent(/^Stopped$/);
     // The raw record must not survive as user-bubble text.
     expect(screen.queryByText(/\[Request interrupted by user/)).toBeNull();
     expect(screen.queryByTestId("message-bubble")).toBeNull();

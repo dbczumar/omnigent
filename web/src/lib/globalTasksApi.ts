@@ -9,7 +9,8 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
-import type { TicketPriority } from "@/lib/ticketPriority";
+import { fileOmniAgentTask } from "@/lib/omniAgentsApi";
+import { priorityLevel, type TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { humanizeToolName, splitToolName } from "@/lib/toolTitle";
 
@@ -40,6 +41,8 @@ export interface GlobalTask {
   target_date: string | null;
   /** Omitted by older servers, which read as no priority. */
   priority?: TicketPriority;
+  /** The ticket's labels as its view shows them; omitted by older servers. */
+  labels?: TicketLabel[];
   created_at: number;
   updated_at: number;
   ask: TicketAsk | null;
@@ -52,6 +55,10 @@ export interface GlobalTask {
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
+  /** When the task last moved, in epoch seconds; older servers send only `updated_at`. */
+  last_moved_at?: number | null;
+  /** The kind of work, as the agents label it; null until they do. */
+  category?: string | null;
   /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
@@ -78,6 +85,19 @@ export interface GlobalTask {
   waiting_on_all?: WaitingSubtask[];
   /** A permission prompt a session working it is stopped on; older servers omit it. */
   approval?: TaskApproval | null;
+  /**
+   * Whether a session linked to it that the viewer can read is running now: a turn, or
+   * background work after one, on a live runner. Always false once it's done. A task
+   * whose sub-task runs isn't itself running; read its `sub_tasks`. Older servers omit it.
+   */
+  running?: boolean;
+  /** What a running session says it's doing, from its own task list; null when it says nothing. */
+  step?: string | null;
+  /**
+   * The newest sessions linked to it that the viewer can read (at most three), watched on
+   * the updates stream so the list hears them start, stop or move on. Empty once it's done.
+   */
+  worker_session_ids?: string[];
 }
 
 /** The session stopped on a permission prompt for a task, and what the prompt asks. */
@@ -160,18 +180,58 @@ export interface TaskHandOff {
   acknowledged?: boolean;
   /** Its own task number, e.g. "T-3", when its acknowledgement names one. */
   their_task?: string | null;
+  /** That agent's pixel-avatar name; omitted by older servers. */
+  agent_icon?: string | null;
+  /** `"omni"` when that agent is the built-in Omni. */
+  agent_builtin?: string | null;
+  /** That agent's id; omitted by older servers, and null when it can't be read. */
+  agent_id?: string | null;
   since: number;
   stalled: boolean;
 }
 
-/** "Handed to <agent> · waiting to start" for an open handed-off task, else null. */
+/**
+ * Where an open handed-off task stands, in plain words, else null. The receiver's own task
+ * number isn't named: it's on a board the person can't open.
+ */
 export function handOffStatus(task: GlobalTask): string | null {
   const handOff = task.hand_off;
   if (!handOff || task.state === "done") return null;
-  if (handOff.their_task) return `Handed to ${handOff.agent} · its ${handOff.their_task}`;
-  if (handOff.started === true) return `Handed to ${handOff.agent} · started`;
-  if (handOff.started === false) return `Handed to ${handOff.agent} · waiting to start`;
+  if (handOff.their_task || handOff.started === true) {
+    return `Handed to ${handOff.agent}, working on it`;
+  }
+  if (handOff.started === false) return `Handed to ${handOff.agent}, not started yet`;
   return `Handed to ${handOff.agent}`;
+}
+
+/**
+ * Whether nobody has picked an open task up yet: it waits in its board's first stage, or it was
+ * handed off and its worker hasn't started. Such a task is to-do work, not in progress.
+ */
+export function isNotStarted(
+  task: Pick<GlobalTask, "started" | "hand_off"> & { state?: GlobalTask["state"] },
+): boolean {
+  if (task.state === "done") return false;
+  const handOff = task.hand_off;
+  if (handOff && !handOff.their_task && handOff.started !== null) return !handOff.started;
+  return task.started === false;
+}
+
+// The board's own bookkeeping, which the server records as a ticket's latest update. It says
+// nothing about the work, and names stages people never see.
+const BOARD_BOOKKEEPING =
+  /^(Priority: \S+|Updated the ticket|Linked a pull request|Linked pull requests|(Gave|Withdrew) \S+ sign-off)$/;
+
+/**
+ * Whether a latest update is board bookkeeping rather than news about the work. A move is
+ * bookkeeping only when it names the stage the task is in, so "Moved to Postgres" stays news.
+ */
+export function isBoardBookkeeping(update: string, stageName?: string | null): boolean {
+  const text = update.trim();
+  if (BOARD_BOOKKEEPING.test(text)) return true;
+  if (!stageName) return false;
+  const moved = `Moved to ${stageName.trim()}`;
+  return text === moved || text === `${moved} (stage removed)`;
 }
 
 /** A task's state, read from its sub-tasks' stages and asks; never stored. */
@@ -213,10 +273,21 @@ export interface Subtask {
   updated_at: number | null;
 }
 
+/** The ticket on another agent's board that asks the viewer down a task's hand-off. */
+export interface HandOffAsk {
+  project_id: string;
+  ticket_id: string;
+  number: number | null;
+  title: string;
+  project_name: string;
+}
+
 export interface TaskSubtasks {
   task_id: string;
   progress: TaskProgress | null;
   data: Subtask[];
+  /** Omitted by older servers. */
+  hand_off_ask?: HandOffAsk | null;
 }
 
 /**
@@ -248,8 +319,8 @@ export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
   return `${asked.project_id}:${asked.id}`;
 }
 
-/** What a task waiting for its agent's monthly limit to free up shows. */
-export const PAUSED_BUDGET_LABEL = "Paused · budget";
+/** Why a task waits for its agent's monthly limit to free up, in its row's hover. */
+export const PAUSED_BUDGET_REASON = "Paused: its agent reached its monthly spend limit";
 
 export interface GlobalTaskProject {
   id: string;
@@ -302,7 +373,6 @@ export interface RecoveryAsk {
 }
 
 /** Answer a recovery ask; one already answered counts as done, since the first answer runs. */
-/** Answer a recovery ask; someone else may have answered it first. */
 export async function answerRecoveryAsk(
   id: string,
   option: string,
@@ -313,6 +383,7 @@ export async function answerRecoveryAsk(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ option }),
+      retryRateLimited: true,
     },
   );
   if (res.status === 409) return { alreadyAnswered: true };
@@ -322,7 +393,10 @@ export async function answerRecoveryAsk(
 
 export type TaskShow = "mine" | "all";
 
-/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
+/**
+ * Whose tasks an agent's panel lists; "all" is everything the viewer can see there, which is
+ * everyone's requests only for the agent's owner and Managers.
+ */
 export type AgentTaskFilter = "mine" | "projects" | "all";
 
 /**
@@ -356,26 +430,26 @@ export const globalTaskKeys = {
 
 export { TARGET_DATE_LABEL };
 
-/** How long done tasks stay listed in an agent's Tasks tab. */
-export const AGENT_TASKS_DONE_DAYS = 7;
+/**
+ * How far back every task list reads done tasks: the most the server serves. Done folds
+ * away under its own heading, so it isn't cut to a recent window.
+ */
+export const TASKS_DONE_DAYS = 365;
 
-/** An agent's Tasks tab: its board under *filter*, with the past week's done tasks. */
+/** An agent's Tasks tab: its board under *filter*, with its done tasks. */
 export function agentBoardScope(
   projectId: string,
   filter: AgentTaskFilter = "mine",
 ): TaskListScope {
-  return { project: projectId, filter, doneDays: AGENT_TASKS_DONE_DAYS };
+  return { project: projectId, filter, doneDays: TASKS_DONE_DAYS };
 }
-
-/** How long done tasks stay listed on a project page's List. */
-export const PROJECT_TASKS_DONE_DAYS = 7;
 
 /**
  * A project page's List: every ticket on its board, with the agent task the project
  * realizes, if any.
  */
 export function projectTasksScope(projectId: string): TaskListScope {
-  return { project: projectId, show: "all", doneDays: PROJECT_TASKS_DONE_DAYS };
+  return { project: projectId, show: "all", doneDays: TASKS_DONE_DAYS };
 }
 
 /** The tasks in *scope*, read in one request across every board it covers. */
@@ -398,14 +472,28 @@ export async function listTasks(
 
 export interface NewTask {
   projectId: string;
+  /** The agent whose board the task goes on, when the board is an agent's. */
+  agentId?: string;
   title: string;
   description: string;
   targetDate: string | null;
   priority?: TicketPriority;
 }
 
-/** File a task on a project's board, where the project's lead takes it. */
+/**
+ * File a task on a board. An agent's task goes through the agent, so it's recorded and
+ * started as the agent's own tasks are; a project's task goes on the project's board, where
+ * the project's lead takes it.
+ */
 export function createGlobalTask(task: NewTask): Promise<Ticket> {
+  if (task.agentId) {
+    return fileOmniAgentTask(task.agentId, {
+      title: task.title,
+      description: task.description,
+      targetDate: task.targetDate,
+      priority: task.priority,
+    });
+  }
   const labels: TicketLabel[] = task.targetDate
     ? [{ key: TARGET_DATE_LABEL, value: task.targetDate }]
     : [];
@@ -413,7 +501,9 @@ export function createGlobalTask(task: NewTask): Promise<Ticket> {
     title: task.title,
     description: task.description,
     labels,
-    ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+    ...(task.priority && task.priority !== "none"
+      ? { priority: priorityLevel(task.priority) }
+      : {}),
   });
 }
 

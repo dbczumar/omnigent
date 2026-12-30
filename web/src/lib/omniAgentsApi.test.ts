@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  agentDestination,
   claimOmniAgentThread,
   createOmniAgent,
   getOmniAgentThread,
   listOmniAgents,
   type OmniAgent,
 } from "./omniAgentsApi";
-import { agentDestination } from "@/shell/AgentsSection";
 
 function mockResponse(body: unknown, status = 200): Response {
   return {

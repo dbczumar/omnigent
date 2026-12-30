@@ -119,6 +119,7 @@ from omnigent.server.auth import (
 )
 from omnigent.server.bundles import agent_for_user
 from omnigent.server.feature_flags import Feature, deployment_gate_enabled
+from omnigent.server.host_placement import placement_candidates, rank_placement_hosts
 from omnigent.server.host_registry import host_owner_scope
 from omnigent.server.managed_hosts import (
     MANAGED_REPO_LABEL_KEYS,
@@ -129,7 +130,7 @@ from omnigent.server.managed_hosts import (
     read_provider_recovery_hint,
     sandbox_route_host_id,
 )
-from omnigent.server.permissions import check_session_access
+from omnigent.server.permissions import check_session_access, project_session_access_scope
 from omnigent.server.proactive_agent import fire_skip_reason, is_proactive_task
 from omnigent.server.project_session_cleanup import (
     guarded_launch_read,
@@ -153,7 +154,7 @@ from omnigent.server.routes._sessions.helpers import (
     _resolve_harness,
     _session_status_from_cache,
 )
-from omnigent.server.scheduled import session_triggers
+from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.scheduled.dispatch_scheduler import (
     TRIGGER_POLL_SECONDS,
     FireIdentity,
@@ -183,12 +184,14 @@ from omnigent.server.scheduled.run_sharing import (
 from omnigent.server.scheduled.schedule import (
     DEFERRED_START_DEADLINE_S,
     DEFERRED_START_STEPS_S,
+    HOST_OFFLINE_ERROR_CODES,
     RATE_LIMITED_STARTUP_ERROR_CODE,
     RETRYABLE_STARTUP_ERROR_CODES,
     continued_sandbox_host_id,
     continued_task_sandbox_host_id,
     deferred_start_delay_s,
     is_event_trigger_key,
+    is_scheduled_trigger_key,
     is_trigger_automation,
     joins_session_sandbox,
     manual_session_id,
@@ -360,14 +363,26 @@ class _FireResult(Enum):
 
 
 class _CannotLaunchScheduledFire(RuntimeError):
-    """A fire cannot start because its target or launch settings are not usable."""
+    """A fire cannot start because its target or launch settings are not usable.
+
+    *offline_host* marks a refusal only because the task's host, or every host it could
+    use, has no connection here. *host_id* names the host for a ``host_offline`` refusal.
+    """
 
     def __init__(
-        self, message: str, *, error_code: str, status: Literal["failed", "skipped"] = "failed"
+        self,
+        message: str,
+        *,
+        error_code: str,
+        status: Literal["failed", "skipped"] = "failed",
+        offline_host: bool = False,
+        host_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.status = status
+        self.offline_host = offline_host
+        self.host_id = host_id
 
 
 @dataclass
@@ -414,6 +429,9 @@ class FireDeps:
     single_user_owner: str | None = RESERVED_USER_LOCAL
     # Embedders may retain immediate failure; the app supplies the configured grace.
     host_reconnect_grace_s: float = 0.0
+    # When this server process started, as a Unix time. Within the grace of it, hosts
+    # are still reconnecting, so a run waits for its host even without serving capacity.
+    server_started_at: float | None = None
 
 
 @dataclass
@@ -458,6 +476,11 @@ class _FireRecorder(Protocol):
         """The sandbox host id this fire's managed session is created with and launched under."""
         ...
 
+    @property
+    def scheduled_occurrence(self) -> bool:
+        """Whether this fire is a scheduled occurrence, not a Run now request or an event."""
+        ...
+
     async def check(self) -> None:
         """Raise before an external action if the fire may no longer proceed."""
         ...
@@ -491,10 +514,13 @@ class _FireRecorder(Protocol):
 class _NewRunRecorder:
     """Legacy timers: insert one run row once the fire's outcome is known."""
 
-    def __init__(self, deps: FireDeps, task: ScheduledTask, scheduled_at: int) -> None:
+    def __init__(
+        self, deps: FireDeps, task: ScheduledTask, scheduled_at: int, *, scheduled: bool
+    ) -> None:
         self._deps = deps
         self._task = task
         self._scheduled_at = scheduled_at
+        self._scheduled = scheduled
         # Chosen now so the session can name its run before the row is written.
         self._run_id = _new_id()
         self._fired_at: int | None = None
@@ -513,6 +539,10 @@ class _NewRunRecorder:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @property
+    def scheduled_occurrence(self) -> bool:
+        return self._scheduled
 
     @property
     def fired_at(self) -> int | None:
@@ -586,6 +616,7 @@ class _NewRunRecorder:
 def _scheduled_session_title(task: ScheduledTask, fired_at: float | None = None) -> str:
     """Name a run's session, using *fired_at* (now by default) so it matches the run's row."""
     if is_trigger_automation(task):
+        # The automation's page reads this marker; a change here also goes in TaskDetailPage.tsx.
         return f"[automation job] {task.name}"
     if task.session_mode == "continue":
         return task.name
@@ -1072,7 +1103,8 @@ async def _run_fire(
             task.session_id != authorized_session_id or task.session_mode != "continue"
         ):
             return
-        recorder = _NewRunRecorder(deps, task, int(time.time()))
+        # Only the scheduled path requires an active task; Run now fires a paused one too.
+        recorder = _NewRunRecorder(deps, task, int(time.time()), scheduled=require_active)
         try:
             with (
                 account_authority_scope(task.user_id, task.account_generation),
@@ -1192,7 +1224,7 @@ async def _run_fire_for_task_body(
     if task.continues_session:
         if not managed:
             try:
-                await _await_host_reconnect(deps, task)
+                await _await_host_reconnect(deps, task, continues_session=True)
             except _CannotLaunchScheduledFire as exc:
                 await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
                 return
@@ -1236,8 +1268,7 @@ async def _run_fire_for_task_body(
         start_fire_stage("host_validation")
         effective = await _resolve_effective_task(deps, task)
     except _CannotLaunchScheduledFire as exc:
-        _logger.warning("scheduled fire: task %s cannot launch: %s", task.id, exc)
-        await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
+        await _finish_launch_refusal(deps, task, recorder, exc)
         return
 
     start_fire_stage("input_validation")
@@ -1253,8 +1284,7 @@ async def _run_fire_for_task_body(
             start_fire_stage("host_validation")
             await preflight(effective)
         except _CannotLaunchScheduledFire as exc:
-            _logger.warning("scheduled fire: task %s cannot launch: %s", task.id, exc)
-            await recorder.finish("failed", error=str(exc), error_code=exc.error_code)
+            await _finish_launch_refusal(deps, task, recorder, exc)
             return
 
     # Check connected-host workspaces, including the resolved HOME default,
@@ -1311,8 +1341,7 @@ async def _run_fire_for_task_body(
         )
         log_session_created(conv.id)
     except _CannotLaunchScheduledFire as exc:
-        _logger.warning("scheduled fire: task %s cannot launch: %s", task.id, exc)
-        await recorder.finish("failed", error=str(exc), error_code=exc.error_code)
+        await _finish_launch_refusal(deps, task, recorder, exc)
         if exc.error_code == "workflow_missing":
             await asyncio.to_thread(deps.scheduled_task_store.update, task.id, state="paused")
         return
@@ -1816,6 +1845,10 @@ async def _continue_session(
     )
     # A run as an agent ends with the outcome line its run history shows.
     omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
+    if is_trigger_automation(task):
+        # The prompt starts the check; the session's turn is what keeps the automation
+        # "checking" until it ends, so the session is registered before the prompt goes in.
+        check_sessions.note_check_session(session_id, task.user_id)
     progress = _PromptSendProgress(recorder.dispatching)
     progress_token = _PROMPT_SEND_PROGRESS.set(progress)
     # Stamped before the prompt goes in, so the journal entries the session records
@@ -1838,7 +1871,7 @@ async def _continue_session(
         await _settle_run_label(deps, session_id, recorder.run_id, stamp, sent=progress.started)
         if not isinstance(exc, Exception):
             raise
-        if await _skip_offline_timer_firing(
+        if await _skip_offline_host_run(
             deps, task, recorder, exc, host_id=conv.host_id, conversation_id=session_id
         ):
             return
@@ -2593,39 +2626,56 @@ async def _resolve_effective_task(deps: FireDeps, task: ScheduledTask) -> Schedu
 
 
 def _online_owner_hosts(deps: FireDeps, task: ScheduledTask) -> list[str]:
-    """Snapshot eligible live candidates in activity order on this replica."""
+    """Snapshot eligible live candidates, least busy first, on this replica."""
     registry = deps.host_registry
     if registry is None:
         return []
     owner = task.user_id or RESERVED_USER_LOCAL
-    connections = ((host_id, registry.get(host_id)) for host_id in registry.online_host_ids())
-    eligible = (
+    eligible = [
         (host_id, conn)
-        for host_id, conn in connections
-        if conn is not None
+        for host_id in registry.online_host_ids()
+        if (conn := registry.get(host_id)) is not None
         and (conn.owner == owner or (task.user_id is None and conn.owner is None))
         and (task.user_id is None or conn.account_generation == task.account_generation)
         and not conn.registered_with_managed_token
-    )
-    return [
-        host_id
-        for host_id, _ in sorted(
-            eligible, key=lambda candidate: candidate[1].last_frame_at, reverse=True
-        )
     ]
+    return rank_placement_hosts(
+        placement_candidates(eligible, conversations=deps.conversation_store)
+    )
 
 
-async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | None:
-    """Wait briefly for an eligible host and return its reusable selection."""
-    flags = getattr(deps.app_state, "feature_flags", None)
-    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
-        return None
+async def _await_host_reconnect(
+    deps: FireDeps, task: ScheduledTask, *, continues_session: bool = False
+) -> str | None:
+    """Wait briefly for an eligible host and return its reusable selection.
+
+    :param continues_session: Whether the run joins *task*'s session, whose host is
+        the one host that run can use.
+    """
     registry, store = deps.host_registry, deps.host_store
     grace_s = deps.host_reconnect_grace_s
     if registry is None or store is None or grace_s <= 0:
         return None
+    flags = getattr(deps.app_state, "feature_flags", None)
+    if flags is None or not flags.enabled(Feature.SERVING_CAPACITY):
+        # A deploy restarts the server before its hosts reconnect, so a run due then
+        # would fail host_offline for every host. Wait only for what is left of that window.
+        if deps.server_started_at is None or (
+            flags is not None and not flags.enabled(Feature.AUTOMATION_RESTART_GRACE)
+        ):
+            return None
+        grace_s = min(grace_s, deps.server_started_at + grace_s - time.time())
+        if grace_s <= 0:
+            return None
+    # Read only once a wait can happen: every poll of a continuing task comes through here.
+    session_host_id = None
+    if continues_session:
+        conv = await asyncio.to_thread(deps.conversation_store.get_conversation, task.session_id)
+        session_host_id = getattr(conv, "host_id", None)
 
     async def available_host() -> str | None:
+        if session_host_id is not None:
+            return session_host_id if registry.get(session_host_id) is not None else None
         if task.host_id is not None:
             return task.host_id if registry.get(task.host_id) is not None else None
         try:
@@ -2680,7 +2730,7 @@ async def _await_host_reconnect(deps: FireDeps, task: ScheduledTask) -> str | No
 
 
 async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
-    """Pick the owner's most-recently-active online host for an unpinned task.
+    """Pick the owner's least-busy online host for an unpinned task.
 
     Discovery uses this replica's live connections. Each candidate is checked
     once by its unique key, so refusals cannot restart an unbounded search.
@@ -2697,17 +2747,22 @@ async def _resolve_owner_host(deps: FireDeps, task: ScheduledTask) -> str:
             "connected host registry/store is not configured",
             error_code="host_registry_unavailable",
         )
-    for host_id in _online_owner_hosts(deps, task):
+    # A connected host the owner can't use is a fault to show, not an offline host. An
+    # existing sandbox is never used, so it counts as no host.
+    refused_connected_host = False
+    for host_id in await asyncio.to_thread(_online_owner_hosts, deps, task):
         try:
             await _authorize_pinned_host(deps, task.user_id, task.account_generation, host_id)
         except _CannotLaunchScheduledFire as exc:
             _logger.debug("scheduled fire: task %s skips host %s: %s", task.id, host_id, exc)
+            refused_connected_host |= exc.error_code != "existing_sandbox_not_allowed"
             continue
         if deps.host_registry.get(host_id) is not None:
             return host_id
     raise _CannotLaunchScheduledFire(
         "no online host is available for the scheduled task owner",
         error_code="no_online_host",
+        offline_host=not refused_connected_host,
     )
 
 
@@ -2735,6 +2790,8 @@ async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:
         raise _CannotLaunchScheduledFire(
             f"connected host {host_id!r} is not online on this server",
             error_code="host_offline",
+            offline_host=True,
+            host_id=host_id,
         )
     try:
         stat = await _ask_host_stat(
@@ -2839,6 +2896,78 @@ async def _spec_reasoning_effort(deps: FireDeps, task: ScheduledTask) -> str | N
             task.id,
         )
         return None
+
+
+async def _unpinned_run_model(
+    deps: FireDeps,
+    task: ScheduledTask,
+    *,
+    harness: str | None,
+    agent_model: str | None,
+    project: Project | None,
+) -> str | None:
+    """The model to pin an unpinned run to, or ``None`` to leave it unpinned.
+
+    A run starts on the model a new session would, so it is pinned only when that
+    model is known out of budget or unresponsive on its host. Nothing recorded for
+    the host means no host round-trip.
+
+    :param agent_model: The agent spec's ``executor.model``, which an unpinned run
+        starts on unless the conversation pins another.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.omni_agents.launch_defaults import (
+        answered_model,
+        default_model,
+        is_model_spent,
+        saved_launch_defaults,
+        skipped_models,
+    )
+    from omnigent.server.routes._host_model_options import host_model_options
+
+    if harness is None or task.host_id is None or deps.host_registry is None:
+        return None
+    host_conn = deps.host_registry.get(task.host_id)
+    if host_conn is None:
+        return None
+    canonical = canonicalize_harness(harness) or harness
+    skip = skipped_models(task.host_id, canonical)
+    if not skip:
+        return None
+    base_options = host_model_options(
+        deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S
+    )
+    rows_by_harness: dict[str, Any] = {}
+
+    async def options(launch_harness: str) -> list[Any]:
+        # The picks below may ask the same host for one harness twice.
+        if launch_harness not in rows_by_harness:
+            rows_by_harness[launch_harness] = await base_options(launch_harness)
+        return rows_by_harness[launch_harness]
+
+    saved_model, _ = saved_launch_defaults(project)
+    proven = answered_model(project.id if project else None)
+    would_use = (
+        agent_model or saved_model or await default_model(canonical, options, proven=proven)
+    )
+    if would_use is None:
+        return None
+    try:
+        rows = await options(canonical)
+    except Exception:
+        # The host didn't list its models in time; the run starts on the harness default.
+        _logger.warning(
+            "Couldn't read host %s's models for a scheduled run", task.host_id, exc_info=True
+        )
+        return None
+    if not is_model_spent(rows, would_use, skip):
+        return None
+    working_saved = (
+        saved_model if saved_model and not is_model_spent(rows, saved_model, skip) else None
+    )
+    return await default_model(
+        canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
+    )
 
 
 async def _presentation_labels(
@@ -3194,7 +3323,10 @@ async def _create_session_resources(
         host_conn = deps.host_registry.get(task.host_id) if deps.host_registry else None
         if host_conn is None:
             raise _CannotLaunchScheduledFire(
-                "connected host is not online", error_code="host_offline"
+                "connected host is not online",
+                error_code="host_offline",
+                offline_host=True,
+                host_id=task.host_id,
             )
         assert deps.host_registry is not None
         try:
@@ -3246,11 +3378,20 @@ async def _create_session_resources(
         reasoning_effort = task.reasoning_effort
         if reasoning_effort is None:
             reasoning_effort = await _spec_reasoning_effort(deps, task)
-        if task.model_override is not None or reasoning_effort is not None:
+        model_override = task.model_override
+        if model_override is None:
+            model_override = await _unpinned_run_model(
+                deps,
+                task,
+                harness=harness,
+                agent_model=getattr(executor, "model", None),
+                project=project,
+            )
+        if model_override is not None or reasoning_effort is not None:
             updated: Conversation | None = await asyncio.to_thread(
                 deps.conversation_store.update_conversation,
                 conv.id,
-                model_override=task.model_override,
+                model_override=model_override,
                 reasoning_effort=reasoning_effort,
             )
             if updated is not None:
@@ -3782,6 +3923,8 @@ def _make_connected_host_preflight(deps: FireDeps) -> ConnectedHostPreflight:
             raise _CannotLaunchScheduledFire(
                 f"connected host {host_id!r} is not online on this server",
                 error_code="host_offline",
+                offline_host=True,
+                host_id=host_id,
             )
 
     return _preflight
@@ -3861,11 +4004,11 @@ async def _is_offline_user_host(deps: FireDeps, host_id: str | None) -> bool:
         return False
     host_registry, host_store = deps.host_registry, deps.host_store
 
-    def _host_is_offline() -> bool:
+    def _check() -> bool:
         # The registry's lock is shared with worker threads, so the check runs off the loop.
         if host_registry is not None and host_registry.get(host_id) is not None:
             return False
-        # Read after the failed wake, not reused from before it, so a reconnect during it is seen.
+        # Read after the failure, not reused from before it, so a reconnect during it is seen.
         host = host_store.get_host(host_id)
         return (
             host is not None
@@ -3874,7 +4017,7 @@ async def _is_offline_user_host(deps: FireDeps, host_id: str | None) -> bool:
         )
 
     try:
-        return await asyncio.to_thread(_host_is_offline)
+        return await asyncio.to_thread(_check)
     except Exception:
         _logger.warning(
             "scheduled fire: could not check whether host %s is offline", host_id, exc_info=True
@@ -3882,7 +4025,98 @@ async def _is_offline_user_host(deps: FireDeps, host_id: str | None) -> bool:
         return False
 
 
-async def _skip_offline_timer_firing(
+async def _owner_hosts_are_offline(deps: FireDeps, task: ScheduledTask) -> bool:
+    """Whether none of the owner's user hosts' rows, read now, is live on any server.
+
+    One read on ``uq_hosts_workspace_user_id_name`` (at most 21 rows) per refused
+    unpinned run. More rows, or a failed read, isn't offline: the run fails as before.
+    """
+    from omnigent.server.routes._host_launch import host_liveness_ttl_s
+
+    if deps.host_store is None:
+        return False
+    owner = task.user_id or RESERVED_USER_LOCAL
+    host_store = deps.host_store
+
+    def _may_be_online() -> bool:
+        # The same liveness window as a single host's check.
+        return host_store.owner_may_have_online_host(
+            owner, user_hosts_only=True, ttl_s=host_liveness_ttl_s()
+        )
+
+    try:
+        return not await asyncio.to_thread(_may_be_online)
+    except Exception:
+        _logger.warning(
+            "scheduled fire: could not check whether task %s's hosts are offline",
+            task.id,
+            exc_info=True,
+        )
+        return False
+
+
+async def _offline_on_every_server(
+    deps: FireDeps, task: ScheduledTask, exc: _CannotLaunchScheduledFire
+) -> bool:
+    """Whether the pinned host *exc* found offline, or every owner host, is offline everywhere.
+
+    An unpinned task's chosen host can go offline while another owner host is live.
+    """
+    if exc.error_code == "host_offline" and task.host_id is not None:
+        return await _is_offline_user_host(deps, exc.host_id)
+    return await _owner_hosts_are_offline(deps, task)
+
+
+_OFFLINE_HOST_SKIP_ERRORS = {
+    "host_offline": "The host was offline, so this run was skipped.",
+    "no_online_host": "No host was online, so this run was skipped.",
+}
+
+
+def _skips_runs_while_host_offline(task: ScheduledTask, recorder: _FireRecorder) -> bool:
+    """Whether an offline host makes this run skipped instead of failed.
+
+    A repeating task's next slot runs once the host is back. A one-time task, a Run now
+    request and an event have no later slot for this run, so theirs still fail.
+    """
+    return recorder.scheduled_occurrence and not is_one_time_rule(task.rrule)
+
+
+async def _record_offline_host_skip(
+    task: ScheduledTask,
+    recorder: _FireRecorder,
+    *,
+    error_code: str,
+    reason: str,
+    conversation_id: str | None = None,
+) -> None:
+    _logger.info("scheduled fire: task %s skipped: %s", task.id, reason)
+    await recorder.finish(
+        "skipped",
+        conversation_id=conversation_id,
+        error=_OFFLINE_HOST_SKIP_ERRORS[error_code],
+        error_code=error_code,
+    )
+
+
+async def _finish_launch_refusal(
+    deps: FireDeps, task: ScheduledTask, recorder: _FireRecorder, exc: _CannotLaunchScheduledFire
+) -> None:
+    """Record a fire that could not launch: skipped if only its host is offline, else *exc*."""
+    if (
+        exc.offline_host
+        and exc.error_code in HOST_OFFLINE_ERROR_CODES
+        and _skips_runs_while_host_offline(task, recorder)
+        # Missing from this replica's connections; the host rows say whether it's offline.
+        and await _offline_on_every_server(deps, task, exc)
+    ):
+        await _record_offline_host_skip(task, recorder, error_code=exc.error_code, reason=str(exc))
+        return
+    _logger.warning("scheduled fire: task %s cannot launch: %s", task.id, exc)
+    await recorder.finish(exc.status, error=str(exc), error_code=exc.error_code)
+
+
+async def _skip_offline_host_run(
     deps: FireDeps,
     task: ScheduledTask,
     recorder: _FireRecorder,
@@ -3891,25 +4125,22 @@ async def _skip_offline_timer_firing(
     host_id: str | None,
     conversation_id: str,
 ) -> bool:
-    """Record a repeating timer's firing skipped, not failed, because its host is offline.
+    """Skip, rather than fail, a run whose session can't be woken because its host is offline.
 
-    The timer keeps its schedule, so the first slot after the host returns fires normally.
-    A one-time timer has no later slot, so its firing is still recorded as failed.
-
-    :returns: ``True`` when the firing was recorded as skipped.
+    :returns: ``True`` when the run was recorded as skipped.
     """
-    if task.kind != "timer" or is_one_time_rule(task.rrule):
+    if not _skips_runs_while_host_offline(task, recorder):
         return False
     if not isinstance(exc, _SessionUnreachableError) or not await _is_offline_user_host(
         deps, host_id
     ):
         return False
-    _logger.info("scheduled fire: timer %s skipped: its host %s is offline", task.id, host_id)
-    await recorder.finish(
-        "skipped",
-        conversation_id=conversation_id,
-        error="The timer's host was offline, so this firing was skipped.",
+    await _record_offline_host_skip(
+        task,
+        recorder,
         error_code="host_offline",
+        reason=f"its host {host_id} is offline",
+        conversation_id=conversation_id,
     )
     return True
 
@@ -4641,6 +4872,8 @@ async def _fail_running_run(
         )
 
 
+# How long a run waits for its host's model list before starting on the harness default.
+_RUN_MODEL_TIMEOUT_S = 5.0
 #: How long a run's session may stream nothing before the run fails. Only time the
 #: session isn't parked on an approval or input card counts toward it. Some
 #: harnesses don't stream thinking, so this leaves room for a long first thought.
@@ -4847,6 +5080,10 @@ class _ClaimedRunRecorder:
     def managed_host_id(self) -> str | None:
         return self._lease.run.host_id
 
+    @property
+    def scheduled_occurrence(self) -> bool:
+        return is_scheduled_trigger_key(self._lease.run.trigger_key)
+
     async def check(self) -> None:
         await self._lease.check()
 
@@ -4893,7 +5130,9 @@ class _ClaimedRunRecorder:
             error=error,
             error_code=error_code,
             # Never retry a prompt the runner may already have taken.
+            # A run skipped for an offline host is retried as its failure would have been.
             retryable=error_code in RETRYABLE_STARTUP_ERROR_CODES
+            and (status == "failed" or error_code in HOST_OFFLINE_ERROR_CODES)
             and not prompt_may_be_taken
             and (progress is None or not (progress.started or progress.retry_would_repeat)),
             failure_stage=(
@@ -4969,6 +5208,8 @@ class _ClaimedRunRecorder:
             await _give_up_first_start(self._deps, task)
             return
         await self.finish("running", conversation_id=conv.id)
+        # Watched like a connected-host run, so a sandbox whose model never answers fails visibly.
+        _start_first_output_watch(self._deps, self.run_id, conv.id)
         # The runner launch after binding can fail before this write commits,
         # while the launch's own check still found no running run to fail.
         error = _managed_launch_failure(launch, launch_task)
@@ -5505,7 +5746,7 @@ async def _fire_timer(
         ):
             # The host is on this firing's own route but connected to another replica.
             return
-        if await _skip_offline_timer_firing(
+        if await _skip_offline_host_run(
             deps, task, recorder, exc, host_id=conv.host_id, conversation_id=conv.id
         ):
             return
@@ -5549,6 +5790,10 @@ class ClaimedRunExecutor:
             self._deps, task, lease, registration_timeout_s=self._registration_timeout_s
         )
         async with contextlib.AsyncExitStack() as stack:
+            # The session access the owner's projects confer, as in a request.
+            stack.enter_context(
+                project_session_access_scope(getattr(self._deps.app_state, "factory", None))
+            )
             # Lets a failed startup tell whether its prompt was ever sent, so only an
             # unsent one is retried.
             progress_token = _PROMPT_SEND_PROGRESS.set(_PromptSendProgress(recorder.dispatching))

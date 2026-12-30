@@ -109,7 +109,7 @@ import { useSessionShared } from "@/hooks/useSessionShared";
 import type { NativeModelOption, Session, SessionStatus, SkillSummary } from "@/lib/types";
 import { usePromptHistory } from "@/hooks/usePromptHistory";
 import { useReplyDraft } from "@/hooks/useReplyDraft";
-import { useModelPickerHotkey } from "@/hooks/useModelPickerHotkey";
+import { useModelPickerHotkey, useModelPickerRequests } from "@/hooks/useModelPickerHotkey";
 import { useFocusComposerHotkey } from "@/hooks/useFocusComposerHotkey";
 import { useTypeToComposer } from "@/hooks/useTypeToComposer";
 import { useAutoGrowTextarea } from "@/hooks/useAutoGrowTextarea";
@@ -132,6 +132,7 @@ import {
   hasServerQueuedInputs,
   holdsInitialDraft,
   isRateLimitHeld,
+  isServerOutageNotice,
   isStaleTempConvId,
   onPendingInitialPrompt,
   returnPendingInitialPrompt,
@@ -342,12 +343,20 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
+import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
+import {
+  agentBoardOfSession,
+  oldestStampedBlockS,
+  type WatchFiledTask,
+} from "@/shell/agentTasks/agentActivity";
+import { useAgentFiledTasks } from "@/shell/agentTasks/useAgentWatchRuns";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
 import { useSandboxLaunchSelectionCheck } from "@/hooks/useSandboxLaunchSelectionCheck";
 import { useRememberSandboxSessionCatalog } from "@/hooks/useSandboxSessionCatalog";
 import { ComposerWorkspaceStatus } from "@/components/composer/ComposerWorkspaceStatus";
+import { useAgentFolderName } from "@/lib/agentFolder";
 import { ComposerPrLink } from "@/components/composer/ComposerPrLink";
 import { ComposerSessionLinksMenu } from "@/components/composer/ComposerSessionLinks";
 import { ComposerContextRing } from "@/components/composer/ComposerContextRing";
@@ -788,6 +797,10 @@ export function ChatPage() {
   // the hook is skipped on renders that hit the loading/error branches,
   // tripping React's "rendered fewer hooks than expected".
   const { session: activeSession, isLoading: sessionLoading } = useSession(sessionConvId ?? null);
+  // The agent's watches' filed tasks, read once here for the transcript. Reading back to the
+  // oldest loaded block keeps a line from a task filed before the newest runs.
+  const oldestLoadedS = useChatStore((s) => oldestStampedBlockS(s.blocks));
+  const filedTasks = useAgentFiledTasks(agentBoardOfSession(activeSession), oldestLoadedS);
   useReportConversationShown({
     conversationId: sessionConvId,
     loadedSessionId: activeSession?.id,
@@ -846,16 +859,21 @@ export function ChatPage() {
   // copy. A normal terminal runner launch keeps the standard Working shimmer
   // so startup does not introduce a second, special chat state.
   const spinUpInFlight = sandboxLaunching;
-  const showsWorking = computeShowsWorking(sessionStatus, {
-    hasPendingElicitation,
-    runnerOnline,
-    backgroundTaskCount,
-    // Optimistic: light up the moment this client dispatches, without waiting
-    // for the server's ``running``. The sidebar row already reads this same
-    // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
-    // server confirmed; now they agree immediately.
-    localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
-  });
+  // A send held for a server outage shows only its waiting line: no Working row, even while
+  // its resend is in flight, until the server accepts it.
+  const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
+  const showsWorking =
+    !outageWaiting &&
+    computeShowsWorking(sessionStatus, {
+      hasPendingElicitation,
+      runnerOnline,
+      backgroundTaskCount,
+      // Optimistic: light up the moment this client dispatches, without waiting
+      // for the server's ``running``. The sidebar row already reads this same
+      // flag (``isStartingUp`` in Sidebar.tsx), so the two agreed only once the
+      // server confirmed; now they agree immediately.
+      localSendInFlight: indicatorSendInFlight && !spinUpInFlight,
+    });
 
   // A fork of a coding session carries the source id in this label (set by
   // fork_conversation). It is provenance — it persists after the clone is
@@ -1133,6 +1151,7 @@ export function ChatPage() {
         return;
       }
       if (
+        hasPendingOwnElicitation(chat.blocks, chat.conversationId) ||
         shouldQueueSend(
           chat.conversationId,
           chat.status,
@@ -1348,6 +1367,7 @@ export function ChatPage() {
   const mainAgent = (
     <MainAgentSurface
       sessionUiKey={sessionUi.key}
+      filedTasks={filedTasks}
       conversationId={effectiveConvId ?? null}
       status={status}
       isWorking={isWorking}
@@ -1487,6 +1507,8 @@ function SessionLayout({ mainAgent }: SessionLayoutProps) {
 
 interface MainAgentSurfaceProps {
   sessionUiKey: number;
+  /** Tasks an agent's watches filed, shown as lines in its transcript. */
+  filedTasks: readonly WatchFiledTask[];
   onNewSession: () => void;
   /**
    * Active conversation id, or null when on the landing page. Forwarded
@@ -1696,6 +1718,7 @@ export function updateWarmTerminalSurfaces(
  */
 const MainAgentSurface = memo(function MainAgentSurfaceImpl({
   sessionUiKey,
+  filedTasks,
   conversationId,
   status,
   isWorking,
@@ -2070,6 +2093,7 @@ const MainAgentSurface = memo(function MainAgentSurfaceImpl({
             <EditSentMessageContext.Provider value={composerReadOnly ? null : editSentMessage}>
               <ApprovalAnswerableContext.Provider value={canAnswerApprovals}>
                 <Transcript
+                  filedTasks={filedTasks}
                   setConversationEl={setConversationEl}
                   containerEl={containerEl}
                   scroller={scroller}
@@ -2877,8 +2901,7 @@ function ComposerImpl(
   // the permission placeholder.
   const isReadOnly = isComposerReadOnly(permissionLevel, readOnlyReason, sendDisabledReason);
   // This session's own blocking card parks the turn, so a message sent now
-  // would sit unread: lock Send, but keep the textarea editable so focus and
-  // keystrokes aren't lost. Mirrored sub-agent and non-blocking cards don't lock it.
+  // queues until it's answered. Mirrored sub-agent and non-blocking cards don't hold it.
   const hasPendingElicitation = useChatStore((s) =>
     hasPendingOwnElicitation(s.blocks, s.conversationId),
   );
@@ -2923,6 +2946,7 @@ function ComposerImpl(
     status,
     sessionStatus,
     queuedMessages,
+    hasPendingElicitation,
     conversationId,
     boundAgentId,
     unreachable,
@@ -2967,6 +2991,9 @@ function ComposerImpl(
   // A send held while the host was offline goes out once the host is back.
   useReleaseHostHeldSends(composerSessionId);
   const { session: composerSession } = useSession(composerSessionId);
+  // An agent's own thread shows the agent's activity above its composer. The board is the one
+  // AppShell's Tasks panel reads, so the tray and the panel agree.
+  const agentBoardId = agentBoardOfSession(composerSession);
   // The question the Lead's newest reply ends on, as plain values so streaming text doesn't
   // re-render the composer. A queued answer counts as sent. None under the sub-agent tray.
   const leadSession = useIsFactoryLeadSession(composerSession);
@@ -3089,6 +3116,7 @@ function ComposerImpl(
   const modelPickerHotkeyEnabled =
     showModels && codexModelOptions.length > 0 && !isReadOnly && !unreachable && !configBusy;
   useModelPickerHotkey(() => openPicker("harness"), modelPickerHotkeyEnabled);
+  useModelPickerRequests(composerSessionId, () => openPicker("harness"), modelPickerHotkeyEnabled);
   const hydratedComposerContext = useMemo(
     () => composerContextFromLabels(composerSession?.labels),
     [composerSession?.labels],
@@ -3099,6 +3127,8 @@ function ComposerImpl(
     : hydratedComposerContext.workingDirectory.kind === "selected"
       ? hydratedComposerContext.workingDirectory.path
       : undefined;
+  // An agent's own folder keeps the name the agent had when it was made, so show its name now.
+  const composerWorkspaceName = useAgentFolderName(composerWorkspace ?? null);
   // Live workspace/branch/PR status for the workspace bar (lane-3 shared hook):
   // the branch comes from the host's `git worktree list`, never a PR head.
   const composerGitArgs = {
@@ -3787,11 +3817,7 @@ function ComposerImpl(
   );
   const showInterruptButton =
     stopsQueue ||
-    (isWorking &&
-      (!hasDraft ||
-        hasPendingElicitation ||
-        isTempConvId(conversationId) ||
-        hasPendingInitialMessage));
+    (isWorking && (!hasDraft || isTempConvId(conversationId) || hasPendingInitialMessage));
   const interruptLabel = stopsQueue ? "Stop" : "Interrupt";
 
   // Drain externally-queued attachments (file viewer "Attach to agent") into
@@ -4757,8 +4783,7 @@ function ComposerImpl(
     if (
       (!trimmed && files.length === 0 && !hasMentions && localReviewComments.length === 0) ||
       isReadOnly ||
-      sendDisabledReason !== null ||
-      hasPendingElicitation
+      sendDisabledReason !== null
     )
       return;
     // Drafting while blocked: Enter and Mod+Enter land here too, so nothing sends until unblocked.
@@ -4796,6 +4821,15 @@ function ComposerImpl(
       !usesNativeSideChatFork(sessionHarness) &&
       !sendsAsMessage &&
       (skill === null || skill.command === parts[0]);
+    // A message queues behind the card and goes once it's answered; a command would run now.
+    if (
+      hasPendingElicitation &&
+      (command !== undefined ||
+        ((skill !== null || isSlashCommandText(commandText)) && !sendsAsMessage))
+    ) {
+      toast.info(PENDING_REQUEST_SEND_REASON);
+      return;
+    }
     if (
       opensGenericSideChat &&
       pendingSideChatSessionsRef.current.has(useChatStore.getState().conversationId ?? "")
@@ -5469,6 +5503,14 @@ function ComposerImpl(
           bottom corners when the surface below is at least as wide,
           otherwise page background shows and the tray floats detached. */}
       <div className={cn("mx-auto", COMPOSER_COLUMN_WIDTH)}>
+        {/* On desktop the activity row sits at the top of the stack. The queued and design
+            strips tuck onto whatever follows them, and a transparent row between them would leave
+            their flat bottom edge floating over the chips. A phone hides the bar, and the row's
+            page-background pseudo would paint over a tray placed beneath it, so there the row
+            stays under the trays. */}
+        {!isMobile && agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
+        )}
         {/* Design tool requests still on their way to this session. */}
         <DesignOutboxStrip conversationId={conversationId} widthClassName="mx-3 w-auto" />
         {/* Queued messages — peeks above the workspace bar like the
@@ -5512,6 +5554,9 @@ function ComposerImpl(
             suggested={suggested}
           />
         )}
+        {isMobile && agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
+        )}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
         <ComposerGitStatusSource {...composerGitArgs}>
           {(composerGit) =>
@@ -5525,6 +5570,7 @@ function ComposerImpl(
               >
                 <ComposerWorkspaceStatus
                   workspacePath={composerWorkspace ?? null}
+                  workspaceName={composerWorkspaceName}
                   worktreePath={composerGit.worktreePath}
                   isWorktree={composerGit.isWorktree}
                   branch={composerGit.branch}
@@ -5649,7 +5695,9 @@ function ComposerImpl(
                 : sendBlockedOffline && sendDisabledReason === null
                   ? offlinePlaceholder
                   : hasPendingElicitation
-                    ? "Respond to the pending request above to continue"
+                    ? showPhoneReplyHint
+                      ? "Reply…"
+                      : readyPlaceholder
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
                       : showPhoneReplyHint
@@ -5943,9 +5991,10 @@ function ComposerImpl(
                 popoverSlot={composerSessionId === null ? undefined : "harness"}
                 inPlace={!controlsElsewhere}
               >
-                <div className="flex min-w-0 items-center rounded-lg">
+                <div data-header-harness="" className="flex min-w-0 items-center rounded-lg">
                   <SessionHarnessPicker
                     appearance={isMobile ? "header" : "composer"}
+                    offerHeaderEntry={isMobile}
                     busy={configBusy}
                     busyRef={configBusyRef}
                     setBusy={setConfigBusy}
@@ -5985,8 +6034,7 @@ function ComposerImpl(
                             disabled ||
                             isReadOnly ||
                             sendBlockedOffline ||
-                            sendDisabledReason !== null ||
-                            hasPendingElicitation
+                            sendDisabledReason !== null
                       }
                       title={
                         showInterruptButton
@@ -6126,6 +6174,10 @@ export function useWorkingSignals({
       status === "streaming" || awaitingNativePickup || hasPendingInitialMessage || launchNoteShown,
   };
 }
+
+/** Why Enter keeps a draft while the chat waits on an answer to a card above. */
+export const PENDING_REQUEST_SEND_REASON =
+  "Answer the request above first. Your message stays here and you can send it after.";
 
 /**
  * Whether the main chat's display-only "Working…" indicator should light up.

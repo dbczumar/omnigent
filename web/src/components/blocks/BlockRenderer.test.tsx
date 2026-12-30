@@ -898,6 +898,87 @@ describe("BlockRenderer dispatch", () => {
       expect(screen.getByText("Worked for 1m 46s")).toBeDefined();
     });
 
+    it("keeps the turn's elapsed time on the run before a resolved card", () => {
+      // The card splits the work into two runs; they share one stretch, so the
+      // stretch's time goes to the first run and the second reads plain "Worked".
+      const items: RenderItem[] = [
+        tool(1),
+        elicitation("responded", { action: "accept" }),
+        tool(2),
+        { kind: "text", itemId: "m1", text: "Done.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" workedForS={106} />);
+      expect(screen.getByRole("button", { name: "Worked for 1m 46s" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Worked" })).toBeDefined();
+      expect(screen.getByTestId("approval-card").textContent).toContain("Approved:");
+    });
+
+    it("hides tool lookups and skill loads from the steps and their count", () => {
+      const lookup = (id: string, name: string, args: Record<string, unknown>): RenderItem => ({
+        kind: "tool",
+        itemId: id,
+        execution: {
+          name,
+          arguments: args,
+          argsSummary: "",
+          callId: `c_${id}`,
+          agentName: "nessie",
+          executedBy: "server",
+          output: "ok",
+        },
+        output: "ok",
+        state: "output-available",
+        startedAt: null,
+        duration: undefined,
+      });
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Deleting it.", final: true },
+        lookup("t1", "ToolSearch", { query: "select:mcp__omnigent__sys_scheduled_task_delete" }),
+        lookup("s1", "Skill", { skill: "omni-automations" }),
+        lookup("d1", "mcp__omnigent__sys_scheduled_task_delete", { id: "task_1" }),
+        { kind: "text", itemId: "m1", text: "Removed.", final: true },
+      ];
+      render(<BlockRenderer items={items} sessionStatus="idle" />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Worked" }));
+      expect(screen.getByText("Called 1 tool")).toBeDefined();
+      expect(screen.queryByText("Called 3 tools")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Called 1 tool" }));
+      expect(screen.getByText("Delete automation")).toBeDefined();
+      expect(screen.queryByText(/Tool search/)).toBeNull();
+      expect(screen.queryByText(/omni-automations/)).toBeNull();
+      expect(document.body.textContent).not.toContain("mcp__");
+    });
+
+    it("draws no fold for a turn that only looked up tools before answering", () => {
+      const items: RenderItem[] = [
+        { kind: "text", itemId: "m0", text: "Checking.", final: true },
+        {
+          kind: "tool",
+          itemId: "t1",
+          execution: {
+            name: "ToolSearch",
+            arguments: { query: "select:mcp__omnigent__sys_session_list" },
+            argsSummary: "",
+            callId: "c_t1",
+            agentName: "nessie",
+            executedBy: "server",
+            output: "ok",
+          },
+          output: "ok",
+          state: "output-available",
+          startedAt: null,
+          duration: undefined,
+        },
+        { kind: "text", itemId: "m1", text: "Here it is.", final: true },
+      ];
+      const { container } = render(<BlockRenderer items={items} sessionStatus="idle" />);
+      expect(screen.queryByTestId("turn-worked-fold")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Worked" })).toBeNull();
+      expect(screen.getByText("Here it is.")).toBeDefined();
+      expect(container.textContent).not.toContain("mcp__");
+    });
+
     it("uses a compact accessible trigger and pins expanded work to a vertical line", () => {
       const items: RenderItem[] = [
         tool(1),
@@ -1608,10 +1689,9 @@ describe("BlockRenderer dispatch", () => {
       response,
     });
 
-    it("folds resolved approval cards inside the trace", () => {
-      // A responded approval is part of the work's history — it folds
-      // in document order with the rest of the trace instead of
-      // dangling between the Worked row and the answer.
+    it("keeps resolved approval cards out of the trace fold", () => {
+      // A resolved card records what was proposed, so it stays visible in
+      // document order instead of hiding inside the "Worked" fold.
       const items: RenderItem[] = [
         { kind: "text", itemId: "m0", text: "Requesting approval.", final: true },
         elicitation("responded", { action: "accept" }),
@@ -1624,13 +1704,10 @@ describe("BlockRenderer dispatch", () => {
         </FileViewerContext.Provider>,
       );
       expect(screen.getByTestId("turn-worked-fold")).toBeDefined();
-      expect(screen.queryByTestId("approval-card")).toBeNull();
-      expect(screen.getByText("All done.")).toBeDefined();
-
-      fireEvent.click(screen.getByText("Worked"));
       const card = screen.getByTestId("approval-card");
       expect(card.getAttribute("data-state")).toBe("responded");
-      expect(screen.getByText("Requesting approval.")).toBeDefined();
+      expect(screen.getByTestId("turn-worked-fold").contains(card)).toBe(false);
+      expect(screen.getByText("All done.")).toBeDefined();
     });
 
     it("keeps a pending elicitation visible outside the fold", () => {

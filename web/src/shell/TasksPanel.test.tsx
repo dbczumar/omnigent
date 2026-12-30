@@ -4,7 +4,16 @@ import type * as UseSessionJournalModule from "@/hooks/useSessionJournal";
 import type * as SidebarDataModule from "@/hooks/useSidebarData";
 import type * as CapabilitiesModule from "@/lib/CapabilitiesContext";
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -16,10 +25,11 @@ import {
   useSavedWorkflows,
 } from "@/hooks/useSavedWorkflows";
 import { type SessionJournalView, useSessionJournal } from "@/hooks/useSessionJournal";
+import { useSessionTasks } from "@/hooks/useSessionTasks";
 import { useOptionalLoadedConversations } from "@/hooks/useSidebarData";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import { absoluteTime, formatMessageTimestamp } from "@/lib/relativeTime";
-import type { JournalEntry, StepProgress } from "@/lib/sessionJournal";
+import { type JournalEntry, type StepProgress, taskPreviewText } from "@/lib/sessionJournal";
 import type { ConversationState } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { type MessageReceipt, trackPlanStop, usePlanStops } from "@/store/planStops";
@@ -34,6 +44,7 @@ import {
 } from "@/store/sessionTasksActions";
 import { journalEntry, journalPlan } from "@/test/journalFixtures";
 import { conversation, conversationPage } from "@/test/sidebarMockHelpers";
+import { ChatTasksPreview } from "./ChatTasksPreview";
 import { TasksPanel, type TaskMenuAction } from "./TasksPanel";
 
 // The graph has its own tests (React Flow runs out of memory in jsdom); here the
@@ -893,6 +904,42 @@ describe("TasksPanel", () => {
     }
   });
 
+  it("keeps play in the header after the agent replies with no question open, and reads Next", () => {
+    const named = journalPlan(0, ["baseline"], ["ship", ["baseline"]]);
+    named.content.name = "Ship the fix";
+    showJournal([named, status(1, "baseline", "done")]);
+    const ctx = { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "turn", itemId: "i" };
+    // The person's message, then the agent's reply, and the turn ends on it.
+    setSession({
+      sessionStatus: "idle",
+      blocks: [
+        { type: "user_message", ctx, content: [{ type: "input_text", text: "Go on" }] },
+        {
+          type: "text_done",
+          ctx: { ...ctx, itemId: "msg-1" },
+          fullText: "Baseline is done.",
+          phase: "final_answer",
+        },
+        { type: "response_end", ctx, status: "completed" },
+      ] as unknown as ConversationState["blocks"],
+    });
+    const withdrawContinue = registerContinuePlan("conv", vi.fn());
+    try {
+      const { result } = renderHook(() => useSessionTasks("conv", true));
+      const tasks = result.current;
+      expect(tasks.paused).toBeNull();
+      expect(taskPreviewText(tasks.progress, tasks.paused)).toBe("Next: ship");
+      render(<ChatTasksPreview conversationId="conv" tasks={tasks} />);
+      expect(screen.getByTestId("tasks-preview").textContent).toBe("Plan1/2·Next: ship");
+      renderPanel();
+      expect(screen.getByTestId("plan-continue")).toBeInTheDocument();
+      expect(screen.queryByTestId("tasks-paused")).toBeNull();
+      expect(screen.queryByText("Waiting on you")).toBeNull();
+    } finally {
+      act(withdrawContinue);
+    }
+  });
+
   describe("after Stop", () => {
     const named = journalPlan(0, ["baseline"], ["ship", ["baseline"]]);
     named.content.name = "Ship the fix";
@@ -1109,11 +1156,22 @@ describe("TasksPanel", () => {
     expect(screen.queryByTestId("tasks-plan-graph")).toBeNull();
   });
 
-  it("says every task finished when the last one failed", () => {
+  it("says every step finished when the last one failed", () => {
     showJournal([journalPlan(0, ["a"], ["b"]), status(1, "a", "done"), status(2, "b", "failed")]);
     renderPanel();
-    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 tasks finished");
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 steps finished");
     expect(screen.getByText("1 failed")).toBeTruthy();
+  });
+
+  it("counts a plan's items as steps once all are done", () => {
+    showJournal([journalPlan(0, ["a"], ["b"]), status(1, "a", "done"), status(2, "b", "done")]);
+    renderPanel();
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 2 steps done");
+    cleanup();
+
+    showJournal([journalPlan(0, ["only"]), status(1, "only", "done")]);
+    renderPanel();
+    expect(screen.getByTestId("tasks-summary").textContent).toBe("All 1 step done");
   });
 
   it("shows a started task as running only while the session works", () => {

@@ -46,6 +46,10 @@ for _test_env_name in tuple(os.environ):
     if _test_env_name.startswith("OMNIGENT_DEBUG_LOG_"):
         os.environ.pop(_test_env_name)
 
+# A developer's exported OMNIGENT_SERVER overrides the configured server for
+# every command, so tests and their subprocesses must not inherit it.
+os.environ.pop("OMNIGENT_SERVER", None)
+
 # Skip the synchronous api.litellm.ai/model_catalog HTTP fallback during
 # tests. Hardened CI runners can't reach the public internet, so every
 # workflow startup that misses litellm's local registry would otherwise
@@ -127,9 +131,14 @@ _PROGRESS_LOG_PATH: str | None = None
 
 
 def pytest_collection_finish() -> None:
-    """Keep full collections during the run from walking every collected module and test."""
+    """Keep full collections during the run from walking every collected module and test.
+
+    One can still take seconds, so raise its threshold and leave them to the gaps between
+    tests, where they cannot stall a test's event loop.
+    """
     gc.collect()
     gc.freeze()
+    gc.set_threshold(*gc.get_threshold()[:2], 100)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -296,6 +305,8 @@ def pytest_runtest_logfinish(nodeid: str, location: tuple[str, int | None, str])
     _write_progress_event("END", nodeid, rss_kb=rss_kb)
     # Clear so resolutions outside any test pass through unchanged.
     _model_pools.set_current_test(None)
+    if gc.get_count()[2] > 10:
+        gc.collect()
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -414,6 +425,21 @@ def _forget_host_process_refusals() -> Generator[None, None, None]:
     terminal._process_start_refused_at = None
     yield
     terminal._process_start_refused_at = None
+
+
+@pytest.fixture(autouse=True)
+def _forget_automation_change_listener() -> Generator[None, None, None]:
+    """Keep an app's automation-change wiring from announcing into a later test's writes.
+
+    ``create_app`` installs the listener process-wide, and its per-commit lookup changes
+    the statements a later test counts.
+    """
+    from omnigent.stores.scheduled_task_store.sqlalchemy_store import (
+        set_automation_change_listener,
+    )
+
+    yield
+    set_automation_change_listener(None)
 
 
 @pytest.fixture(autouse=True)
@@ -628,7 +654,7 @@ def _no_configured_codex_app_server_command(
     Run Codex directly unless a test configures an app-server wrapper.
 
     The wrapper is read from the user's ``~/.omnigent/config.yaml``, so without
-    this every native Codex session launch would depend on the machine.
+    this every host-started Codex would depend on the machine.
 
     :param monkeypatch: Fixture used to stub the config read.
     :returns: The real config reader, for a test that exercises it.
@@ -1019,11 +1045,13 @@ def _reuse_request_validators() -> Generator[None, None, None]:
     from fastapi._compat import v2
 
     build = v2.TypeAdapter
-    validators: dict[tuple[Any, str], Any] = {}
+    validators: dict[tuple[Any, tuple[Any, ...], str], Any] = {}
 
     def reuse_or_build(annotated: Any, *, config: Any = None) -> Any:
         annotation, *metadata = get_args(annotated)
-        key = (annotation, repr((annotation, metadata, config)))
+        # Distinct default factories can have the same repr, so compare them directly.
+        factories = tuple(getattr(item, "default_factory", None) for item in metadata)
+        key = (annotation, factories, repr((annotation, metadata, config)))
         try:
             if key not in validators:
                 validators[key] = build(annotated, config=config)

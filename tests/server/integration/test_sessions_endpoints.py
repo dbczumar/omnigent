@@ -49,6 +49,7 @@ from omnigent.runtime.tool_output import MAX_TOOL_OUTPUT_BYTES
 from omnigent.server.background_session_titles import BackgroundTitleRequest
 from omnigent.server.host_session_recovery import HostSessionRecoverer
 from omnigent.server.routes._sessions.helpers import (
+    _TUI_INJECT_FORWARD_TIMEOUT_S,
     _NativeTerminalEnsureOutcome,
     _RunnerForwardResult,
 )
@@ -6495,6 +6496,168 @@ async def test_claude_native_prompt_mirror_starts_a_recoverable_turn(
     assert store.get_session_recovery(sid) is None
 
 
+class _ClaudeRecoveryRig:
+    """A claude-native session wired to a real host recoverer, driven by forwarder posts."""
+
+    def __init__(self, client: httpx.AsyncClient, sid: str, store: SqlAlchemyConversationStore):
+        self.client = client
+        self.sid = sid
+        self.store = store
+        self.recoverer = HostSessionRecoverer(
+            store, Mock(), Mock(), Mock(), Mock(), deployment_gate=lambda: False
+        )
+
+    @classmethod
+    async def start(
+        cls,
+        client: httpx.AsyncClient,
+        app: FastAPI,
+        db_uri: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> _ClaudeRecoveryRig:
+        agent = await create_test_agent(client)
+        sid = (await _create_session(client, agent["id"]))["id"]
+        store = SqlAlchemyConversationStore(db_uri)
+        store.set_host_id(sid, "a" * 32, workspace="/workspace")
+        store.set_runner_id(sid, "turn-runner")
+        store.set_labels(sid, {"omnigent.wrapper": "claude-code-native-ui"})
+        store.update_conversation_with_changes(sid, harness_override="claude-native")
+        rig = cls(client, sid, store)
+        monkeypatch.setattr(app.state, "host_session_recoverer", rig.recoverer, raising=False)
+        return rig
+
+    async def post(self, event: dict[str, Any]) -> None:
+        resp = await self.client.post(f"/v1/sessions/{self.sid}/events", json=event)
+        assert resp.status_code in (200, 202), resp.text
+
+    async def mirror_prompt(self, response_id: str, text: str, *, turn_open: bool) -> None:
+        await self.post(
+            {
+                "type": "external_conversation_item",
+                "data": {
+                    "item_type": "message",
+                    "response_id": response_id,
+                    "source_id": f"transcript:{response_id}",
+                    "item_data": {
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": text}],
+                    },
+                    "turn_open": turn_open,
+                },
+            }
+        )
+
+    async def claude_status(self, status: str, response_id: str | None = None) -> None:
+        data: dict[str, Any] = {"status": status}
+        if status == "idle":
+            data |= {"response_id": response_id, "turn_completed": True}
+        await self.post({"type": "external_session_status", "data": data})
+
+    def open_turn(self) -> str | None:
+        state = self.store.get_session_recovery(self.sid)
+        return state.response_id if state is not None and state.phase == "active" else None
+
+    def restart_resumes(self, response_id: str) -> bool:
+        self.recoverer.record_interruption(self.store.get_conversation(self.sid))
+        state = self.store.get_session_recovery(self.sid)
+        return state is not None and state.response_id == response_id
+
+
+async def test_claude_native_prompt_mirror_tagged_open_starts_a_recoverable_turn(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The prompt's mirror and Claude's running edge come from separate forwarder
+    loops, so the forwarder tags whether the prompt's turn is open: a mirror that
+    lands first still starts a turn a restart can resume, and a late one never
+    stands in for a later turn.
+    """
+    rig = await _ClaudeRecoveryRig.start(client, app, db_uri, monkeypatch)
+
+    # The mirror lands before the running edge; the restart that cuts the turn is resumable.
+    await rig.mirror_prompt("resp_claude_one", "Write an essay.", turn_open=True)
+    assert rig.open_turn() == "resp_claude_one"
+    await rig.claude_status("running")
+    assert rig.open_turn() == "resp_claude_one"
+    assert rig.restart_resumes("resp_claude_one")
+    assert rig.store.get_session_recovery(rig.sid).phase == "pending"
+    await rig.claude_status("running")
+    await rig.claude_status("idle", "resp_claude_one_reply")
+    assert rig.store.get_session_recovery(rig.sid).phase == "stopped"
+
+    # A prompt whose turn already ended, mirrored while the next turn runs, is not
+    # recorded for it, and a restart then resumes nothing.
+    await rig.claude_status("running")
+    await rig.mirror_prompt("resp_claude_two", "Summarize it.", turn_open=False)
+    assert rig.open_turn() is None
+    assert not rig.restart_resumes("resp_claude_two")
+
+
+async def test_claude_native_turn_end_during_its_prompt_mirror_leaves_nothing_to_resume(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A mirror the forwarder gave up on keeps being written on the server, so its
+    turn's Stop can land before the write finishes; the open tag it was sent with
+    no longer holds, and a later restart must not resume that ended turn.
+    """
+    from omnigent.server.routes.sessions import routes_events
+
+    rig = await _ClaudeRecoveryRig.start(client, app, db_uri, monkeypatch)
+    loop = asyncio.get_running_loop()
+    resolve_harness = routes_events._native_pane_harness
+    stop_pending = True
+
+    def harness_then_stop(*args: Any, **kwargs: Any) -> str | None:
+        # The mirror resolves the harness after its append and before it records the
+        # turn: the one window where the turn's Stop can overtake it.
+        nonlocal stop_pending
+        if stop_pending:
+            stop_pending = False
+            asyncio.run_coroutine_threadsafe(
+                rig.claude_status("idle", "resp_claude_one_reply"), loop
+            ).result(timeout=30)
+        return resolve_harness(*args, **kwargs)
+
+    monkeypatch.setattr(routes_events, "_native_pane_harness", harness_then_stop)
+    await rig.claude_status("running")
+    await rig.mirror_prompt("resp_claude_one", "Write an essay.", turn_open=True)
+    assert not stop_pending
+    assert rig.open_turn() is None
+    assert not rig.restart_resumes("resp_claude_one")
+
+    # The next turn's prompt still opens a turn a restart resumes.
+    await rig.claude_status("running")
+    await rig.mirror_prompt("resp_claude_two", "Summarize it.", turn_open=True)
+    assert rig.open_turn() == "resp_claude_two"
+    assert rig.restart_resumes("resp_claude_two")
+
+
+async def test_claude_native_esc_interrupt_ends_the_recoverable_turn(
+    client: httpx.AsyncClient,
+    app: FastAPI,
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Claude fires no Stop on an Esc interrupt, so its record must end the turn."""
+    rig = await _ClaudeRecoveryRig.start(client, app, db_uri, monkeypatch)
+    await rig.mirror_prompt("resp_claude_one", "Write an essay.", turn_open=True)
+    await rig.claude_status("running")
+    assert rig.open_turn() == "resp_claude_one"
+
+    await rig.mirror_prompt("resp_claude_esc", "[Request interrupted by user]", turn_open=False)
+    # Its idle is an activity observation without the Stop hook's turn_completed.
+    await rig.post({"type": "external_session_status", "data": {"status": "idle"}})
+    assert rig.open_turn() is None
+    assert not rig.restart_resumes("resp_claude_one")
+
+
 async def test_publish_status_keeps_failed_sticky_against_trailing_idle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -11202,9 +11365,10 @@ async def test_patch_model_override_surfaces_a_refused_native_forward(
         and event.get("error", {}).get("code") == "model_change_not_applied"
     ]
     assert len(errors) == 1, f"Expected one visible failure notice; got {published!r}"
-    assert "opus" in errors[0]["error"]["message"]
-    # The runner's own detail (the concrete cause) rides into the notice.
-    assert "did not confirm the switch" in errors[0]["error"]["message"]
+    # Plain words only: the runner's detail and the model id stay in the server log.
+    assert errors[0]["error"]["message"] == (
+        "The model wasn't switched. It's still running on its previous model."
+    )
 
 
 async def test_patch_model_override_stays_quiet_when_no_runner_answers(
@@ -13765,6 +13929,26 @@ async def test_session_snapshot_reports_its_permission_mode(
     assert snapshot.json()["permission_mode"] == expected
 
 
+async def test_an_approval_skipping_mode_label_at_create_starts_in_the_launch_mode(
+    client: httpx.AsyncClient,
+) -> None:
+    """Readers that trust the label, such as a worker's permission ceiling, never see it."""
+    agent = await create_test_agent(
+        client, executor={"type": "omnigent", "config": {"harness": "codex-native"}}
+    )
+    session = await _create_session(
+        client,
+        agent["id"],
+        labels={"omnigent.codex_native.approval_mode": "full-access"},
+        terminal_launch_args=_APPROVE_FOR_ME,
+    )
+
+    snapshot = await client.get(f"/v1/sessions/{session['id']}")
+
+    assert snapshot.status_code == 200, snapshot.text
+    assert snapshot.json()["labels"]["omnigent.codex_native.approval_mode"] == "approve-for-me"
+
+
 async def test_unreadable_claude_pane_reports_no_mode_over_saved_args(
     client: httpx.AsyncClient,
 ) -> None:
@@ -14092,6 +14276,8 @@ async def test_patch_permission_mode_persists_label_and_forwards_event(
         body: dict[str, Any] | None = None
         if request.content:
             body = json.loads(request.content)
+        if body and body.get("type") == "permission_mode_change":
+            assert request.extensions["timeout"]["read"] == _TUI_INJECT_FORWARD_TIMEOUT_S
         captured.append(_ForwardedEffort(url=str(request.url), body=body))
         return httpx.Response(200, json={"permission_mode": confirmed_mode})
 
@@ -14121,6 +14307,7 @@ async def test_patch_permission_mode_persists_label_and_forwards_event(
     assert forwards[0].body == {
         "type": "permission_mode_change",
         "permission_mode": requested_mode,
+        "extended_tui_timeout": True,
     }
 
 

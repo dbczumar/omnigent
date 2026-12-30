@@ -37,6 +37,7 @@ _launched: dict[str, str | None] = {}
 # Marks a session whose last delivery attempt failed, so the next turn always retries.
 _UNRESOLVED = object()
 _pending: dict[str, object] = {}
+_retired: set[str] = set()
 
 
 def remember_session_instructions(session_id: str, text: str | None) -> None:
@@ -88,6 +89,7 @@ def forget_session_instructions(session_id: str) -> None:
     _given.pop(session_id, None)
     _launched.pop(session_id, None)
     _pending.pop(session_id, None)
+    _retired.discard(session_id)
 
 
 def latest_session_instructions(session_id: str) -> str | None:
@@ -111,6 +113,11 @@ def latest_session_skills(session_id: str) -> frozenset[str]:
     return _latest_skills.get(session_id, frozenset())
 
 
+def restore_publication_authority(session_id: str) -> None:
+    """Allow instruction updates after a session's Claude terminal launches successfully."""
+    _retired.discard(session_id)
+
+
 def remember_given_instructions(
     session_id: str, text: str | None, *, launch: bool = False
 ) -> None:
@@ -128,6 +135,8 @@ def launched_instructions(session_id: str) -> tuple[str | None] | None:
 
 def transfer_session_instructions(source_session_id: str, target_session_id: str) -> None:
     """Carry the launch record when the same Claude process changes sessions."""
+    _retired.add(source_session_id)
+    _retired.discard(target_session_id)
     if target_session_id not in _latest and source_session_id in _latest:
         _latest[target_session_id] = _latest[source_session_id]
     if source_session_id in _given:
@@ -200,8 +209,10 @@ _written: cachetools.LRUCache[Path, int] = cachetools.LRUCache(maxsize=4096)
 _write_lock = threading.Lock()
 
 
-def claim_instructions_publication() -> int:
-    """Order a publication on the event loop, before its write leaves for a thread."""
+def claim_instructions_publication(session_id: str | None = None) -> int:
+    """Order a publication before its write leaves for a thread; retired sessions get zero."""
+    if session_id in _retired:
+        return 0
     return next(_publications)
 
 

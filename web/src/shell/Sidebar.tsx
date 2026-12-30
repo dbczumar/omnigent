@@ -196,7 +196,7 @@ import {
   useRebasePath,
 } from "@/lib/routing";
 import { SidebarHeaderActions, SidebarSearchButton } from "./SidebarHeaderActions";
-import { AgentsSection } from "./AgentsSection";
+import { type AgentOrderDragData, AgentsSection, agentOrderDragId } from "./AgentsSection";
 import { useOmniLink } from "./useOmniLink";
 import omnigentWordmark from "@/assets/omnigent-wordmark.svg";
 import { Button } from "@/components/ui/button";
@@ -553,6 +553,7 @@ const SESSION_STATE_SLOT_CLASS =
 const SESSION_STATE_SLOT_WIDE_CLASS = "md:group-hover:opacity-0";
 // Sidebar width under which hover actions move into a panel beside the row.
 const NARROW_ACTIONS_WIDTH_PX = 320;
+const BARE_ID_NAME = /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
 
 // Every marker (a state dot or count, or the draft pencil) gets a fixed size-6
 // centered box so its glyph lands 16px from the right edge — lining up
@@ -1906,7 +1907,7 @@ function SidebarImpl({
           // the same distance it translates, keeping the divider under the
           // finger while the chat expands into the space it vacates.
           sideBySide && [
-            "max-md:relative max-md:inset-auto max-md:z-auto max-md:w-[var(--sidebar-width)] max-md:shrink-0 max-md:overflow-hidden",
+            "max-md:relative max-md:inset-auto max-md:z-auto max-md:w-[var(--omnigent-sidebar-width)] max-md:shrink-0 max-md:overflow-hidden",
             !resizing &&
               "max-md:transition-[margin-right,opacity,transform] max-md:duration-150 max-md:ease-out",
             !effectiveOpen && "max-md:border-0 max-md:opacity-0",
@@ -1927,7 +1928,7 @@ function SidebarImpl({
           // floating-card positioning below (same `md:` layer, source order wins).
           !peek && "md:relative md:inset-auto",
           open || peek
-            ? "md:m-0 md:w-[var(--sidebar-width)] "
+            ? "md:m-0 md:w-[var(--omnigent-sidebar-width)] "
             : "md:m-0 md:w-0 md:border-0 md:opacity-0",
           // Peek: float as a card 4px off the viewport edge (capped at 300px wide),
           // ringed and shadowed, sliding+fading in from the left so it reads as an
@@ -1941,7 +1942,7 @@ function SidebarImpl({
         )}
         style={
           {
-            "--sidebar-width": `${sidebarWidth}px`,
+            "--omnigent-sidebar-width": `${sidebarWidth}px`,
             ...(keyboardInset > 0 ? { paddingBottom: keyboardInset } : null),
             // Track the finger: map the 0→1 open fraction to translateX
             // -100%→0% and kill the transition so it follows the drag exactly.
@@ -1964,7 +1965,7 @@ function SidebarImpl({
                     marginRight: `${effectiveOpen ? 0 : -sidebarWidth}px`,
                   }
                 : null),
-          } as CSSProperties & { "--sidebar-width": string }
+          } as CSSProperties & { "--omnigent-sidebar-width": string }
         }
         // Hide from the accessibility tree when closed so screen readers
         // don't see the empty-state contents while focus is elsewhere.
@@ -3486,7 +3487,12 @@ function ConversationList({
   // First-class project folders for grouping sessions.
   const { data: allProjects = EMPTY_PROJECTS } = useProjects();
   // Agents own hidden projects; the Agents section lists them and their threads instead.
-  const projects = useMemo(() => allProjects.filter((p) => !p.omni_agent_id), [allProjects]);
+  // A project named with a bare id was made by passing an id where a name belongs, so
+  // it stays out too and its sessions list under Sessions.
+  const projects = useMemo(
+    () => allProjects.filter((p) => !p.omni_agent_id && !BARE_ID_NAME.test(p.name.trim())),
+    [allProjects],
+  );
   const agentProjectIds = useMemo(
     () => new Set(allProjects.flatMap((p) => (p.omni_agent_id ? [p.id] : []))),
     [allProjects],
@@ -3494,6 +3500,7 @@ function ConversationList({
   const projectOrder = useProjectOrder();
   const saveOrder = useSaveProjectOrder();
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
+  const [draggedAgent, setDraggedAgent] = useState<string | null>(null);
   const dragOrigin = useRef<{ left: number; top: number; width: number } | undefined>(undefined);
   const [overProject, setOverProject] = useState<string | null>(null);
   const [overPin, setOverPin] = useState<string | null>(null);
@@ -4053,8 +4060,12 @@ function ConversationList({
     openProject.data?.shared === true
       ? openProject.data
       : null;
+  // An agent's backing project is listed under its agent, never here, shared or not.
   const visibleSharedProjects = useMemo(
-    () => (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects),
+    () =>
+      (temporarySharedProject ? [temporarySharedProject] : sharedProjects.projects).filter(
+        (project) => !project.omni_agent_id,
+      ),
     [temporarySharedProject, sharedProjects.projects],
   );
   // Projects appear in the nav once the viewer has one, owned or shared, even on a filter
@@ -4214,18 +4225,29 @@ function ConversationList({
   const handleDragStart = useCallback((event: DragStartEvent) => {
     dragClickPending.current = true;
     const isProject = event.active.data.current?.type === "project-order";
+    const isAgent = event.active.data.current?.type === "agent-order";
     // New drop zones can shift the source row; preserve its position before rendering them.
     const target = event.activatorEvent.target;
     const rect =
       ("clientX" in event.activatorEvent || "touches" in event.activatorEvent) &&
       target instanceof Element
         ? target
-            .closest(isProject ? "[data-project-order-name]" : "[data-sidebar-session-id]")
+            .closest(
+              isProject
+                ? "[data-project-order-name]"
+                : isAgent
+                  ? "[data-agent-order-id]"
+                  : "[data-sidebar-session-id]",
+            )
             ?.getBoundingClientRect()
         : undefined;
     dragOrigin.current = rect ? { left: rect.left, top: rect.top, width: rect.width } : undefined;
     if (event.active.data.current?.type === "project-order") {
       setDraggedProject(event.active.data.current.name as string);
+      return;
+    }
+    if (isAgent) {
+      setDraggedAgent((event.active.data.current as AgentOrderDragData).name);
       return;
     }
     const data = event.active.data.current as
@@ -4248,6 +4270,16 @@ function ConversationList({
   }, []);
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
+      if (event.active.data.current?.type === "agent-order") {
+        setDraggedAgent(null);
+        const over = event.over?.data.current;
+        if (over?.type === "agent-order" && event.over?.id !== event.active.id) {
+          (event.active.data.current as AgentOrderDragData).dropOn(
+            String(event.over?.id).slice(agentOrderDragId("").length),
+          );
+        }
+        return;
+      }
       if (event.active.data.current?.type === "project-order") {
         setDraggedProject(null);
         setOverProject(null);
@@ -4934,9 +4966,13 @@ function ConversationList({
       <DndContext
         sensors={sensors}
         collisionDetection={(args) => {
-          const ordering = args.active.data.current?.type === "project-order";
+          // Project and agent rows each sort only among themselves; other drags skip both.
+          const orderType = (type: unknown) =>
+            type === "project-order" || type === "agent-order" ? type : null;
+          const activeOrder = orderType(args.active.data.current?.type);
+          const ordering = activeOrder !== null;
           const droppableContainers = args.droppableContainers.filter(
-            (container) => (container.data.current?.type === "project-order") === ordering,
+            (container) => orderType(container.data.current?.type) === activeOrder,
           );
           if (!ordering) {
             const source = args.active.data.current;
@@ -5031,6 +5067,7 @@ function ConversationList({
           setActiveDrag(null);
           setOverPin(null);
           setDraggedProject(null);
+          setDraggedAgent(null);
           setOverProject(null);
         }}
       >
@@ -5402,12 +5439,12 @@ function ConversationList({
             className="pointer-events-none"
             style={dragOrigin.current}
           >
-            {activeDrag || draggedProject ? (
+            {activeDrag || draggedProject || draggedAgent ? (
               <div
                 className="pointer-events-none max-w-[16rem] truncate rounded-md border bg-card-solid px-3 py-2 text-ui shadow-tooltip"
                 style={dragOrigin.current ? { maxWidth: "none" } : undefined}
               >
-                {draggedProject ?? activeDrag?.label}
+                {draggedProject ?? draggedAgent ?? activeDrag?.label}
               </div>
             ) : null}
           </DragOverlay>,
@@ -7944,6 +7981,10 @@ function ConversationRowImpl({
   const viewerId = useContext(ViewerIdContext);
   const resolvedViewerId = useContext(ResolvedViewerIdContext);
   const isOwner = isOwnedByViewer(conversation, viewerId);
+  // When pins hold only the viewer's own sessions, pinning someone else's
+  // session is refused, so its row offers no Pin.
+  const { pinsIncludeShared, sharedAvailable } = useContext(SidebarConfigContext);
+  const canPin = isOwner || (pinsIncludeShared && sharedAvailable);
   // Server-wide sharing kill switch (OMNIGENT_SHARING_MODE=off) reported by
   // /v1/info — disables the row's Share item even for managers. Fail open
   // (share enabled) while the capability probe is still loading. From context.
@@ -8266,7 +8307,7 @@ function ConversationRowImpl({
     canStop,
     canMarkUnread,
     currentProject,
-    onTogglePinned,
+    onTogglePinned: canPin ? onTogglePinned : undefined,
     onMarkUnread: () => markConversationUnread(conversation.id, conversation.updated_at),
     onMarkRead: () => markConversationRead(conversation.id, conversation.updated_at),
     onProjectAssigned,
@@ -8613,6 +8654,7 @@ function ConversationRowImpl({
           {/* Archived rows omit the pin entirely: pinning is meaningless there
               (archive outranks pin), so there's no pin action even on hover. */}
           {showQuickActions &&
+            canPin &&
             !isArchived &&
             !roleActionsHidden &&
             !familyIndented &&

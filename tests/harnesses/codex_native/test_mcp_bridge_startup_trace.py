@@ -221,3 +221,15 @@ def test_entry_point_records_configuration_failure(
         "process_exit",
     ]
     assert "private-path" not in stderr
+
+
+def test_a_request_gives_its_slot_back_once() -> None:
+    # A request thread whose start ran the request, then raised, has already given its slot
+    # back; the loop's start-failure path must not give it back again.
+    slots = threading.BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    slot = bridge._RequestSlot(slots)
+    slot.release()
+    slot.release()
+    assert slots.acquire(blocking=False)
+    assert not slots.acquire(blocking=False)

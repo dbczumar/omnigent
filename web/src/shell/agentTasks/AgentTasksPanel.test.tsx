@@ -6,8 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
-import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  useTaskDetailHostedByPanel,
+} from "@/store/taskFocus";
+import { AgentTasksPanel } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
 vi.mock("@/hooks/useViewerId", () => ({ useViewerId: () => "me@example.com" }));
@@ -78,6 +82,8 @@ const board: GlobalTask[] = [
     number: 3,
     title: "Session export works for large transcripts",
     target_date: "2026-12-29",
+    // Moved most recently, so it leads Waiting on you.
+    updated_at: now - 5,
     needs_you: true,
     needs_human: "OK to merge PR #123?",
     ask: { reason: "question", question: "OK to merge PR #123?", responders: ["me"] },
@@ -118,6 +124,7 @@ function renderPanel(
   conversationId: string | null = "conv_1",
   spend?: object,
   agent: Record<string, unknown> = {},
+  shown = true,
 ) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
@@ -142,20 +149,15 @@ function renderPanel(
         status: 200,
       });
     }
-    const taskChat = /^\/v1\/omni-agents\/([^/]+)\/tasks\/([^/]+)\/chat$/.exec(url);
-    if (taskChat) {
-      const chatId = taskChats[taskChat[2]!];
-      // A task the viewer can't chat about reads as missing.
-      if (chatId === undefined)
+    const thread = /^\/v1\/omni-agents\/([^/]+)\/thread$/.exec(url);
+    if (thread) {
+      const chat = threads[thread[1]!];
+      // An agent the viewer can't chat with reads as missing.
+      if (chat === undefined || chat === "forbidden")
         return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
-      return new Response(
-        JSON.stringify({
-          agent_id: taskChat[1],
-          ticket_id: taskChat[2],
-          conversation_id: chatId,
-        }),
-        { status: 200 },
-      );
+      return new Response(JSON.stringify({ agent_id: thread[1], conversation_id: chat }), {
+        status: 200,
+      });
     }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
@@ -182,11 +184,17 @@ function renderPanel(
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>
-        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} />
+        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} shown={shown} />
+        <DetailHost conversationId={conversationId} />
         <Location />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function DetailHost({ conversationId }: { conversationId: string | null }) {
+  const hosted = useTaskDetailHostedByPanel(conversationId);
+  return <output aria-label="Detail host">{hosted ? "panel" : "dialog"}</output>;
 }
 
 function Location() {
@@ -201,12 +209,13 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
-// The viewer's chat about each task they can chat about, null before its first open.
-let taskChats: Record<string, string | null> = {};
+// The viewer's thread with each agent: its chat id, null before its first message, or
+// "forbidden" when the viewer can't chat with the agent.
+let threads: Record<string, string | null | "forbidden"> = { "p-agent": "conv_1" };
 
 afterEach(() => {
   agentSessions = [];
-  taskChats = {};
+  threads = { "p-agent": "conv_1" };
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
@@ -443,11 +452,17 @@ describe("AgentTasksPanel", () => {
       "conv_1",
       spendBody(),
     );
-    expect(await screen.findByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
+    // A row's cost is in its hover.
+    expect(await screen.findByTestId("global-task-t-own")).toHaveAttribute(
+      "title",
+      expect.stringContaining("$4.50"),
+    );
     // A ticket with no cost of its own, like one working on another task, shows none.
-    expect(screen.queryByTestId("task-row-extra-t-new")).not.toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-new").getAttribute("title") ?? "").not.toContain("$");
     // A task handed to another agent is that agent's cost, not this one's.
-    expect(screen.queryByTestId("task-row-extra-t-handed")).not.toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-handed").getAttribute("title") ?? "").not.toContain(
+      "$",
+    );
   });
 
   it("shows no cost on a task nothing has charged yet", async () => {
@@ -466,7 +481,7 @@ describe("AgentTasksPanel", () => {
         "/v1/omni-agents/p-agent/spend",
       ),
     );
-    expect(screen.queryByTestId("task-row-extra-t-own")).not.toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-own").getAttribute("title") ?? "").not.toContain("$");
   });
 
   it("lists what other agents paid for a task's work, by the agent that paid", async () => {
@@ -488,12 +503,14 @@ describe("AgentTasksPanel", () => {
         },
       }),
     );
-    expect(await screen.findByTestId("task-row-extra-t-own")).toHaveTextContent(
-      "$4.50 · $2.50 by Authoring PRs",
+    expect(await screen.findByTestId("global-task-t-own")).toHaveAttribute(
+      "title",
+      expect.stringContaining("$4.50 · $2.50 by Authoring PRs"),
     );
     // A task whose work is all on another agent shows only what that agent paid.
-    expect(screen.getByTestId("task-row-extra-t-handed-off")).toHaveTextContent(
-      "cost pending by Authoring PRs",
+    expect(screen.getByTestId("global-task-t-handed-off")).toHaveAttribute(
+      "title",
+      expect.stringContaining("cost pending by Authoring PRs"),
     );
   });
 
@@ -506,27 +523,30 @@ describe("AgentTasksPanel", () => {
       ),
     );
     expect(screen.queryByTestId("agent-spend")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("task-row-extra-t-own")).not.toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-own").getAttribute("title") ?? "").not.toContain("$");
   });
 
-  it("wraps a long title to two lines on a phone, as the Tasks page does", async () => {
+  it("keeps a long title to one line on a wide list and wraps it on a phone, as the Tasks page does", async () => {
     renderPanel([task({ id: "t-long", title: "Move the nightly export onto the new scheduler" })]);
-    const title = await screen.findByTestId("task-row-title-t-long");
-    expect(title).toHaveClass("line-clamp-2", "break-words", "@2xl:truncate");
-    expect(title).not.toHaveClass("truncate");
+    const title = await screen.findByTestId("task-row-title-text-t-long");
+    expect(title).toHaveClass("truncate", "@max-[640px]:whitespace-normal");
   });
 
-  it("shows Paused · budget on tasks its agent's monthly limit holds back", async () => {
+  it("says a task its agent's monthly limit holds back is paused only in its hover", async () => {
     renderPanel([
       task({ id: "t-paused", title: "Ship the spring release", paused: "budget" }),
       task({ id: "t-done", title: "Cut the branch", state: "done", paused: null }),
     ]);
     const paused = await screen.findByTestId("global-task-t-paused");
-    expect(within(paused).getByText("Paused · budget")).toBeInTheDocument();
+    expect(paused).not.toHaveTextContent("Paused");
+    expect(paused).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Paused: its agent reached its monthly spend limit/),
+    );
     expect(within(paused).queryByText("Build")).not.toBeInTheDocument();
   });
 
-  it("marks a task an agent it made is doing with that agent's name", async () => {
+  it("names the agent a task went via in its hover, and not on the others", async () => {
     renderPanel([
       task({ id: "t-own", title: "Answer the release question" }),
       task({
@@ -539,11 +559,26 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const handed = await screen.findByTestId("global-task-t-handed");
-    expect(handed).toHaveTextContent("via Deploys");
-    expect(screen.getByTestId("global-task-t-own")).not.toHaveTextContent("via");
+    expect(handed.getAttribute("title")).toContain("via Deploys");
+    expect(screen.getByTestId("global-task-t-own").getAttribute("title")).not.toContain("via");
     expect(
       within(screen.getByTestId("global-tasks-group-in-progress")).getAllByTestId(/^global-task-/),
     ).toHaveLength(2);
+  });
+
+  it("spins a running task's state icon with its step, and not a task with no worker", async () => {
+    renderPanel([
+      task({
+        id: "t-running",
+        title: "Triage the release",
+        running: true,
+        step: "Reading the release logs",
+      }),
+      task({ id: "t-idle", title: "Write the summary", running: false, step: "Stale step" }),
+    ]);
+    const running = await screen.findByTestId("task-row-working-t-running");
+    expect(running.getAttribute("aria-label")).toBe("Working now: Reading the release logs");
+    expect(screen.queryByTestId("task-row-working-t-idle")).toBeNull();
   });
 
   it("links a task realized through a project to that project's page, not the task", async () => {
@@ -558,7 +593,7 @@ describe("AgentTasksPanel", () => {
     ]);
     const row = await screen.findByTestId("global-task-t-big");
     const link = within(row).getByRole("button", { name: "Project · Open: New build" });
-    expect(link).toHaveTextContent("▦ Project · Open →");
+    expect(link).toHaveTextContent("Project · Open →");
     expect(screen.getByTestId("global-task-t-own")).not.toHaveTextContent("Project");
     await userEvent.click(link);
     expect(screen.getByLabelText("Location")).toHaveTextContent("/projects/New%20build");
@@ -574,14 +609,14 @@ describe("AgentTasksPanel", () => {
       String(path).startsWith("/v1/factory/tasks"),
     );
     expect(tasksCalls.map(([path]) => path)).toEqual([
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=mine",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=mine",
     ]);
     const cards = within(waiting).getAllByTestId(/^global-task-/);
     expect(cards[0]).toHaveTextContent("OK to merge PR #123?");
     expect(within(waiting).getByText("Needs you")).toBeInTheDocument();
     expect(screen.getByTestId("global-tasks-list").firstElementChild).toBe(waiting);
     const tasks = screen.getByTestId("global-tasks-group-in-progress");
-    expect(within(tasks).getByTestId("task-row-subtitle-t-work")).toHaveTextContent(
+    expect(within(tasks).getByTestId("global-task-t-work").getAttribute("title")).toMatch(
       /^Both PRs in review\./,
     );
     // An older server's stuck task is in progress here too: there's no Stuck group.
@@ -594,7 +629,7 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("task-row-stuck-t-stuck")).toBeNull();
   });
 
-  it("says why an older server flagged a task on its gray line, with no Stuck pill", async () => {
+  it("says why an older server flagged a task in its hover, with no Stuck pill", async () => {
     renderPanel([
       task({
         id: "t-handed",
@@ -604,8 +639,9 @@ describe("AgentTasksPanel", () => {
         stuck_reason: "its thread has no machine to run on",
       }),
     ]);
-    expect(await screen.findByTestId("task-row-subtitle-t-handed")).toHaveTextContent(
-      /^its thread has no machine to run on/,
+    expect(await screen.findByTestId("global-task-t-handed")).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^its thread has no machine to run on/),
     );
     expect(screen.queryByTestId("task-row-stuck-t-handed")).toBeNull();
     expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent(/Stuck/);
@@ -635,22 +671,17 @@ describe("AgentTasksPanel", () => {
         hand_off: { ...handOff, started: false, stalled: true },
       }),
     ]);
-    expect(await screen.findByTestId("task-row-subtitle-t-waiting")).toHaveTextContent(
-      /^Handed to Builder · waiting to start · /,
+    // The hand-off status leads each row's hover.
+    expect((await screen.findByTestId("global-task-t-waiting")).getAttribute("title")).toMatch(
+      /^Handed to Builder, not started yet/,
     );
-    expect(screen.getByTestId("task-row-subtitle-t-started")).toHaveTextContent(
-      /^Handed to Builder · started · /,
+    expect(screen.getByTestId("global-task-t-started").getAttribute("title")).toMatch(
+      /^Handed to Builder, working on it/,
     );
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
-    // The hand-off status leads the gray line.
-    expect(screen.getByTestId("task-row-subtitle-t-stalled")).toHaveTextContent(
-      /^Handed to Builder · waiting to start · /,
-    );
-    expect(screen.getByTestId("task-row-subtitle-t-stalled")).not.toHaveTextContent(
-      "hasn't started it after 6 min",
-    );
-    // The hand-off is on the row's one gray line, so it never squeezes the title.
-    expect(screen.queryByTestId("task-row-details-t-waiting")).toBeNull();
+    const stalled = screen.getByTestId("global-task-t-stalled");
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
+    expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
   it("names the task an agent filed a hand-off as, from its acknowledgement", async () => {
@@ -666,12 +697,12 @@ describe("AgentTasksPanel", () => {
           stalled: false,
           started: true,
           acknowledged: true,
-          their_task: "T-3",
+          their_task: "Build step",
         },
       }),
     ]);
-    expect(await screen.findByTestId("task-row-subtitle-t-acked")).toHaveTextContent(
-      /^Handed to Builder · its T-3 · /,
+    expect((await screen.findByTestId("global-task-t-acked")).getAttribute("title")).toMatch(
+      /^Handed to Builder, working on it/,
     );
   });
 
@@ -715,18 +746,68 @@ describe("AgentTasksPanel", () => {
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");
-    // A task nobody has picked up says so rather than claiming work is under way.
-    const notStarted = screen.getByTestId("global-tasks-group-not-started");
-    expect(within(notStarted).getByTestId("task-row-state-t-waiting")).toHaveTextContent(
-      /^Not started$/,
+    // A task nobody has picked up waits under To do, with the board's To do icon.
+    const waiting = within(screen.getByTestId("global-tasks-group-to-do")).getByTestId(
+      "global-task-t-waiting",
     );
-    expect(within(notStarted).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    expect(within(waiting).getByRole("img", { name: "To do" })).toBeInTheDocument();
+    expect(within(work).getByRole("img", { name: "In progress" })).toBeInTheDocument();
     // Done folds away, as on the Tasks page.
     const done = screen.getByTestId("global-tasks-done");
-    await userEvent.click(within(done).getByRole("button", { name: /Done this week/ }));
+    await userEvent.click(within(done).getByTestId("task-group-toggle-done"));
     const shipped = within(done).getByTestId("global-task-t-done");
-    expect(within(shipped).getByTestId("task-row-state-t-done")).toHaveTextContent(/^Done$/);
+    expect(within(shipped).getByRole("img", { name: "Done" })).toBeInTheDocument();
     expect(shipped).not.toHaveTextContent("Released");
+  });
+
+  it("shows a task's category on its row and filters the list by Category", async () => {
+    renderPanel([
+      task({ id: "t-pager", number: 8, title: "Pager fired", category: "Incidents" }),
+      task({ id: "t-cut", number: 9, title: "Cut the release", category: "Releases" }),
+      task({ id: "t-plain", number: 10, title: "No kind yet" }),
+    ]);
+    expect(await screen.findByTestId("task-row-category-t-pager")).toHaveTextContent("Incidents");
+    // A task with no category shows nothing in its place.
+    expect(screen.getByTestId("task-row-category-t-plain")).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByTestId("agent-tasks-filter"));
+    await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Incidents/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("global-task-t-cut")).toBeNull());
+    expect(screen.getByTestId("global-task-t-pager")).toBeInTheDocument();
+    expect(screen.queryByTestId("global-task-t-plain")).toBeNull();
+    // Its chip clears the filter.
+    await userEvent.click(
+      within(screen.getByTestId("agent-tasks-chip-category")).getByRole("button"),
+    );
+    expect(await screen.findByTestId("global-task-t-cut")).toBeInTheDocument();
+  });
+
+  it("counts a category's Done tasks in the menu only while Done is open", async () => {
+    renderPanel([
+      task({ id: "t-fix", number: 11, title: "Fix the flaky test", category: "Bug fix" }),
+      task({
+        id: "t-fixed",
+        number: 12,
+        title: "Fixed the timeout",
+        category: "Bug fix",
+        state: "done",
+        stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+      }),
+    ]);
+    const countOf = async () => {
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter"));
+      await userEvent.click(await screen.findByTestId("agent-tasks-filter-category"));
+      const count = await screen.findByTestId("agent-tasks-filter-count-category-bug fix");
+      const text = count.textContent;
+      await userEvent.keyboard("{Escape}{Escape}");
+      return text;
+    };
+    expect(await countOf()).toBe("1");
+    await userEvent.click(
+      within(screen.getByTestId("global-tasks-done")).getByRole("button", { name: /Done/ }),
+    );
+    expect(await countOf()).toBe("2");
   });
 
   it("asks the person to give Omni its first task when its board is empty", async () => {
@@ -752,12 +833,14 @@ describe("AgentTasksPanel", () => {
       task({ id: "t-row", title: "Ship the demo", latest_update: "@me@example.com approved it." }),
     ]);
     const card = await screen.findByTestId("global-task-t-color");
-    expect(card).toHaveTextContent("Which color should you pick?");
+    expect(within(card).getByTestId("task-row-question-t-color")).toHaveTextContent(
+      "Which color should you pick?",
+    );
     expect(card).not.toHaveTextContent("@me@example.com");
     // A status line's leading mention is who did something, not who's asked.
     const row = screen.getByTestId("global-task-t-row");
-    expect(row).toHaveTextContent("You approved it.");
-    expect(row).not.toHaveTextContent("@me@example.com");
+    expect(row.getAttribute("title")).toMatch(/^You approved it\./);
+    expect(row.getAttribute("title")).not.toContain("@me@example.com");
   });
 
   it("answers a question in place by commenting on its ticket", async () => {
@@ -791,7 +874,10 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const card = await screen.findByTestId("global-task-t-gated");
-    expect(within(card).getByText("Waiting on you · approve git checkout")).toBeInTheDocument();
+    expect(within(card).getByTestId("task-row-question-t-gated")).toHaveTextContent(
+      "Waiting on you · approve git checkout",
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
     await userEvent.click(within(card).getByRole("button", { name: "Review" }));
     expect(screen.getByLabelText("Location")).toHaveTextContent("/c/c-worker");
   });
@@ -799,6 +885,7 @@ describe("AgentTasksPanel", () => {
   it("answers a question with choices by picking one, never offering Approve", async () => {
     renderPanel();
     const card = await screen.findByTestId("global-task-t-later");
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
     expect(within(card).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(card).queryByRole("button", { name: "Hold" })).toBeNull();
     await userEvent.click(within(card).getByRole("button", { name: "Tuesday" }));
@@ -814,7 +901,8 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("opens a task the viewer can't chat about in the panel, staying in the chat", async () => {
+  it("opens a task in the panel beside the chat when the viewer can't chat with the agent", async () => {
+    threads = { "p-agent": "forbidden" };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
@@ -832,8 +920,8 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-work");
   });
 
-  it("opens a task in the viewer's chat about it, with its detail beside it", async () => {
-    taskChats = { "t-work": "conv_task" };
+  it("opens a task in the viewer's thread with the agent, focused on it", async () => {
+    threads = { "p-agent": "conv_task" };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -843,19 +931,16 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")).toBeNull();
   });
 
-  it("starts the viewer's chat about a task on its first open", async () => {
-    taskChats = { "t-work": null };
+  it("starts the viewer's thread with the agent on its first open, focused on the task", async () => {
+    threads = { "p-agent": null };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
-      expect(screen.getByLabelText("Search")).toHaveTextContent(
-        "?project=Omni&agent=p-agent&task-chat=t-work",
-      ),
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
     );
   });
 
-  it("opens a task's detail in place from its own chat", async () => {
-    taskChats = { "t-work": "conv_1" };
+  it("opens a task's detail in place from the thread itself", async () => {
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
@@ -870,21 +955,19 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, starts the viewer's chat about the task on its first open", async () => {
-    taskChats = { "t-work": null };
+  it("without a chat, starts the viewer's thread with the agent on the task's first open", async () => {
+    threads = { "p-agent": null };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
-      expect(screen.getByLabelText("Search")).toHaveTextContent(
-        "?project=Omni&agent=p-agent&task-chat=t-work",
-      ),
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
     );
     // The board stays internal.
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
   });
 
-  it("without a chat, opens the viewer's existing chat about the task", async () => {
-    taskChats = { "t-work": "conv_omni" };
+  it("without a chat, opens the viewer's existing thread with the agent", async () => {
+    threads = { "p-agent": "conv_omni" };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -894,6 +977,7 @@ describe("AgentTasksPanel", () => {
   });
 
   it("without a chat it can read, opens the task on its board", async () => {
+    threads = { "p-agent": "forbidden" };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -919,7 +1003,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     const card = await screen.findByTestId("global-task-t-launch");
-    expect(screen.getByTestId("task-row-subtitle-t-launch")).toHaveTextContent(
+    expect(within(card).getByTestId("task-row-question-t-launch")).toHaveTextContent(
       /^Ship on Friday\?$/,
     );
     expect(card).not.toHaveTextContent("on “Released”");
@@ -937,7 +1021,7 @@ describe("AgentTasksPanel", () => {
       ).toBe(true),
     );
   });
-  it("lists only the viewer's requests by default, and others' under All with who asked", async () => {
+  it("lists only the viewer's requests under Show Mine, and others' under All with who asked", async () => {
     const theirs = task({
       id: "t-theirs",
       title: "Their request",
@@ -950,64 +1034,111 @@ describe("AgentTasksPanel", () => {
     const user = userEvent.setup();
     expect(await screen.findByTestId("global-task-t-mine")).toBeInTheDocument();
     expect(screen.queryByTestId("global-task-t-theirs")).not.toBeInTheDocument();
-    expect(screen.getByTestId("agent-task-filter-mine")).toHaveAttribute("aria-pressed", "true");
-    // Each tab is a 44px tap target on a phone.
-    expect(screen.getByTestId("agent-task-filter-mine")).toHaveClass("min-h-11", "md:min-h-0");
-    expect(screen.getByTestId("task-row-subtitle-t-mine")).not.toHaveTextContent("requested by");
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowMine");
+    // The Tasks page's own toolbar, with its 44px phone tap height.
+    expect(screen.getByTestId("agent-tasks-show")).toHaveClass("max-md:h-11");
+    expect(screen.getByTestId("agent-tasks-display")).toBeInTheDocument();
+    expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-mine").getAttribute("title")).not.toContain(
+      "requested by",
+    );
 
-    await user.click(screen.getByTestId("agent-task-filter-all"));
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-theirs")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/v1/factory/tasks?done_days=7&project=p-agent&filter=all",
+      "/v1/factory/tasks?done_days=365&project=p-agent&filter=all",
       expect.anything(),
     );
-    expect(screen.getByTestId("task-row-subtitle-t-theirs")).toHaveTextContent(
+    // The panel is as narrow as a phone, so the menu keeps its short name there.
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowAll");
+    expect(screen.getByTestId("global-task-t-theirs").getAttribute("title")).toContain(
       "requested by Sam Lee",
     );
-    expect(screen.getByTestId("task-row-subtitle-t-mine")).toHaveTextContent("requested by you");
+    expect(screen.getByTestId("global-task-t-mine").getAttribute("title")).toContain(
+      "requested by you",
+    );
   });
 
-  it("lists sub-tasks from the viewer's projects under From my projects", async () => {
+  it("offers an Editor the same Show menu, reading what they can see on the board", async () => {
     const step = task({ id: "t-step", title: "A sub-task", requested_by: "sam@example.com" });
-    renderPanel((filter) => (filter === "projects" ? [step] : []), "conv_1", undefined, {
+    renderPanel((filter) => (filter === "all" ? [step] : []), "conv_1", undefined, {
       access: "editor",
     });
     const user = userEvent.setup();
     expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
-    await user.click(screen.getByTestId("agent-task-filter-projects"));
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     expect(await screen.findByTestId("global-task-t-step")).toBeInTheDocument();
   });
 
-  it("offers All only to the owner and Managers, and Omni no filters", () => {
-    const agent = { id: "a", project_id: "a", name: "Docs", builtin: null } as const;
-    const names = (access: string, builtin: string | null = null) =>
-      agentTaskFilters({ ...agent, builtin, access } as never);
-    expect(names("owner")).toEqual(["mine", "projects", "all"]);
-    expect(names("manager")).toEqual(["mine", "projects", "all"]);
-    expect(names("editor")).toEqual(["mine", "projects"]);
-    expect(names("viewer")).toEqual(["mine", "projects"]);
-    expect(names("owner", "omni")).toEqual([]);
+  it("regroups the list from Display and sorts it from Sort, as the Tasks page does", async () => {
+    renderPanel(board, "conv_1", undefined, { access: "owner" });
+    const user = userEvent.setup();
+    const list = await screen.findByTestId("global-tasks-list");
+    const headings = () =>
+      within(list)
+        .getAllByRole("heading")
+        .map((heading) => heading.textContent?.replace(/\d+$/, ""));
+    const byState = headings();
+    expect(screen.getByTestId("global-tasks-sort")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("agent-tasks-display"));
+    expect(screen.queryByRole("menuitemradio", { name: "Past 30 days" })).toBeNull();
+    await user.click(await screen.findByRole("menuitemradio", { name: "Agent" }));
+    await waitFor(() => expect(headings()).not.toEqual(byState));
   });
 
-  it("shows an Editor every filter but All", async () => {
-    renderPanel(board, "conv_1", undefined, { access: "editor" });
-    expect(await screen.findByTestId("agent-task-filter-projects")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-task-filter-all")).not.toBeInTheDocument();
-  });
-
-  it("shows all of Omni's tasks, with no filter control or who asked", async () => {
+  it("gives Omni the Tasks page's row: Mine is its central list, All the Tasks page's", async () => {
     const handed = task({ id: "t-handed", via: "Deploys", requested_by: "sam@example.com" });
-    renderPanel((filter) => (filter === "all" ? [...board, handed] : board), "conv_1", undefined, {
+    const elsewhere = task({ id: "t-elsewhere", title: "On a shared board" });
+    renderPanel(
+      (filter) => (filter === "all" ? [...board, handed] : [elsewhere]),
+      "conv_1",
+      undefined,
+      {
+        access: "owner",
+        builtin: "omni",
+      },
+    );
+    const user = userEvent.setup();
+    expect(await screen.findByTestId("global-task-t-handed")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-tasks-show")).toHaveTextContent("ShowMine");
+    expect(screen.getByTestId("agent-tasks-display")).toBeInTheDocument();
+    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
+
+    await user.click(screen.getByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
+    expect(await screen.findByTestId("global-task-t-elsewhere")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/v1/factory/tasks?show=all&done_days=365",
+      expect.anything(),
+    );
+  });
+
+  it("opens another agent's task from Omni's Everything I can see in that agent's thread", async () => {
+    threads = { "p-agent": "conv_1", "p-deploys": "conv_deploys" };
+    const theirs = task({
+      id: "t-theirs",
+      project_id: "p-deploys",
+      agent: "Deploys",
+      agent_id: "p-deploys",
+    });
+    renderPanel((filter) => (filter === "all" ? board : [theirs]), "conv_1", undefined, {
       access: "owner",
       builtin: "omni",
     });
-    expect(await screen.findByTestId("global-task-t-handed")).toBeInTheDocument();
-    expect(screen.queryByTestId("agent-task-filters")).not.toBeInTheDocument();
-    expect(screen.getByTestId("global-task-t-handed")).not.toHaveTextContent("requested by");
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
+    await user.click(await screen.findByTestId("global-task-t-theirs"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location")).toHaveTextContent("/c/conv_deploys"),
+    );
   });
 
   it("opens a task another agent owns in the viewer's chat with that agent about it", async () => {
-    taskChats = { "t-handed": "conv_deploys" };
+    threads = { "p-agent": "conv_1", "p-deploys": "conv_deploys" };
     const handed = task({
       id: "t-handed",
       project_id: "p-deploys",
@@ -1023,16 +1154,14 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("keeps the picked filter after opening a task and coming back", async () => {
+  it("keeps the picked Show after opening a task and coming back", async () => {
     renderPanel(board, "conv_1", undefined, { access: "manager" });
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId("agent-task-filter-all"));
+    await user.click(await screen.findByTestId("agent-tasks-show"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Everything I can see" }));
     await user.click(await screen.findByTestId("global-task-t-work"));
     await user.click(await screen.findByRole("button", { name: "Tasks" }));
-    expect(await screen.findByTestId("agent-task-filter-all")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(await screen.findByTestId("agent-tasks-show")).toHaveTextContent("ShowAll");
   });
 
   it("shows no Activity or month's spend, even to the owner and Managers", async () => {
@@ -1042,14 +1171,17 @@ describe("AgentTasksPanel", () => {
       spendBody(),
       { access: "manager" },
     );
-    // Each task's cost still shows on its row.
-    expect(await screen.findByTestId("task-row-extra-t-own")).toHaveTextContent("$4.50");
+    // Each task's cost still shows in its row's hover.
+    expect(await screen.findByTestId("global-task-t-own")).toHaveAttribute(
+      "title",
+      expect.stringContaining("$4.50"),
+    );
     expect(screen.queryByText(/merged|tasks done|No activity/)).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-spend")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });
 
-  it("leaves the agent's own name off its rows, naming any other agent", async () => {
+  it("names the agent on its own rows as well as any other agent's", async () => {
     renderPanel([
       task({
         id: "t-own",
@@ -1069,11 +1201,44 @@ describe("AgentTasksPanel", () => {
         agent_id: "p-deploys",
       }),
     ]);
-    const own = await screen.findByTestId("task-row-subtitle-t-own");
-    expect(own).toHaveTextContent(/^Drafted a reply\./);
-    expect(own).not.toHaveTextContent("Omni");
-    expect(screen.getByTestId("task-row-subtitle-t-other")).toHaveTextContent(
-      /^Waiting on the build\. · Deploys · /,
-    );
+    const own = await screen.findByTestId("global-task-t-own");
+    expect(own.getAttribute("title")).toMatch(/^Drafted a reply\./);
+    expect(own.getAttribute("title")).not.toContain("Omni");
+    // Another agent's row names that agent in its cell, and its hover has the update.
+    const other = screen.getByTestId("global-task-t-other");
+    expect(other.getAttribute("title")).toMatch(/^Waiting on the build\./);
+    expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
+    expect(screen.getByTestId("task-row-agent-t-own")).toHaveAttribute("title", "Omni");
+  });
+
+  it("shows the agent its own task was handed to in the agent cell", async () => {
+    renderPanel([
+      task({
+        id: "t-handed",
+        title: "Draft the release notes",
+        agent: "Omni",
+        hand_off: {
+          agent: "Builder",
+          session_id: "s-1",
+          since: 0,
+          stalled: false,
+          started: false,
+          agent_icon: "pogo",
+        },
+      }),
+    ]);
+    const cell = await screen.findByTestId("task-row-agent-t-handed");
+    expect(cell).toHaveAttribute("title", "Builder");
+    expect(cell.firstElementChild).not.toBeNull();
+  });
+
+  it("hosts the task detail only while it is on screen", async () => {
+    renderPanel(board, "conv_1", undefined, {}, false);
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("dialog");
+  });
+
+  it("hosts the task detail for its chat while shown", async () => {
+    renderPanel();
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
   });
 });

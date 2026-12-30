@@ -120,6 +120,16 @@ async def test_a_task_with_three_sub_tasks_on_two_boards_tracks_and_closes(
     assert row["latest_update"] == "1 of 3 sub-tasks done. Next: “Released”."
     # Nothing changed, so a second pass writes nothing.
     assert await briefs.reconcile(admin, task) is None
+    # A label edit after the progress says nothing about the work; the progress stays.
+    await _patch(client, admin, task, {"add_labels": [{"key": "area", "value": "export"}]})
+    assert (await _row(client, admin, task))["latest_update"] == (
+        "1 of 3 sub-tasks done. Next: “Released”."
+    )
+    # A person's comment is news, even one that reads like the board's own line.
+    await _patch(client, admin, task, {"comment": "Priority: P0, a customer is waiting"})
+    assert (await _row(client, admin, task))["latest_update"] == (
+        "Priority: P0, a customer is waiting"
+    )
 
     await _patch(
         client,
@@ -669,3 +679,43 @@ async def test_a_task_row_says_whether_its_own_ask_is_the_viewers(
 
     alices = await _row(client, board, task)
     assert alices["ask_needs_you"] is True
+
+
+async def test_a_closed_task_no_longer_waits_on_its_finished_sub_task(
+    server: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _agent_board(db_uri, board)
+    briefs = TaskBriefs(app.state.factory)
+    task = await _ticket(client, board, "List three primary colors")
+    child = await _ticket(client, board, "Find the colors")
+    placed = await client.put(
+        f"/v1/projects/{board}/tickets/{task}/children",
+        headers=AS_ALICE,
+        json={"child_ticket_id": child},
+    )
+    assert placed.status_code == 200, placed.text
+    number = (await _ticket_view(client, board, child))["number"]
+    await _patch(
+        client, board, task, {"add_labels": [{"key": "waiting", "value": f"on T-{number}"}]}
+    )
+
+    # The sub-task's finish closes the task, and the task waits on nothing once closed.
+    await _patch(client, board, child, {"stage_id": "done"})
+    await briefs.heard(board, child)
+    closed = await _ticket_view(client, board, task)
+    assert closed["stage_id"] == "done"
+    assert "waiting" not in [label["key"] for label in closed["labels"]], closed["labels"]
+
+    # Moved to Done by hand while it waits, the wait goes with the move.
+    other = await _ticket(client, board, "Report them")
+    waiting_on = (await _ticket_view(client, board, other))["number"]
+    held = await _ticket(client, board, "Ship the report")
+    await _patch(
+        client, board, held, {"add_labels": [{"key": "waiting", "value": f"on T-{waiting_on}"}]}
+    )
+    await _patch(client, board, held, {"stage_id": "done"})
+    moved = await _ticket_view(client, board, held)
+    assert "waiting" not in [label["key"] for label in moved["labels"]], moved["labels"]

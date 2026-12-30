@@ -74,7 +74,7 @@ export function WorkflowRow({
                 Shared by {workflow.owner_display_name ?? "someone else"}
               </span>
             )}
-            <span className="line-clamp-2 text-ui text-muted-foreground/80">
+            <span className="line-clamp-2 text-ui text-muted-foreground">
               {workflow.description}
             </span>
           </button>

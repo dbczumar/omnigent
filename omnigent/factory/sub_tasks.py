@@ -347,7 +347,8 @@ def _task(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> Ticke
     return ticket
 
 
-def _task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask | None:
+def task_ask(factory: FactoryRuntime, project: Project, ticket: Ticket) -> Ask | None:
+    """The task's own open ask, read now, or ``None`` without one."""
     if needs_human(ticket.labels) is None:
         return None
     return open_ask(
@@ -420,8 +421,22 @@ def task_progress(
         factory, project, {ticket.id: TicketFamily(None, children)}, readable
     )[ticket.id]
     stages = project_stages(factory_settings(project.config))
-    derived = progress(stages.get(ticket.stage_id), _task_ask(factory, project, ticket), sub_tasks)
+    derived = progress(stages.get(ticket.stage_id), task_ask(factory, project, ticket), sub_tasks)
     return derived, sub_tasks
+
+
+def readable_level(factory: FactoryRuntime, caller: FactoryCaller, project_id: str) -> int | None:
+    """The caller's level on another board a task links to, or ``None`` when they can't read it.
+
+    This is the predicate the task panel reads a linked board with: the board's own gates and
+    the caller's reach there, through its authority principal.
+    """
+    try:
+        there = tickets.caller_on(factory, caller, project_id)
+        require_level(there, LEVEL_READ)
+    except OmnigentError:
+        return None
+    return there.level
 
 
 def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str) -> dict[str, Any]:
@@ -432,17 +447,23 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
 
     def level_on(project_id: str) -> int | None:
         if project_id not in levels:
-            try:
-                there = tickets.caller_on(factory, caller, project_id)
-                require_level(there, LEVEL_READ)
-                levels[project_id] = there.level
-            except OmnigentError:
-                levels[project_id] = None
+            levels[project_id] = readable_level(factory, caller, project_id)
         return levels[project_id]
 
     derived, sub_tasks = task_progress(
         factory, caller.project, ticket, lambda project_id: level_on(project_id) is not None
     )
+    if not any(sub_task.ticket is not None and not sub_task.hidden for sub_task in sub_tasks):
+        # As on the Tasks list: with no sub-task the viewer can see, the hand-off's is shown.
+        sub_tasks = [
+            *sub_tasks,
+            *_receiver_sub_task(
+                factory,
+                caller.project,
+                ticket,
+                lambda project_id: level_on(project_id) is not None,
+            ),
+        ]
     for sub_task in sub_tasks:
         if sub_task.project is not None:
             level_on(sub_task.project.id)
@@ -452,6 +473,57 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
         "task_id": ticket.id,
         "progress": progress_view(derived),
         "data": [_sub_task_view(sub_task, caller.user_id, readable) for sub_task in sub_tasks],
+        "hand_off_ask": _hand_off_ask(factory, caller, ticket, level_on),
+    }
+
+
+def _receiver_sub_task(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    readable: Callable[[str], bool],
+) -> list[SubTask]:
+    """The ticket the task's hand-off links to as its one sub-task, as the Tasks list shows
+    it on a task with none of its own. It isn't the task's child, so it can't be changed here."""
+    stage = project_stages(factory_settings(project.config)).get(ticket.stage_id)
+    if stage is not None and stage.is_complete:
+        return []
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import linked_receiver
+
+    try:
+        receiver = linked_receiver(factory, ticket)
+        if receiver is None or not readable(receiver.project_id):
+            # Unlike a child, it isn't the task's to show: only the viewer's own reach shows it.
+            return []
+        family = TicketFamily(None, [TicketRef(receiver.project_id, receiver.id)])
+        read = read_sub_tasks(factory, project, {ticket.id: family}, readable)[ticket.id]
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # The panel's own sub-tasks and hand-off question still read without it.
+        _logger.warning("Could not read a hand-off's receiving ticket (%s)", type(exc).__name__)
+        return []
+    return [replace(sub_task, editable=False) for sub_task in read]
+
+
+def _hand_off_ask(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    ticket: Ticket,
+    level_on: Callable[[str], int | None],
+) -> dict[str, Any] | None:
+    """The question asked down the task's hand-off that the viewer answers, as the Tasks list
+    reads it, so the task's panel can raise it as it does a sub-task's."""
+    stage = project_stages(factory_settings(caller.project.config)).get(ticket.stage_id)
+    if stage is not None and stage.is_complete:
+        return None
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import hand_off_question
+
+    waiting = hand_off_question(factory, ticket, caller.user_id, level_on)
+    if waiting is None:
+        return None
+    return {
+        key: waiting[key] for key in ("project_id", "ticket_id", "number", "title", "project_name")
     }
 
 

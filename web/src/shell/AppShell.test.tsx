@@ -35,7 +35,7 @@ import type * as ResumeSandboxCommandModule from "@/shell/resumeSandboxCommand";
 import type * as ClaudeTerminalDraftModule from "@/lib/claudeTerminalDraft";
 import type * as UseTerminalsModule from "@/hooks/useTerminals";
 import type { TerminalInfo } from "@/lib/terminals";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type * as UsePullRequestsModule from "@/hooks/usePullRequests";
 import type * as UseChildSessionsModule from "@/hooks/useChildSessions";
 import type * as UseSessionModule from "@/hooks/useSession";
@@ -63,8 +63,23 @@ import { resetSpaceTabOrders } from "@/spaces/ui/SpaceRailTabs";
 
 import { lazy, Suspense, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { resetTaskFocusForTesting } from "@/store/taskFocus";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import {
+  focusNextAgentThread,
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  takeNextAgentThreadFocus,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 import {
   Link,
   MemoryRouter,
@@ -1021,6 +1036,25 @@ describe("AppShell header", () => {
     expect(screen.getByRole("button", { name: /sidebar/i })).toBeInTheDocument();
   });
 
+  it("offers Skip to content as the first Tab stop, which focuses the page past the sidebar", () => {
+    mockConversations([]);
+    renderShell("/");
+    const skip = screen.getByRole("link", { name: "Skip to content" });
+    const tabbable = [
+      ...document.body.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([type="hidden"]), textarea, select, [tabindex]',
+      ),
+    ].filter((element) => element.tabIndex >= 0);
+    expect(tabbable[0]).toBe(skip);
+    fireEvent.click(skip);
+    const main = screen.getByRole("main");
+    expect(main).toHaveFocus();
+    expect(window.location.hash).toBe("");
+    // Once focus leaves, a click in the page's empty space can't focus it again.
+    act(() => main.blur());
+    expect(main).not.toHaveAttribute("tabindex");
+  });
+
   it("keeps the sidebar while a lazy page's chunk loads", () => {
     mockConversations([]);
     const PendingChunkPage = lazy(() => new Promise<never>(() => {}));
@@ -1665,6 +1699,44 @@ describe("AppShell header", () => {
       expect(document.querySelector("header")).toContainElement(viewSwitch());
       expect(viewSwitch()).toHaveAttribute("data-variant", "header");
     });
+  });
+
+  it.each([
+    ["the chat view", "/c/conv_agent", true],
+    ["the terminal view", "/c/conv_agent?view=terminal", false],
+  ] as const)("draws an agent's orb in %s only", (_, path, orbShown) => {
+    const labels = { "omnigent.ui": "terminal", [OMNI_AGENT_THREAD_LABEL]: "p-agent" };
+    mockConversations([{ id: "conv_agent", permission_level: 4, project_id: "p-agent", labels }]);
+    useTerminalsMock.mockReturnValue({
+      terminals: [{ id: "terminal_claude_main", name: "claude", session: "main", running: true }],
+      isLoading: false,
+      error: null,
+    });
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({ id: "conv_agent", projectId: "p-agent", labels }),
+      isLoading: false,
+      error: null,
+    });
+
+    renderShell(path, undefined, {
+      seedQueryClient: (client) =>
+        client.setQueryData(OMNI_AGENTS_QUERY_KEY, [
+          {
+            id: "p-agent",
+            project_id: "p-agent",
+            name: "Scout",
+            description: "Takes notes",
+            instructions: "",
+            icon: "starfish",
+            builtin: null,
+            owner: null,
+            worker_harness: null,
+          },
+        ]),
+    });
+
+    expect(document.querySelector("[data-factory-lead-avatar='round']") !== null).toBe(orbShown);
+    expect(screen.queryByRole("img", { name: "Scout agent" }) !== null).toBe(orbShown);
   });
 
   it("defaults to chat view on a native Claude session", () => {
@@ -4556,6 +4628,73 @@ describe("Right workspace card visibility", () => {
       expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true"),
     );
     expect(useSessionTasksActions.getState().tasksTabToOpen).toBeNull();
+  });
+
+  it("focuses an agent's new thread on the task a Tasks page click chose before it existed", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    const task = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
+    focusNextAgentThread("p-agent", task);
+    const createdAt = Date.now() / 1000;
+    mockConversations([
+      {
+        id: "conv_new",
+        permission_level: 4,
+        project_id: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+        created_at: createdAt,
+      },
+    ]);
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_new",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    renderShell("/c/conv_new", serverInfo({ session_journal: false }));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(getFocusedTask("conv_new")).toEqual(task);
+    expect(renderHook(() => useTaskDetailShown("conv_new")).result.current).toBe(true);
+    // Only once: the next thread with the agent opens unfocused.
+    expect(takeNextAgentThreadFocus("p-agent", createdAt * 1000)).toBeNull();
+  });
+
+  it("leaves a pending task focus for the new thread when an older one with the agent opens", async () => {
+    writeWorkspacePanelDefault("collapsed");
+    bindSessionWithTasks();
+    bindConversationForTest(null);
+    const task = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
+    focusNextAgentThread("p-agent", task);
+    const lastWeek = Date.now() / 1000 - 7 * 24 * 3600;
+    mockConversations([
+      {
+        id: "conv_old",
+        permission_level: 4,
+        project_id: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+        created_at: lastWeek,
+      },
+    ]);
+    useSessionMock.mockReturnValue({
+      session: sessionSnapshot({
+        id: "conv_old",
+        projectId: "p-agent",
+        labels: { [OMNI_AGENT_THREAD_LABEL]: "p-agent" },
+      }),
+      isLoading: false,
+      error: null,
+    });
+    renderShell("/c/conv_old", serverInfo({ session_journal: false }));
+
+    await waitFor(() => expect(workspaceRail()).toBeInTheDocument());
+    expect(getFocusedTask("conv_old")).toBeNull();
+    expect(takeNextAgentThreadFocus("p-agent", Date.now())).toEqual(task);
   });
 
   it.each([

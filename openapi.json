@@ -685,6 +685,51 @@
         "title": "AgentObject",
         "type": "object"
       },
+      "ApprovalVerdictData": {
+        "description": "Data payload for a person's answer to an approval card.\n\nThe card itself rides an elicitation, which is never persisted, so\nwithout this item a reload loses what was approved or declined.\nListed in `NON_CONTENT_ITEM_TYPES`: it is display-only and\nnever reaches the model.",
+        "properties": {
+          "action": {
+            "description": "`\"accept\"` or `\"decline\"`.",
+            "enum": [
+              "accept",
+              "decline"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The form content submitted with the answer, if any.",
+            "title": "Content"
+          },
+          "elicitation_id": {
+            "description": "The answered elicitation's id, e.g. `\"elicit_abc123\"`.",
+            "title": "Elicitation Id",
+            "type": "string"
+          },
+          "request": {
+            "additionalProperties": true,
+            "description": "The `response.elicitation_request` event the card was built from, so the transcript rebuilds the same card.",
+            "title": "Request",
+            "type": "object"
+          }
+        },
+        "required": [
+          "elicitation_id",
+          "action",
+          "request"
+        ],
+        "title": "ApprovalVerdictData",
+        "type": "object"
+      },
       "AutomaticSessionRenameRequest": {
         "additionalProperties": false,
         "description": "Proposed title for a framework or agent-initiated rename.",
@@ -745,7 +790,7 @@
         "type": "object"
       },
       "AutomationFailure": {
-        "description": "Latest sessionless failure, without prompts or raw error details.",
+        "description": "Latest failure without a session, or one its agent reported, without raw details.",
         "properties": {
           "error_code": {
             "anyOf": [
@@ -769,6 +814,17 @@
               }
             ],
             "title": "Finished At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "run_id": {
             "title": "Run Id",
@@ -2587,6 +2643,9 @@
               },
               {
                 "$ref": "#/components/schemas/TerminalCommandData"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalVerdictData"
               }
             ],
             "description": "The typed data payload (MessageData, etc.).",
@@ -2833,8 +2892,16 @@
         "description": "Body for `POST /v1/scheduled-tasks`.",
         "properties": {
           "agent_id": {
-            "title": "Agent Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
           },
           "base_branch": {
             "anyOf": [
@@ -2943,6 +3010,18 @@
             "default": true,
             "title": "Notifications",
             "type": "boolean"
+          },
+          "omni_agent_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Omni Agent Id"
           },
           "overlap_mode": {
             "default": "allow",
@@ -3074,6 +3153,16 @@
             ],
             "title": "Trigger Config"
           },
+          "trigger_template": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerTemplateInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "workflow_details": {
             "anyOf": [
               {
@@ -3111,8 +3200,7 @@
           }
         },
         "required": [
-          "name",
-          "agent_id"
+          "name"
         ],
         "title": "CreateScheduledTaskRequest",
         "type": "object"
@@ -9214,6 +9302,11 @@
             "title": "Dictation Available",
             "type": "boolean"
           },
+          "durable_host_initial_input": {
+            "default": false,
+            "title": "Durable Host Initial Input",
+            "type": "boolean"
+          },
           "durable_initial_input": {
             "default": false,
             "title": "Durable Initial Input",
@@ -9541,6 +9634,18 @@
             "title": "Scripted Sessions",
             "type": "boolean"
           },
+          "server_started_at": {
+            "anyOf": [
+              {
+                "format": "double",
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server Started At"
+          },
           "server_version": {
             "title": "Server Version",
             "type": "string"
@@ -9774,6 +9879,10 @@
             "title": "Ticket Activity Push",
             "type": "boolean"
           },
+          "user_directory_available": {
+            "title": "User Directory Available",
+            "type": "boolean"
+          },
           "workflow_sharing": {
             "default": false,
             "title": "Workflow Sharing",
@@ -9792,6 +9901,7 @@
           "needs_setup",
           "databricks_features",
           "managed_sandboxes_enabled",
+          "user_directory_available",
           "sandbox_provider",
           "sandbox_providers",
           "enabled_connections",
@@ -10097,6 +10207,90 @@
           "agent_name"
         ],
         "title": "SessionAgentChangedEvent",
+        "type": "object"
+      },
+      "SessionApprovalVerdictItem": {
+        "description": "`approval_verdict` item: common fields plus `ApprovalVerdictData`.",
+        "properties": {
+          "action": {
+            "enum": [
+              "accept",
+              "decline"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "created_at": {
+            "description": "Unix epoch seconds of creation.",
+            "format": "int64",
+            "title": "Created At",
+            "type": "integer"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Identity of the human author; omitted for agent, tool, and system items.",
+            "title": "Created By"
+          },
+          "elicitation_id": {
+            "title": "Elicitation Id",
+            "type": "string"
+          },
+          "id": {
+            "description": "Store-assigned item ID, e.g. `\"msg_abc123\"`.",
+            "title": "Id",
+            "type": "string"
+          },
+          "request": {
+            "additionalProperties": true,
+            "title": "Request",
+            "type": "object"
+          },
+          "response_id": {
+            "description": "ID of the task/response that produced this item.",
+            "title": "Response Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "Item status, e.g. `\"completed\"`.",
+            "title": "Status",
+            "type": "string"
+          },
+          "type": {
+            "const": "approval_verdict",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "elicitation_id",
+          "action",
+          "request",
+          "id",
+          "response_id",
+          "status",
+          "created_at",
+          "type"
+        ],
+        "title": "SessionApprovalVerdictItem",
         "type": "object"
       },
       "SessionBackgroundTasksEvent": {
@@ -12100,6 +12294,7 @@
         "description": "One record of `GET /v1/sessions/{id}/items`; `type` selects the variant.",
         "discriminator": {
           "mapping": {
+            "approval_verdict": "#/components/schemas/SessionApprovalVerdictItem",
             "compaction": "#/components/schemas/SessionCompactionItem",
             "error": "#/components/schemas/SessionErrorItem",
             "function_call": "#/components/schemas/SessionFunctionCallItem",
@@ -12147,6 +12342,9 @@
           },
           {
             "$ref": "#/components/schemas/SessionTerminalCommandItem"
+          },
+          {
+            "$ref": "#/components/schemas/SessionApprovalVerdictItem"
           }
         ],
         "title": "SessionItem"
@@ -13507,13 +13705,19 @@
       "SessionPermissionModeEvent": {
         "description": "Active permission-mode update from a claude-native session.\n\nEmitted after the web UI switches the mode, and after the Claude forwarder\nobserves a different mode in the pane footer \u2014 a shift+tab pressed inside\nthe TUI, which Omnigent has no other way to see. Lets the composer's mode\npicker track the pane without a reload.",
         "properties": {
+          "auto_unavailable": {
+            "default": false,
+            "description": "Whether Claude Code started a launch that asked for auto in this mode instead, as on a model without auto. The stored launch mode stays auto. Category: **transient** (SSE-only). The server also writes `omnigent.claude_native.permission_mode` on the conversation labels, so reconnecting clients restore the same state from the session snapshot.",
+            "title": "Auto Unavailable",
+            "type": "boolean"
+          },
           "conversation_id": {
             "description": "Session identifier, e.g. `\"conv_abc123\"`.",
             "title": "Conversation Id",
             "type": "string"
           },
           "permission_mode": {
-            "description": "The active mode, e.g. `\"auto\"` or `\"plan\"`. Category: **transient** (SSE-only). The server also writes `omnigent.claude_native.permission_mode` on the conversation labels, so reconnecting clients restore the same state from the session snapshot.",
+            "description": "The active mode, e.g. `\"auto\"` or `\"plan\"`.",
             "title": "Permission Mode",
             "type": "string"
           },
@@ -13625,6 +13829,18 @@
             "description": "Project display name.",
             "title": "Name",
             "type": "string"
+          },
+          "omni_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Omni Agent the project backs, or `None` for a plain project. Agent projects are hidden from the Projects list.",
+            "title": "Omni Agent Id"
           }
         },
         "required": [
@@ -15766,6 +15982,95 @@
         "title": "SessionSupersededEvent",
         "type": "object"
       },
+      "SessionSwitchHarnessRequest": {
+        "description": "Body of `POST /v1/sessions/{session_id}/switch-harness`.",
+        "properties": {
+          "agent_id": {
+            "description": "Built-in agent to run the session on from its next turn, e.g. the id of `codex-native-ui` (listed by `GET /v1/agents`).",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "title": "SessionSwitchHarnessRequest",
+        "type": "object"
+      },
+      "SessionSwitchHarnessResponse": {
+        "description": "Result of a harness switch.",
+        "properties": {
+          "agent_id": {
+            "description": "The agent the session is now bound to.",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_name": {
+            "description": "That agent's name, e.g. `\"codex-native-ui\"`.",
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "harness_label": {
+            "description": "Display name of the new harness, e.g. `\"Codex\"`.",
+            "title": "Harness Label",
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Id of the recorded switch item, or `None` when it could not be stored.",
+            "title": "Item Id"
+          },
+          "previous_agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent switched away from.",
+            "title": "Previous Agent Name"
+          },
+          "previous_harness_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display name of the old one.",
+            "title": "Previous Harness Label"
+          },
+          "session_id": {
+            "description": "The switched session, unchanged by the switch.",
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "agent_id",
+          "agent_name",
+          "previous_agent_name",
+          "harness_label",
+          "previous_harness_label",
+          "item_id"
+        ],
+        "title": "SessionSwitchHarnessResponse",
+        "type": "object"
+      },
       "SessionTerminalActivityEvent": {
         "description": "A terminal's pane produced output (runner-determined activity pulse).\n\nPowers the web \"active\" badge for any terminal without a client PTY\nattach \u2014 the runner's per-terminal pane watcher emits this when the\npane content changes. Transient (a live pulse; not persisted, not in\nthe connect snapshot).",
         "properties": {
@@ -17311,6 +17616,137 @@
         "title": "ToolOutputDeltaEvent",
         "type": "object"
       },
+      "TriggerTemplateConditionInput": {
+        "additionalProperties": false,
+        "description": "One \"and <field> <operator> <value>\" row of an outside-service trigger.",
+        "properties": {
+          "field": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "operator": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Operator",
+            "type": "string"
+          },
+          "value": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "operator"
+        ],
+        "title": "TriggerTemplateConditionInput",
+        "type": "object"
+      },
+      "TriggerTemplateInput": {
+        "additionalProperties": false,
+        "description": "An outside service to watch, filled in as that service's template form is.",
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/TriggerTemplateConditionInput"
+            },
+            "maxItems": 20,
+            "title": "Conditions",
+            "type": "array"
+          },
+          "event": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Event",
+            "type": "string"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "link_back": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Back"
+          },
+          "scope": {
+            "maxLength": 2000,
+            "title": "Scope",
+            "type": "string"
+          },
+          "scope_operator": {
+            "anyOf": [
+              {
+                "enum": [
+                  "is",
+                  "in",
+                  "contains"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Operator"
+          },
+          "source": {
+            "enum": [
+              "pagerduty",
+              "jira",
+              "github",
+              "linear",
+              "slack",
+              "google_calendar",
+              "gmail"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "source",
+          "event",
+          "scope",
+          "instructions"
+        ],
+        "title": "TriggerTemplateInput",
+        "type": "object"
+      },
       "TurnCancelledEvent": {
         "description": "Emitted when a turn is interrupted by the user or system.",
         "properties": {
@@ -17814,6 +18250,17 @@
               }
             ],
             "title": "Notifications"
+          },
+          "omni_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Omni Agent Id"
           },
           "overlap_mode": {
             "anyOf": [
@@ -20335,7 +20782,7 @@
     },
     "/v1/hosts": {
       "get": {
-        "description": "List all hosts owned by the authenticated user.\n\nReturns both online and offline hosts, with live runner\ninformation for online hosts.\n\n**Returns:** `{\"hosts\": [...]}` with host details \u2014 `host_id`, `name`, `owner`, `status`, `sandbox_provider`, `configured_harnesses`, and `gateway_inference` (`None` when no connected host has reported it to this replica).",
+        "description": "List all hosts owned by the authenticated user.\n\nReturns both online and offline hosts, with live runner\ninformation for online hosts.\n\n**Returns:** `{\"hosts\": [...]}` with host details \u2014 `host_id`, `name`, `owner`, `status`, `sandbox_provider`, `configured_harnesses`, `gateway_inference` (`None` when no connected host has reported it to this replica), and `build_commit` / `on_server_build` (see `_build_fields`).",
         "operationId": "list_hosts_v1_hosts_get",
         "responses": {
           "200": {
@@ -21060,6 +21507,142 @@
           }
         },
         "summary": "Refresh Host Harnesses",
+        "tags": [
+          "hosts"
+        ]
+      }
+    },
+    "/v1/hosts/{host_id}/harnesses/{harness}/agent-defaults": {
+      "get": {
+        "description": "The model and effort a new chat in an agent's project starts on, on this host.\n\nThe same choice the first launch makes, so the composer can show it\nbefore the session exists. Both are `None` for a project of the\ncaller's own that isn't an agent's.\n\n**Raises**\n\n- `HTTPException` \u2014 as `model-options`, and 404 unless the caller owns the project or it is an agent shared with them, the same as for an unknown id.",
+        "operationId": "get_host_agent_defaults_v1_hosts__host_id__harnesses__harness__agent_defaults_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "harness",
+            "required": true,
+            "schema": {
+              "title": "Harness",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The project the chat is filed in.",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "title": "Response Get Host Agent Defaults V1 Hosts  Host Id  Harnesses  Harness  Agent Defaults Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Host Agent Defaults",
+        "tags": [
+          "hosts"
+        ]
+      }
+    },
+    "/v1/hosts/{host_id}/harnesses/{harness}/chat-defaults": {
+      "get": {
+        "description": "The model and effort a plain new chat starts on, on this host, when nobody picked.\n\nThe strongest model the host offers for *harness*, at Medium when the harness\ntakes it: the same ranking an agent's first chat uses. The new-session page\nsends both pinned at create, so the chip shows what the first turn runs. When the\nuser configured the CLI's default, both are `None`: the chat keeps that default,\nas the CLI itself would.\n\n**Raises**\n\n- `HTTPException` \u2014 as `model-options`.",
+        "operationId": "get_host_chat_defaults_v1_hosts__host_id__harnesses__harness__chat_defaults_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "harness",
+            "required": true,
+            "schema": {
+              "title": "Harness",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "title": "Response Get Host Chat Defaults V1 Hosts  Host Id  Harnesses  Harness  Chat Defaults Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Host Chat Defaults",
         "tags": [
           "hosts"
         ]
@@ -23533,6 +24116,52 @@
         ]
       }
     },
+    "/v1/projects/{project_id}/waiting-sessions": {
+      "get": {
+        "description": "List a project's top-level sessions that are waiting on an approval.\n\nThat includes an agent parked on a prompt only its terminal can answer,\nso the viewer can find it and open the terminal.\n\nA paged project list would miss a waiting session past its first page, and\nits project-name filter only covers the caller's own sessions. This reads\nthe outstanding prompts directly, so every waiting session the caller\nmanages is returned, whoever owns it.\n\n**Returns:** `{\"data\": [...]}`, one session-list row per waiting session the caller manages, with the same fields as the session-updates stream.",
+        "operationId": "list_project_waiting_sessions_v1_projects__project_id__waiting_sessions_get",
+        "parameters": [
+          {
+            "description": "The project's id, e.g. `\"proj_abc123\"`. An unknown id or one with nothing waiting returns an empty list.",
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Project Waiting Sessions V1 Projects  Project Id  Waiting Sessions Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Project Waiting Sessions",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/v1/runners": {
       "get": {
         "description": "Return currently online runners owned by the requesting user.\n\nWhen auth is active, only runners whose tunnel was\nestablished by the same user are returned. Without auth,\nall online runners are listed (single-user / dev mode).\n\n**Returns:** A `{\"data\": [...]}` list with runner ids and advertised harnesses.",
@@ -24090,7 +24719,7 @@
     },
     "/v1/scheduled-tasks/shared": {
       "get": {
-        "description": "List one page of the automations other users shared with the caller.\n\nWith project_id, list the project's owner-filed automations using live project\nread access. Each page examines at most limit physical owner rows, including\ndeleted and unrelated rows; empty pages can have a continuation.\n\nA grant to the caller or to any of their groups counts, and each automation is\nlisted once, ordered by ID. Deleted automations, reminders and the caller's own\nautomations are left out, so a page can be short, or empty while\n`next_cursor` is set. Each item has the list's shape with `viewer_role`\n`\"viewer\"` and the owner's `owner_display_name`. Empty on a server that\ncannot share automations and for the local user. Unlike the owner's list, this\ndoesn't fail stale running runs, so it reads one run per automation.\n\n**Returns:** `{\"scheduled_tasks\": [...], \"next_cursor\": str|null}`.\n\n**Raises**\n\n- `OmnigentError` \u2014 403 for an agent's request; 422 for a malformed cursor.",
+        "description": "List one page of the automations other users shared with the caller.\n\nWith project_id, list the project's owner-filed automations using live project\nread access. For an Omni Agent's project, its Managers get every automation aimed\nat the agent, whoever made it, paged by task id. Each page examines at most limit\nphysical owner rows, including deleted and unrelated rows; empty pages can have a\ncontinuation.\n\nA grant to the caller or to any of their groups counts, and each automation is\nlisted once, ordered by ID. Deleted automations, reminders and the caller's own\nautomations are left out, so a page can be short, or empty while\n`next_cursor` is set. Each item has the list's shape with `viewer_role`\n`\"viewer\"` and the owner's `owner_display_name`. Empty on a server that\ncannot share automations and for the local user. Unlike the owner's list, this\ndoesn't fail stale running runs, so it reads one run per automation.\n\n**Returns:** `{\"scheduled_tasks\": [...], \"next_cursor\": str|null}`.\n\n**Raises**\n\n- `OmnigentError` \u2014 403 for an agent's request; 422 for a malformed cursor.",
         "operationId": "list_shared_scheduled_tasks_v1_scheduled_tasks_shared_get",
         "parameters": [
           {
@@ -27016,7 +27645,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "pattern": "^(message|function_call|function_call_output|error|reasoning|compaction|native_tool|resource_event|routing_decision|slash_command|terminal_command)$",
+                  "pattern": "^(message|function_call|function_call_output|error|reasoning|compaction|native_tool|resource_event|routing_decision|slash_command|terminal_command|approval_verdict)$",
                   "type": "string"
                 },
                 {
@@ -31840,6 +32469,59 @@
           }
         },
         "summary": "Stream Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/switch-harness": {
+      "post": {
+        "description": "Switch the session's harness in place; only the session's owner may.\n\nWaits for a running turn to end (refusing with 409 after a minute),\nrebinds the session to the built-in *body.agent_id*, stops the old\nharness, records the switch on the thread and starts the new harness\non the next turn with the thread carried over.\n\n**Raises**\n\n- `OmnigentError` \u2014 403 unless the caller owns the session and, in an agent's thread, is one of the agent's Managers; 404 for an unknown session or a target that isn't a built-in agent; 400 for a sub-agent, side chat, Factory role or provider-configured session, or a target it already runs; 409 if the turn doesn't end in time.",
+        "operationId": "switch_session_harness_v1_sessions__session_id__switch_harness_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionSwitchHarnessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSwitchHarnessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Switch Session Harness",
         "tags": [
           "sessions"
         ]

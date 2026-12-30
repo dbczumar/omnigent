@@ -15,6 +15,10 @@ import {
 } from "@/test/paletteCommands";
 import type * as SectionSettingsModule from "./composerSectionSettings";
 import { SessionHarnessPicker } from "./SessionHarnessPicker";
+import {
+  MobileHeaderControlsProvider,
+  useHeaderHarnessEntry,
+} from "@/shell/MobileHeaderControlsSlot";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { fetchAgentCatalog } from "@/hooks/useAvailableAgents";
@@ -22,6 +26,7 @@ import { switchSessionHarness } from "@/lib/harnessSwitch";
 import type * as AvailableAgentsModule from "@/hooks/useAvailableAgents";
 import type * as SessionModelLabelModule from "@/hooks/useSessionModelLabel";
 import { useSessionModelLabel } from "@/hooks/useSessionModelLabel";
+import { recordTempConvHydrated } from "@/lib/tempConversationId";
 import type * as HarnessSwitchModule from "@/lib/harnessSwitch";
 import type { Host } from "@/hooks/useHosts";
 import type { NativeModelOption } from "@/lib/types";
@@ -264,6 +269,7 @@ function renderDesktopPicker({
   options = OPTIONS,
   agentAccess,
   costRoutingEligible = false,
+  effortLevels = ["low", "medium", "high", "xhigh", "max"],
 }: {
   hostId?: string | null;
   hosts?: Host[];
@@ -273,6 +279,7 @@ function renderDesktopPicker({
   /** Makes the active chat a thread of a shared agent the viewer holds this access to. */
   agentAccess?: OmniAgent["access"];
   costRoutingEligible?: boolean;
+  effortLevels?: readonly string[];
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.mocked(listOmniAgents).mockResolvedValue(
@@ -295,7 +302,7 @@ function renderDesktopPicker({
           harnessLabel={harnessLabel}
           showModels
           showEffort
-          effortLevels={["low", "medium", "high", "xhigh", "max"]}
+          effortLevels={effortLevels}
           modelPickerKind={modelPickerKind}
           supportsModelReset={false}
           codexModelOptions={options}
@@ -375,6 +382,24 @@ it("lists models first, each with its own Effort flyout, and one Harness row las
   ]);
 });
 
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("heads the model list Model on %s", async (_, mobile) => {
+  viewport.mobile = mobile;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  await screen.findByTestId("composer-agent-menu");
+  const section = screen.getByTestId("composer-agent-models");
+  expect(section.querySelector("[data-harness-menu-section-label]")).toHaveTextContent(/^Model$/);
+});
+
 it("picks a model in one click and an effort from the model's flyout", async () => {
   useChatStore.setState({
     conversationId: "active",
@@ -429,6 +454,34 @@ it("an effort under the current model reported by its catalog id changes only th
   fireEvent.click(await screen.findByTestId("composer-agent-effort-medium"));
   await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
   expect(setModel).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "the model a budget fallback moved it to",
+    "claude-opus-5-5",
+    "Claude Opus 5.5",
+    "Claude Opus 5.6",
+  ],
+  ["the reported model when no fallback is pending", null, "Claude Opus 5.6", "Claude Opus 5.5"],
+])("the chip shows %s", (_case, budgetMovedModel, shown, hidden) => {
+  // The pane still reports the spent model; the next message hands it the new one.
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "claude-opus-5-6",
+    sessionModelOverride: "claude-opus-5-5",
+    budgetMovedModel,
+  });
+  renderDesktopPicker({
+    options: [
+      { id: "claude-opus-5-6", displayName: "Claude Opus 5.6" },
+      { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+    ],
+  });
+  const chip = screen.getByTestId("composer-config-gear");
+  expect(chip).toHaveTextContent(shown);
+  expect(chip).not.toHaveTextContent(hidden);
 });
 
 it("an effort under another model switches to that model at that effort", async () => {
@@ -526,7 +579,100 @@ it("in a shared agent's thread, a Manager still switches the harness", async () 
   expect(screen.queryByTestId("composer-harness-locked-reason")).toBeNull();
 });
 
-it("on a phone, a Harness row under the session row opens the host's harnesses", async () => {
+it("on a phone, effort segments sit on top and a model is one tap from the open menu", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const store = useChatStore.getState();
+  const setModel = vi.spyOn(store, "setModel").mockResolvedValue(true);
+  const setEffort = vi.spyOn(store, "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+
+  const segments = within(menu).getByRole("group", { name: "Effort" });
+  expect(
+    within(segments)
+      .getAllByRole("menuitemradio")
+      .map((radio) => [radio.textContent, radio.getAttribute("aria-checked")]),
+  ).toEqual([
+    ["Low", "false"],
+    ["Medium", "false"],
+    ["High", "true"],
+    ["xHigh", "false"],
+    ["Max", "false"],
+  ]);
+  const models = screen.getByTestId("composer-agent-config-menu");
+  expect(segments.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId("composer-agent-model-opus")).toHaveAttribute("aria-checked", "true");
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(
+    screen.getByTestId("composer-harness-row"),
+  );
+
+  fireEvent.click(screen.getByTestId("composer-agent-model-sonnet"));
+  await waitFor(() =>
+    expect(setModel).toHaveBeenCalledWith("sonnet", { expectConfirmation: true }),
+  );
+  fireEvent.click(within(segments).getByRole("menuitemradio", { name: "Max" }));
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("max"));
+});
+
+it("on a phone, arrow keys reach the effort segments like any other menu row", async () => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "high",
+  });
+  const setEffort = vi.spyOn(useChatStore.getState(), "setEffort").mockResolvedValue();
+  renderDesktopPicker();
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const menu = await screen.findByTestId("composer-agent-menu");
+  expect(within(menu).getByRole("group", { name: "Effort" })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-low")).toHaveFocus());
+
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-low"), { key: "ArrowDown" });
+  await waitFor(() => expect(screen.getByTestId("composer-agent-effort-medium")).toHaveFocus());
+  fireEvent.keyDown(screen.getByTestId("composer-agent-effort-medium"), { key: "Enter" });
+  await waitFor(() => expect(setEffort).toHaveBeenCalledWith("medium"));
+  // Choosing a level keeps the menu open, so a model can be picked next.
+  expect(screen.getByTestId("composer-agent-menu")).toBeInTheDocument();
+});
+
+it("with no saved effort, the chip and Effort list show the model's default", async () => {
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: "gpt-5",
+    sessionReasoningEffort: null,
+  });
+  renderDesktopPicker({
+    harnessLabel: "Codex",
+    modelPickerKind: "codex",
+    options: [
+      {
+        id: "gpt-5",
+        displayName: "GPT-5",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }],
+      },
+    ],
+  });
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Medium");
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  fireEvent.keyDown(await screen.findByTestId("composer-agent-model-gpt-5"), { key: "ArrowRight" });
+  expect(await screen.findByTestId("composer-agent-effort-medium")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+});
+
+it("on a phone, a Harness row below the models opens the host's harnesses", async () => {
   viewport.mobile = true;
   vi.mocked(fetchAgentCatalog).mockResolvedValue(BUILTIN_CATALOG);
   vi.mocked(switchSessionHarness).mockResolvedValue({
@@ -546,11 +692,15 @@ it("on a phone, a Harness row under the session row opens the host's harnesses",
   renderDesktopPicker();
   fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
   const menu = await screen.findByTestId("composer-agent-menu");
-  const sessionRow = screen.getByTestId("composer-agent-edit");
   const harnessRow = screen.getByTestId("composer-harness-row");
-  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]'))).toEqual([sessionRow, harnessRow]);
+  expect(Array.from(menu.querySelectorAll('[role^="menuitem"]')).at(-1)).toBe(harnessRow);
+  expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
   expect(harnessRow).toHaveClass("mobile-touch-target");
   expect(harnessRow).toHaveTextContent("Claude Code");
+  // The phone row shows the harness's icon before its name, as the desktop row does.
+  expect(
+    screen.getByTestId("composer-harness-current").querySelector("[data-harness-icon]"),
+  ).not.toBeNull();
 
   fireEvent.click(harnessRow);
   const page = await screen.findByTestId("composer-harness-menu");
@@ -673,6 +823,30 @@ it("keeps a switch pending across closing the menu, and still reports its failur
   await waitFor(() =>
     expect(error).toHaveBeenCalledWith("Couldn't switch to Pi: The turn did not end in time."),
   );
+});
+
+it.each([
+  ["five levels share one even row", ["low", "medium", "high", "xhigh", "max"], "grid"],
+  [
+    "a longer ladder wraps",
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "flex-wrap",
+  ],
+])("on a phone, %s", async (_, levels, layout) => {
+  viewport.mobile = true;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "claude-native",
+    llmModel: "opus",
+    sessionReasoningEffort: "medium",
+  });
+  renderDesktopPicker({ effortLevels: levels });
+  fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+  const efforts = await screen.findByTestId("composer-agent-efforts");
+  const row = within(efforts).getByRole("group", { name: "Effort" });
+  expect(within(row).getAllByRole("menuitemradio")).toHaveLength(levels.length);
+  // Seven 44px segments can't share a phone menu's row without overlapping.
+  expect(row).toHaveClass(layout);
 });
 
 it("keeps the Effort section in the menu when the current model has no row of its own", async () => {
@@ -1025,6 +1199,55 @@ it("doesn't call a kept model request the default after a switch", () => {
   expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Default");
 });
 
+const CODEX_OPTIONS: NativeModelOption[] = [
+  { id: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", defaultReasoningEffort: "medium" },
+  { id: "gpt-5.5", displayName: "GPT-5.5", isDefault: true, defaultReasoningEffort: "medium" },
+];
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])(
+  "before Codex's first turn, names the model the menu checks, not the harness, on %s",
+  async (_, mobile) => {
+    viewport.mobile = mobile;
+    // A reloaded chat switched to Codex: the launch carries a model, Codex hasn't reported one.
+    useChatStore.setState({
+      conversationId: "active",
+      sessionHarness: "codex-native",
+      llmModel: null,
+      sessionModelOverride: "gpt-6.3-astra",
+      sessionReasoningEffort: null,
+    });
+    renderDesktopPicker({
+      harnessLabel: "Codex",
+      modelPickerKind: "codex",
+      options: CODEX_OPTIONS,
+    });
+    const gear = screen.getByTestId("composer-config-gear");
+    expect(gear).toHaveTextContent(/^GPT-6\.3 Astra·Medium$/);
+    fireEvent.keyDown(gear, { key: "ArrowDown" });
+    const checked = await screen.findByTestId("composer-agent-model-gpt-6.3-astra");
+    expect(checked).toHaveAttribute("aria-checked", "true");
+  },
+);
+
+it.each([
+  ["desktop", false],
+  ["phone", true],
+])("before Codex's first turn with no model known, reads Default on %s", (_, mobile) => {
+  viewport.mobile = mobile;
+  useChatStore.setState({
+    conversationId: "active",
+    sessionHarness: "codex-native",
+    llmModel: null,
+    sessionModelOverride: null,
+    sessionReasoningEffort: "medium",
+  });
+  renderDesktopPicker({ harnessLabel: "Codex", modelPickerKind: "codex", options: CODEX_OPTIONS });
+  expect(screen.getByTestId("composer-config-gear")).toHaveTextContent(/^Default·Medium$/);
+});
+
 it("doesn't call a vendor-owned model the default before it is reported", () => {
   useChatStore.setState({
     conversationId: "active",
@@ -1111,4 +1334,165 @@ it.each([
   } finally {
     labelHook.mockImplementation(actual);
   }
+});
+
+function HeaderEntryLabel() {
+  return <output data-testid="header-entry-label">{useHeaderHarnessEntry("active")?.label}</output>;
+}
+
+it.each([
+  { model: "Claude Opus 5.5", entry: "Claude Code · Claude Opus 5.5" },
+  // With no model resolved, the label falls back to the harness, which isn't repeated.
+  { model: "Claude Code", entry: "Claude Code" },
+])("names the harness and model $model once in the header's ⋯ entry", async ({ model, entry }) => {
+  vi.mocked(useSessionModelLabel).mockReturnValue({
+    label: model,
+    loading: false,
+    unavailable: false,
+  });
+  useChatStore.setState({ conversationId: "active" });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <MobileHeaderControlsProvider>
+          <SessionHarnessPicker
+            busy={false}
+            busyRef={{ current: false }}
+            setBusy={() => {}}
+            agentName={null}
+            harnessLabel="Claude Code"
+            showModels
+            showEffort
+            effortLevels={["low", "high"]}
+            modelPickerKind="claude"
+            supportsModelReset={false}
+            codexModelOptions={OPTIONS}
+            modelLabelOptions={OPTIONS}
+            modelLabelHostId={null}
+            costRoutingEligible={false}
+            modelPickWakesSession={false}
+            disabled={false}
+            offerHeaderEntry
+          />
+          <HeaderEntryLabel />
+        </MobileHeaderControlsProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("header-entry-label")).toHaveTextContent(entry));
+  expect(screen.getByTestId("header-entry-label").textContent).toBe(entry);
+});
+
+/** Runs *body* with the label hook driven by the test, restoring the real hook after. */
+async function withDrivenLabel(
+  body: (labelHook: ReturnType<typeof vi.mocked<typeof useSessionModelLabel>>) => unknown,
+) {
+  const actual = (
+    await vi.importActual<typeof SessionModelLabelModule>("@/hooks/useSessionModelLabel")
+  ).useSessionModelLabel;
+  const labelHook = vi.mocked(useSessionModelLabel);
+  try {
+    labelHook.mockReturnValue({ label: "Claude Opus 5.5", loading: false, unavailable: false });
+    await body(labelHook);
+  } finally {
+    labelHook.mockImplementation(actual);
+  }
+}
+
+it("keeps naming the model when a new chat's temp id becomes its real id", async () => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "temp:first",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    recordTempConvHydrated("temp:first", "conv_first");
+    act(() => useChatStore.setState({ conversationId: "conv_first" }));
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+    expect(screen.queryByTestId("composer-model-placeholder")).toBeNull();
+  });
+});
+
+it("keeps naming the model while it is briefly unknown in the same chat", async () => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    act(() => useChatStore.setState({ llmModel: null }));
+    expect(screen.getByTestId("composer-agent-model-value")).toHaveTextContent("Opus 5.5");
+  });
+});
+
+it.each([
+  ["a chat that isn't the one the temp id became", { conversationId: "conv_other" }],
+  ["a different model after a moment unknown", { llmModel: "claude-sonnet-5-6" }],
+])("starts fresh after switching from a new chat to %s", async (_, change) => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "temp:second",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker();
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    recordTempConvHydrated("temp:second", "conv_second");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    act(() => useChatStore.setState({ llmModel: null }));
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+    expect(screen.getByTestId("composer-model-placeholder")).toBeInTheDocument();
+  });
+});
+
+it("names the current model in the menu instead of loading while its label reloads", async () => {
+  await withDrivenLabel(async (labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    // The session's own catalog hasn't arrived, as while a question waits for an answer.
+    renderDesktopPicker({ options: [] });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: true, unavailable: false });
+    act(() => useChatStore.setState({ sessionReasoningEffort: "high" }));
+    fireEvent.keyDown(screen.getByTestId("composer-config-gear"), { key: "ArrowDown" });
+    const models = await screen.findByTestId("composer-agent-models");
+    expect(models).toHaveTextContent("Claude Opus 5.5 (current)");
+    expect(models).not.toHaveTextContent("Loading model…");
+  });
+});
+
+it.each([
+  ["picking Default", [{ sessionModelOverride: null, llmModel: null }]],
+  [
+    "turning routing on and off",
+    [
+      { costControlModeOverride: "on" as const, sessionModelOverride: null, llmModel: null },
+      { costControlModeOverride: "off" as const },
+    ],
+  ],
+])("does not name the pinned model after %s", async (_, changes) => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      sessionModelOverride: "claude-opus-5-5",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker({ costRoutingEligible: true });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    for (const change of changes) act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+  });
 });

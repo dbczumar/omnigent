@@ -20,7 +20,7 @@ import { ScheduleTimePicker } from "./ScheduleTimePicker";
 import { useScheduleEscape } from "./useScheduleEscape";
 import { cn } from "@/lib/utils";
 import { commonTimezones, dateInTimezone, endOfDayInTimezone } from "@/lib/timezones";
-import { describeSchedule } from "@/lib/scheduleText";
+import { CUSTOM_SCHEDULE, describeSchedule } from "@/lib/scheduleText";
 import {
   buildRecurringRule,
   DEFAULT_SCHEDULE_MODEL,
@@ -391,7 +391,7 @@ export function ScheduleFields({
           data-testid="schedule-rule-summary"
         >
           {/* A rule without a plain-language summary describes itself. */}
-          {ruleSummary !== null && ruleSummary !== ruleText
+          {ruleSummary !== null && ruleSummary !== CUSTOM_SCHEDULE
             ? ruleSummary
             : "RFC 5545 RRULE, run in the timezone below. Set the end under Ends."}
         </p>

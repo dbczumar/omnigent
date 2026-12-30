@@ -29,16 +29,55 @@ def agent_block(config: Any) -> dict[str, Any] | None:
     return block if isinstance(block, dict) else None
 
 
-#: Factory tools an agent's own board doesn't offer. Its mandate changes only through
-#: ``omni_mandate_edit``, which keeps the same history; a proposal would be a second path.
+def awaiting_introduction(block: dict[str, Any]) -> bool:
+    """Whether a new agent's own first turn hasn't introduced it yet, named at send or not."""
+    return block.get("unnamed") is True or block.get("named_at_send") is True
+
+
+#: Factory tools an agent's own board doesn't offer, or refuse when called over MCP. Its
+#: mandate changes only through ``omni_mandate_edit``, which keeps the same history; a
+#: proposal over MCP would be a second path. ``omni_mandate_edit`` calls the tool in-process.
 UNOFFERED_ON_AGENT_BOARD = frozenset({"mandate_propose"})
+
+#: Project-lead tools, each usable by one kind of caller only (see ``project_leads``).
+#: Named here, not imported from there, because ``project_leads`` imports this module.
+AGENT_LIST_FOR_LEAD_TOOL_NAME = "project_agent_list"
+LEAD_REPORT_TOOL_NAME = "project_lead_report"
+LEAD_MESSAGE_TOOL_NAME = "project_lead_message"
+
+
+def _unoffered_tools(block: dict[str, Any] | None) -> frozenset[str]:
+    """The Factory tools a board with this ``omni_agent`` block is not offered.
+
+    A tool a session can never get past its call-time check is hidden, so the model
+    doesn't call it and get refused. The call-time checks still decide each call.
+    """
+    if block is None:
+        return frozenset({LEAD_REPORT_TOOL_NAME, LEAD_MESSAGE_TOOL_NAME})
+    unoffered = UNOFFERED_ON_AGENT_BOARD | {AGENT_LIST_FOR_LEAD_TOOL_NAME}
+    if block.get("builtin") != "omni":
+        unoffered |= {LEAD_MESSAGE_TOOL_NAME}
+    return unoffered
 
 
 def offered_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict[str, Any]]:
     """The Factory tools a session on a project with this ``config`` is offered."""
-    if agent_block(config) is None:
-        return tools
-    return [tool for tool in tools if tool.get("name") not in UNOFFERED_ON_AGENT_BOARD]
+    unoffered = _unoffered_tools(agent_block(config))
+    return [tool for tool in tools if tool.get("name") not in unoffered]
+
+
+def unoffered_tool_error(name: str, config: Any) -> str | None:
+    """Why a call to *name* is refused on a project with this ``config``, else ``None``.
+
+    Hiding a tool from the list isn't enough: a session that remembers its name could still
+    call it, and an agent's mandate would get a second, unreviewed path.
+    """
+    if agent_block(config) is None or name not in UNOFFERED_ON_AGENT_BOARD:
+        return None
+    return (
+        f"`{name}` isn't available on an agent's own board. Change the agent's mandate "
+        "with `omni_mandate_edit` instead."
+    )
 
 
 def agent_name(name: str, config: Any) -> str:

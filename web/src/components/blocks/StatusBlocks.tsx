@@ -25,6 +25,7 @@ import {
   ShieldEllipsisIcon,
   ShieldXIcon,
   ShrinkIcon,
+  SlidersHorizontalIcon,
   SplitIcon,
   XIcon,
   type LucideIcon,
@@ -43,8 +44,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { shortModelName } from "@/components/CostRoutingControl";
 import { DisabledActionTooltip } from "@/components/DisabledActionTooltip";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
+import { requestModelPicker, useModelPickerAvailable } from "@/hooks/useModelPickerHotkey";
 import { sessionQueryOptions } from "@/hooks/useSession";
-import { agentOfChat } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { copyText } from "@/lib/clipboard";
 import { splitTaskReferences } from "@/lib/taskNotice";
 import { NATIVE_CODING_AGENTS } from "@/lib/nativeCodingAgents";
@@ -58,6 +60,7 @@ import {
   subagentScopeLabel,
 } from "@/lib/routingDecision";
 import { cn } from "@/lib/utils";
+import { FilePathAwareMessageResponse } from "./ChatMarkdown";
 import { AgentTaskLink, FactoryTicketLink, useFactoryTicketLinks } from "./FactoryTicketLink";
 import { TOOL_SURFACE_WIDTH_CLASS } from "./toolSurface";
 
@@ -94,6 +97,7 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   runner_error: "Something went wrong setting up the turn on the host.",
   runner_disconnected:
     "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
+  server_restarted: "The app restarted for an update, so this turn stopped. Resume to pick it up.",
   session_recovery_failed: "Automatic resume failed. Please send a new message to continue.",
   runner_unavailable: "The session's runner isn't connected to the server.",
   connection_error:
@@ -113,6 +117,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   codex_thread_not_started: "Codex stopped before it could start, so this turn never ran.",
   host_process_limit:
     "The agent stopped because the host ran out of processes, so this turn never ran.",
+  gateway_cli_version_check_failed:
+    "The gateway launcher couldn't read the Databricks CLI version, so the agent never started.",
   native_turn_error: "The agent ran into an error during this turn.",
   claude_prompt_pending:
     "Message not sent: Claude Code is waiting for you to answer a prompt in its terminal.",
@@ -152,14 +158,24 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
 
 const COMPACTION_MODEL_FAILED_CODE = "codex_compaction_model_failed";
 // A spent budget, and the compaction it blocks, is an account limit rather than a failure.
-const NEUTRAL_TONE_CODES = new Set(["budget_exhausted", COMPACTION_MODEL_FAILED_CODE]);
+// The server writes a model switch the terminal didn't take as one plain next step, so the
+// message is the card's whole line rather than a body behind a generic "Notice".
+const MODEL_CHANGE_NOT_APPLIED_CODE = "model_change_not_applied";
+const NEUTRAL_TONE_CODES = new Set([
+  "budget_exhausted",
+  COMPACTION_MODEL_FAILED_CODE,
+  MODEL_CHANGE_NOT_APPLIED_CODE,
+]);
 
 const RETRYABLE_ERROR_CODES = new Set([
   "required_terminal_exited",
   // A terminal the host's process limit killed: Retry relaunches it, as the remediation says.
   "host_process_limit",
+  // The launcher's version check timed out on a busy host: Retry relaunches it.
+  "gateway_cli_version_check_failed",
   "terminal_launch_failed",
   "runner_disconnected",
+  "server_restarted",
   "runner_failed_to_start",
   "runner_process_crash",
   "runner_unavailable",
@@ -168,11 +184,25 @@ const RETRYABLE_ERROR_CODES = new Set([
   "rate_limit_exceeded",
   "transient_upstream_error",
   "connection_error",
-  // The server moves a session off a model out of budget, so a retry runs on the new one.
+  // The server moves a session off a model out of budget once, so a retry runs on the new
+  // one; when no move is left the card offers the model picker instead (needsModelChoice).
   "budget_exhausted",
   // Claude could not be relaunched on its new instructions; Resume tries that again.
   "instructions_relaunch_failed",
 ]);
+
+// The server's budget line when no automatic move is left (see budget_exhausted_message);
+// a retry would resend on the spent model, so the card opens the model picker instead.
+const BUDGET_PICK_MODEL_TEXT = "Pick another model to keep going.";
+
+const CARD_ACTION_CLASS =
+  "mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]";
+
+/** True when the latest budget refusal among `errors` left no model to move to. */
+function needsModelChoice(errors: { code: string; message: string }[]): boolean {
+  const latest = errors.findLast((error) => error.code === "budget_exhausted");
+  return latest !== undefined && latest.message.includes(BUDGET_PICK_MODEL_TEXT);
+}
 
 // Failed turns the runner itself survived: the session is healthy, so retry
 // continues the turn in place (posts a continuation) instead of resuming the
@@ -198,6 +228,9 @@ const UNAVAILABLE_OUTPUT =
 const EMPTY_RELATED_ERRORS: RelatedRenderError[] = [];
 
 function errorHeadline(error: RenderErrorDetails): string {
+  if (!error.title && error.code === MODEL_CHANGE_NOT_APPLIED_CODE && error.message.trim()) {
+    return error.message.trim();
+  }
   return (
     error.title ||
     FAILURE_CODE_DESCRIPTIONS[error.code] ||
@@ -413,7 +446,9 @@ export function ErrorBanner({
   // The hint already shows this card's error and cause, so its Message section would repeat them.
   // A budget refusal is its one-line headline; the gateway's raw text is never shown.
   const inlineMessage =
-    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) || code === "budget_exhausted";
+    (code === COMPACTION_MODEL_FAILED_CODE && Boolean(cause)) ||
+    code === "budget_exhausted" ||
+    (code === MODEL_CHANGE_NOT_APPLIED_CODE && !title);
   const expandable = !inlineMessage || relatedDetails.length > 0 || diagnostics.length > 0;
   const [expanded, setExpanded] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -444,7 +479,19 @@ export function ErrorBanner({
   // A lost runner beside a spent budget needs its resume first; the message then runs.
   const actionableError =
     retryableErrors.find((error) => error.code !== "budget_exhausted") ?? retryableErrors[0];
-  const retryable = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  const pickerConversationId = useScopedConversationId();
+  const pickerAvailable = useModelPickerAvailable(pickerConversationId);
+  const canAct = !workspaceMissing && onRetry !== undefined && actionableError !== undefined;
+  // Only where this chat's own composer can open its picker; elsewhere Retry stays.
+  // Once the person has opened the picker from here, Retry continues the turn on their pick.
+  const [pickerOpened, setPickerOpened] = useState(false);
+  const choosesModel =
+    canAct &&
+    !pickerOpened &&
+    pickerAvailable &&
+    actionableError.code === "budget_exhausted" &&
+    needsModelChoice(retryableErrors);
+  const retryable = canAct && !choosesModel;
   const retryLabel =
     actionableError && CONTINUE_TURN_ERROR_CODES.has(actionableError.code)
       ? "Retry"
@@ -551,8 +598,9 @@ export function ErrorBanner({
     }
   };
 
+  // On a phone the pill spans the column: its side inset would squeeze the sentence to four lines.
   return (
-    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px]">
+    <div className="relative mb-[24px] flex w-full flex-col items-center px-[16px] max-md:px-0">
       <span
         aria-hidden="true"
         className="pointer-events-none absolute top-[20px] right-0 left-0 h-px"
@@ -628,10 +676,25 @@ export function ErrorBanner({
                 void retry();
               }}
               style={{ fontSize: "var(--text-13, 13px)" }}
-              className="mobile-touch-target h-6 shrink-0 gap-1 rounded-[var(--control-radius,var(--radius-lg))] px-2 leading-5 text-muted-foreground hover:bg-muted hover:text-foreground max-md:order-2 max-md:ml-[14px]"
+              className={CARD_ACTION_CLASS}
             >
               <RotateCwIcon className="size-3.5" aria-hidden="true" />
               {retryLabel}
+            </Button>
+          ) : choosesModel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={(event) => {
+                event.stopPropagation();
+                if (requestModelPicker(pickerConversationId)) setPickerOpened(true);
+              }}
+              style={{ fontSize: "var(--text-13, 13px)" }}
+              className={CARD_ACTION_CLASS}
+            >
+              <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+              Choose model
             </Button>
           ) : null}
           <Button
@@ -1108,11 +1171,31 @@ export function HarnessSwitchMarker({
 // Read by isolated renders with no QueryClientProvider; it never fetches.
 const NOTICE_QUERY_CLIENT = new QueryClient();
 
+const DONE_LINE_PREVIEW_SEPARATOR = " is done: ";
+
+/** A done line without its preview, which the expanded result repeats in full. */
+function withoutDonePreview(text: string): string {
+  const at = text.indexOf(DONE_LINE_PREVIEW_SEPARATOR);
+  // Only the subject's own outcome: a stuck line's reason may say "is done:" too.
+  if (at < 0 || text.slice(0, at).includes(":")) return text;
+  return text.slice(0, at + " is done".length);
+}
+
 /**
  * One-time note in an Omni Agent's thread, shown on a person's first task: what
  * they put in tasks is visible to the agent's Managers.
  */
-export function TaskNotice({ text, resolved }: { text: string; resolved?: string }) {
+export function TaskNotice({
+  text,
+  detail,
+  resolved,
+}: {
+  text: string;
+  detail?: string;
+  resolved?: string;
+}) {
+  const [showDetail, setShowDetail] = useState(false);
+  const detailId = useId();
   const scope = useFactoryTicketLinks();
   const conversationId = useScopedConversationId();
   // The chat's own project, from the cached session (no fetch): a notice names the
@@ -1120,8 +1203,8 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
   const queryClient = useContext(QueryClientContext) ?? NOTICE_QUERY_CLIENT;
   const session = useQuery({ ...sessionQueryOptions(conversationId), enabled: false }, queryClient);
   // Only an agent's chat shows its Tasks panel, so only there can a task open in it.
-  const projectId = agentOfChat(session.data?.labels, session.data?.projectId)
-    ? (session.data?.projectId ?? null)
+  const projectId = session.data?.labels?.[OMNI_AGENT_THREAD_LABEL]
+    ? (session.data.projectId ?? null)
     : null;
   const link = (reference: string, at: number) => {
     if (scope?.agentSessionId || !conversationId || !projectId)
@@ -1147,14 +1230,39 @@ export function TaskNotice({ text, resolved }: { text: string; resolved?: string
       <EyeIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">
         <span className={resolved ? "opacity-60" : undefined}>
-          {splitTaskReferences(text).map((part) =>
-            typeof part === "string" ? part : link(part.reference, part.at),
+          {splitTaskReferences(detail && showDetail ? withoutDonePreview(text) : text).map(
+            (part) => (typeof part === "string" ? part : link(part.reference, part.at)),
           )}
         </span>
         {resolved && (
           <span className="block font-medium text-foreground" data-testid="task-notice-resolved">
             {resolved}
           </span>
+        )}
+        {detail && (
+          <>
+            {" "}
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto shrink-0 p-0 text-xs"
+              aria-expanded={showDetail}
+              aria-controls={showDetail ? detailId : undefined}
+              data-testid="task-notice-detail-toggle"
+              onClick={() => setShowDetail((value) => !value)}
+            >
+              {showDetail ? "Hide result" : "Show result"}
+            </Button>
+            {showDetail && (
+              <div
+                id={detailId}
+                className="mt-2 min-w-0 text-ui wrap-anywhere text-foreground"
+                data-testid="task-notice-detail"
+              >
+                <FilePathAwareMessageResponse mode="static">{detail}</FilePathAwareMessageResponse>
+              </div>
+            )}
+          </>
         )}
       </span>
     </div>

@@ -29,6 +29,7 @@ from omnigent.factory.ticket_store import (
     Ticket,
     TicketEvent,
     TicketValueTooLargeError,
+    parent_on_another_project,
     public_event_payload,
 )
 
@@ -130,6 +131,15 @@ def priority_turn(ticket: Ticket, previous: str | None) -> str:
     )
 
 
+def wait_cleared_turn(ticket: Ticket, reason: str) -> str:
+    """The turn a ticket's worker gets when its wait ends, naming why it ended."""
+    name = f"T-{ticket.number}" if ticket.number is not None else "Ticket"
+    return (
+        f"{name} `{ticket.id}` is no longer waiting: {reason}. Read it with "
+        "omnigent_factory__ticket_get and pick the work back up."
+    )
+
+
 def urgent_router_turn(ticket: Ticket, *, worker_told: bool) -> str:
     """The coordinator's turn when a ticket is raised to Urgent."""
     worker = (
@@ -204,8 +214,12 @@ def _sender_header(event: TicketEvent, names: Mapping[str, str]) -> str:
     return f"From {_flat(actor.user_id or 'the project owner')}:"
 
 
-def _event_line(event: TicketEvent, limit: int) -> str:
-    """One event as a line: its kind, its text or what it changed."""
+def _event_line(event: TicketEvent, limit: int, *, reports_to_requester: bool = False) -> str:
+    """One event as a line: its kind, its text or what it changed.
+
+    *reports_to_requester* is set on an agent's board, where a ticket placed under another
+    project's ticket must report its progress to that project's Lead.
+    """
     payload = public_event_payload(event)
     # An ask's payload names no audience; asks are put to people, so it reads as theirs.
     audience = payload.get("audience") or ("human" if event.kind == "ask" else "agents")
@@ -233,11 +247,30 @@ def _event_line(event: TicketEvent, limit: int) -> str:
     title = changes.get("title", payload.get("title"))
     if isinstance(title, str):
         parts.append(f"title: {_field(title, limit)}")
-    priority = _event_priority(event)
-    if priority is not None:
-        parts.append(f"priority: {priority_title(priority) or 'none'}")
+    # A change this line can't name still reads as "priority changed" below.
+    names = {0: "none", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
+    shown = {"labels", "stage_id", "title"}
+    created_priority = payload.get("priority")
+    if event.kind == "created" and isinstance(created_priority, int) and created_priority > 0:
+        parts.append(f"priority: {names.get(created_priority, created_priority)}")
+    priority = changes.get("priority")
+    if isinstance(priority, dict):
+        before, after = priority.get("before"), priority.get("after")
+        if (
+            isinstance(before, int)
+            and isinstance(after, int)
+            and before in names
+            and after in names
+        ):
+            parts.append(f"priority: {names[before]} → {names[after]}")
+            shown.add("priority")
+    requester = parent_on_another_project(event) if reports_to_requester else None
+    if requester is not None:
+        parts.append(f"placed under ticket `{requester['ticket_id']}` on another project's board")
     others = sorted(
-        key for key in changes if key not in ("labels", "stage_id", "title", "priority")
+        key
+        for key in changes
+        if key not in shown and not (key == "parent" and requester is not None)
     )
     if others:
         parts.append(
@@ -255,6 +288,8 @@ def _event_priority(event: TicketEvent) -> int | None:
     payload = public_event_payload(event)
     changes = payload.get("changes")
     value = changes.get("priority") if isinstance(changes, dict) else None
+    if isinstance(value, dict):
+        value = value.get("after")
     if value is None and event.kind == "created":
         value = payload.get("priority")
     try:
@@ -263,7 +298,13 @@ def _event_priority(event: TicketEvent) -> int | None:
         return None
 
 
-def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int) -> str:
+def _digest_body(
+    events: list[TicketEvent],
+    names: Mapping[str, str],
+    limit: int,
+    *,
+    reports_to_requester: bool = False,
+) -> str:
     """Each ticket's lines in order, with a sender header wherever the sender changes.
 
     Tickets come in the order to triage them: by the latest priority their events set,
@@ -282,7 +323,7 @@ def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int
         if last_header.get(event.ticket_id) != header:
             lines.append(header)
             last_header[event.ticket_id] = header
-        lines.append(_event_line(event, limit))
+        lines.append(_event_line(event, limit, reports_to_requester=reports_to_requester))
         level = _event_priority(event)
         if level is not None:
             levels[event.ticket_id] = level
@@ -295,19 +336,72 @@ def _digest_body(events: list[TicketEvent], names: Mapping[str, str], limit: int
     )
 
 
+def _report_duty(
+    events: list[TicketEvent],
+    reports_to_requester: bool,
+    finished_under_requester: frozenset[str],
+) -> str:
+    """Trusted text after the fence: the reports a placement under another project owes.
+
+    It sits outside the fence because the fenced ticket text is data, not instructions. A
+    finish repeats the duty too, since the placement's notice may be long gone by then.
+    """
+    if not reports_to_requester:
+        return ""
+    placed = dict.fromkeys(
+        event.ticket_id for event in events if parent_on_another_project(event) is not None
+    )
+    # A ticket placed in this same batch already gets the full duty above.
+    finished = [
+        ticket_id
+        for ticket_id in dict.fromkeys(event.ticket_id for event in events)
+        if ticket_id in finished_under_requester and ticket_id not in placed
+    ]
+    duty = ""
+    if placed:
+        sends = ", ".join(f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in placed)
+        duty += (
+            "\n\nThe tickets placed under another project's ticket above report to that project's "
+            f"Lead. Send {sends} when each moves stage, needs a person, or finishes."
+        )
+    if finished:
+        sends = ", ".join(
+            f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in finished
+        )
+        duty += (
+            "\n\nThe ticket(s) placed under another project's ticket above finished. Send "
+            f"{sends} with the finished stage, so that project's Lead hears of it."
+        )
+    return duty
+
+
 # web/src/lib/ticketUpdateMessage.ts reads this digest into chat cards; change both together.
-def ticket_batch_turn(events: list[TicketEvent], names: Mapping[str, str] | None = None) -> str:
+def ticket_batch_turn(
+    events: list[TicketEvent],
+    names: Mapping[str, str] | None = None,
+    *,
+    reports_to_requester: bool = False,
+    finished_under_requester: frozenset[str] = frozenset(),
+) -> str:
     """One digest of *events*: a single notice and fence, grouped by ticket then sender.
 
     *names* maps a session id to its role's name, so each sender is named once. Comments
     are trimmed further until the digest fits the batch size; one that still doesn't
-    raises :class:`TicketValueTooLargeError`, so the caller splits it.
+    raises :class:`TicketValueTooLargeError`, so the caller splits it. Set
+    *reports_to_requester* for an agent's board (see :func:`_event_line`), and pass the
+    ids of tickets among *events* that finished under another project's ticket.
     """
     names = names or {}
     limit = DIGEST_TEXT_MAX_CHARS
     while True:
-        text = _DIGEST_HEADING + fenced_data(
-            "TICKET_EVENT", _DIGEST_SOURCE, _digest_body(events, names, limit)
+        text = (
+            _DIGEST_HEADING
+            + fenced_data(
+                "TICKET_EVENT",
+                _DIGEST_SOURCE,
+                _digest_body(events, names, limit, reports_to_requester=reports_to_requester),
+            )
+            + _report_duty(events, reports_to_requester, finished_under_requester)
         )
         if len(text.encode()) <= BATCH_TEXT_MAX_BYTES or limit == 0:
             break

@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """Skill tools for an Omni Agent's sessions, and the skill index in their startup text.
 
 :class:`OmniSkillTools` is a Factory tool provider, served next to the board tools.
@@ -41,7 +42,8 @@ from omnigent.omni_agents.skills import (
     skills_index,
     write_skill,
 )
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.omni_agents.system_skills import is_system_skill, system_skill, system_skills
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -70,6 +72,31 @@ NO_ACCESS_SKILL = (
 )
 
 
+#: Beside a chat's save card the model tends to restate the card ("it needs your OK below"),
+#: which reads wrong once the card is answered, so the result spells out how to reply.
+#: The card is the `ask` block the model writes, so the rule has to keep it.
+CHAT_REPLY_RULE = (
+    "Answer anything else they asked first. For this change, say only `reply`, then end "
+    "your reply with `ask` exactly: it shows the card. Don't say it needs their OK, isn't "
+    "saved yet, or what happens once they approve: the card shows their answer and your "
+    "words don't update."
+)
+
+
+def _chat_reply(change: SkillChange) -> str:
+    """The lead-in a chat writes just above the save card.
+
+    The card names the skill, says what it does and shows the person's answer, so the
+    lead-in only points at it: any outcome or description here repeats the card, and reads
+    wrong once the person discards it.
+    """
+    return f"Here's the {change.name} skill:"
+
+
+#: Sources only a task's requester and Managers can see.
+_TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
+
+
 class SkillSource(BaseModel):
     """What a worker's skill cites, as a shared memory fact does.
 
@@ -92,7 +119,10 @@ _NAME = {
 _SCHEMAS = [
     {
         "name": LIST_TOOL,
-        "description": "List this agent's skills: each one's name and description.",
+        "description": (
+            "List this agent's skills, each one's name and description, and Omnigent's "
+            "built-in `system_skills`, which can be read but not changed or deleted."
+        ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -115,8 +145,9 @@ _SCHEMAS = [
             "it. A new skill needs a description and instructions; a change gives only "
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
-            "for, the change waits for that person's OK, and the result says so; on a "
-            "task, a `source` shares it at once."
+            "for, the change waits for that person's OK; on a task, a `source` everyone can "
+            "see (on a Manager's task, its ticket or work result too) shares it at once. "
+            "Tell them with the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -139,9 +170,10 @@ _SCHEMAS = [
                 "source": {
                     **SkillSource.model_json_schema(),
                     "description": (
-                        "On a task: what the skill cites, a file, CI run, doc, PR, ticket or "
-                        "work result that everyone with access can see. Cited, it's shared "
-                        "at once; uncited, the task's requester OKs it first."
+                        "On a task: what the skill cites, a file, CI run, doc or PR everyone "
+                        "with access can see, or on a Manager's task its ticket or work "
+                        "result. Cited, it's shared at once; otherwise the task's requester "
+                        "OKs it first."
                     ),
                 },
             },
@@ -153,7 +185,8 @@ _SCHEMAS = [
         "name": DELETE_TOOL,
         "description": (
             "Delete one of this agent's skills. It's gone: there's no history. In a "
-            "person's chat, or on a task, it waits for that person's OK."
+            "person's chat, or on a task, it waits for that person's OK. Tell them with the "
+            "result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -217,9 +250,22 @@ class OmniSkillTools:
         if not project_id or not agent_project_active(self._factory, project_id):
             return _error(NOT_AN_AGENT)
         if name == LIST_TOOL:
-            skills = read_skills(self._factory, project_id)
-            return _result({"skills": [skill_view(skill) for skill in skills]})
+            skills = [
+                skill
+                for skill in read_skills(self._factory, project_id)
+                if not is_system_skill(skill.name)
+            ]
+            return _result(
+                {
+                    "skills": [skill_view(skill) for skill in skills],
+                    # Omnigent's own, for every agent; they can be read but not changed.
+                    "system_skills": [skill_view(skill) for skill in system_skills()],
+                }
+            )
         if name == READ_TOOL:
+            builtin = system_skill(arguments.get("name"))
+            if builtin is not None:
+                return _result({**skill_view(builtin, full=True), "read_only": True})
             skill = read_skill(self._factory, project_id, arguments.get("name"))  # type: ignore[arg-type]
             if skill is None:
                 return _error(f"No skill named {arguments.get('name')!r}")
@@ -239,20 +285,14 @@ class OmniSkillTools:
                 session_id=conversation.id,
                 delete=delete,
             )
-            shared = (
-                f"The skill `{change.name}` is shared with everyone who uses this agent, "
-                "so it's deleted once you OK it."
-                if delete
-                else f"The skill `{change.name}` will be shared with everyone who uses "
-                "this agent, so it's saved once you OK it."
-            )
             return _result(
                 {
                     "status": "needs_ok",
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": shared,
+                    "reply": _chat_reply(change),
+                    "how_to_reply": CHAT_REPLY_RULE,
                 }
             )
         project = self._factory.project(project_id, refresh_gate=False)
@@ -288,8 +328,9 @@ class OmniSkillTools:
         """A write by a worker on a task: it acts with the requester's rights.
 
         The requester must be an Editor, or a Manager, as a shared memory write needs. A
-        cited write is shared at once, and replacing a skill takes a Manager or the person
-        who last wrote it. Otherwise it waits for the requester's OK.
+        write citing something everyone can see, or on a Manager's task its ticket, is
+        shared at once, and replacing a skill takes a Manager or the person who last wrote
+        it. Otherwise it waits for the requester's OK.
         """
         factory = self._factory
         person = acting.person
@@ -299,11 +340,17 @@ class OmniSkillTools:
             return _error(NO_ACCESS_SKILL)
         if acting.level < LEVEL_EDIT:
             return _error(NOT_AN_EDITOR_SKILL.format(role=level_role(acting.level)))
+        cited: SkillSource | None = None
         if source is not None and not delete:
             try:
                 cited = SkillSource.model_validate(source)
             except ValidationError as error:
                 return _error(f"Invalid source: {error.errors(include_url=False)}")
+        # Only a task's requester and Managers see it, so on anyone else's task citing it
+        # doesn't make the skill something everyone could check: it waits for their OK.
+        if cited is not None and (
+            cited.kind not in _TASK_SOURCE_KINDS or acting.level >= LEVEL_MANAGE
+        ):
             if not may_replace(read_skill(factory, project.id, change.name), acting.level, person):
                 return _error(NOT_YOURS_SKILL)
             skill, created = write_skill(factory, project.id, change, by=person)

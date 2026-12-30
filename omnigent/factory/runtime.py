@@ -922,6 +922,7 @@ class FactoryRuntime:
         session_id: str | None = None,
         subject_id: str | None = None,
         props: dict[str, Any] | None = None,
+        author: str | None = None,
         event_id: str | None = None,
         created_at: int | None = None,
     ) -> None:
@@ -939,6 +940,7 @@ class FactoryRuntime:
                 session_id=session_id,
                 subject_id=subject_id,
                 props=props,
+                author=author,
                 event_id=event_id,
                 created_at=created_at,
             )
@@ -954,8 +956,12 @@ class FactoryRuntime:
         session_id: str | None = None,
         subject_id: str | None = None,
         props: dict[str, Any] | None = None,
+        author: str | None = None,
     ) -> None:
-        """Queue optional usage and its debug mirror without waiting for beta storage."""
+        """Queue optional usage and its debug mirror without waiting for beta storage.
+
+        *author* is a :func:`~omnigent.factory.access.author_kind`, logged but not stored.
+        """
         try:
             if not self.may_be_enabled() or not self.beta_ready():
                 return
@@ -988,6 +994,7 @@ class FactoryRuntime:
                         session_id=session_id,
                         subject_id=subject_id,
                         props=properties,
+                        author=author,
                         created_at=created_at,
                     )
                 )
@@ -2195,9 +2202,16 @@ class FactoryRuntime:
 
         # Within one access check, reuse the policy's row; project_active reads the flag live.
         projects.update(session_policy_projects(self._project_store, list(wanted)))
+        # project_active's rule, with the batch's Leads read in one query rather than one each.
+        owned = {
+            key: project for key, project in projects.items() if self._enabled_for(project.user_id)
+        }
+        turned_on = self.settings.projects_turned_on(
+            {project.id: project.config for project in owned.values()}
+        )
         return {
             **known,
-            **{key: project for key, project in projects.items() if self.project_active(project)},
+            **{key: project for key, project in owned.items() if project.id in turned_on},
         }
 
     def _session_projects(
@@ -2408,12 +2422,15 @@ class FactoryRuntime:
     def task_projects(self, user_id: str | None) -> list[tuple[Project, int]]:
         """The Factory projects *user_id* owns or has been shared, with its level on each.
 
-        Bounded: the first ``MAX_LEVELS_BATCH`` owned projects and the first shared page.
+        Every owned project, read ``MAX_LEVELS_BATCH`` at a time, and the first shared page.
         """
         owned: list[str] = []
         if self._project_store is not None:
             owned = [project.id for project in self._project_store.list(user_id=user_id)]
-        found = dict(self.visible_projects(user_id, owned)) if owned else {}
+        found: dict[str, tuple[Project, int]] = {}
+        # The owner's list runs oldest first, so a cut-off would drop their newest agents.
+        for chunk in batched(owned, MAX_LEVELS_BATCH):
+            found.update(self.visible_projects(user_id, chunk))
         for project, level in self.shared_projects_page(user_id)[0]:
             found.setdefault(project.id, (project, level))
         return [

@@ -15,34 +15,45 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import datetime
 import json
 import logging
+import threading
 import time
 from dataclasses import replace
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import agent_spend
-from omnigent.factory.access import LEVEL_MANAGE
+from omnigent.factory.access import LEVEL_MANAGE, FactoryCaller
+from omnigent.factory.assignees import ASSIGNEE_LABEL, identity_assignee
 from omnigent.factory.mandate_write import replace_mandate
+from omnigent.factory.priority import PriorityName
+from omnigent.factory.sub_tasks import TARGET_DATE_LABEL
+from omnigent.factory.tickets import DESCRIPTION_MAX_CHARS, LABEL_VALUE_MAX_CHARS, TITLE_MAX_CHARS
+from omnigent.omni_agents import agent_block, slack_app_events, slack_tags
 from omnigent.omni_agents import budget as omni_budget
 from omnigent.omni_agents import check_in as omni_check_in
 from omnigent.omni_agents import slack_app as agent_slack_app
-from omnigent.omni_agents import slack_app_events, slack_tags
 from omnigent.omni_agents import sources as omni_sources
 from omnigent.omni_agents.activation import ensure_agent_active
 from omnigent.omni_agents.automations import agent_level
+from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_back_office
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
-from omnigent.omni_agents.scope import PersonScope, ticket_in_scope
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.slack_app_follows import new_follow
-from omnigent.planes.project_records import factory_enabled, validate_mandate
+from omnigent.planes.project_records import (
+    BACK_OFFICE_IDENTITY_UUID,
+    factory_enabled,
+    validate_mandate,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ, AuthProvider
 from omnigent.server.omni_agents import (
     MONTHLY_LIMIT_MAX_MICROS,
@@ -53,11 +64,14 @@ from omnigent.server.omni_agents import (
     OmniAgentService,
     OmniAgentThreads,
     creation_announcement,
+    ensure_thread_presentation,
     shared_agent,
     shared_agent_projects,
 )
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
+from omnigent.server.routes._session_create_validation import validate_session_model_metadata
+from omnigent.server.routes.projects import delete_project_and_factory_data
 from omnigent.server.routes.scheduled_task_permissions import (
     display_names_or_ids,
     request_from_agent,
@@ -67,6 +81,14 @@ from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 
 _logger = logging.getLogger(__name__)
+
+
+class OmniAgentOrderRequest(BaseModel):
+    """The caller's own agents in sidebar order; Omni stays first and isn't ranked."""
+
+    ordered_agent_ids: list[
+        Annotated[str, Field(min_length=32, max_length=32, pattern="^[0-9a-f]{32}$")]
+    ] = Field(..., max_length=10000)
 
 
 class CreateOmniAgentRequest(BaseModel):
@@ -81,11 +103,16 @@ class CreateOmniAgentRequest(BaseModel):
     chosen_name: str | None = Field(default=None, min_length=1, max_length=120)
     #: An avatar the person picked before their first message, kept the same way.
     icon: str | None = Field(default=None, min_length=1, max_length=32)
+    #: Started by the New agent composer before the person sends, so Claude is up when the
+    #: first message lands; see ``/omni-agents/{id}/claim-warm`` and ``/discard-warm``.
+    warm: bool = False
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
         if self.created_by is not None and self.name is None:
             raise ValueError("An agent making an agent names it")
+        if self.warm and self.name is not None:
+            raise ValueError("Only a new agent from the composer starts warm")
         if self.name is not None and self.chosen_name is not None:
             raise ValueError("Give a name or a chosen name, not both")
         return self
@@ -98,6 +125,10 @@ class UpdateOmniAgentRequest(BaseModel):
     icon: str | None = Field(default=None, min_length=1, max_length=32)
     #: The monthly spend limit in micro-dollars; an explicit ``null`` removes it.
     monthly_limit_micros: int | None = Field(default=None, gt=0, le=MONTHLY_LIMIT_MAX_MICROS)
+    #: The model new chats and workers start on; an explicit ``null`` drops the saved one.
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    #: The effort new chats and workers start on; an explicit ``null`` clears it.
+    effort: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class TransferOmniAgentRequest(BaseModel):
@@ -109,6 +140,10 @@ class TransferOmniAgentRequest(BaseModel):
 
 class ClaimThreadRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
+
+
+class RecoveryAnswerRequest(BaseModel):
+    option: Literal["start", "retry", "cancel"]
 
 
 class SlackTagRequest(BaseModel):
@@ -123,6 +158,34 @@ class SlackTagRequest(BaseModel):
         if not value.strip():
             raise ValueError("A tag needs words after the mention")
         return value
+
+
+class NewTaskRequest(BaseModel):
+    """A task the person files from the Tasks page onto one of their agents' boards."""
+
+    title: str = Field(min_length=1, max_length=TITLE_MAX_CHARS)
+    description: str = Field(default="", max_length=DESCRIPTION_MAX_CHARS)
+    #: The task's target date, as an ISO day.
+    target_date: str | None = Field(default=None, max_length=LABEL_VALUE_MAX_CHARS)
+    priority: PriorityName | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _has_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A task needs a title")
+        return value
+
+    @field_validator("target_date")
+    @classmethod
+    def _is_day(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        try:
+            datetime.date.fromisoformat(value.strip())
+        except ValueError as exc:
+            raise ValueError("target_date must be a day like 2027-01-31") from exc
+        return value.strip()
 
 
 class AnswerTaskPromptRequest(BaseModel):
@@ -170,6 +233,10 @@ def _not_found() -> OmnigentError:
 
 #: What each level lets someone do with an agent shared with them, for refusals.
 _NEEDS = {LEVEL_EDIT: "an Editor can chat with it", LEVEL_MANAGE: "a Manager can change it"}
+
+
+#: A warm start older than this was left behind: the composer discards its own after 5 min.
+WARM_STALE_S = 6 * 60
 
 
 def create_omni_agents_router(
@@ -221,20 +288,53 @@ def create_omni_agents_router(
         return [*own, *shared]
 
     @router.get("/omni-agents")
-    async def list_omni_agents(request: Request) -> dict[str, Any]:
+    async def list_omni_agents(request: Request, background: BackgroundTasks) -> dict[str, Any]:
         """The caller's agents, Omni first; then those shared with them, by name.
 
-        Each entry adds its ``managers``. Creates Omni on first use.
+        Each entry adds its ``managers``. Creates Omni on first use. Warm starts a page
+        left behind without discarding are cleaned up after the response.
         """
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
-        def read() -> list[dict[str, Any]]:
-            agents = list_agents(request, user_id)
-            details = entry_details(factory, agents)
-            return [{**agent.to_response(), **details[agent.id]} for agent in agents]
+        def read() -> list[OmniAgent]:
+            return list_agents(request, user_id)
 
-        return {"object": "list", "data": await asyncio.to_thread(read)}
+        agents = await asyncio.to_thread(read)
+        stale_before = int(time.time()) - WARM_STALE_S
+        stale = [
+            agent.id
+            for agent in agents
+            if agent.warm_at is not None and agent.warm_at < stale_before and not agent.shared
+        ]
+        if stale:
+            background.add_task(sweep_warm, request, user_id, stale)
+        details = await asyncio.to_thread(entry_details, factory, agents)
+        return {
+            "object": "list",
+            "data": [{**agent.to_response(), **details[agent.id]} for agent in agents],
+        }
+
+    async def sweep_warm(request: Request, user_id: str | None, agent_ids: list[str]) -> None:
+        """Discard stale warm starts nobody used; end the warm start of any that were."""
+        for agent_id in agent_ids:
+            try:
+                if await purge(request, user_id, agent_id, only_if_unused=True):
+                    announce_projects_changed(user_id)
+                    continue
+                agent = await asyncio.to_thread(service.get, user_id, agent_id)
+                if agent is not None:
+                    await asyncio.to_thread(service.claim_warm, user_id, agent)
+            except Exception:
+                _logger.warning("Cleaning up warm agent %s failed", agent_id, exc_info=True)
+
+    @router.put("/omni-agents/order")
+    async def save_omni_agent_order(request: Request, body: OmniAgentOrderRequest) -> Response:
+        """Save the caller's agent order and refresh their other open windows."""
+        user_id = require_user(request, auth_provider)
+        await asyncio.to_thread(service.save_order, user_id, body.ordered_agent_ids)
+        announce_projects_changed(user_id)
+        return Response(status_code=204)
 
     @router.get("/omni-agents/working")
     async def list_working_omni_agents(request: Request) -> dict[str, Any]:
@@ -265,9 +365,9 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/deleted")
     async def list_deleted_omni_agents(request: Request) -> dict[str, Any]:
-        """The caller's deleted agents that can still be restored, newest first."""
+        """The caller's archived agents, newest first."""
         user_id = require_user(request, auth_provider)
-        agents = await asyncio.to_thread(service.list_deleted, user_id, now=int(time.time()))
+        agents = await asyncio.to_thread(service.list_deleted, user_id)
         agents.sort(key=lambda agent: agent.deleted_at or 0, reverse=True)
         return {"object": "list", "data": [agent.to_response() for agent in agents]}
 
@@ -283,6 +383,7 @@ def create_omni_agents_router(
                 created_by=body.created_by,
                 chosen_name=body.chosen_name,
                 icon=body.icon,
+                warm_at=int(time.time()) if body.warm else None,
             )
         )
         announce_projects_changed(user_id)
@@ -307,6 +408,18 @@ def create_omni_agents_router(
         if "instructions" in body.model_fields_set and request_from_agent(request):
             raise OmnigentError(
                 "Only a person can change an agent's instructions", code=ErrorCode.FORBIDDEN
+            )
+        launch_changes = {
+            key: getattr(body, key) for key in ("model", "effort") if key in body.model_fields_set
+        }
+        if launch_changes and request_from_agent(request):
+            raise OmnigentError(
+                "Only a person can change an agent's model or effort", code=ErrorCode.FORBIDDEN
+            )
+        if launch_changes:
+            # Checked as the chat would be, so a value the launch can't take is refused here.
+            validate_session_model_metadata(
+                model_override=body.model, reasoning_effort=body.effort
             )
         previous: list[int | None] = []
         on_board: list[bool] = []
@@ -338,6 +451,8 @@ def create_omni_agents_router(
             )
             if agent is not None and "monthly_limit_micros" in body.model_fields_set:
                 agent = service.set_monthly_limit(owner, current.id, body.monthly_limit_micros)
+            if agent is not None and launch_changes:
+                agent = service.set_launch_defaults(owner, current.id, launch_changes)
             return replace(agent, access=current.access) if agent is not None else None
 
         # The mandate goes last, so a field the block rejects leaves it untouched.
@@ -544,7 +659,7 @@ def create_omni_agents_router(
 
     @router.delete("/omni-agents/{agent_id}")
     async def delete_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
-        """Archive the agent and what it owns; it can be restored until ``restore_until``."""
+        """Archive the agent and what it owns, until it's restored or deleted for good."""
         user_id = require_user(request, auth_provider)
 
         deleting = deletion(request)
@@ -560,14 +675,134 @@ def create_omni_agents_router(
             announce_projects_changed(agent.project.user_id)
         return agent.to_response()
 
+    # Agents a purge is deleting, which neither restore nor a second purge may touch.
+    purging: set[str] = set()
+    # A warm start's claim and its discard each check, then change, the agent; holding this
+    # through both means a discard never takes an agent whose first message is going out.
+    warm_handoff = threading.Lock()
+
+    @router.post("/omni-agents/{agent_id}/purge")
+    async def purge_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """Delete the agent for good, with everything archiving it covers; no undo.
+
+        Archives it first if it's live, so its runners stop and a failure partway leaves
+        it archived for a retry. Only its owner can, as only a session's owner deletes it.
+        """
+        user_id = require_user(request, auth_provider)
+        await purge(request, user_id, agent_id)
+        return {"id": agent_id, "object": "omni_agent.deleted", "deleted": True}
+
+    @router.post("/omni-agents/{agent_id}/claim-warm")
+    async def claim_warm_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """End a warm start as its first message goes out, so the agent is listed."""
+        user_id = require_user(request, auth_provider)
+
+        def claim() -> OmniAgent:
+            with warm_handoff:
+                if agent_id in purging:
+                    raise OmnigentError("This agent is being deleted", code=ErrorCode.CONFLICT)
+                agent = managed_agent(request, user_id, agent_id, include_deleted=False)
+                return service.claim_warm(user_id, agent)
+
+        agent = await asyncio.to_thread(claim)
+        announce_projects_changed(user_id)
+        return agent.to_response()
+
+    @router.post("/omni-agents/{agent_id}/discard-warm")
+    async def discard_warm_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        """Delete a new agent the composer started ahead of its first message, if still unused.
+
+        ``discarded`` is false, and nothing changes, once the agent has named itself or any
+        of its sessions has a person's message, so a send racing the page's exit keeps it.
+        """
+        user_id = require_user(request, auth_provider)
+        discarded = await purge(request, user_id, agent_id, only_if_unused=True)
+        if discarded:
+            announce_projects_changed(user_id)
+        return {"id": agent_id, "object": "omni_agent.discard_warm", "discarded": discarded}
+
+    def unused(deleting: AgentDeletion, agent: OmniAgent) -> bool:
+        """Whether *agent* is an unclaimed, unnamed warm start with no person's message."""
+        if not agent.unnamed or agent.warm_at is None:
+            return False
+        for session_id in deleting.all_session_ids(agent):
+            page = conversation_store.list_items(session_id, limit=50, type="message")
+            if any(getattr(item.data, "role", None) == "user" for item in page.data):
+                return False
+        return True
+
+    async def purge(
+        request: Request, user_id: str | None, agent_id: str, *, only_if_unused: bool = False
+    ) -> bool:
+        """Purge *agent_id*; with *only_if_unused*, only while :func:`unused` holds."""
+        deleting = deletion(request)
+        remove_session = getattr(request.app.state, "session_delete", None)
+        if remove_session is None:
+            raise OmnigentError(
+                "Deleting agents isn't available on this server", code=ErrorCode.INVALID_INPUT
+            )
+
+        def archive() -> list[OmniAgent] | None:
+            with warm_handoff:
+                agent = managed_agent(
+                    request, user_id, agent_id, include_deleted=not only_if_unused
+                )
+                if agent.project.user_id != user_id:
+                    raise OmnigentError(
+                        "Only its owner can delete an agent", code=ErrorCode.FORBIDDEN
+                    )
+                if only_if_unused and not unused(deleting, agent):
+                    return None
+                if agent.deleted is None:
+                    agent = deleting.delete(user_id, agent, now=int(time.time()))
+            # The page sends only into a claimed agent, which a claim can no longer make this
+            # one; this catches a message posted to its session some other way meanwhile.
+            if only_if_unused and not unused(deleting, agent):
+                deleting.restore(agent)
+                return None
+            return deleting.purge_targets(agent)
+
+        if agent_id in purging:
+            raise OmnigentError("This agent is already being deleted", code=ErrorCode.CONFLICT)
+        purging.add(agent_id)
+        try:
+            targets = await asyncio.to_thread(archive)
+            if targets is None:
+                return False
+            await stop_archived_sessions(request, deleting.archived_session_ids)
+            for target in targets:
+                for session_id in await asyncio.to_thread(deleting.all_session_ids, target):
+                    conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+                    if conv is None:
+                        continue
+                    # Other people's sessions in the agent's project go too, so this
+                    # skips each session's own owner check; the agent's is above.
+                    try:
+                        await remove_session(request, conv, user_id=user_id)
+                    except OmnigentError as exc:
+                        # Gone with its parent session's subtree.
+                        if exc.code != ErrorCode.NOT_FOUND:
+                            raise
+                await asyncio.to_thread(deleting.delete_automations, target)
+                await asyncio.to_thread(deleting.delete_tickets, target)
+                await delete_project_and_factory_data(
+                    request, service.projects, target.id, user_id
+                )
+        finally:
+            purging.discard(agent_id)
+        return True
+
     @router.post("/omni-agents/{agent_id}/restore")
     async def restore_omni_agent(request: Request, agent_id: str) -> dict[str, Any]:
         """Bring back a deleted agent with its sessions, automations and board."""
         user_id = require_user(request, auth_provider)
 
+        if agent_id in purging:
+            raise OmnigentError("This agent is being deleted", code=ErrorCode.CONFLICT)
+
         def restore() -> OmniAgent:
             agent = managed_agent(request, user_id, agent_id, include_deleted=True)
-            return deletion(request).restore(agent, now=int(time.time()))
+            return deletion(request).restore(agent)
 
         agent = await asyncio.to_thread(restore)
         announce_projects_changed(user_id)
@@ -703,6 +938,9 @@ def create_omni_agents_router(
                 service.mark_opened(user_id, agent)
             current = threads.current(user_id, agent)
             if current is not None and not peek:
+                ensure_thread_presentation(
+                    conversation_store, current, request.app.state.agent_store
+                )
                 made.append(check_in(request, user_id, agent, current))
             return {
                 "object": "omni_agent.thread",
@@ -732,6 +970,7 @@ def create_omni_agents_router(
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
             activate(request, user_id, agent)
             winner, claimed = threads.claim(user_id, agent, body.conversation_id)
+            ensure_thread_presentation(conversation_store, winner, request.app.state.agent_store)
             made.append(check_in(request, user_id, agent, winner))
             return {
                 "object": "omni_agent.thread",
@@ -744,65 +983,153 @@ def create_omni_agents_router(
         arm_check_in(request, made[0] if made else None)
         return response
 
-    def require_task(
-        request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
-    ) -> None:
-        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
-        factory = getattr(request.app.state, "factory", None)
-        if factory is None:
-            raise OmnigentError(
-                "Task chats need Factory on this server", code=ErrorCode.INVALID_INPUT
-            )
-        ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
-        if ticket is None or (
-            factory.authenticated
-            and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
-        ):
-            raise _not_found()
-
-    @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
-    async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
-        """The caller's chat about one of their tasks, or ``null`` before its first open."""
-        user_id = require_user(request, auth_provider)
-
-        def read() -> dict[str, Any]:
-            agent = require_agent(request, user_id, agent_id)
-            require_task(request, user_id, agent, ticket_id)
-            return {
-                "object": "omni_agent.task_chat",
-                "agent_id": agent.id,
-                "ticket_id": ticket_id,
-                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
-            }
-
-        return await asyncio.to_thread(read)
-
-    @router.put("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
-    async def claim_task_chat(
-        request: Request, agent_id: str, ticket_id: str, body: ClaimThreadRequest
+    @router.post("/omni-agents/{agent_id}/tasks")
+    async def file_task(
+        request: Request, background: BackgroundTasks, agent_id: str, body: NewTaskRequest
     ) -> dict[str, Any]:
-        """Make a new chat the caller's chat about the task, unless they have one.
+        """File a task the caller names on the agent's board, as the agent files its own.
 
-        ``claimed`` is false when an older chat already is it: its id is returned and the
-        given chat is archived, as for the thread.
+        It carries the bookkeeping labels a task recorded from the agent's chat carries,
+        and is assigned to the agent's back office, which starts a session on it. So the
+        task opens in the agent's chat about it and gets worked. Returns the ticket, as
+        the board's ticket create does.
         """
+        from omnigent.factory.ticket_routes import run_write
+        from omnigent.factory.tickets import comment_on_ticket, create_ticket
+
         user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
 
-        def claim() -> dict[str, Any]:
+        def prepare() -> tuple[FactoryCaller, list[dict[str, str]], bool]:
             agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
-            require_task(request, user_id, agent, ticket_id)
-            winner, claimed = threads.claim_task_chat(
-                user_id, agent, ticket_id, body.conversation_id
-            )
-            return {
-                "object": "omni_agent.task_chat",
-                "agent_id": agent.id,
-                "ticket_id": ticket_id,
-                "conversation_id": winner,
-                "claimed": claimed,
-            }
+            activate(request, user_id, agent)
+            labels = [{"key": TASK_LABEL_KEY, "value": ""}]
+            if body.target_date:
+                labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
+            assigned = ensure_back_office(factory, agent.project)
+            if assigned:
+                labels.append(
+                    {"key": ASSIGNEE_LABEL, "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID)}
+                )
+            level = agent_level(factory, agent.project, user_id) or 0
+            return FactoryCaller(user_id, agent.project, level), labels, assigned
 
-        return await asyncio.to_thread(claim)
+        caller, labels, assigned = await asyncio.to_thread(prepare)
+        ticket = await run_write(
+            background,
+            request,
+            caller,
+            create_ticket,
+            title=body.title.strip(),
+            description=body.description.strip(),
+            labels=labels,
+            priority=body.priority,
+        )
+        if not assigned and isinstance(ticket.get("id"), str):
+            # Without a back office nobody is assigned, so say why, as the agent's own filing does.
+            await run_write(
+                background,
+                request,
+                caller,
+                comment_on_ticket,
+                ticket["id"],
+                text=BACK_OFFICE_SETUP_FAILED,
+            )
+        return ticket
+
+    @router.post("/omni-agents/recovery-asks/{ask_id}/answer")
+    async def answer_recovery_ask(
+        request: Request, background: BackgroundTasks, ask_id: str, body: RecoveryAnswerRequest
+    ) -> dict[str, Any]:
+        """Run one answer to a stalled-tasks question for every task it still covers.
+
+        The question is read again here, so only tasks still stalled are acted on. One
+        answered already, or no longer stalled, is a conflict.
+        """
+        from omnigent.factory.global_tasks import list_tasks
+        from omnigent.factory.recovery_asks import (
+            NOT_STARTED_CAUSE,
+            RETRY,
+            STILL_DOWN_ASK_LABEL,
+            board_of_ask,
+            cancel_stage,
+        )
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.sub_tasks import STUCK_LABEL
+        from omnigent.factory.ticket_routes import run_write
+        from omnigent.factory.tickets import update_ticket
+        from omnigent.planes.project_records import factory_settings
+
+        user_id = require_user(request, auth_provider)
+        factory = require_factory(request)
+
+        def read() -> tuple[Any, FactoryCaller, dict[str, Any]]:
+            board_id = board_of_ask(ask_id)
+            found = next(
+                (entry for entry in factory.task_projects(user_id) if entry[0].id == board_id),
+                None,
+            )
+            if found is None or agent_block(found[0].config) is None:
+                raise _not_found()
+            project, level = found
+            if level < LEVEL_EDIT:
+                raise OmnigentError("Only an Editor can answer this", code=ErrorCode.FORBIDDEN)
+            listing = list_tasks(factory, user_id, project_id=project.id)
+            ask = next((item for item in listing["recovery_asks"] if item["id"] == ask_id), None)
+            if ask is None:
+                raise OmnigentError("This was already answered", code=ErrorCode.CONFLICT)
+            return project, FactoryCaller(user_id, project, level), ask
+
+        project, caller, ask = await asyncio.to_thread(read)
+        if body.option not in {option["id"] for option in ask["options"]}:
+            raise OmnigentError("That answer isn't offered", code=ErrorCode.INVALID_INPUT)
+        if body.option == RETRY:
+            workers = getattr(request.app.state, "ticket_workers", None)
+            # Lifting the flag ends the restart cycle, so the failure watch gives the worker
+            # its restarts again; starting it here doesn't wait for the watch's next pass.
+            for ref in ask["retry_ticket_ids"]:
+                await run_write(
+                    background,
+                    request,
+                    caller,
+                    update_ticket,
+                    ref["ticket_id"],
+                    remove_labels=[STUCK_LABEL, STILL_DOWN_ASK_LABEL],
+                    comment="Trying again.",
+                    audience="agents",
+                )
+                if workers is not None:
+                    await workers.reconcile(project.id, ref["ticket_id"])
+        elif body.option == "start":
+            workers = getattr(request.app.state, "ticket_workers", None)
+            if workers is None:
+                raise OmnigentError(
+                    "Tasks can't start on this server", code=ErrorCode.INVALID_INPUT
+                )
+            # The router first, so the tasks it picks up have a session to go to.
+            await workers.keep_coordinator(project)
+            for ref in ask["ticket_ids"]:
+                await workers.reconcile(project.id, ref["ticket_id"])
+        else:
+            stage = cancel_stage(project)
+            # Cancel is offered only on a board with a cancelled stage, and the answer was
+            # checked against the question as read just now.
+            assert stage is not None
+            first = project_stages(factory_settings(project.config)).initial_stage_id
+            cancel_refs = ask.get("cancel_ticket_ids")
+            for ref in ask["ticket_ids"] if cancel_refs is None else cancel_refs:
+                ticket = await asyncio.to_thread(
+                    factory.tickets.get_ticket, project.id, ref["ticket_id"]
+                )
+                if ticket is None or ticket.stage_id == stage.id:
+                    continue
+                # The router may have picked it up since the question was read.
+                if ask["cause"]["kind"] == NOT_STARTED_CAUSE and ticket.stage_id != first:
+                    continue
+                await run_write(
+                    background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
+                )
+        return {"object": "omni_agent.recovery_ask", "id": ask_id, "option": body.option}
 
     def require_factory(request: Request) -> Any:
         factory = getattr(request.app.state, "factory", None)
@@ -944,7 +1271,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             agent = require_agent(request, user_id, agent_id)
             if owner == "all":
                 if (agent_level(factory, agent.project, user_id) or 0) < LEVEL_MANAGE:
@@ -994,7 +1321,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             if not user_id:
                 return []
             return [
@@ -1009,7 +1336,8 @@ def create_omni_agents_router(
     async def session_standing_approvals(request: Request, session_id: str) -> dict[str, Any]:
         """The rules a task worker starts with, read by its runner at launch.
 
-        Its task's person's rules on its agent; none for any other session.
+        Its task's person's rules on its agent, and its project's shipping rules when the
+        owner turned them on; none for any other session.
         """
         from omnigent.omni_agents import standing_approvals
         from omnigent.server.permissions import check_session_access
@@ -1017,7 +1345,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             conversation = conversation_store.get_conversation(session_id)
             if conversation is None or (
                 permission_store is not None
@@ -1032,10 +1360,26 @@ def create_omni_agents_router(
             ):
                 raise OmnigentError("Session not found", code=ErrorCode.NOT_FOUND)
             if factory is None:
-                return []
-            return standing_approvals.rules_for_session(factory, conversation)
+                return [], []
+            from omnigent.factory.worker_shipping import (
+                SHIPPING_ISSUED_LABEL_KEY,
+                rules_issued,
+                shipping_rules,
+            )
 
-        return approvals_list(await asyncio.to_thread(read))
+            shipping = shipping_rules(factory, conversation)
+            # Before the runner gets them: the merge guard holds a run that has them.
+            if shipping or rules_issued(conversation):
+                conversation_store.set_labels(
+                    conversation.id, {SHIPPING_ISSUED_LABEL_KEY: "1" if shipping else "0"}
+                )
+            return standing_approvals.rules_for_session(factory, conversation), shipping
+
+        saved, shipping = await asyncio.to_thread(read)
+        listed = approvals_list(saved)
+        # The project's pre-authorized pushes and merge, when its owner turned them on.
+        listed["data"].extend(shipping)
+        return listed
 
     def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
         manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])

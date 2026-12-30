@@ -60,6 +60,7 @@ const SERVER_INFO: ServerInfo = {
   ...FALLBACK_SERVER_INFO,
   accounts_enabled: true,
   login_url: "/login",
+  user_directory_available: true,
   sibling_sessions: true,
   enabled_connections: ["mcp"],
   session_title_instructions: true,
@@ -347,6 +348,9 @@ interface SettingsAuditScenario {
   inlineActions?: readonly InlineAction[];
 }
 
+// Settings › Archived shows one list at a time, by its tabs.
+const ON_AGENTS_TAB = "It's on Archived's Agents tab.";
+const ON_SESSIONS_TAB = "It's on Archived's Sessions tab.";
 const ALL_HARNESSES = HARNESS_CARD_ENTRIES.members;
 const ON_DETAIL_PAGE = "It's on the harness's own page.";
 // The grid shows none of the harness pages' rows.
@@ -755,12 +759,12 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
     inlineActions: [
       {
         name: "memory detail error",
-        open: () => userEvent.click(screen.getByRole("button", { name: "View memory" })),
+        open: () => userEvent.click(screen.getByRole("button", { name: "memory-a" })),
         witness: "Could not load memory.",
         states: {
           "managed-memory": ["loaded", "detail-error", "preference-loaded", "path-filter"],
         },
-        close: () => userEvent.click(screen.getByRole("button", { name: "View memory" })),
+        close: () => userEvent.click(screen.getByRole("button", { name: "memory-a" })),
       },
     ],
   },
@@ -1072,6 +1076,7 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
     section: "archived",
     scenario: "web",
     ready: ["Archived planning session"],
+    hides: { "archived-agents": ON_AGENTS_TAB },
     states: { "archived-sessions": ["browsing"] },
     actions: [
       {
@@ -1097,6 +1102,7 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
   {
     section: "archived",
     scenario: "web › list failed",
+    hides: { "archived-agents": ON_AGENTS_TAB },
     // A 400 isn't retried, so the failure shows at once.
     routes: [
       {
@@ -1111,6 +1117,7 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
   {
     section: "archived",
     scenario: "web › expired, in a project, with more pages",
+    hides: { "archived-agents": ON_AGENTS_TAB },
     // Kept 7 days, so the old session is expired; filed in a project; and a page follows.
     setup: () => writeRetentionDays(7),
     routes: [
@@ -1136,6 +1143,49 @@ const SCENARIOS: readonly SettingsAuditScenario[] = [
         origin: "archived-sessions:deleteExpired",
         open: () => userEvent.click(screen.getByRole("button", { name: "Delete expired" })),
         witness: "Delete expired sessions?",
+      },
+    ],
+  },
+  {
+    section: "archived",
+    scenario: "web › agents, one expired",
+    hides: { "archived-sessions": ON_SESSIONS_TAB },
+    path: "/settings/archived?tab=agents",
+    setup: () => writeRetentionDays(7),
+    routes: [
+      {
+        url: "/v1/omni-agents/deleted",
+        body: {
+          data: [
+            {
+              object: "omni_agent",
+              id: "drafts",
+              project_id: "drafts",
+              name: "Drafts desk",
+              description: "",
+              instructions: "",
+              builtin: null,
+              owner: "me@example.com",
+              icon: "",
+              worker_harness: null,
+              created_by: null,
+              promoted: false,
+              parent_id: null,
+              is_new: false,
+              created_at: 0,
+              updated_at: 0,
+              deleted_at: 1,
+            },
+          ],
+        },
+      },
+    ],
+    ready: ["Drafts desk", "Expired"],
+    actions: [
+      {
+        name: "an agent's delete dialog",
+        open: () => userEvent.click(screen.getByRole("button", { name: "Delete agent" })),
+        witness: "Delete agent?",
       },
     ],
   },

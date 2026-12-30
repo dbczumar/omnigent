@@ -121,6 +121,7 @@ export function NewTaskDialog({
       if (chosen.enableFactory) await setFactoryEnabled(chosen.id, true);
       const ticket = await createGlobalTask({
         projectId: chosen.id,
+        ...(chosen.kind === "agent" ? { agentId: chosen.agent?.id ?? chosen.id } : {}),
         title: title.trim(),
         description: description.trim(),
         targetDate: targetDate || null,
@@ -157,15 +158,16 @@ export function NewTaskDialog({
             placeholder="Name your task"
             aria-label="Task title"
             data-testid="new-task-title"
-            className="h-9 px-3 font-heading text-[1.25em] font-[600] md:text-[1.25em]"
+            className="mobile-touch-target h-9 px-3 font-heading text-[1.25em] font-[600] md:text-[1.25em]"
             onChange={(event) => setTitle(event.target.value)}
           />
           <DialogDescription className="sr-only">
             Files a task on the board of the agent or project you assign it to.
           </DialogDescription>
         </DialogHeader>
-        {/* A phone stacks the pickers so each reads in full. */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {/* Priority is a compact chip at the row's end; a phone gives Assign to its own row so
+            the name reads in full, and Target date shares the next with Priority. */}
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
           <Popover
             open={picking}
             onOpenChange={(next) => {
@@ -178,7 +180,7 @@ export function NewTaskDialog({
                 type="button"
                 aria-label="Assign to"
                 data-testid="new-task-assign"
-                className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11"
+                className="col-span-2 flex h-9 min-w-0 items-center gap-2 rounded-md border border-input px-3 text-sm max-md:h-11 md:col-span-1"
               >
                 <span className="text-muted-foreground">Assign to</span>
                 {chosenAgent && <AgentMark icon={chosenAgent.icon} builtin={chosenAgent.builtin} />}
@@ -260,7 +262,7 @@ export function NewTaskDialog({
             <input
               type="date"
               value={targetDate}
-              aria-label="Target date (optional)"
+              aria-label="Target date"
               data-testid="new-task-target-date"
               className={cn(
                 "peer absolute inset-0 size-full min-w-0 rounded-md bg-transparent pr-3 pl-9 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:supports-[-moz-appearance:none]:pl-3",
@@ -280,14 +282,15 @@ export function NewTaskDialog({
                 aria-hidden
                 className="pointer-events-none absolute right-3 left-9 truncate whitespace-nowrap text-muted-foreground peer-focus:hidden md:supports-[-moz-appearance:none]:right-9 md:supports-[-moz-appearance:none]:left-3"
               >
-                Target date (optional)
+                Target date
               </span>
             )}
           </label>
           <PrioritySelect
             value={priority}
             data-testid="new-task-priority"
-            className="mobile-touch-target max-md:w-full max-md:*:data-[slot=select-value]:flex-1"
+            // As tall as the pickers it sits beside.
+            className="mobile-touch-target data-[size=default]:h-9"
             opaqueMenu
             onChange={(next) => {
               setPriority(next);
@@ -324,12 +327,14 @@ export function NewTaskDialog({
         <DialogFooter>
           <Button
             variant="outline"
+            className="mobile-touch-target"
             componentId="global-tasks.new.cancel"
             onClick={() => onOpenChange(false)}
           >
             Cancel
           </Button>
           <Button
+            className="mobile-touch-target"
             componentId="global-tasks.new.create"
             data-testid="new-task-create"
             disabled={!canCreate}

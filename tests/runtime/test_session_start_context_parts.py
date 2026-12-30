@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    HOOK_CONTEXT_CAP_CHARS,
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
     _sections,
+    hook_chunks,
     startup_context_parts,
 )
 
@@ -39,10 +43,14 @@ def test_a_session_start_update_replaces_the_launch_binding_under_its_notice() -
     assert "Sign as Ada." not in binding + rest
 
 
-def test_an_over_cap_session_start_binding_leads_with_the_saved_line() -> None:
+def test_an_over_cap_session_start_binding_arrives_in_pieces_under_the_cap() -> None:
     binding, _ = startup_context_parts("", _guidance("Keep a log. " * 1000))
 
-    assert binding.startswith(SAVED_FULL_TEXT_NOTICE) and "Keep a log." in binding
+    chunks = hook_chunks(binding)
+    assert len(chunks) > 1 and all(len(c) <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
+    assert not any(SAVED_FULL_TEXT_NOTICE in chunk for chunk in chunks)
+    opening = re.compile(r"Omnigent: this context arrives in \d+ blocks; [^\n]*\n\n")
+    assert "".join(opening.sub("", chunk) for chunk in chunks) == binding
 
 
 def _small_launch(rule: str) -> str:

@@ -31,6 +31,7 @@ export interface AgentStatus {
 // renders the red "Failed" pill.
 const RUNNER_DISCONNECT_CODES = new Set([
   "runner_disconnected",
+  "server_restarted",
   "runner_failed_to_start",
   "runner_process_crash",
 ]);

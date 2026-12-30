@@ -23,6 +23,7 @@ from omnigent.server.auth import (
     UnifiedAuthProvider,
 )
 from omnigent.server.feature_flags import resolve_feature_flags
+from omnigent.server.omni_agents import agent_icon
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -132,6 +133,7 @@ async def test_owner_aims_an_automation_at_their_agent(
         "id": agent_id,
         "name": "Triage agent",
         "builtin": None,
+        "icon": agent_icon(agent_id, None, None),
         "can_manage": True,
     }
 

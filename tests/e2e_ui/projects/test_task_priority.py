@@ -104,14 +104,15 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     low = _post(
         base_url,
         f"/v1/projects/{project_id}/tickets",
-        {"title": "Tidy the runbook", "priority": "low"},
+        {"title": "Tidy the runbook", "priority": 4},  # Low
     )
     me = str(low["requested_by"])
 
     page.add_init_script(_RECORD_NOTICES)
     page.goto(f"{base_url}/inbox")
-    not_started = page.get_by_test_id("global-tasks-group-not-started")
-    expect(not_started.get_by_text("Tidy the runbook")).to_be_visible(timeout=60_000)
+    # New tasks nobody has picked up yet wait under To do.
+    to_do = page.get_by_test_id("global-tasks-group-to-do")
+    expect(to_do.get_by_text("Tidy the runbook")).to_be_visible(timeout=60_000)
 
     page.get_by_test_id("global-tasks-new").click()
     dialog = page.get_by_test_id("new-task-dialog")
@@ -127,14 +128,14 @@ def test_an_urgent_task_sorts_first_is_marked_and_its_question_notifies_once(
     dialog.get_by_role("button", name="Create task").click()
     expect(dialog).to_be_hidden(timeout=30_000)
 
-    rows = not_started.locator('[data-testid^="global-task-"]')
+    rows = to_do.locator('[data-testid^="global-task-"]')
     expect(rows).to_have_count(2, timeout=30_000)
     expect(rows.first).to_contain_text("Checkout is down")
     expect(rows.first.get_by_test_id("urgent-mark")).to_be_visible()
     expect(rows.nth(1).get_by_test_id("urgent-mark")).to_have_count(0)
     tickets = httpx.get(f"{base_url}/v1/projects/{project_id}/tickets", timeout=20.0).json()
     urgent = next(t for t in tickets["data"] if t["title"] == "Checkout is down")
-    assert urgent["priority"] == "urgent"
+    assert urgent["priority"] == 1  # Urgent
 
     _ask(db_uri, project_id, str(low["id"]), me, "Keep the old section?")
     _ask(db_uri, project_id, str(urgent["id"]), me, "Roll back or patch forward?")

@@ -71,7 +71,9 @@ import {
   TaskNotice,
 } from "@/components/blocks/StatusBlocks";
 import { SystemMessageView } from "@/components/blocks/SystemMessage";
+import { StoppedTurnLine, useStoppedByPerson } from "@/components/chat/StoppedTurnLine";
 import { ActivityNotice } from "@/components/blocks/TaskActivityMessage";
+import { FiledTaskLine } from "@/components/chat/FiledTaskLine";
 import { TicketUpdatePreview } from "./TicketUpdateCards";
 import { parseTicketUpdateMessage } from "@/lib/ticketUpdateMessage";
 import {
@@ -791,6 +793,7 @@ export function bubbleKey(bubble: Bubble): string {
   if (bubble.kind === "task_notice") return `task_notice:${bubble.itemId}`;
   if (bubble.kind === "routing_decision") return `routing_decision:${bubble.itemId}`;
   if (bubble.kind === "subagent_activity") return `subagent_activity:${bubble.itemId}`;
+  if (bubble.kind === "filed_task") return `filed_task:${bubble.itemId}`;
   return `assistant:${bubble.stableId}`;
 }
 
@@ -1189,9 +1192,20 @@ export const BubbleView = memo(
       return <HarnessSwitchMarker from={bubble.from} to={bubble.to} carried={bubble.carried} />;
     }
     if (bubble.kind === "task_notice")
-      return <TaskNotice text={bubble.text} resolved={bubble.resolved} />;
+      return <TaskNotice text={bubble.text} detail={bubble.detail} resolved={bubble.resolved} />;
     if (bubble.kind === "subagent_activity") {
       return <ActivityNotice data={bubble.data} />;
+    }
+    if (bubble.kind === "filed_task") {
+      return (
+        <FiledTaskLine
+          ticketId={bubble.ticketId}
+          projectId={bubble.projectId}
+          title={bubble.title}
+          source={bubble.source}
+          filedAt={bubble.filedAt}
+        />
+      );
     }
     if (bubble.kind === "routing_decision") {
       return (
@@ -1581,6 +1595,7 @@ function UserBubble({
   // Another session's message is never one: it keeps its sender attribution.
   if (!origin && images.length === 0 && fileChips.length === 0) {
     const parsed = parseSystemMessage(text, { origin: bubble.origin });
+    if (parsed?.kind === "interrupted") return <StoppedTurnLine itemId={bubble.itemId} />;
     if (parsed) return <SystemMessageView message={parsed} />;
   }
   if (ticketUpdate) {
@@ -2037,6 +2052,7 @@ function AssistantBubble({
     [conversationId, continueTurn, isLastAssistant, queryClient],
   );
   const agentName = useOmniAgentName(conversationId);
+  const stoppedByPerson = useStoppedByPerson(bubble.responseId);
 
   if (items.length === 0 && !turnSettings) return null;
 
@@ -2062,6 +2078,7 @@ function AssistantBubble({
   // The latest turn settled on a tool call that never returned, with no reply
   // and no recorded failure: say why where the reply would be, and offer to continue.
   const stoppedEarly =
+    !stoppedByPerson &&
     isLastAssistant &&
     !showsWorking &&
     !hasPendingElicitation &&
@@ -2161,6 +2178,7 @@ function AssistantBubble({
           isLastAssistant &&
           !bubble.continued &&
           !stoppedEarly &&
+          !stoppedByPerson &&
           !hasPendingElicitation && (
             <TurnQuietNotice
               items={mainItems}
@@ -2175,7 +2193,7 @@ function AssistantBubble({
               })}
             />
           )}
-        {bubble.lifecycle === "cancelled" && (
+        {bubble.lifecycle === "cancelled" && !stoppedByPerson && (
           <p
             className="mt-1 flex items-center gap-1 text-sm text-muted-foreground"
             data-testid="assistant-interrupted-indicator"

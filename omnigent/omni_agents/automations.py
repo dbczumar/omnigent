@@ -18,6 +18,7 @@ continued session can hold one per run and no schema change is needed.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import logging
 import re
 import threading
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.priority import priority_level, priority_name
 from omnigent.omni_agents import agent_block, agent_name
+from omnigent.runner.launch_failure import budget_exhausted_message, is_budget_exhausted_reply
 from omnigent.server.scheduled.schedule import (
     is_trigger_automation,
     original_trigger_key,
@@ -58,6 +60,11 @@ SOURCE_TICKET_LABEL_KEY = "source"
 # automation adds to that task while it's open.
 THREAD_TICKET_LABEL_KEY = "thread"
 ADDED_TO_PREFIX = "Added to "
+# A turn the model's budget refused. Its run failed with this code, and the agent's owner
+# hears once per automation and model, keyed by a label on their thread.
+BUDGET_ERROR_CODE = "budget_exhausted"
+BUDGET_OUTCOME_LINE = "Stopped: this model's budget is used up."
+BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 # Open tasks one owner's automations made on an agent's board stay few; the scan for a
 # repeat's task reads at most this many.
 _THREAD_SCAN_MAX = 500
@@ -67,8 +74,9 @@ _THREAD_SCAN_MAX = 500
 # while another is still working would share its turn.
 MATCH_LABEL_PREFIX = "omni_agent.match:"
 MATCH_TRIGGER_PREFIX = "manual:omni_agent_match:"
-# Like the per-minute cap on a task's ungrouped event runs.
-MAX_MATCH_RUNS = 10
+# A check's items each become a task with its own worker, so few run on their own; the
+# rest are named in the check's outcome for the person to pick up.
+MAX_MATCH_RUNS = 3
 
 _LABEL_VALUE_MAX_CHARS = 256
 _TITLE_MAX_CHARS = 160
@@ -80,6 +88,8 @@ _TRANSCRIPT_POLL_S = 1.0
 RESOLVING_CLAIM_STALE_S = 10 * 60
 # How far back the startup sweep looks for runs whose outcome was never recorded.
 _SWEEP_LOOKBACK_S = 24 * 60 * 60
+#: After the startup sweep, how often runs whose recording failed or gave up are retried.
+SWEEP_EVERY_S = 5 * 60
 _SWEEP_RUNS_PER_TASK = 20
 
 # A fire opens a slot; the session it creates on an agent's project fills it with the
@@ -609,6 +619,73 @@ def _file_task(
     return ticket.id
 
 
+def _stop_for_budget(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    conversation_id: str,
+    outcome_key: str,
+) -> None:
+    """End a run whose turn the model's budget refused, and tell the agent's owner why.
+
+    A continued session's run was already ``succeeded`` when its prompt was delivered,
+    so the flip starts from there; a run that failed already is left as it is.
+    """
+    conversation = conversation_store.get_conversation(conversation_id, label_keys=())
+    model = conversation.model_override if conversation is not None else None
+    if task_store is not None:
+        task_store.update_run(
+            run.id,
+            status="failed",
+            finished_at=int(time.time()),
+            error=budget_exhausted_message(None, None),
+            error_code=BUDGET_ERROR_CODE,
+            from_status="succeeded",
+        )
+    conversation_store.set_labels(conversation_id, {outcome_key: BUDGET_OUTCOME_LINE})
+    _notify_owner_of_budget_stop(
+        task=task,
+        project=project,
+        factory=factory,
+        conversation_store=conversation_store,
+        model=model,
+    )
+
+
+def _notify_owner_of_budget_stop(
+    *,
+    task: ScheduledTask,
+    project: Project,
+    factory: FactoryRuntime | None,
+    conversation_store: ConversationStore,
+    model: str | None,
+) -> None:
+    """Put one notice in the agent owner's thread per automation and model."""
+    from omnigent.omni_agents.notice import budget_stop_notice_text, record_budget_stop_notice
+    from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
+
+    agent = OmniAgent.from_project(project)
+    if factory is None or agent is None or not project.user_id:
+        return
+    thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
+        project.user_id, agent
+    )
+    if thread_id is None:
+        return
+    key_source = f"{task.id}:{model or ''}".encode()
+    label_key = BUDGET_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
+    record_budget_stop_notice(
+        conversation_store,
+        thread_id,
+        label_key,
+        budget_stop_notice_text(task.name, model),
+    )
+
+
 def resolve_run_outcome(
     *,
     task: ScheduledTask,
@@ -618,12 +695,19 @@ def resolve_run_outcome(
     project: Project,
     wait_s: float = 0.0,
     require_reply: bool = False,
+    error_code: str | None = None,
+    task_store: ScheduledTaskStore | None = None,
+    require_outcome_line: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
     :param wait_s: How long to wait for the run's reply to reach the server.
     :param require_reply: Record nothing when the session has no reply after its newest
         prompt, which a later turn's end can still bring.
+    :param error_code: The turn's failure code, when it failed; a budget refusal ends the run.
+    :param task_store: Where a run the budget ended is marked failed.
+    :param require_outcome_line: Record nothing until the reply carries the line the brief
+        asks for, so a turn still running isn't closed on an intermediate message.
     :returns: Whether this call recorded the outcome.
     """
     conversation_id = run.conversation_id
@@ -639,12 +723,41 @@ def resolve_run_outcome(
         return False
     try:
         deadline = time.monotonic() + wait_s
+        budget_error = error_code == BUDGET_ERROR_CODE
         reply = _final_reply(conversation_store, conversation_id)
         # A reply without the outcome line may be an intermediate message.
-        while not has_outcome_line(reply) and time.monotonic() < deadline:
+        # A failed turn's code can arrive before its transcript, so wait for it either way:
+        # the guard below reads the turn's own prompt.
+        while (
+            not (has_outcome_line(reply) or is_budget_exhausted_reply(reply))
+            and time.monotonic() < deadline
+        ):
             time.sleep(_TRANSCRIPT_POLL_S)
             reply = _final_reply(conversation_store, conversation_id)
-        if require_reply and reply is None:
+        if budget_error or is_budget_exhausted_reply(reply):
+            if not is_agent_run_turn(conversation_store, conversation_id):
+                # A person's own turn ran out of budget, so this run didn't end on it.
+                conversation_store.delete_label(conversation_id, resolving_key)
+                return False
+            _stop_for_budget(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                conversation_id=conversation_id,
+                outcome_key=outcome_key,
+            )
+            return True
+        # A later sweep reads whatever turn the session is on, which may be a person's own.
+        if (
+            (require_reply and reply is None)
+            or (require_outcome_line and not has_outcome_line(reply))
+            or (
+                require_outcome_line and not is_agent_run_turn(conversation_store, conversation_id)
+            )
+        ):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
         source = match_source(run.trigger_key)
@@ -669,8 +782,12 @@ def resolve_run_outcome(
         thread = run_thread(run, reply)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
+        # A ticket named by an attempt that failed before recording its outcome.
+        named = conversation_store.get_labels(conversation_id, (ticket_key,)).get(ticket_key)
         open_task = _find_open_task(factory, project, task, thread, title)
-        if open_task is not None and _added_to_task(
+        if named is not None and (open_task is None or open_task.id != named):
+            labels[ticket_key] = named
+        elif open_task is not None and _added_to_task(
             factory,
             project,
             open_task,
@@ -691,6 +808,8 @@ def resolve_run_outcome(
                 labels[ticket_key] = _file_task(
                     factory, project, task, outcome, conversation_id, thread
                 )
+                # Named at once, so a retry after a failed write below doesn't file it again.
+                conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
@@ -828,12 +947,16 @@ def sweep_unrecorded_outcomes(
     conversation_store: ConversationStore,
     factory: FactoryRuntime | None,
     now: float | None = None,
+    require_outcome_line: bool = False,
 ) -> int:
     """Record the outcome of recent agent runs that finished without one.
 
     A restart can stop a recording midway, leaving its claim behind, or before it
-    starts. Run once claims from before the restart are stale.
+    starts; first run once claims from before the restart are stale. A recording can
+    also fail, or give up waiting for a slow reply, while the server runs, so it's
+    run again on a timer, then recording only replies that end the way the brief asks.
 
+    :param require_outcome_line: Passed to :func:`resolve_run_outcome`.
     :returns: How many outcomes it recorded.
     """
     from omnigent.db.db_models import workspace_scope
@@ -865,6 +988,8 @@ def sweep_unrecorded_outcomes(
                             factory=factory,
                             project=project,
                             require_reply=True,
+                            task_store=task_store,
+                            require_outcome_line=require_outcome_line,
                         )
                     ):
                         recorded += 1
@@ -873,29 +998,57 @@ def sweep_unrecorded_outcomes(
     return recorded
 
 
+class OutcomeSweep:
+    """The outcome sweep's thread: once after startup, then every :data:`SWEEP_EVERY_S`."""
+
+    def __init__(self, sweep: Callable[[bool], None], *, first_s: float, every_s: float) -> None:
+        self._sweep = sweep
+        self._first_s = first_s
+        self._every_s = every_s
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="omni-agent-outcome-sweep", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def cancel(self) -> None:
+        self._stopped.set()
+
+    def _run(self) -> None:
+        if self._stopped.wait(self._first_s):
+            return
+        self._sweep(False)
+        while not self._stopped.wait(self._every_s):
+            self._sweep(True)
+
+
 def start_outcome_sweep(
     *,
     task_store: ScheduledTaskStore,
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
-) -> threading.Timer:
-    """Run :func:`sweep_unrecorded_outcomes` once, after claims from before startup go stale."""
+    every_s: float = SWEEP_EVERY_S,
+) -> OutcomeSweep:
+    """Run :func:`sweep_unrecorded_outcomes` after claims from before startup go stale, then
+    again every *every_s*.
+    """
 
-    def sweep() -> None:
+    def sweep(require_outcome_line: bool) -> None:
         try:
             sweep_unrecorded_outcomes(
                 task_store=task_store,
                 conversation_store=conversation_store,
                 factory=factory_getter(),
+                require_outcome_line=require_outcome_line,
             )
         except Exception:
             _logger.exception("omni agent: the run outcome sweep failed")
 
-    timer = threading.Timer(RESOLVING_CLAIM_STALE_S, sweep)
-    timer.name = "omni-agent-outcome-sweep"
-    timer.daemon = True
-    timer.start()
-    return timer
+    outcome_sweep = OutcomeSweep(sweep, first_s=RESOLVING_CLAIM_STALE_S, every_s=every_s)
+    outcome_sweep.start()
+    return outcome_sweep
 
 
 def run_finished_hook(
@@ -903,6 +1056,7 @@ def run_finished_hook(
     get_task: Callable[[str], ScheduledTask | None],
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
+    task_store: ScheduledTaskStore | None = None,
 ) -> Callable[[ScheduledTaskRun], None]:
     """Build the hook the run-completion path calls when a run succeeds.
 
@@ -917,6 +1071,7 @@ def run_finished_hook(
             conversation_store=conversation_store,
             factory=factory_getter(),
             require_reply=False,
+            task_store=task_store,
         )
 
     return on_finished
@@ -928,15 +1083,19 @@ def turn_ended_hook(
     get_run: Callable[[str], ScheduledTaskRun | None],
     conversation_store: ConversationStore,
     factory_getter: Callable[[], FactoryRuntime | None],
-) -> Callable[[str], None]:
+    task_store: ScheduledTaskStore | None = None,
+) -> Callable[[str, str, str | None], None]:
     """Build the hook that records a continued session's run when the session's turn ends.
 
     Such a run succeeds once its prompt is delivered, so the run-completion path never
-    sees its end. The session names its newest run in a label.
+    sees its end. The session names its newest run in a label. A failed turn is recorded
+    only when the model's budget refused it.
     """
     from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
-    def on_turn_ended(conversation_id: str) -> None:
+    def on_turn_ended(
+        conversation_id: str, run_status: str = "succeeded", error_code: str | None = None
+    ) -> None:
         run_id = conversation_store.get_labels(
             conversation_id, (SCHEDULED_TASK_RUN_LABEL_KEY,)
         ).get(SCHEDULED_TASK_RUN_LABEL_KEY)
@@ -946,7 +1105,12 @@ def turn_ended_hook(
         if conversation_store.get_labels(conversation_id, (outcome_key,)):
             return
         run = get_run(run_id)
-        if run is None or run.status != "succeeded" or run.conversation_id != conversation_id:
+        if run is None or run.conversation_id != conversation_id:
+            return
+        if run_status == "failed":
+            if error_code != BUDGET_ERROR_CODE:
+                return
+        elif run.status != "succeeded":
             return
         _record_in_background(
             run,
@@ -954,6 +1118,8 @@ def turn_ended_hook(
             conversation_store=conversation_store,
             factory=factory_getter(),
             require_reply=True,
+            error_code=error_code,
+            task_store=task_store,
         )
 
     return on_turn_ended
@@ -966,6 +1132,8 @@ def _record_in_background(
     conversation_store: ConversationStore,
     factory: FactoryRuntime | None,
     require_reply: bool,
+    error_code: str | None = None,
+    task_store: ScheduledTaskStore | None = None,
 ) -> None:
     """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
     task = get_task(run.scheduled_task_id)
@@ -990,6 +1158,8 @@ def _record_in_background(
                 project=project,
                 wait_s=_TRANSCRIPT_WAIT_S,
                 require_reply=require_reply,
+                error_code=error_code,
+                task_store=task_store,
             ),
         ),
         name=f"omni-agent-outcome-{run.id}",
@@ -1043,12 +1213,15 @@ def task_agent_fields(
         or agent_level(factory, agent_project, viewer) is None
     ):
         return {"omni_agent_id": None, "omni_agent": None}
+    from omnigent.server.omni_agents import agent_icon
+
     return {
         "omni_agent_id": agent_project.id,
         "omni_agent": {
             "id": agent_project.id,
             "name": agent_name(agent_project.name, agent_project.config),
             "builtin": block.get("builtin"),
+            "icon": agent_icon(agent_project.id, block.get("builtin"), block.get("icon")),
             "can_manage": can_manage_agent(factory, agent_project, viewer),
         },
     }

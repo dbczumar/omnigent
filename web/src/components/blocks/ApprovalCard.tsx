@@ -322,7 +322,7 @@ function CommandPrefixButton({
           className={cn(
             "min-w-0 shrink-[1000] truncate rounded bg-muted px-1 font-mono",
             WRAP_IN_NARROW_LAYOUT_CLASS,
-            "mobile-app:break-all",
+            "mobile-app:wrap-anywhere",
           )}
         >
           {prefix}
@@ -393,7 +393,7 @@ function ShellCommandView({
           {subject.fields.map((field) => (
             <Fragment key={field.name}>
               <dt className="font-mono text-muted-foreground">{field.name}</dt>
-              <dd className="min-w-0 break-all">{field.value}</dd>
+              <dd className="min-w-0 wrap-anywhere">{field.value}</dd>
             </Fragment>
           ))}
         </dl>
@@ -447,7 +447,7 @@ function WorkingDirectory({ cwd }: { cwd: string }) {
   return (
     <span className="text-sm" data-testid="approval-card-cwd">
       <span className="text-muted-foreground">cwd: </span>
-      <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">{cwd}</code>
+      <code className="rounded bg-muted px-1 py-0.5 font-mono wrap-anywhere">{cwd}</code>
     </span>
   );
 }
@@ -774,7 +774,7 @@ export function ApprovalCard({
       <ul className="flex flex-col gap-1">
         {permissionDirectories!.map((directory) => (
           <li key={directory}>
-            <code className="font-mono whitespace-pre-wrap break-all">{directory}</code>
+            <code className="font-mono whitespace-pre-wrap wrap-anywhere">{directory}</code>
           </li>
         ))}
       </ul>
@@ -1146,6 +1146,37 @@ export function ApprovalCard({
       label = isExitPlanMode ? "Plan approved" : "Approved";
     }
 
+    // A plain approve or reject collapses to one muted line in the chat, so the
+    // transcript keeps a record of what was proposed. Cards that carry more than the
+    // gated message (a sub-agent requester, a directory list, an Antigravity action
+    // description) keep their full body, and so does the inbox, which has its own look.
+    const plainVerdict =
+      inChat &&
+      !isAskUserQuestion &&
+      !isExitPlanMode &&
+      !isCodexCommandApproval &&
+      !hasPermissionDirectories &&
+      !requester &&
+      !agyPermission?.actionDescription &&
+      (label === "Rejected" || label === "Approved");
+    if (plainVerdict) {
+      return (
+        <div
+          data-testid="approval-card"
+          data-state="responded"
+          data-verdict={label === "Rejected" ? "declined" : "approved"}
+          className={cn(
+            "not-prose flex w-full min-w-0 flex-wrap items-baseline gap-x-1 py-2 text-sm text-muted-foreground",
+            className,
+          )}
+        >
+          <span>{label === "Rejected" ? "Declined:" : "Approved:"}</span>{" "}
+          <ElicitationMessage message={message} className="whitespace-pre-line" />
+          {policyLabel && <span> · {policyLabel}</span>}
+        </div>
+      );
+    }
+
     // The gating message ("Claude wants to call **AskUserQuestion**") is
     // written in pending tense. On a question or plan card the ask has
     // already happened and the user answered it, so echoing it reads as
@@ -1194,7 +1225,7 @@ export function ApprovalCard({
                 {acceptedWithExecPolicy && execPolicyPrefix && (
                   <span>
                     Remembered command prefix:{" "}
-                    <code className="inline-block max-h-64 overflow-y-auto break-all rounded bg-muted px-1 align-top font-mono text-sm">
+                    <code className="inline-block max-h-64 overflow-y-auto wrap-anywhere rounded bg-muted px-1 align-top font-mono text-sm">
                       {execPolicyPrefix}
                     </code>
                   </span>

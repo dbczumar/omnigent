@@ -986,6 +986,29 @@ class SlashCommandData(BaseModel):
     )
 
 
+class ApprovalVerdictData(BaseModel):
+    """
+    Data payload for a person's answer to an approval card.
+
+    The card itself rides an elicitation, which is never persisted, so
+    without this item a reload loses what was approved or declined.
+    Listed in :data:`NON_CONTENT_ITEM_TYPES`: it is display-only and
+    never reaches the model.
+
+    :param elicitation_id: The answered elicitation's id, e.g.
+        ``"elicit_abc123"``.
+    :param action: ``"accept"`` or ``"decline"``.
+    :param request: The ``response.elicitation_request`` event the card
+        was built from, so the transcript rebuilds the same card.
+    :param content: The form content submitted with the answer, if any.
+    """
+
+    elicitation_id: str
+    action: Literal["accept", "decline"]
+    request: dict[str, Any]
+    content: dict[str, Any] | None = None
+
+
 ItemData = (
     MessageData
     | FunctionCallData
@@ -998,6 +1021,7 @@ ItemData = (
     | RoutingDecisionData
     | SlashCommandData
     | TerminalCommandData
+    | ApprovalVerdictData
 )
 
 ITEM_TYPE_TO_DATA_CLS: dict[str, type[BaseModel]] = {
@@ -1012,6 +1036,7 @@ ITEM_TYPE_TO_DATA_CLS: dict[str, type[BaseModel]] = {
     "routing_decision": RoutingDecisionData,
     "slash_command": SlashCommandData,
     "terminal_command": TerminalCommandData,
+    "approval_verdict": ApprovalVerdictData,
 }
 
 # Item types that are metadata / lifecycle events — not content
@@ -1025,6 +1050,7 @@ NON_CONTENT_ITEM_TYPES: frozenset[str] = frozenset(
         "routing_decision",
         "slash_command",
         "terminal_command",
+        "approval_verdict",
     }
 )
 
@@ -1095,6 +1121,10 @@ class NewConversationItem(BaseModel):
     stable_id: str | None = None
     status: Literal["completed", "in_progress", "incomplete", "failed"] = "completed"
     replaces_pending_id: str | None = Field(default=None, exclude=True)
+    # When the content was produced, for an item persisted after its turn's
+    # output arrives late (a runner that delivers a turn's end after the server
+    # restarts). ``None`` stamps the append time. Not part of the item's payload.
+    created_at: int | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def check_type_matches_data(self) -> NewConversationItem:

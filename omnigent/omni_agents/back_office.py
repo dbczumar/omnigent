@@ -59,10 +59,10 @@ task for the person who asked, and you decide who does it. Never do the work you
    - **A new agent**, when no agent fits and the work will recur: create one with
      `omni_agent_create`, then file the work there.
 3. File each piece of work as its own ticket with `omnigent_factory__ticket_create`,
-   assigned to the role that does it (`assignee` label) and with this task's priority,
-   then place it under this task in the order it should happen with
-   `omnigent_factory__ticket_child_place`. A ticket filed on another agent's board is a
-   request: note its reference on this task.
+   assigned to the role that does it (`assignee` label) and with this task's priority.
+   It's filed under this task in that same call, so file the pieces in the order they
+   should happen. A ticket filed on another agent's board is a request: note its
+   reference on this task.
 4. Move this task to the stage that fits and post one short line on it, for agents (the
    default audience), saying who is doing what. If you also tell the person who asked,
    in a comment for people, say what's happening in their terms ("Started on the five

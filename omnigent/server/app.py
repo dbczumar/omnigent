@@ -13,7 +13,6 @@ import os
 import posixpath
 import re
 import tarfile
-import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, suppress
@@ -95,10 +94,12 @@ from omnigent.harness_plugins import (
 )
 from omnigent.host.launch_audit import request_client_audit_attributes
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
+from omnigent.omni_agents import agent_block as omni_agent_block
 from omnigent.omni_agents import automations as omni_agent_automations
 from omnigent.omni_agents import board_sources as omni_board_sources
 from omnigent.omni_agents.board_sources import BoardSourcesHook
 from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.memory import personal_root
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.project_leads import ProjectLeadTools
 from omnigent.omni_agents.routes import create_omni_activation_router
@@ -226,6 +227,7 @@ from omnigent.server.routes.session_policies import create_session_policies_rout
 from omnigent.server.routes.sessions import (
     CLIENT_SESSION_EVENT_TYPES,
     SessionLiveness,
+    announce_automations_changed,
     announce_hosts_changed,
     announce_projects_changed,
     create_sessions_router,
@@ -239,6 +241,7 @@ from omnigent.server.routes.terminal_attach import create_terminal_attach_router
 from omnigent.server.routes.usage import create_usage_router
 from omnigent.server.routes.user_settings import create_user_settings_router
 from omnigent.server.routes.workflow_permissions import stores_workflow_grants
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import (
     TRANSIENT_REJECTION_STATUSES,
     RunnerSessionInitializer,
@@ -291,6 +294,7 @@ from omnigent.stores.project_store.access import (
 )
 from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 from omnigent.stores.scheduled_task_store.dispatch import ScheduledTaskDispatchStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import set_automation_change_listener
 from omnigent.stores.space_store import SpaceStore
 from omnigent.stores.user_settings_store import (
     open_user_settings_store,
@@ -304,6 +308,7 @@ if TYPE_CHECKING:
     from omnigent.db.utils import SchemaOptions
     from omnigent.entities import Agent, Conversation, ScheduledTask
     from omnigent.inner.native_attachments import FilesystemAttachmentPolicy
+    from omnigent.omni_agents.automations import OutcomeSweep
     from omnigent.onboarding.acp_auth import AcpAgentEntry
     from omnigent.planes.api import (
         RoleSessions,
@@ -320,6 +325,29 @@ _HOST_HOLD_SNAPSHOT_BATCH_SIZE = 128
 # The ``Retry-After`` a ``RATE_LIMITED`` error sends when the limit gave no hint, and
 # the most it sends: 60 s, matching its "try again in a minute".
 _RATE_LIMITED_RETRY_AFTER_S = 60
+
+
+def _omni_agent_memory_root(app: FastAPI, conversation: "Conversation") -> str | None:
+    """The memory subtree a session on an Omni Agent's board keeps to, else ``None``.
+
+    A helper session isn't filed in a project itself, so the nearest filing in its
+    lineage decides; one whose lineage can't be read is refused.
+    """
+    factory = getattr(app.state, "factory", None)
+    if factory is None:
+        return None
+    resolved, project_id = app.state.agent_session_scope.filed_project(conversation.id)
+    if not resolved:
+        raise OmnigentError(
+            "This session's parent sessions can't be read, so its memory is unavailable",
+            code=ErrorCode.FORBIDDEN,
+        )
+    if project_id is None:
+        return None
+    project = factory.project(project_id, refresh_gate=False)
+    if project is None or omni_agent_block(project.config) is None:
+        return None
+    return personal_root(project.id)
 
 
 def _rate_limited_retry_after_s(exc: OmnigentError) -> int:
@@ -399,6 +427,11 @@ class ServerInfoResponse(BaseModel):
     managed_sandboxes_enabled: bool
     factory_ticket_events_newest_first: bool = False
     durable_initial_input: bool = False
+    # Whether this server mounts its built-in user directory (``GET /auth/users``
+    # and the routes beside it), which the web app's Members page reads.
+    user_directory_available: bool
+    #: Whether a create bound to a host saves its ``initial_input`` like a managed one.
+    durable_host_initial_input: bool = False
     ticket_activity_push: bool = False
     factory_project_updates: bool = False
     # Whether the per-project updates socket pushes ``settings_changed`` for ``changes``.
@@ -730,7 +763,7 @@ def _match_run_requester(
 
 
 # Clients compare a stalled turn's last work against this to tell a restart cut it off.
-_SERVER_STARTED_AT = time.time()
+_SERVER_STARTED_AT = shutdown_state.SERVER_STARTED_AT
 
 
 def _server_version() -> str:
@@ -2768,6 +2801,8 @@ def create_app(
     harness_install: bool | Callable[[], bool] | None = None,
     mcp_disabled_servers: bool | Callable[[], bool] | None = None,
     comment_sharing: bool | Callable[[], bool] | None = None,
+    peer_session_messaging: bool | Callable[[], bool] | None = None,
+    sibling_session_destinations: str | Callable[[], str] | None = None,
     server_config: dict[str, Any] | None = None,
     feature_flags: FeatureFlags | None = None,
     extension_state: ExtensionPluginState | None = None,
@@ -3073,6 +3108,16 @@ def create_app(
         ``comment_sharing_enabled``.
         Rollback order: see the ``3fd1939f09ed`` migration docstring. An older
         build treats level 5 as owner access.
+    :param peer_session_messaging: Whether sessions may message other sessions,
+        within the ``session_orchestration`` and ``peer_session_messaging``
+        features. ``None`` uses the admin-editable file setting (default on); a
+        static bool or a zero-arg callable resolved per request is authoritative,
+        so ``GET /v1/sharing`` reports it as not editable and ``PUT`` rejects it.
+    :param sibling_session_destinations: Where nested agents may run:
+        ``"current_host"``, ``"current_host_or_new_sandbox"`` or ``"any_host"``.
+        Same shape as ``peer_session_messaging``: ``None`` uses the admin-editable
+        file setting (default ``any_host``); a static value or callable is
+        authoritative. An unknown value limits nested agents to the current host.
     :param server_config: Resolved non-secret server settings. The optional
         ``session_title_instructions`` string augments the isolated automatic
         title prompt. ``None`` loads the standard server config.
@@ -3697,7 +3742,7 @@ def create_app(
 
         # The release flag selects one scheduler for the lifetime of this server.
         scheduler_start_retry: asyncio.Task[None] | None = None
-        outcome_sweep: threading.Timer | None = None
+        outcome_sweep: OutcomeSweep | None = None
         scheduled_task_scheduler: ScheduledTaskScheduler | PersistentTaskScheduler | None = None
         session_triggers.configure(
             scheduled_task_store if automations_enabled and automations_v2_enabled else None,
@@ -3744,6 +3789,7 @@ def create_app(
                 project_store=project_store,
                 single_user_owner=RESERVED_USER_LOCAL if auth_provider is not None else None,
                 host_reconnect_grace_s=dispatch_config.host_reconnect_grace_seconds,
+                server_started_at=_SERVER_STARTED_AT,
             )
             if not automations_v2_enabled:
                 # Legacy Run now uses this fire path, including for paused tasks.
@@ -4017,6 +4063,9 @@ def create_app(
                 conversation_store,
                 app.state.turn_delivery,
                 reconcile=ticket_workers.reconcile if ticket_workers is not None else None,
+                replace_worker=(
+                    ticket_workers.replace_worker if ticket_workers is not None else None
+                ),
                 start_role=ticket_workers.start_role if ticket_workers is not None else None,
                 resume_inputs=(
                     partial(app.state.session_inputs.deliver_pending, app)
@@ -4617,6 +4666,8 @@ def create_app(
     )
 
     app.state.scheduled_task_store = scheduled_task_store
+    # Every automation write flushes through the store, so this one listener announces them all.
+    set_automation_change_listener(announce_automations_changed)
     # Read when a run's session launches another, which gets the automation's policies.
     app.state.policy_store = policy_store
     app.state.proactive_provisioner = ProactiveProvisioner()
@@ -4885,10 +4936,43 @@ def create_app(
         read_sibling_session_destinations_override,
     )
 
-    def _resolve_sibling_session_destinations() -> SiblingSessionDestinations:
-        return read_sibling_session_destinations_override() or SiblingSessionDestinations.ANY_HOST
+    if sibling_session_destinations is None:
 
-    app.state.sibling_session_destinations = _resolve_sibling_session_destinations
+        def _resolve_sibling_session_destinations() -> SiblingSessionDestinations:
+            override = read_sibling_session_destinations_override()
+            return override or SiblingSessionDestinations.ANY_HOST
+
+        app.state.sibling_session_destinations = _resolve_sibling_session_destinations
+    elif callable(sibling_session_destinations):
+        _sibling_callable = sibling_session_destinations
+        app.state.sibling_session_destinations = lambda: SiblingSessionDestinations.coerce(
+            _sibling_callable()
+        )
+    else:
+        _sibling_static = SiblingSessionDestinations.coerce(sibling_session_destinations)
+        app.state.sibling_session_destinations = lambda: _sibling_static
+    app.state.sibling_session_destinations_writable = sibling_session_destinations is None
+    from omnigent.server.sharing_settings import (
+        peer_session_messaging_available,
+        peer_session_messaging_enabled,
+    )
+
+    # Deployment limits still apply under a pinned setting.
+    if peer_session_messaging is None:
+        app.state.peer_session_messaging = lambda: peer_session_messaging_enabled(
+            app.state.feature_flags
+        )
+    elif callable(peer_session_messaging):
+        _peer_callable = peer_session_messaging
+        app.state.peer_session_messaging = lambda: (
+            peer_session_messaging_available(app.state.feature_flags) and bool(_peer_callable())
+        )
+    else:
+        _peer_static = bool(peer_session_messaging)
+        app.state.peer_session_messaging = lambda: (
+            peer_session_messaging_available(app.state.feature_flags) and _peer_static
+        )
+    app.state.peer_session_messaging_writable = peer_session_messaging is None
     from omnigent.server.server_config import parse_filesystem_attachment_policy
 
     if callable(filesystem_attachment_allowed_extensions):
@@ -4993,6 +5077,7 @@ def create_app(
                 get_task=scheduled_task_store.get,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         session_live_state.add_turn_ended_hook(
@@ -5001,6 +5086,7 @@ def create_app(
                 get_run=scheduled_task_store.get_run,
                 conversation_store=conversation_store,
                 factory_getter=lambda: getattr(app.state, "factory", None),
+                task_store=scheduled_task_store,
             )
         )
         from omnigent.omni_agents.launch_defaults import (
@@ -5011,7 +5097,12 @@ def create_app(
         reset_answered_models()
         # An agent's new sessions start on the model its sessions are answering on.
         session_live_state.add_turn_ended_hook(
-            lambda conversation_id: note_answered_turn(conversation_store, conversation_id)
+            # Only an answered turn says which model the agent's sessions answer on.
+            lambda conversation_id, run_status, _error_code: (
+                note_answered_turn(conversation_store, conversation_id)
+                if run_status == "succeeded"
+                else None
+            )
         )
 
         def _note_run_answered(run: Any) -> None:
@@ -5989,6 +6080,8 @@ def create_app(
                 "factory_ticket_events_newest_first": app.state.factory is not None
                 and app.state.feature_flags.may_be_enabled(Feature.FACTORY),
                 "durable_initial_input": startup_inputs is not None,
+                "user_directory_available": app.state.user_directory_available,
+                "durable_host_initial_input": factory_inputs is not None,
                 "ticket_activity_push": (
                     app.state.factory is not None and app.state.factory.may_be_enabled()
                 ),
@@ -6262,6 +6355,7 @@ def create_app(
             register_session_unarchive=lambda handler: setattr(
                 app.state, "session_unarchive", handler
             ),
+            register_session_delete=lambda handler: setattr(app.state, "session_delete", handler),
             register_role_session_replace=(
                 lambda handler: setattr(app.state, "role_session_replace", handler)
             )
@@ -6313,6 +6407,7 @@ def create_app(
         create_usage_router(
             conversation_store,
             auth_provider=auth_provider,
+            permission_store=permission_store,
             feature_flags=resolved_feature_flags,
         ),
         prefix="/v1",
@@ -6628,6 +6723,7 @@ def create_app(
                 conversation_store=conversation_store,
                 permission_store=permission_store,
                 user_settings_store=user_settings_store,
+                agent_root=lambda conversation: _omni_agent_memory_root(app, conversation),
             ),
             prefix="/v1",
             tags=["memory"],
@@ -7402,6 +7498,8 @@ def create_app(
         # cancel any pending disconnect-grace timer so it can't re-run the
         # disconnect reconciliation on top of it.
         _cancel_disconnect_grace(runner_id)
+        # Nor may the connect watchdog replace the crash report with its own reason.
+        runner_connect_watchdog.disarm(runner_id)
         # Host connection evidence survives tunnel moves between replicas. Older
         # hosts fall back to this replica's observed liveness.
         runner_ran = (
@@ -7430,6 +7528,168 @@ def create_app(
             host_session_recoverer=host_session_recoverer,
             interrupted_at=int(time.time()),
         )
+
+    async def _relaunch_never_connected_once(
+        runner_id: str, conv: "Conversation"
+    ) -> tuple[str, str | None]:
+        """Relaunch a silent runner once on its own host and say what the caller must do.
+
+        Returns ``(outcome, rotated_runner_id)``. ``"relaunched"``: the relaunch was acknowledged
+        and its watchdog is armed. ``"stale"``: the session moved on, stopped, archived, or
+        connected since the expiry, so nothing is failed. ``"fail"``: not relaunchable, so the
+        sessions are failed as first seen. ``"fail_relaunch"``: a relaunch was sent and did not
+        start; only the binding it rotated to (``rotated_runner_id``) is failed.
+
+        The guard is the session's label, not in-memory state, so a restart or another replica
+        reads the same answer.
+
+        :param runner_id: The silent runner's id, e.g. ``"runner_token_abc123..."``.
+        :param conv: The session bound to it, as the expiry found it.
+        """
+        from omnigent.server.routes._sessions.helpers import (
+            _resolve_harness,
+            note_runner_auto_relaunched,
+        )
+        from omnigent.server.routes.sessions import (
+            _intentional_stop_sessions,
+            _launch_runner_on_host,
+            _session_status_cache,
+        )
+        from omnigent.server.runner_connect_watchdog import (
+            RUNNER_AUTO_RELAUNCH_LABEL_KEY,
+            RUNNER_CONNECT_BOUND_S,
+            runner_connect_watchdog,
+        )
+        from omnigent.stores.conversation_store import runner_seen_is_fresh
+
+        if conv.kind == "sub_agent" or conv.host_id is None:
+            return "fail", None
+        # Re-read: a stop, archive, delete or new launch may have landed since the expiry.
+        fresh = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
+        if (
+            fresh is None
+            or fresh.archived
+            or fresh.kind == "sub_agent"
+            or fresh.runner_id != runner_id
+            # A session its own launch already failed stays failed; only a live launch is retried.
+            or _session_status_cache.get(conv.id, fresh.live_status) == "failed"
+            or _intentional_stop_sessions.get(conv.id) == runner_id
+            or runner_exit_reports.was_connected(runner_id)
+            or session_live_state.last_liveness_stamp(runner_id) is not None
+            or runner_seen_is_fresh(fresh.runner_last_seen)
+        ):
+            return "stale", None
+        if fresh.labels.get(RUNNER_AUTO_RELAUNCH_LABEL_KEY) == runner_id:
+            return "fail", None
+        host_conn = host_registry.get(fresh.host_id)
+        host = (
+            await asyncio.to_thread(host_store.get_host, fresh.host_id)
+            if host_store is not None
+            else None
+        )
+        if host_conn is None or (host_store is not None and host is None):
+            return "fail", None
+        harness = await asyncio.to_thread(_resolve_harness, fresh)
+        readiness = host_conn.hello.configured_harnesses
+        if harness and isinstance(readiness, dict) and readiness.get(harness) is False:
+            return "fail", None
+        try:
+            attempt = await _launch_runner_on_host(
+                fresh, conversation_store, host_registry, host_conn
+            )
+            if attempt.error_code in (
+                "session_binding_changed",
+                "session_not_found",
+                "recovery_cancelled",
+            ):
+                # Another flight owns the binding now; it is that flight's to settle.
+                return "stale", None
+            if attempt.error_code is None and attempt.runner_id not in ("", runner_id):
+                # Recorded before the relaunch can expire, so its own expiry sees the guard.
+                await asyncio.to_thread(
+                    conversation_store.set_labels,
+                    fresh.id,
+                    {RUNNER_AUTO_RELAUNCH_LABEL_KEY: attempt.runner_id},
+                )
+            if attempt.error_code is not None or not attempt.acknowledged:
+                # Its watchdog may still be armed (ack timeout); the failure below supersedes it.
+                runner_connect_watchdog.disarm(attempt.runner_id)
+                return "fail_relaunch", attempt.runner_id
+        except Exception:  # Never leave the session connecting past its bound.
+            _logger.warning("Runner relaunch failed for session %s", conv.id, exc_info=True)
+            current = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
+            if current is None or current.runner_id == runner_id:
+                return "fail", None
+            runner_connect_watchdog.disarm(current.runner_id)
+            return "fail_relaunch", current.runner_id
+        await note_runner_auto_relaunched(
+            fresh,
+            conversation_store,
+            host_name=host.name if host is not None else "its host",
+            bound_minutes=int(RUNNER_CONNECT_BOUND_S // 60),
+        )
+        return "relaunched", attempt.runner_id
+
+    async def _on_runner_never_connected(runner_id: str) -> None:
+        """Relaunch a silent runner once, then fail its sessions if it still does not connect.
+
+        The first silence relaunches the runner on the same host with no person involved.
+        A second one, or a host that cannot take the relaunch, fails the session: it shows
+        the failure with the host's name, so the owner knows to restart it or pick another
+        host. A runner seen on any replica, or one that ran, is left alone.
+
+        :param runner_id: The launched runner's id, e.g. ``"runner_token_abc123..."``.
+        """
+        from omnigent.server.routes.sessions import _mark_runner_sessions_offline
+        from omnigent.server.runner_connect_watchdog import RUNNER_CONNECT_BOUND_S
+        from omnigent.server.schemas import ErrorDetail
+        from omnigent.stores.conversation_store import runner_seen_is_fresh
+
+        if runner_exit_reports.was_connected(runner_id):
+            return
+        if session_live_state.last_liveness_stamp(runner_id) is not None:
+            return
+        affected = await asyncio.to_thread(
+            conversation_store.list_conversations_by_runner_id, runner_id
+        )
+        waiting = [conv for conv in affected if not runner_seen_is_fresh(conv.runner_last_seen)]
+        if not waiting:
+            return
+        if len(waiting) == 1:
+            outcome, rotated = await _relaunch_never_connected_once(runner_id, waiting[0])
+            if outcome in ("relaunched", "stale"):
+                return
+            if outcome == "fail_relaunch":
+                # Fail only the binding this relaunch rotated to, and only if it still holds.
+                current = await asyncio.to_thread(
+                    conversation_store.get_conversation, waiting[0].id
+                )
+                if current is None or current.runner_id != rotated:
+                    return
+                waiting = [current]
+        host = (
+            await asyncio.to_thread(host_store.get_host, waiting[0].host_id or "")
+            if host_store is not None
+            else None
+        )
+        host_name = host.name if host is not None else "its host"
+        minutes = int(RUNNER_CONNECT_BOUND_S // 60)
+        await _mark_runner_sessions_offline(
+            waiting,
+            ErrorDetail(
+                code="runner_failed_to_start",
+                message=(
+                    f"The runner on {host_name} didn't start within {minutes} minutes. "
+                    "Restart it, or pick another host."
+                ),
+            ),
+            conversation_store,
+            fail_idle_top_level=True,
+            host_session_recoverer=host_session_recoverer,
+            interrupted_at=int(time.time()),
+        )
+
+    runner_connect_watchdog.configure(_on_runner_never_connected)
 
     def _runner_runs_no_turn(response: httpx.Response) -> bool:
         """Whether a session-init reply says a fresh runtime has no turn running for it.
@@ -7465,6 +7725,7 @@ def create_app(
             _host_recovery_owns_turn,
             _publish_turn_lost_with_runner,
             _record_turn_lost_with_runner,
+            turn_started_at_or_none,
         )
         from omnigent.server.routes.sessions import (
             _ensure_runner_relay,
@@ -7475,6 +7736,7 @@ def create_app(
 
         if tunnel_registry.get(runner_id) is not connection:
             return
+        runner_connect_watchdog.disarm(runner_id)
         # Status edges applied after this point come from work on this connection.
         connect_intake = _next_status_intake()
         _logger.info(
@@ -7769,15 +8031,24 @@ def create_app(
                                 owner = await asyncio.to_thread(
                                     conversation_store.get_conversation, conv.id
                                 )
-                        # No await from here to the publish.
-                        failure = (
-                            _publish_turn_lost_with_runner(conv.id, status_intake=connect_intake)
-                            if owner is not None
+                        failure = None
+                        if (
+                            owner is not None
                             and owner.runner_id == runner_id
                             and owner.host_id == conv.host_id
                             and _session_status_cache.get(conv.id, conv.live_status) == "running"
-                            else None
-                        )
+                        ):
+                            # The publish is checked against connect_intake, so an edge that
+                            # lands during this read still supersedes the failure.
+                            async with store_slots:
+                                turn_started_at = await asyncio.to_thread(
+                                    turn_started_at_or_none, conversation_store, conv.id
+                                )
+                            failure = _publish_turn_lost_with_runner(
+                                conv.id,
+                                status_intake=connect_intake,
+                                turn_started_at=turn_started_at,
+                            )
                         if failure is not None:
                             async with store_slots:
                                 await _record_turn_lost_with_runner(
@@ -7952,10 +8223,13 @@ def create_app(
                 move_host_sessions_off_budget_exhausted_models,
             )
 
-            # Off the connect path: it lists every session on the host's owner's hosts.
+            # Off the connect path: it lists every session on the host.
             sweep = asyncio.create_task(
                 move_host_sessions_off_budget_exhausted_models(
-                    host_id, owner, conversation_store, host_store, host_registry
+                    host_id,
+                    conversation_store,
+                    host_registry,
+                    agent_store=app.state.agent_store,
                 ),
                 name=f"budget-sweep-{host_id}",
             )
@@ -8094,6 +8368,11 @@ def create_app(
             tags=["integrations"],
         )
 
+    # Whether the built-in user directory is mounted below. ``GET /v1/info``
+    # reports it, so the web app offers Members only where the page can load:
+    # not in header mode, and not for a custom provider, which gets no /auth routes.
+    app.state.user_directory_available = False
+
     # Mount the auth router that matches the active provider. OIDC and
     # accounts share the /auth prefix but expose different endpoints
     # under it (OIDC: /login, /callback, /logout, /cli-login, /cli-poll;
@@ -8152,6 +8431,7 @@ def create_app(
                 prefix="/auth",
                 tags=["auth"],
             )
+            app.state.user_directory_available = True
         elif isinstance(auth_provider, UnifiedAuthProvider):
             from omnigent.server.routes.auth import create_auth_router
 
@@ -8185,6 +8465,7 @@ def create_app(
                 prefix="/auth",
                 tags=["auth"],
             )
+            app.state.user_directory_available = True
         else:
             _logger.debug(
                 "Skipping built-in auth routes for custom provider %s",

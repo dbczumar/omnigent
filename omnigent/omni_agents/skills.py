@@ -1,3 +1,4 @@
+# Before editing, read CLAUDE.md in this directory.
 """An Omni Agent's skills, kept in its project: whole folders, latest version only.
 
 A skill is a folder: ``SKILL.md`` (front matter with the skill's name and description,
@@ -34,8 +35,14 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.skill_docs import is_revision_conflict, is_store_error, skill_max_bytes
+from omnigent.factory.skill_docs import (
+    is_revision_conflict,
+    is_store_error,
+    page_max,
+    skill_max_bytes,
+)
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.system_skills import refuse_system_skill
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
@@ -352,6 +359,7 @@ def write_skill(
 
     :returns: The saved skill, and whether it was created.
     """
+    refuse_system_skill(change.name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     key = _key(change.name)
@@ -408,6 +416,7 @@ def write_skill(
 def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
     """Delete a skill; whether it existed. No access check."""
     name = skill_name(name)
+    refuse_system_skill(name)
     if not agent_project_active(factory, project_id):
         raise OmnigentError("Agent not found", code=ErrorCode.NOT_FOUND)
     deleted = factory.beta.delete_doc(project_id, SKILL_KIND, _key(name))
@@ -423,6 +432,7 @@ def delete_skill(factory: FactoryRuntime, project_id: str, name: str) -> bool:
 
 SAVE_BLOCK = "omni-skill-save"
 CHOICES = ("everyone", "discard")
+_ANSWERS = ("saved", "deleted", "discarded")
 
 
 @dataclass(frozen=True)
@@ -436,6 +446,9 @@ class PendingSave:
     delete: bool = False
     #: A worker on the person's task asked, so the person's rights gate the approval.
     from_task: bool = False
+    #: How the person answered (``"saved"``, ``"deleted"`` or ``"discarded"``), kept so
+    #: the chat's card still says so after a reload; ``None`` while it waits.
+    answered: str | None = None
 
 
 def ask_person(
@@ -454,6 +467,7 @@ def ask_person(
     approved, so edits made meanwhile are kept. *from_task* marks a worker's ask, which
     :func:`decide_save` holds to the requester's rights.
     """
+    refuse_system_skill(change.name)
     current = factory.beta.get_doc(project_id, SKILL_KIND, _key(change.name))
     if delete:
         if current is None:
@@ -485,6 +499,28 @@ def ask_person(
     )
 
 
+#: Most pages of saves read for the names of those still waiting. Answered saves are
+#: kept and keys are random, so a waiting one can be on any page.
+PENDING_NAMES_PAGES = 50
+
+
+def skill_names(factory: FactoryRuntime, project_id: str) -> list[str]:
+    """The agent's saved skills' names, and those of saves still waiting."""
+    names = [skill.name for skill in read_skills(factory, project_id)]
+    after: str | None = None
+    for _ in range(PENDING_NAMES_PAGES):
+        page = factory.beta.list_docs(project_id, SAVE_KIND, after=after, limit=page_max())
+        for doc in page.items:
+            change = doc.payload.get("change")
+            name = change.get("name") if isinstance(change, dict) else None
+            if doc.payload.get("answered") is None and isinstance(name, str):
+                names.append(name)
+        if page.next_cursor is None:
+            break
+        after = page.next_cursor
+    return names
+
+
 def save_block(project_id: str, save_id: str) -> str:
     """The fenced block a chat shows as the ask, naming the agent and the pending save."""
     return f"```{SAVE_BLOCK}\n{json.dumps({'agent': project_id, 'save': save_id})}\n```"
@@ -506,6 +542,7 @@ def read_save(factory: FactoryRuntime, project_id: str, save_id: str) -> Pending
             doc.updated_at,
             bool(doc.payload.get("delete")),
             bool(doc.payload.get("from_task")),
+            answered if (answered := doc.payload.get("answered")) in _ANSWERS else None,
         )
     except (KeyError, TypeError, OmnigentError):
         return None
@@ -522,10 +559,11 @@ def decide_save(
 ) -> tuple[str, AgentSkill | None]:
     """*person*'s answer: ``"everyone"`` applies the change, ``"discard"`` drops it.
 
-    A save a worker asked for on the person's task needs *person* to be an Editor, and
-    allowed to replace the skill (:func:`may_replace`), as for shared memory. A person's
-    own chat applies as it always has. The pending save is removed only once the change
-    is applied, so a refused write leaves it for the person to try again or discard.
+    Saving needs *person* to be an Editor. A save a worker asked for on the person's task
+    must also be one they may replace (:func:`may_replace`), as for shared memory; a
+    person's own chat otherwise applies as it always has. The pending save is marked
+    answered, keeping only the skill's name, once the change is applied, so a refused
+    write leaves it for the person to try again or discard.
 
     :param level: *person*'s level on the agent.
     :returns: ``"saved"`` with the skill, or ``"deleted"`` or ``"discarded"`` with ``None``.
@@ -535,19 +573,20 @@ def decide_save(
     if choice not in CHOICES:
         raise _invalid(f"choice is one of {', '.join(CHOICES)}")
     pending = read_save(factory, project_id, save_id)
-    if pending is None or pending.person != person:
+    if pending is None or pending.person != person or pending.answered is not None:
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     skill: AgentSkill | None = None
     status = "discarded"
     if choice == "everyone":
-        if pending.from_task:
-            from omnigent.server.auth import LEVEL_EDIT
+        from omnigent.server.auth import LEVEL_EDIT
 
-            if (level or 0) < LEVEL_EDIT:
-                raise OmnigentError(
-                    "Only an Editor of this agent can save a skill for everyone",
-                    code=ErrorCode.FORBIDDEN,
-                )
+        # A Viewer can't share a skill, whether their chat or a worker on their task asked.
+        if (level or 0) < LEVEL_EDIT:
+            raise OmnigentError(
+                "Only an Editor of this agent can save a skill for everyone",
+                code=ErrorCode.FORBIDDEN,
+            )
+        if pending.from_task:
             current = read_skill(factory, project_id, pending.change.name)
             if not may_replace(current, level, person):
                 raise OmnigentError(NOT_YOURS_SKILL, code=ErrorCode.FORBIDDEN)
@@ -557,7 +596,28 @@ def decide_save(
         else:
             skill, _created = write_skill(factory, project_id, pending.change, by=person)
             status = "saved"
-    if not factory.beta.delete_doc(project_id, SAVE_KIND, save_id) and choice == "discard":
+    answered: dict[str, Any] = {
+        "v": _VERSION,
+        "person": pending.person,
+        "session_id": pending.session_id,
+        "change": {"name": pending.change.name},
+        "answered": status,
+    }
+    if pending.delete:
+        answered["delete"] = True
+    marked = factory.beta.update_doc(
+        project_id,
+        SAVE_KIND,
+        save_id,
+        lambda _payload: answered,
+        # A save applied the change, so it wins over a discard that raced it.
+        matches=lambda payload: (
+            payload.get("answered") in ((None, "discarded") if choice == "everyone" else (None,))
+        ),
+        # Answering never fails for a busy agent; a delete never spent a write either.
+        take_quota=False,
+    )
+    if not marked and choice == "discard":
         # Answered meanwhile; a second "everyone" re-applies the same change harmlessly.
         raise OmnigentError("Save not found", code=ErrorCode.NOT_FOUND)
     return status, skill
@@ -579,16 +639,20 @@ Skills are this agent's reusable procedures and reference material, shared with 
 everyone who uses it. Each is a folder: SKILL.md (what it's for, then the steps) plus \
 any scripts or reference files.
 - **Where things go:** standing behavior goes in the mandate, a reusable procedure \
-or reference goes in a skill, and facts go in memory. One correction can update all \
-three.
+or reference goes in a skill, and facts go in memory. Never name a skill in the \
+mandate: the list below offers each one, so its description says when to use it.
 - **Make a skill** when someone teaches you a procedure ("when reviewing migrations, \
-follow this checklist") or when you notice you repeat one. Write it with \
-`omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
+follow this checklist"), when you notice you repeat one, or right after a multi-step \
+procedure you worked out succeeds and would help again (how to sign in somewhere, the \
+query that finally worked). Write it with `omni_skill_write`; change or remove it the \
+same way, or with `omni_skill_delete`.
+- **Fix the skill that caused a miss:** when a skill you followed was wrong or missed \
+a step, make a targeted edit to that skill, not a new one beside it.
 - **Use them:** below are each skill's name and description. When one is relevant, \
 read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, or on a task someone asked for, a new or changed skill \
 waits for that person's OK, since everyone will use it, unless it cites a `source` \
-everyone with access can see. Tell them so in one line.
+everyone with access can see. Tell them with the tool's one-line `reply`.
 - A person's own procedures that aren't for everyone stay as their saved workflows."""
 )
 

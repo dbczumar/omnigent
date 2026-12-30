@@ -1,78 +1,74 @@
-"""E2E: an edit too long to give a running Claude inline relaunches it on the new text.
+"""E2E: a running Claude gets the whole of a mandate edit over one hook's cap, with no notice.
 
-Claude Code shows the model only a preview of hook context over its size cap, so the
-runner relaunches the chat's Claude on the new instructions, carrying the thread over.
-The chat shows no card, and the next reply follows the new text. A relaunch that fails
-posts one plain line instead; the unit tests cover that path.
+Claude Code shows the model only a preview of hook context over its size cap. An update
+over that cap reaches a running Claude in several hook pieces, each under the cap, so a
+long mandate edit arrives whole. The chat's "may not see all of the updated instructions"
+notice is for an update too long even for those pieces, so it must not appear here.
 
-Runs the resilience lab (real server with Factory on, the real ``omnigent host`` daemon,
-the real Claude Code TUI and the shared mock model) and drives the built SPA in Chrome.
+Runs the resilience lab: a real server with Factory on, the real ``omnigent host``
+daemon, the real Claude Code TUI and the shared mock model.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 import time
 import uuid
 from collections.abc import Callable
-from pathlib import Path
 
-import pytest
-
+from omnigent.runtime.project_instructions_notice import (
+    HOOK_CONTEXT_CAP_CHARS,
+    INSTRUCTIONS_PREVIEW_ONLY_CODE,
+)
 from tests.e2e.resilience.lab.lab import Lab
 from tests.e2e.resilience.test_instruction_edit_reaches_running_claude_e2e import (
+    _claude_pids,
     _edit_rules,
     _omni_agent,
     _turn,
     _turn_requests,
 )
 
-sync_api = pytest.importorskip("playwright.sync_api")
-
-_SPA = Path(__file__).resolve().parents[3] / "omnigent" / "server" / "static" / "web-ui"
-_CHROME = "/usr/bin/google-chrome"
-_RELAUNCH_FAILED_CODE = "instructions_relaunch_failed"
 _RULE = f"Long rule {uuid.uuid4().hex[:8]}: sign replies as Grace."
-# A mandate whose changed section alone is over the inline cap.
-_LONG_RULES = "\n".join([_RULE, *(f"Step {n}: check the release notes." for n in range(400))])
-_TAIL = "Step 399: check the release notes."
+_TAIL = f"Last step {uuid.uuid4().hex[:8]}: check the release notes."
+# Over one hook's cap, so it has to arrive in pieces, and under the edit's own size limit.
+_LONG_RULES = "\n".join(
+    [_RULE, *(f"Step {n}: check the release notes." for n in range(400)), _TAIL]
+)
 
 
 def _notices(lab: Lab, session_id: str) -> list[dict[str, object]]:
-    return [item for item in lab.items(session_id) if _RELAUNCH_FAILED_CODE in json.dumps(item)]
+    return [
+        item
+        for item in lab.items(session_id)
+        if INSTRUCTIONS_PREVIEW_ONLY_CODE in json.dumps(item)
+    ]
 
 
-def test_an_over_cap_edit_relaunches_claude_with_no_card(
+def test_a_running_claude_gets_a_long_mandate_edit_whole_with_no_preview_notice(
     lab_factory: Callable[..., Lab],
 ) -> None:
-    if not (_SPA / "index.html").is_file() or shutil.which(_CHROME) is None:
-        pytest.skip("needs the built SPA and Chrome")
+    assert len(_LONG_RULES) > HOOK_CONTEXT_CAP_CHARS
     lab = lab_factory(server_env={"OMNIGENT_FEATURES": "factory"})
     agent = _omni_agent(lab)
     session_id = lab.create_session("claude", project_id=agent)
     _turn(lab, session_id)
+    claude = _claude_pids(lab)
+    assert claude
 
     _edit_rules(lab, agent, _LONG_RULES)
     # The server pushes the edit to the runner in the background, with no read-back.
     time.sleep(2.0)  # custom-lint: disable=sleep-then-assert -- no read-back
-    # The relaunch runs inside this turn, before the message is sent.
-    requests = _turn_requests(lab, _turn(lab, session_id))
-    # The relaunched Claude's prompt holds the whole new rule, its last step included.
-    assert requests and all(_RULE in body and _TAIL in body for body in requests)
-    assert _notices(lab, session_id) == []
+    after = _turn(lab, session_id)
+    # The same Claude process answered, and its model saw the edit through its last line.
+    assert claude & _claude_pids(lab)
+    followed = _turn_requests(lab, after)
+    assert followed and all(_RULE in body and _TAIL in body for body in followed)
 
-    with sync_api.sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width": 1280, "height": 900})
-            page.goto(f"{lab.proxies.client.url}/c/{session_id}")
-            sync_api.expect(page.get_by_text("Continue.")).to_be_visible(timeout=60_000)
-            sync_api.expect(
-                page.get_by_role(
-                    "button", name="Claude may not see all of the updated instructions"
-                )
-            ).to_have_count(0)
-            sync_api.expect(page.get_by_text("still on its old instructions")).to_have_count(0)
-        finally:
-            browser.close()
+    # The runner posts the notice in the background while the edited turn runs, so a later
+    # turn and a short watch give a late one time to land before checking that none did.
+    _turn(lab, session_id)
+    deadline = time.monotonic() + 10
+    while not _notices(lab, session_id) and time.monotonic() < deadline:
+        time.sleep(0.5)  # custom-lint: disable=sleep-then-assert -- watching for a late post
+    assert not _notices(lab, session_id)

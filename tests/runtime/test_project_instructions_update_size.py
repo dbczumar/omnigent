@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import uuid
 
 from omnigent.runtime.project_instructions_notice import (
     AGENT_MANDATE_HEADING,
+    HOOK_CONTEXT_CAP_CHARS,
+    HOOK_CONTEXT_CHUNKS,
     INLINE_UPDATE_BUDGET_CHARS,
     PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE,
     PROJECT_INSTRUCTIONS_REST_NOTICE,
@@ -19,12 +22,21 @@ from omnigent.runtime.project_instructions_notice import (
     compose_project_instructions_update,
     compose_session_start_update,
     deliver_claude_instructions_update,
+    hook_chunk,
+    hook_chunks,
     startup_context_parts,
 )
 
 _GUIDANCE = "## Omni Agent\nYou are Omni.\n\n### How you talk\n" + "Be brief. " * 1200
 _NOTICE = "## Factory project notice\nThis session is in a Factory project."
 _SKILLS = "## This agent's skills\nNone yet."
+
+
+def _reassembled(chunks: list[str]) -> str:
+    """The text *chunks* carry, without the line that opens each."""
+    return "".join(
+        re.sub(r"Omnigent: this context arrives in \d+ blocks; [^\n]*\n\n", "", c) for c in chunks
+    )
 
 
 def _guidance(rules: str, *, skills: str = _SKILLS) -> str:
@@ -119,20 +131,42 @@ def test_an_unknown_process_text_gets_the_whole_text_with_the_mandate_first() ->
     body = binding.removeprefix(PROJECT_INSTRUCTIONS_UPDATED_NOTICE)
     assert body.startswith(AGENT_MANDATE_HEADING) and "Sign as Grace." in body
     assert "Be brief." not in binding and len(binding) <= INLINE_UPDATE_BUDGET_CHARS
-    # The guidance is itself over the cap, so the rest leads with the saved-output line.
-    assert rest.startswith(SAVED_FULL_TEXT_NOTICE) and PROJECT_INSTRUCTIONS_REST_NOTICE in rest
-    assert "Be brief." in rest and "that payload wins" in rest
+    # The guidance is itself over the cap, so the rest arrives in pieces that each fit it,
+    # with no saved-output line: a coordinator can't read the saved file.
+    assert rest.startswith(PROJECT_INSTRUCTIONS_REST_NOTICE) and "that payload wins" in rest
+    chunks = hook_chunks(rest)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks)
+    assert not any(SAVED_FULL_TEXT_NOTICE in chunk for chunk in chunks)
+    assert _reassembled(chunks) == rest
 
 
-def test_a_mandate_over_the_cap_leads_with_the_saved_line() -> None:
+def test_a_mandate_over_the_cap_arrives_whole_in_pieces() -> None:
     rules = "Keep a log of every change. " * 400
     new = _guidance(rules)
 
     binding, _ = compose_project_instructions_parts(new, earlier=None)
 
+    assert len(binding) > HOOK_CONTEXT_CAP_CHARS
+    chunks = hook_chunks(binding)
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks)
+    assert chunks[0].startswith("Omnigent: this context arrives in ")
+    assert chunks[-1].endswith("</project_mandate>")
+    assert _reassembled(chunks) == binding
+
+
+def test_only_a_part_too_long_for_every_hook_is_saved_to_a_file() -> None:
+    rules = "Keep a log of every change.\n" * 3000
+
+    chunks = hook_chunks(rules)
+
+    assert len(chunks) == HOOK_CONTEXT_CHUNKS
+    assert all(len(chunk) <= HOOK_CONTEXT_CAP_CHARS for chunk in chunks[:-1])
     # Claude Code shows only a preview of an over-cap payload, so the line comes first.
-    assert binding.startswith(SAVED_FULL_TEXT_NOTICE)
-    assert binding.endswith("</project_mandate>") and rules in binding
+    assert chunks[-1].startswith(SAVED_FULL_TEXT_NOTICE)
+    last = chunks[-1].removeprefix(SAVED_FULL_TEXT_NOTICE)
+    assert _reassembled([*chunks[:-1], last]) == rules
+    assert hook_chunk(rules, HOOK_CONTEXT_CHUNKS) == ""
 
 
 def test_text_before_any_heading_gets_the_whole_text() -> None:
@@ -208,15 +242,20 @@ def test_delivery_says_whether_the_model_sees_the_whole_update() -> None:
     bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
     bridge.mkdir(parents=True, mode=0o700)
     old = _guidance("Sign as Ada.")
-    # A change to the long Omni guidance itself can't be cut below the cap.
+    # A change to the long Omni guidance itself can't be cut below the cap, but its pieces
+    # fit; only text too long for every piece is left to a saved file.
     over_cap = _guidance("Sign as Ada.").replace("Be brief. ", "Be kind. ")
+    too_long = _guidance("Sign as Ada.").replace("Be brief. ", "Be kind. " * 6)
 
     try:
         assert deliver_claude_instructions_update(
             bridge, _guidance("Sign as Grace."), earlier=(old,), launched=(old,)
         )
-        assert not deliver_claude_instructions_update(
+        assert deliver_claude_instructions_update(
             bridge, over_cap, earlier=(old,), launched=(old,)
+        )
+        assert not deliver_claude_instructions_update(
+            bridge, too_long, earlier=(old,), launched=(old,)
         )
     finally:
         shutil.rmtree(bridge, ignore_errors=True)
@@ -247,3 +286,12 @@ def test_a_heading_line_inside_a_code_fence_is_not_a_section_break() -> None:
         "## Example\nRun this:\n\n```markdown\n## Not a section\n\n### Nor a subsection\n```",
         "### Real subsection\nBody.",
     ]
+
+def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
+    # Claude Code counts UTF-16 units, so each emoji is two against the cap.
+    rules = "🚀 Ship it.\n" * 3000
+
+    chunks = hook_chunks(rules)
+
+    assert all(len(c.encode("utf-16-le")) // 2 <= HOOK_CONTEXT_CAP_CHARS for c in chunks)
+    assert _reassembled(chunks) == rules

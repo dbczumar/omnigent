@@ -76,6 +76,10 @@ from omnigent.factory.identity_store import (
     reviewer_identities,
 )
 from omnigent.factory.redaction import log_stored_redactions, scan_text
+from omnigent.factory.repo_attribution import (
+    REPO_ATTRIBUTION_SETTING,
+    validate_repo_attribution,
+)
 from omnigent.factory.session_ids import UUID_SESSION_IDS, SessionIdCodec
 from omnigent.factory.stages import (
     REVIEW_STAGE_SETTING,
@@ -104,6 +108,7 @@ from omnigent.factory.work_rules import (
     validate_work_rules,
     work_rules_fingerprint,
 )
+from omnigent.factory.worker_shipping import WORKERS_SHIP_PRS_SETTING
 from omnigent.omni_agents import is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.project_store import (
@@ -167,6 +172,7 @@ SETTINGS_KEYS: frozenset[str] = frozenset(
         HOME_SPACE_SUGGESTION_SETTING,
         HOME_SPACE_SUGGESTION_DISMISSED_SETTING,
         WORK_RULES_SETTING,
+        REPO_ATTRIBUTION_SETTING,
         ROUTER_SETTING,
         REVIEWER_SETTING,
         EXTRA_REVIEWERS_SETTING,
@@ -174,6 +180,7 @@ SETTINGS_KEYS: frozenset[str] = frozenset(
         RETIRED_SETTING,
         REVIEW_STAGE_SETTING,
         MAX_CONCURRENT_HELPERS_SETTING,
+        WORKERS_SHIP_PRS_SETTING,
     }
 )
 #: Largest mandate, in UTF-8 bytes.
@@ -370,6 +377,10 @@ def _checked(key: str, value: object, project_id: str) -> object:
         raise _invalid(f"{key} can only be set to true")
     if key == MAX_CONCURRENT_HELPERS_SETTING:
         return validate_max_concurrent_helpers(value)
+    if key == WORKERS_SHIP_PRS_SETTING and not isinstance(value, bool):
+        raise _invalid(f"{key} must be true or false")
+    if key == REPO_ATTRIBUTION_SETTING:
+        return validate_repo_attribution(value).document()
     return value
 
 
@@ -468,6 +479,12 @@ def _require_allowed(
         raise OmnigentError(
             "Only a signed-in person can change these settings", code=ErrorCode.FORBIDDEN
         )
+    if WORKERS_SHIP_PRS_SETTING in keys:
+        # It grants merge authority, so not even an Omni Agent's Manager may change it.
+        raise OmnigentError(
+            f"Only the project owner can change {WORKERS_SHIP_PRS_SETTING}",
+            code=ErrorCode.FORBIDDEN,
+        )
     owner_only = sorted(key for key in keys if key not in NON_OWNER_SETTINGS)
     # An Omni Agent's Managers equal its owner here: no setting is its identity.
     agent_manager_is_owner = is_agent_config(decode_config(row.config))
@@ -531,6 +548,7 @@ class SqlAlchemyFactorySettingsStore:
         on_committed: Callable[[str], None] | None = None,
         uses_sql_sharing: Callable[[], bool] | None = None,
     ) -> None:
+        self._storage_location = storage_location
         self._uses_sql_sharing = uses_sql_sharing or (lambda: False)
         self._session_ids = session_ids
         # Called with the project id after a settings write commits.
@@ -564,8 +582,19 @@ class SqlAlchemyFactorySettingsStore:
             return _member_levels(reader, project_id, members)
 
     def lead_exists(self, project_id: str) -> bool:
-        """Whether the project has its Lead. Opens no Factory settings."""
-        return self._identities.identity_exists(project_id, LEAD_IDENTITY_UUID)
+        """Whether the project has its Lead. Opens no Factory settings.
+
+        Within one access check or trigger event, each project's Lead is read once.
+        """
+        from omnigent.server.session_sharing import session_policy_leads
+
+        return project_id in session_policy_leads(
+            self._storage_location,
+            [project_id],
+            lambda ids: {
+                pid for pid in ids if self._identities.identity_exists(pid, LEAD_IDENTITY_UUID)
+            },
+        )
 
     def snapshot(self, project: Project) -> FactorySettingsSnapshot:
         """Capture a project's settings and memoize its opt-in check for this read."""
@@ -576,13 +605,19 @@ class SqlAlchemyFactorySettingsStore:
     def projects_turned_on(self, projects: Mapping[str, Mapping[str, Any]]) -> set[str]:
         """Return opted-in project ids from stored configs with one Lead query at most.
 
-        Projects without an explicit true ``enabled`` setting need no identity read.
+        Projects without an explicit true ``enabled`` setting need no identity read, nor do
+        ones whose Lead this access check or trigger event already read.
         """
+        from omnigent.server.session_sharing import session_policy_leads
+
         candidates = [
             project_id for project_id, config in projects.items() if factory_enabled(config)
         ]
         if not candidates:
             return set()
+        return session_policy_leads(self._storage_location, candidates, self._projects_with_lead)
+
+    def _projects_with_lead(self, candidates: list[str]) -> set[str]:
         with self._read_session("select_projects_with_lead") as session:
             return set(
                 session.scalars(

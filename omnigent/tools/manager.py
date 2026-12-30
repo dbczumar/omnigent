@@ -38,6 +38,7 @@ from omnigent.tools.builtins import (
     SysProjectUpdateTool,
     SysReadInboxTool,
     SysReminderSetTool,
+    SysScheduledRunReportTool,
     SysScheduledTaskCreateTool,
     SysScheduledTaskDeleteTool,
     SysScheduledTaskListTool,
@@ -594,7 +595,22 @@ class ToolManager:
 
         self._tools[SysSessionCompactTool.name()] = SysSessionCompactTool()
         self._tools[SysSessionRenameTool.name()] = SysSessionRenameTool()
+        self._tools[SysScheduledRunReportTool.name()] = SysScheduledRunReportTool()
         self._tools[UiOpenFileTool.name()] = UiOpenFileTool()
+        if self._on_factory_board():
+            from omnigent.tools.builtins.databricks_sign_in import SysDatabricksSignInTool
+
+            # Only a board's workers do work that can need a workspace they lack.
+            self._tools[SysDatabricksSignInTool.name()] = SysDatabricksSignInTool()
+
+    def _on_factory_board(self) -> bool:
+        """Whether this session works on a Factory board: its spec carries the board's tools."""
+        from omnigent.mcp_selection import FACTORY_MCP_SERVICE
+
+        return any(
+            server.name == FACTORY_MCP_SERVICE and server.transport == "registry"
+            for server in self._spec.mcp_servers
+        )
 
     def _register_agent_mgmt_tools(self) -> None:
         """
@@ -681,12 +697,7 @@ class ToolManager:
         ``/v1/sessions/{id}/resources/files`` routes, and uploads only read
         files inside the session workspace.
         """
-        from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-
-        factory = any(
-            server.name == FACTORY_MCP_SERVICE and server.transport == "registry"
-            for server in self._spec.mcp_servers
-        )
+        factory = self._on_factory_board()
         if not self._spec.tool_groups.files and not factory:
             return
         from omnigent.tools.builtins.download_file import DownloadFileTool

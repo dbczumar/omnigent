@@ -32,6 +32,7 @@ from pydantic.json_schema import JsonValue, SkipJsonSchema
 from omnigent.entities import (
     DEFAULT_GENERATED_TITLE_MAX_CHARS,
     USER_SESSION_TITLE_MAX_CHARS,
+    ApprovalVerdictData,
     CompactionData,
     ConversationItem,
     ErrorData,
@@ -1966,9 +1967,12 @@ class _SessionCreateRequestBase(_SandboxProfileSelection):
 
     @model_validator(mode="after")
     def _check_startup_input(self) -> Self:
-        if self.initial_input is not None and (self.host_type != "managed" or self.initial_items):
+        # Only a create that launches its own runner delivers a saved first input:
+        # a managed sandbox, or a runner launched on the named host.
+        launches_runner = self.host_type == "managed" or self.host_id is not None
+        if self.initial_input is not None and (not launches_runner or self.initial_items):
             raise ValueError(
-                "initial_input requires host_type=managed "
+                "initial_input requires host_type=managed or a host_id "
                 "and cannot be combined with initial_items"
             )
         return self
@@ -4488,6 +4492,12 @@ class SessionTerminalCommandItem(_SessionItemCommon, TerminalCommandData):
     type: Literal["terminal_command"]
 
 
+class SessionApprovalVerdictItem(_SessionItemCommon, ApprovalVerdictData):
+    """``approval_verdict`` item: common fields plus ``ApprovalVerdictData``."""
+
+    type: Literal["approval_verdict"]
+
+
 class SessionItem(
     RootModel[
         Annotated[
@@ -4501,7 +4511,8 @@ class SessionItem(
             | SessionResourceEventItem
             | SessionRoutingDecisionItem
             | SessionSlashCommandItem
-            | SessionTerminalCommandItem,
+            | SessionTerminalCommandItem
+            | SessionApprovalVerdictItem,
             Field(discriminator="type"),
         ]
     ]
@@ -6911,6 +6922,29 @@ class SessionProjectSummary(BaseModel):
     omni_agent_id: str | None = None
 
 
+_BARE_ID_NAME = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def _checked_project_name(value: str) -> str:
+    """Trim and bound a project name, refusing a bare id.
+
+    An id where a name belongs (an agent passing a project's id) would list as a
+    hex-named folder in the sidebar.
+
+    :param value: The raw name, e.g. ``"nightly triage"``.
+    :returns: The trimmed name.
+    :raises ValueError: If empty, over 100 characters, or an id.
+    """
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError("name must not be empty")
+    if len(trimmed) > 100:
+        raise ValueError("name must be at most 100 characters")
+    if _BARE_ID_NAME.fullmatch(trimmed):
+        raise ValueError("name must be words, not an id")
+    return trimmed
+
+
 class CreateProjectRequest(BaseModel):
     """
     Request body for ``POST /v1/projects``.
@@ -6939,12 +6973,7 @@ class CreateProjectRequest(BaseModel):
         :returns: The trimmed name.
         :raises ValueError: If empty/whitespace-only or over 100 chars.
         """
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("name must not be empty")
-        if len(trimmed) > 100:
-            raise ValueError("name must be at most 100 characters")
-        return trimmed
+        return _checked_project_name(value)
 
 
 class UpdateProjectRequest(BaseModel):
@@ -6975,9 +7004,4 @@ class UpdateProjectRequest(BaseModel):
         """
         if value is None:
             return None
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("name must not be empty")
-        if len(trimmed) > 100:
-            raise ValueError("name must be at most 100 characters")
-        return trimmed
+        return _checked_project_name(value)

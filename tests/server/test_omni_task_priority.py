@@ -8,11 +8,13 @@ import pytest
 from pydantic import ValidationError
 
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+from omnigent.factory.priority import PRIORITY_HIGH, PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.role_guidance import _BOARD_BASICS
 from omnigent.factory.ticket_workers import open_ticket_worker
 from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION
-from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, OMNI_GUIDANCE, TASK_TOOL_NAME
+from omnigent.omni_agents.guidance import AGENT_CREATE_TOOL_NAME, TASK_TOOL_NAME
 from omnigent.omni_agents.tools import TaskRecord, hand_off_request
+from tests._helpers.omni_guidance import assert_lives_in
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -45,11 +47,14 @@ def test_a_hand_off_says_its_priority_so_the_receiver_files_it_at_that_level() -
 
 
 def test_guidance_sets_priority_from_the_chat_and_carries_it_onto_filed_work() -> None:
-    assert "with a `priority` when they made one" in OMNI_GUIDANCE
-    assert "urgent: …" in OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "with a `priority` when they made one",
+        "urgent: …",
+        "its `priority` when the message gives one",
+    )
     assert "with this task's priority" in BACK_OFFICE_SECTION
     assert "takes that ticket's priority; a follow-up that\ncan wait" in _BOARD_BASICS
-    assert "its `priority` when the message gives one" in OMNI_GUIDANCE
 
 
 async def _ticket(client: Any, project_id: str, ticket_id: str) -> dict[str, Any]:
@@ -72,10 +77,10 @@ async def test_the_chat_files_its_task_and_a_handed_off_one_at_the_priority_give
             client, chat, TASK_TOOL_NAME, title="Sign-in is down", priority="urgent"
         )
         assert not failed, own
-        assert (await _ticket(client, omni_id, own["id"]))["priority"] == "urgent"
+        assert (await _ticket(client, omni_id, own["id"]))["priority"] == PRIORITY_URGENT
         failed, plain = await _call(client, chat, TASK_TOOL_NAME, title="Tidy the docs")
         assert not failed, plain
-        assert (await _ticket(client, omni_id, plain["id"]))["priority"] == "none"
+        assert (await _ticket(client, omni_id, plain["id"]))["priority"] == PRIORITY_NONE
 
         failed, made = await _call(
             client, chat, AGENT_CREATE_TOOL_NAME, name="Deploys", description="Ships releases"
@@ -85,7 +90,7 @@ async def test_the_chat_files_its_task_and_a_handed_off_one_at_the_priority_give
             client, chat, TASK_TOOL_NAME, title="Ship 2.1", handed_to=made["id"], priority="high"
         )
         assert not failed, handed
-        assert (await _ticket(client, omni_id, handed["id"]))["priority"] == "high"
+        assert (await _ticket(client, omni_id, handed["id"]))["priority"] == PRIORITY_HIGH
     finally:
         for stop in unregister:
             stop()
@@ -126,7 +131,7 @@ async def test_an_urgent_task_wakes_its_back_office_and_the_work_it_files_as_urg
             "ticket_create",
             title="Restore sign-in",
             labels=[{"key": "assignee", "value": "On-call"}],
-            priority="urgent",
+            priority=PRIORITY_URGENT,
         )
         assert not failed, child
         await _settled(workers)

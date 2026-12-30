@@ -161,6 +161,19 @@ afterEach(() => {
 });
 
 describe("AgentHarnessPicker inline harness list", () => {
+  it("keeps the create row below the scrolling list, so a long roster can't hide it", async () => {
+    renderPicker({ harnessEntries: [claude, codex], agentEntries: [polly] });
+    await openPicker();
+
+    const create = screen.getByTestId("new-chat-landing-create-agent");
+    const list = row(claude.id)?.closest(".overflow-y-auto");
+    expect(list).not.toBeNull();
+    expect(list).not.toContainElement(create);
+    expect(list?.closest('[role="menu"]')).toContainElement(create);
+    // Ruled off from the list, like the picker's sections.
+    expect(create.previousElementSibling).toHaveAttribute("role", "separator");
+  });
+
   it("lets a parent control visibility while reporting close requests", async () => {
     const onOpenChange = vi.fn();
     const onPrefetchEntries = vi.fn();

@@ -33,11 +33,13 @@ from omnigent.factory.ticket_workers import (
     open_ticket_worker,
     review_kickoff_text,
 )
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
     IDENTITY_AGENT_ID,
@@ -94,6 +96,53 @@ async def _settled(workers: TicketWorkers) -> None:
         if not workers._tasks:
             return
         await asyncio.gather(*list(workers._tasks), return_exceptions=True)
+
+
+async def test_a_worker_names_the_category_its_ticket_was_filed_without(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        assigned = [{"key": "assignee", "value": role_id}]
+        task = [*assigned, {"key": TASK_LABEL_KEY, "value": ""}]
+        filed = tickets.create_ticket(
+            factory,
+            _caller(app, project_id),
+            title="Renew the cert",
+            labels=[*task, {"key": "category", "value": "Certificates"}],
+        )
+        bare = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Book the room", labels=task
+        )
+        # A worker's own sub-ticket isn't a task: it's never shown with a category.
+        step = tickets.create_ticket(
+            factory, _caller(app, project_id), title="Check the room's size", labels=assigned
+        )
+        await _settled(workers)
+
+        project = factory.project(project_id)
+        kickoffs = dict(turns.sent)
+        for ticket in (filed, bare, step):
+            worker = open_ticket_worker(factory, project, ticket["id"], role_id)
+            assert worker is not None, ticket
+            ticket["kickoff"] = kickoffs[worker.id]
+        assert "category" not in filed["kickoff"]
+        assert "category" not in step["kickoff"]
+        assert f"T-{bare['number']} has no category yet" in bare["kickoff"]
+        assert "one or two words" in bare["kickoff"]
+        assert "at most 14 characters" in bare["kickoff"]
+        assert "`add_labels` with key `category`" in bare["kickoff"]
+        assert bare["kickoff"].endswith(
+            "Reuse one of the board's when it covers the work: Certificates; never add one "
+            "that overlaps them."
+        )
+    finally:
+        await workers.stop()
 
 
 async def test_each_assigned_ticket_gets_its_own_session_from_the_role(
@@ -716,6 +765,29 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
         assert len(turns.sent) == 3
     finally:
         await workers.stop()
+
+
+async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """A role keeps one session: the one a start replaced stops instead of lingering."""
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    workers = TicketWorkers(app, factory)
+    first = _coordinator(factory, project_id)
+    assert first is not None
+    conversations.set_labels(first, {CLOSED_LABEL_KEY: "true"})
+
+    second = await workers.start_role(project, LEAD_IDENTITY_UUID)
+    assert second is not None and second != first
+    assert _coordinator(factory, project_id) == second
+    replaced = conversations.get_conversation(first)
+    assert replaced is not None and replaced.archived
 
 
 async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(

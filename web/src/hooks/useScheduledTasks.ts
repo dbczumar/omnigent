@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef } from "react";
 import { useNowSelector } from "@/hooks/useNow";
 import { invalidateSessionGrants } from "@/hooks/usePermissions";
+import { isRetryableRequestError } from "@/lib/queryRetry";
 import { LIST_ROW_QUERY_ROOTS } from "@/lib/sessionListCache";
 import {
   cloneScheduledTask,
@@ -53,9 +54,12 @@ export const SCHEDULED_TASKS_KEY = ["scheduled-tasks"] as const;
 /** Query key for the automations other users shared with the caller. */
 export const SHARED_SCHEDULED_TASKS_KEY = ["scheduled-tasks-shared"] as const;
 
+/** Query-key prefix for one task's detail; every task's detail matches it. */
+export const SCHEDULED_TASK_KEY = ["scheduled-task"] as const;
+
 /** Query key for one task's detail. */
 export function scheduledTaskKey(id: string): readonly unknown[] {
-  return ["scheduled-task", id];
+  return [...SCHEDULED_TASK_KEY, id];
 }
 
 /** Query key for one task's run history. */
@@ -121,6 +125,14 @@ function cachedSharedTask(queryClient: QueryClient, id: string): ScheduledTask |
 }
 
 /**
+ * Whether a read failed because the server has no such task for the viewer: it was
+ * deleted, or it was never theirs to see. The server answers both with a 404.
+ */
+export function isScheduledTaskMissing(error: unknown): boolean {
+  return error instanceof ScheduledTaskApiError && error.status === 404;
+}
+
+/**
  * One task's detail (the `/automations/:taskId` page). Seeds initial data from the
  * already-cached list so navigating from the list paints instantly, then
  * refetches to pick up any fields the list row didn't carry / staleness. The
@@ -139,6 +151,23 @@ export function useScheduledTask(id: string, enabled = true) {
     placeholderData: () =>
       queryClient.getQueryData<ScheduledTask[]>(SCHEDULED_TASKS_KEY)?.find((t) => t.id === id) ??
       cachedSharedTask(queryClient, id),
+  });
+}
+
+/**
+ * One task as an open chat shows it: the same query as {@link useScheduledTask},
+ * re-read every `pollMs` while mounted so an edit the agent makes shows without a
+ * reload. A 404 is final, so it is not retried and it ends the poll.
+ */
+export function useLiveScheduledTask(id: string, pollMs: number) {
+  return useQuery<ScheduledTask>({
+    queryKey: scheduledTaskKey(id),
+    queryFn: () => getScheduledTask(id),
+    enabled: id !== "",
+    staleTime: 30_000,
+    retry: (failureCount, error) =>
+      failureCount < 3 && isRetryableRequestError(error) && !isScheduledTaskMissing(error),
+    refetchInterval: (query) => (isScheduledTaskMissing(query.state.error) ? false : pollMs),
   });
 }
 

@@ -14,6 +14,7 @@ import pytest
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
+    BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
     DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
@@ -25,6 +26,7 @@ from omnigent.omni_agents.tools import TASK_LABEL_KEY, hand_off_line
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from tests._helpers.omni_guidance import assert_lives_in, flat, skill_text
 from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
     _agent_in,
@@ -37,15 +39,16 @@ GUIDANCE = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
 
 
 def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
-    here, _, rest = GUIDANCE.partition("**Hand off:**")
-    hand_off, _, _ = rest.partition("When unsure")
+    modes = flat(GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0])
+    assert "**Here:**" in modes and "load the `omni-quick-answers` skill" in modes
+    assert "**Hand off:**" in modes and "load the `omni-hand-off` skill" in modes
     # Quick read-only work stays in the chat, through a helper, with no task.
-    assert "**Here:**" in here
+    here = skill_text("omni-quick-answers")
     for kind in ("read-only", "a question", "a lookup", "a summary", "a draft"):
         assert kind in here
-    assert "helper" in here and "Don't record a task" in here
-    assert "you did it here" in here
+    assert "helper" in here and "so don't record one" in here
     # Work that others see, that takes long or that waits is filed first, then one line.
+    hand_off = skill_text("omni-hand-off").partition("When unsure")[0]
     for kind in ("pull request", "message", "another board", "few minutes", "wait on someone"):
         assert kind in hand_off
     assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
@@ -54,14 +57,20 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
 
 
 def test_guidance_lets_the_person_override_the_mode() -> None:
-    assert f'"{HERE_OVERRIDE}" means do it in the chat' in GUIDANCE
-    assert f'"{TRACK_OVERRIDE}" means record a task' in GUIDANCE
-    assert "wins over your own choice" in GUIDANCE
+    assert f'"{HERE_OVERRIDE}" keeps a big job in the chat' in flat(GUIDANCE)
+    assert f'"{TRACK_OVERRIDE}" makes a small one a task' in flat(GUIDANCE)
+    assert "Either wins over your own choice" in flat(GUIDANCE)
+    assert_lives_in(
+        "skill:omni-hand-off",
+        f'"{HERE_OVERRIDE}" means do it in the chat',
+        f'"{TRACK_OVERRIDE}" means record a task',
+        "wins over your own choice",
+    )
 
 
 def test_guidance_never_blocks_the_chat() -> None:
-    _, _, rules = GUIDANCE.partition("### Never block the chat")
-    rules, _, _ = rules.partition("###")
+    _, _, rules = GUIDANCE.partition("**Never block the chat.**")
+    rules = flat(rules.partition("\n- ")[0])
     assert "Don't open a blocking question, approval prompt or elicitation" in rules
     assert "permission prompt" in rules and "handed off" in rules
     assert "skips approvals" in rules
@@ -70,8 +79,8 @@ def test_guidance_never_blocks_the_chat() -> None:
 def test_hand_off_line_is_one_line_naming_the_task() -> None:
     line = hand_off_line("Open a PR for the export fix.")
     assert (
-        line
-        == 'I\'ve added "Open a PR for the export fix" to your tasks. Follow along in the tray.'
+        line == 'I\'ve added "Open a PR for the export fix" to your tasks. '
+        "It'll report back when it's done."
     )
     assert "\n" not in line
 
@@ -82,8 +91,27 @@ def test_hand_off_line_at_the_limit_says_paused_not_started() -> None:
     assert own == (
         "I've added \"Open a PR\" to your tasks. It's paused for budget, so no work starts yet."
     )
-    assert handed == "Handed to Auto J, but it's paused for budget, so no work starts yet."
+    assert handed == "Handed to Auto J. It's paused for budget, so no work starts yet."
     assert all("started" not in line for line in (own, handed))
+    # This agent's own limit holds a hand-off before it's sent, so the line says so.
+    held = hand_off_line("Open a PR", via="Auto J", paused=True, held=True)
+    assert held == (
+        "It's paused: I've reached my monthly spend limit, so it goes to Auto J once the "
+        "limit is raised or next month starts."
+    )
+    assert "\n" not in held and "Handed" not in held
+
+
+def test_at_the_limit_the_chat_does_no_task_sized_job_here() -> None:
+    # "Just do it here" would otherwise spend past the limit in the chat itself.
+    rules = flat(GUIDANCE.partition("### Hard rules")[2])
+    assert BUDGET_PAUSED_RULE in rules
+    assert "task-sized work waits, paused or new" in BUDGET_PAUSED_RULE
+    assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
+    assert "Quick answers are fine." in BUDGET_PAUSED_RULE
+    # The receipt and note that tell the chat about a pause carry the rule and the offer.
+    assert BUDGET_PAUSED_NOTE.startswith(BUDGET_PAUSED_RULE)
+    assert "offer to raise the limit, if they may, or to wait" in BUDGET_PAUSED_NOTE
 
 
 @pytest.mark.asyncio
@@ -129,7 +157,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
             'I\'ve added "Open a PR for the session export fix" to your tasks. '
-            "Follow along in the tray."
+            "It'll report back when it's done."
         )
         assert "\n" not in receipt["reply"]
     finally:
@@ -172,7 +200,12 @@ async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
             "It's paused for budget, so no work starts yet."
         )
         # The agent's own copy of the rule: the task stays paused in the chat too.
-        assert receipt["paused"] == BUDGET_PAUSED_RULE
+        assert receipt["paused"] == BUDGET_PAUSED_NOTE
+        # The chat at the limit launches with the rule that keeps big jobs out of it too.
+        launch = current_session_instructions(
+            SqlAlchemyConversationStore(db_uri).get_conversation(chat_id)
+        )
+        assert launch is not None and BUDGET_PAUSED_RULE in flat(launch)
         conversations = SqlAlchemyConversationStore(db_uri)
         paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
         assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")

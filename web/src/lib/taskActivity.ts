@@ -97,16 +97,21 @@ export function taskMarkerLabel(status: StepStatus): string {
   }[status];
 }
 
+/** A count of a plan's items, which people call steps: "1 step", "4 steps". */
+export function stepCount(count: number): string {
+  return `${count} ${count === 1 ? "step" : "steps"}`;
+}
+
 function changedTasks(names: string[], verb: string): string {
   if (names.length === 0) return "";
   return names.length > NAMES_IN_A_LINE
-    ? `${verb} ${names.length} tasks`
+    ? `${verb} ${stepCount(names.length)}`
     : `${verb} ${names.join(", ")}`;
 }
 
-/** A plan-change line: "Made a plan: Ship it · 5 tasks", "Updated the plan: added A, removed B", … */
+/** A plan-change line: "Made a plan: Ship it · 5 steps", "Updated the plan: added A, removed B", … */
 export function planChangeText(activity: Extract<TaskActivity, { kind: "plan" }>): string {
-  const count = `${activity.tasks} ${activity.tasks === 1 ? "task" : "tasks"}`;
+  const count = stepCount(activity.tasks);
   switch (activity.change) {
     case "made":
       return `Made a plan: ${activity.name} · ${count}`;

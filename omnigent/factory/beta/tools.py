@@ -63,6 +63,7 @@ from omnigent.factory.beta.work_rules_tools import set_tool as set_work_rules_to
 from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
 from omnigent.factory.instructions import UNTRUSTED_INPUT_NOTICE, WRAPPER_TAGS, defuse_tags
 from omnigent.factory.memory_layout import (
+    PROJECT_DECISIONS_PREFIX,
     PROJECT_MEMORY_ENTRY_CONVENTIONS,
     PROJECT_MEMORY_FOLDERS,
     PROJECT_MEMORY_LAYOUT_HELP,
@@ -489,8 +490,16 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
         return _memory_output(memory.search(options, reachable))
     writing = operation in {"write", "delete"}
     role = _memory_role(call, writing=writing)
-    # A ticket's worker writes only its own ticket, so the board's shared rules don't apply.
-    if writing and ticket_id is None and agent_block(call.project.config) is not None:
+    # A ticket's worker otherwise changes only its own ticket: its shared writes on an
+    # agent's board follow the audience rules, so what it learns reaches later tasks.
+    if (
+        writing
+        and agent_block(call.project.config) is not None
+        and (
+            ticket_id is None
+            or (operation == "write" and in_prefix("/" + options.path.lstrip("/"), "/project"))
+        )
+    ):
         # An agent's board keeps each fact with its audience (see beta.agent_memory).
         assert isinstance(options, (MemoryWrite, MemoryRead))
         changed = agent_memory_change(call, options, role)
@@ -525,6 +534,8 @@ def _memory_run(operation: str, call: BetaToolCall) -> str:
                     + ". Consider moving this entry to one of them."
                 )
             return "Memory saved."
+        if in_prefix(path, PROJECT_DECISIONS_PREFIX):
+            raise BetaStoreError("Only a person removes a project decision")
         return "Memory deleted." if memory.delete(path) else "Memory entry not found."
     entry = memory.read(path)
     return _memory_output(entry) if entry is not None else "Memory entry not found."

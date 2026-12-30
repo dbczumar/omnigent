@@ -18,6 +18,7 @@ from omnigent.omni_agents.guidance import (
     ROLE_OMNI_GUIDANCE,
 )
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
+from tests._helpers.omni_guidance import assert_lives_in
 
 OWNER = "owner@example.com"
 REQUESTER = "ann@example.com"
@@ -110,8 +111,35 @@ def test_workers_hand_requester_only_steps_back_and_never_borrow_identity() -> N
     assert "ask the agent's Managers" in REQUESTER_STEPS_GUIDANCE
 
 
+def test_a_worker_needing_a_new_sign_in_never_hands_the_person_a_command() -> None:
+    role = ROLE_OMNI_GUIDANCE.format(name="Investigator", purpose=DEFAULT_AGENT_PURPOSE)
+    rule = role[role.index("- A sign-in your work needs") :]
+    rule = rule[: rule.index("\n\n")].lower()
+    # A missing workspace login is the worker's own access, reported like any other.
+    assert "your own access" in rule
+    for banned_ask in ("run a command", "terminal", "find a session", "forward a port"):
+        assert banned_ask in rule
+    assert "one plain line" in rule
+    assert "`sys_databricks_sign_in`" in rule and "the one question it returns" in rule
+    # The rule itself carries no shell text a model could copy into the ask.
+    for shell_text in ("! ", "`!", "ssh", "-l ", "auth login", "localhost"):
+        assert shell_text not in rule
+
+
 def test_omni_leaves_a_requester_only_step_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    assert "A step only the person can do" in text
-    assert "never do it for them" in text
-    assert REQUESTER_STEPS_GUIDANCE not in text
+    assert_lives_in("skill:omni-hand-off", "A step only the person can do", "never do it for them")
+    assert REQUESTER_STEPS_GUIDANCE not in OMNI_GUIDANCE.format(
+        name="Omni", purpose=DEFAULT_AGENT_PURPOSE
+    )
+
+
+def test_a_step_the_request_asked_for_is_not_asked_again() -> None:
+    role = ROLE_OMNI_GUIDANCE.format(name="Authoring PRs", purpose=DEFAULT_AGENT_PURPOSE)
+    # "Merge it into main locally" in the request is the decision; the worker merges.
+    assert '"merge it into main locally", is already decided' in role
+    assert "don't ask the person to confirm it again" in role
+    # Configured approvals and permission prompts still gate it.
+    assert "sign-off rules and permission prompts still apply to it" in role
+    # The person is still asked about steps beyond the request or that leave the machine.
+    assert "outside the request or one that leaves the machine" in role
+    assert "(a push, a pull request, anything sent outside the board)" in role

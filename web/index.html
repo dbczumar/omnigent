@@ -26,6 +26,9 @@
         align-items: center;
         justify-content: center;
         gap: 12px;
+        /* Keeps the longer updating text off the edges of a phone screen. */
+        padding: 0 24px;
+        text-align: center;
         background: #fff;
         color: #6f6f6f;
         font:
@@ -33,6 +36,7 @@
           sans-serif;
       }
       #boot-loading span {
+        flex: none;
         width: 18px;
         height: 18px;
         border: 2px solid #8884;
@@ -65,10 +69,231 @@
       html.quiet-boot #boot-loading {
         color: transparent;
       }
-      html.quiet-boot #boot-loading span {
+      #boot-loading button {
+        flex: none;
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid currentColor;
+        border-radius: 6px;
+        padding: 4px 12px;
+        cursor: pointer;
+      }
+      html.quiet-boot #boot-loading span,
+      #boot-loading[aria-busy="false"] span {
         display: none;
       }
     </style>
+    <script data-boot-watchdog>
+      // A deploy rolling over mid-load can fail the entry's module requests. The
+      // module graph then never runs and nothing retries, so the boot screen stays.
+      // Wait for the server's /health to answer, then reload. Attempts are capped
+      // with backoff, and a Reload button takes over after that. The stall timer
+      // starts only once parsing is done (module scripts have run or failed), so a
+      // slow download is never mistaken for a failure.
+      (function () {
+        var STALL_MS = 15000;
+        var POLL_MS = 2000;
+        var HEALTH_TIMEOUT_MS = 5000;
+        var MAX_ATTEMPTS = 10;
+        var MAX_BACKOFF_MS = 30000;
+        var MAX_POLL_MS = 90000;
+        var STATE_KEY = "omnigent:boot-watchdog";
+        var UPDATING_TEXT = "Omnigent is updating. This page will reload when it's ready.";
+        var STUCK_TEXT = "Omnigent could not finish loading.";
+
+        var booting = true;
+        var failed = false;
+        var healthBusy = false;
+        var observer;
+        var pollTimer;
+        var reloadTimer;
+        var stallTimer;
+
+        function bootEl() {
+          return document.getElementById("boot-loading");
+        }
+        // While the parser is still running, #root can exist before #boot-loading.
+        function mounted() {
+          return (
+            document.readyState !== "loading" && !!document.getElementById("root") && !bootEl()
+          );
+        }
+        function quiet() {
+          return document.documentElement.classList.contains("quiet-boot");
+        }
+        function normalizeBase(raw) {
+          var p = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+          if (p === "") return "";
+          return p.charAt(0) === "/" ? p : "/" + p;
+        }
+        function healthUrl() {
+          var w = window;
+          var base =
+            typeof w.__OMNIGENT_API_BASE_PATH__ === "string"
+              ? w.__OMNIGENT_API_BASE_PATH__
+              : w.__OMNIGENT_BASE_PATH__;
+          return normalizeBase(base) + "/health";
+        }
+
+        // Returns null when sessionStorage is unavailable: without a persisted
+        // count there is no loop guard, so the watchdog must not reload itself.
+        function readState() {
+          try {
+            var s = JSON.parse(sessionStorage.getItem(STATE_KEY) || "null");
+            return s && typeof s.n === "number" ? s : { n: 0, at: 0 };
+          } catch (e) {
+            return null;
+          }
+        }
+        function writeState(s) {
+          try {
+            sessionStorage.setItem(STATE_KEY, JSON.stringify(s));
+            return true;
+          } catch (e) {
+            return false;
+          }
+        }
+        function clearState() {
+          try {
+            sessionStorage.removeItem(STATE_KEY);
+          } catch (e) {}
+        }
+        function backoffMs(n) {
+          return Math.min(POLL_MS * Math.pow(2, n), MAX_BACKOFF_MS);
+        }
+
+        function showText(message, withButton) {
+          var el = bootEl();
+          if (!el || quiet()) return;
+          for (var i = el.childNodes.length - 1; i >= 0; i--) {
+            var node = el.childNodes[i];
+            if (node.nodeType === 3 || node.nodeName === "BUTTON") el.removeChild(node);
+          }
+          el.appendChild(document.createTextNode(message));
+          if (withButton) {
+            var button = document.createElement("button");
+            button.type = "button";
+            button.textContent = "Reload";
+            button.onclick = function () {
+              clearState();
+              window.location.reload();
+            };
+            el.appendChild(button);
+          }
+        }
+
+        function showStuck() {
+          clearInterval(pollTimer);
+          showText(STUCK_TEXT, true);
+          // No longer working on it, so screen readers and the spinner stop saying so.
+          var el = bootEl();
+          if (el) el.setAttribute("aria-busy", "false");
+        }
+
+        function reloadWhenAllowed() {
+          if (reloadTimer) return;
+          var st = readState();
+          if (!st) return showStuck();
+          var wait = Math.max(0, st.at + backoffMs(st.n) - Date.now());
+          reloadTimer = setTimeout(function () {
+            reloadTimer = null;
+            if (!writeState({ n: st.n + 1, at: Date.now() })) return showStuck();
+            window.location.reload();
+          }, wait);
+        }
+
+        function poll() {
+          if (healthBusy || reloadTimer) return;
+          healthBusy = true;
+          var controller = typeof AbortController === "function" ? new AbortController() : null;
+          var abortTimer = setTimeout(function () {
+            if (controller) controller.abort();
+          }, HEALTH_TIMEOUT_MS);
+          fetch(healthUrl(), {
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+          })
+            .then(
+              function (res) {
+                return res.status === 200;
+              },
+              function () {
+                return false;
+              },
+            )
+            .then(function (ok) {
+              clearTimeout(abortTimer);
+              healthBusy = false;
+              if (!booting) return;
+              if (ok) {
+                clearInterval(pollTimer);
+                reloadWhenAllowed();
+              }
+            });
+        }
+
+        function onFailure() {
+          if (failed || !booting) return;
+          failed = true;
+          var st = readState();
+          if (!st || st.n >= MAX_ATTEMPTS) return showStuck();
+          showText(UPDATING_TEXT, false);
+          var pollUntil = Date.now() + MAX_POLL_MS;
+          poll();
+          pollTimer = setInterval(function () {
+            if (Date.now() > pollUntil) return showStuck();
+            poll();
+          }, POLL_MS);
+        }
+
+        function onResourceError(event) {
+          var el = event.target;
+          if (!el) return;
+          var rel = el.tagName === "LINK" ? (el.rel || "").toLowerCase() : "";
+          if (el.tagName !== "SCRIPT" && rel !== "modulepreload" && rel !== "stylesheet") return;
+          var url = el.src || el.href;
+          if (!url) return;
+          try {
+            if (new URL(url, window.location.href).origin !== window.location.origin) return;
+          } catch (e) {
+            return;
+          }
+          onFailure();
+        }
+
+        function finish() {
+          if (!booting) return;
+          booting = false;
+          observer.disconnect();
+          clearInterval(pollTimer);
+          clearTimeout(reloadTimer);
+          clearTimeout(stallTimer);
+          document.removeEventListener("DOMContentLoaded", armStall);
+          window.removeEventListener("error", onResourceError, true);
+          window.removeEventListener("vite:preloadError", onFailure);
+          clearState();
+        }
+
+        window.addEventListener("error", onResourceError, true);
+        window.addEventListener("vite:preloadError", onFailure);
+        observer = new MutationObserver(function () {
+          if (mounted()) finish();
+        });
+        observer.observe(document, { childList: true, subtree: true });
+        function armStall() {
+          if (mounted()) return finish();
+          stallTimer = setTimeout(function () {
+            if (!mounted()) onFailure();
+          }, STALL_MS);
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", armStall, { once: true });
+        } else {
+          armStall();
+        }
+      })();
+    </script>
     <script>
       // Only the desktop app's panel; the path must match FLOATING_COMPOSER_PATH in
       // src/lib/floatingComposer/floatingComposerRoute.ts.
@@ -82,7 +307,7 @@
   </head>
   <body>
     <div id="root">
-      <div id="boot-loading" role="status" aria-busy="true">
+      <div id="boot-loading" role="status" aria-live="polite" aria-busy="true">
         <span aria-hidden="true"></span>Loading Omnigent…
       </div>
     </div>

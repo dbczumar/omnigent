@@ -3,6 +3,7 @@
 // Covers the Appearance theme picker, the auth-gated Account section, and the
 // Archived sessions list (which moved here out of the sidebar).
 
+import { expectSharedPageHeader } from "@/test/pageHeader";
 import { Fragment, type ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { EmbeddedProvider } from "@/lib/embedded";
@@ -124,6 +125,7 @@ vi.mock("@/lib/CapabilitiesContext", () => ({
       : {
           accounts_enabled: mocks.accountsEnabled,
           login_url: mocks.loginUrl,
+          user_directory_available: true,
           single_user: mocks.singleUser,
           admin_view: mocks.adminViewSupported,
           sibling_sessions: mocks.nestedAgents,
@@ -615,6 +617,7 @@ describe("SettingsPage", () => {
   it("groups General settings into titled outlined cards and hides its description on mobile", () => {
     renderPage("/settings/general");
 
+    expectSharedPageHeader({ title: "General", subtitle: "Configure general Omnigent behavior." });
     expect(screen.getByText("Configure general Omnigent behavior.")).toHaveClass("max-md:hidden");
     expect(screen.queryByRole("switch", { name: "Admin view" })).toBeNull();
 
@@ -632,6 +635,12 @@ describe("SettingsPage", () => {
         "bg-card",
       );
     }
+  });
+
+  it("makes every General control a phone tap target", () => {
+    renderPage("/settings/general");
+
+    expect(screen.getByTestId("settings-group-composer").closest(".settings-touch")).not.toBeNull();
   });
 
   it("offers the desktop shortcut only when the shell has both of its calls", async () => {
@@ -2596,6 +2605,19 @@ describe("SettingsPage", () => {
 
     expect(retention).toHaveValue("30");
     expect(localStorage.getItem("omnigent:archived-retention-days")).toBe("30");
+  });
+
+  it("switches Archived between its Sessions and Agents tabs", async () => {
+    const user = userEvent.setup();
+    mocks.conversations = [conv("conv_archived", { archived: true, title: "Old chat" })];
+    renderPage("/settings/archived");
+
+    expect(screen.getByTestId("archived-tab-sessions")).toHaveAttribute("data-state", "active");
+    await user.click(screen.getByTestId("archived-tab-agents"));
+    expect(await screen.findByRole("heading", { name: "Archived agents" })).toBeInTheDocument();
+    expect(screen.queryByTestId("archived-search")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("archived-tab-sessions"));
+    expect(screen.getByRole("heading", { name: "Archived sessions" })).toBeInTheDocument();
   });
 
   it("deletes an archived session after confirming, with no row-click navigation", () => {

@@ -21,6 +21,7 @@ from omnigent.omni_agents.task_projects import (
     scale_up_view,
 )
 from omnigent.omni_agents.tools import OmniTaskTools
+from tests._helpers.omni_guidance import assert_lives_in, skill_text
 
 LINK = {"key": TASK_PROJECT_LABEL, "value": "p1"}
 
@@ -91,15 +92,44 @@ def test_only_a_new_project_is_announced() -> None:
 
 
 def test_guidance_scales_up_without_asking_and_leaves_sharing_to_the_person() -> None:
-    text = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    section = text.split("### A task that grows", 1)[1].split("###", 1)[0]
-    assert f"`{SCALE_UP_TOOL_NAME}` without asking" in section
-    assert "`announcement`" in section
-    assert "stays one until it's done or dropped" in section
-    assert "only the person shares" in section and "suggest sharing it once" in section
+    assert "load the `omni-tasks` skill" in OMNI_GUIDANCE.format(
+        name="Omni", purpose=DEFAULT_AGENT_PURPOSE
+    )
+    assert_lives_in(
+        "skill:omni-tasks",
+        f"`{SCALE_UP_TOOL_NAME}` without asking",
+        "`announcement`",
+        "stays one until it's done or dropped",
+        "only the person shares",
+        "suggest sharing it once",
+    )
+
+
+def test_more_agents_on_a_task_splits_it_rather_than_scaling_it_up() -> None:
+    # Projects are for large efforts; parallel work stays sub-tasks on the agent's board.
+    assert_lives_in(
+        "skill:omni-tasks",
+        "large effort over weeks",
+        "not a reason to make it a project",
+        "parallel sub-tasks on your board",
+        "in one line",
+    )
+    assert "other people or agents" not in skill_text("omni-tasks")
+    assert_lives_in(f"tool:{SCALE_UP_TOOL_NAME}", "never because the person wants more agents")
 
 
 def test_the_tool_is_served() -> None:
     tools = OmniTaskTools(SimpleNamespace())  # type: ignore[arg-type]
     names = [tool["name"] for tool in tools.tools()]
     assert SCALE_UP_TOOL_NAME in names
+
+
+def test_a_scaled_up_task_hands_its_lead_the_ask_and_later_asks() -> None:
+    assert_lives_in(
+        "skill:omni-tasks",
+        "as `handoff` for its lead",
+        "A later ask about a task that's a project goes to its lead",
+    )
+    assert_lives_in(
+        f"tool:{SCALE_UP_TOOL_NAME}", "how a later ask about the task reaches the lead"
+    )

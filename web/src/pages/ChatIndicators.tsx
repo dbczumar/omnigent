@@ -90,7 +90,8 @@ export function SandboxFailedIndicator({ status }: { status: SandboxStatus }) {
     <div
       data-testid="sandbox-failed-indicator"
       role="status"
-      className={cn("mx-auto w-full", CHAT_COLUMN_WIDTH)}
+      // The terminal view has no gutter of its own, and on a phone the banner drops its inset.
+      className={cn("mx-auto w-full max-md:px-4", CHAT_COLUMN_WIDTH)}
     >
       <ErrorBanner message={status.error ?? ""} source="" code="" title="Sandbox launch failed" />
       {sessionId !== null && queryClient !== undefined && (

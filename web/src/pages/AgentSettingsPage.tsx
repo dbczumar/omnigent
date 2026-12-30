@@ -2,15 +2,26 @@
 // description, access, instructions), so both read and write the same data.
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, LaptopIcon, MonitorCloudIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentIconPalette } from "@/components/omniAgents/AgentIconPalette";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HostStatusDot } from "@/components/composer/ComposerControls";
+import { resolveHostBadge } from "@/components/HostBadge";
+import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
+import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
+import { useSessionHostOnline } from "@/hooks/RunnerHealthProvider";
+import { useSession } from "@/hooks/useSession";
+import { useAvailableAgents } from "@/hooks/useAvailableAgents";
+import { useProjectConfig } from "@/hooks/useConversations";
+import { useHosts, type Host } from "@/hooks/useHosts";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
+import { AgentSavedApprovals } from "@/pages/AgentSavedApprovals";
 import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
 import { SettingsGroup } from "@/components/SettingsGroup";
+import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -21,10 +32,20 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { isImeCompositionKeyEvent } from "@/lib/ime";
+import { formatStatusModelLabel, normalizeEffortLabel } from "@/lib/composerModelLabel";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
-import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
-import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
+import { SANDBOX_HOST_CHOICE } from "@/lib/hostPreferences";
 import {
+  nativeCodingAgentForAvailableAgent,
+  nativeCodingAgentForHarness,
+  nativeCodingAgentForWrapper,
+  WRAPPER_LABEL_KEY,
+} from "@/lib/nativeCodingAgents";
+import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
+import { MANDATE_PREVIEW_CLASS } from "@/projectHome/mandateText";
+import {
+  agentDestination,
   OMNI_AGENTS_QUERY_KEY,
   addOmniAgentToSlack,
   canEditOmniAgent,
@@ -56,15 +77,17 @@ import {
   type OmniAgentSlackApp,
   type WorkerHarnessOption,
 } from "@/lib/omniAgentsApi";
+import { ALL_EFFORTS } from "@/projectHome/FactorySessionDefaults";
 import { FactoryMandateDialog } from "@/projectHome/FactoryMandateDialog";
 import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { personName } from "@/projectHome/factoryTicketLabels";
 import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { readFactorySettings } from "@/projectHome/useFactoryProject";
-import { agentDestination } from "@/shell/AgentsSection";
 import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
 import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
+import { useArchiveAgent } from "@/shell/useArchiveAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { clearProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
 
 function errorStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
@@ -201,6 +224,7 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
   const [dialog, setDialog] = useState<"mandate" | "share" | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const { archive } = useArchiveAgent();
 
   // Once the agent's board is on, its instructions are the board's mandate, which the
   // agent's own sessions also write; edit it through the mandate editor and its history.
@@ -234,9 +258,24 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
     setSaving(true);
     setError(null);
     try {
-      await refresh(await updateOmniAgent(agent.id, patch));
+      const updated = await updateOmniAgent(agent.id, patch);
+      const launchChanged = "model" in patch || "effort" in patch;
+      // Dropped before the page shows the new pair, so "Default · …" never names the old one.
+      const launchDefaultsRefetched = launchChanged
+        ? queryClient.resetQueries({ queryKey: ["agent-launch-defaults"] })
+        : null;
+      await refresh(updated);
       if ("monthly_limit_micros" in patch) {
         await queryClient.invalidateQueries({ queryKey: omniAgentSpendQueryKey(agent.id) });
+      }
+      if (launchChanged) {
+        // The saved pair replaces the last start, as a project settings save does, and
+        // the composer's cached defaults re-read it.
+        clearProjectLaunchDefaults(agent.project_id);
+        await Promise.all([
+          launchDefaultsRefetched,
+          queryClient.invalidateQueries({ queryKey: ["project-config", agent.project_id] }),
+        ]);
       }
       return true;
     } catch (err) {
@@ -308,7 +347,6 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
             </h1>
           </div>
         </div>
-        {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
         {!canEdit && (
           <p className="text-sm text-muted-foreground" data-testid="agent-settings-read-only">
             Only the agent's owner and Managers can change its settings.
@@ -349,12 +387,19 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           </label>
           <label className="flex flex-col gap-1 text-ui">
             <span className="text-muted-foreground">Description</span>
-            <Input
+            <Textarea
               aria-label="Description"
               value={description}
               maxLength={500}
               disabled={!canEdit}
-              onChange={(event) => setDescription(event.target.value)}
+              // One line, as the agent's own describe tool requires: it wraps to read in full,
+              // and Enter saves as it did in a single-line field.
+              onChange={(event) => setDescription(event.target.value.replace(/\s*\n\s*/g, " "))}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || isImeCompositionKeyEvent(event)) return;
+                event.preventDefault();
+                if (!event.repeat) event.currentTarget.form?.requestSubmit();
+              }}
             />
           </label>
           {canEdit && (
@@ -424,12 +469,23 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           </p>
         ) : instructionsMode === "mandate" ? (
           <div className="flex flex-col items-start gap-3">
-            <p
-              className="max-h-64 w-full overflow-auto text-ui whitespace-pre-wrap"
+            <div
+              className="max-h-64 w-full overflow-auto break-words text-ui"
               data-testid="agent-settings-mandate"
             >
-              {mandate || <span className="text-muted-foreground">No instructions yet.</span>}
-            </p>
+              {mandate.trim() ? (
+                <FilePathAwareMessageResponse
+                  mode="static"
+                  breaks
+                  literalHtml
+                  className={MANDATE_PREVIEW_CLASS}
+                >
+                  {mandate}
+                </FilePathAwareMessageResponse>
+              ) : (
+                <span className="text-muted-foreground">No instructions yet.</span>
+              )}
+            </div>
             {canEdit && (
               <Button size="sm" variant="outline" onClick={() => setDialog("mandate")}>
                 Edit instructions
@@ -468,9 +524,13 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
         </p>
       </SettingsGroup>
 
+      <ModelSettings agent={agent} canEdit={canEdit} saving={saving} onSave={save} />
+
       <AgentAutomations agent={agent} canCreate={canEdit} />
 
       <SkillsSettings agent={agent} canEdit={canEdit} />
+
+      <AgentSavedApprovals agent={agent} />
 
       {isOmni && isOwner && <SourcesSettings agentId={agent.id} />}
 
@@ -482,8 +542,6 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
       />
 
       <SlackSettings agentId={agent.id} />
-
-      <WorkerHarnessSettings agent={agent} canManage={canEdit} />
 
       {error && (
         <p className="text-sm text-destructive" role="alert">
@@ -542,6 +600,17 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
                 </Button>
               ))}
             {canEdit && !isOmni && (
+              <Button
+                size="sm"
+                className="max-md:h-11"
+                variant="outline"
+                data-testid="agent-settings-archive"
+                onClick={() => void archive(agent).then((done) => done && navigate("/"))}
+              >
+                Archive
+              </Button>
+            )}
+            {isOwner && !isOmni && (
               <Button
                 size="sm"
                 className="max-md:h-11"
@@ -700,7 +769,10 @@ function harnessName(option: WorkerHarnessOption): string {
   return nativeCodingAgentForHarness(option.harness)?.displayName ?? option.name;
 }
 
-/** The agent's own Slack app, which gives it an @-handle there; hidden from viewers until it exists. */
+/**
+ * The agent's own Slack app, which gives it an @-handle there. Hidden until it exists, unless the
+ * viewer can add it on a server that has a Slack app.
+ */
 function SlackSettings({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient();
   const queryKey = omniAgentSlackAppQueryKey(agentId);
@@ -713,7 +785,8 @@ function SlackSettings({ agentId }: { agentId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const app = slack.data;
-  if (!app || (app.state === "none" && !app.can_add)) return null;
+  // With nothing installed or pending, there's nothing to show unless this person can add one here.
+  if (!app || (app.state === "none" && (!app.can_add || !app.available))) return null;
 
   async function change(request: (agentId: string) => Promise<OmniAgentSlackApp>) {
     setBusy(true);
@@ -799,8 +872,262 @@ function SlackSettings({ agentId }: { agentId: string }) {
   );
 }
 
+/** Select value for "Default": the server's pick, which is the strongest model at Medium. */
+const DEFAULT_CHOICE = "__default__";
+
+/** The agent's chat as its header shows it: the thread's session, peeked so nothing turns on. */
+function useAgentChat(agent: OmniAgent): {
+  sessionId: string | null;
+  hostId: string | null;
+  wrapper: string | null;
+} {
+  const { data: thread } = useQuery({
+    // The hover card's key and loader, so both share one request.
+    queryKey: [...OMNI_AGENTS_QUERY_KEY, "thread-peek", agent.id],
+    queryFn: () => getOmniAgentThread(agent.id, { peek: true }),
+    staleTime: 30_000,
+  });
+  const sessionId = thread?.conversation_id ?? null;
+  const { session } = useSession(sessionId);
+  return {
+    sessionId,
+    hostId: session?.hostId ?? null,
+    wrapper: session?.labels?.[WRAPPER_LABEL_KEY] ?? null,
+  };
+}
+
+/**
+ * The harness the agent's new chat starts on, which the saved model and effort apply
+ * to: the project's saved chat agent, as the composer and the server's thread pick it,
+ * else the harness its chat already runs, else Claude Code. The workers' harness is
+ * set apart and can differ.
+ */
+function useAgentChatHarness(agent: OmniAgent, chatWrapper: string | null): string {
+  const { data: config } = useProjectConfig(agent.project_id);
+  const savedAgentId = config?.agent_id || null;
+  const { data: agents } = useAvailableAgents({
+    enabled: savedAgentId !== null,
+    pinnedAgentIds: savedAgentId ? [savedAgentId] : undefined,
+  });
+  const saved = savedAgentId ? agents?.find((entry) => entry.id === savedAgentId) : undefined;
+  return (
+    nativeCodingAgentForAvailableAgent(saved)?.harness ??
+    nativeCodingAgentForWrapper(chatWrapper)?.harness ??
+    DEFAULT_WORKER_HARNESS
+  );
+}
+
+/**
+ * The host the agent's chat runs on, as the chat header's host badge shows it: the
+ * same dot and icon, so online and offline read alike. Without a chat, the board's
+ * saved host; "Not set" only for an agent that has never had one.
+ */
+function AgentHostValue({
+  agent,
+  chatSessionId,
+  chatHostId,
+  hosts,
+  hostsPending,
+}: {
+  agent: OmniAgent;
+  chatSessionId: string | null;
+  chatHostId: string | null;
+  hosts: Host[] | undefined;
+  hostsPending: boolean;
+}) {
+  const hostId = chatHostId ?? (agent.host_id === SANDBOX_HOST_CHOICE ? null : agent.host_id);
+  const host = hostId ? hosts?.find((h) => h.host_id === hostId) : undefined;
+  const liveOnline = useSessionHostOnline(chatHostId ? (chatSessionId ?? undefined) : undefined);
+  // As the badge does: the live signal when observed, else the host record's status.
+  const online =
+    liveOnline === undefined ? (host ? host.status === "online" : undefined) : liveOnline;
+  const badge = resolveHostBadge({ hostId, host, online });
+  const sandbox =
+    agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
+  if (!badge) {
+    return <span data-testid="agent-settings-host">{sandbox ? "Sandbox" : "Not set"}</span>;
+  }
+  // Named once the host list is in, so a name never stands in for a moment.
+  if (!host && hostsPending) {
+    return (
+      <span data-testid="agent-settings-host" className="text-muted-foreground">
+        Loading…
+      </span>
+    );
+  }
+  const Icon = host?.sandbox_provider || (!host && sandbox) ? MonitorCloudIcon : LaptopIcon;
+  // A host missing from the viewer's own list: a sandbox's, the owner's for someone
+  // the agent is shared with, else its id, as the chat header's badge shows it.
+  const label = host
+    ? badge.label
+    : sandbox
+      ? "Sandbox"
+      : agent.access && agent.access !== "owner"
+        ? "The owner's host"
+        : badge.label;
+  return (
+    <span data-testid="agent-settings-host" className="flex min-w-0 items-center gap-1.5">
+      <span className="flex items-center text-muted-foreground">
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          <HostStatusDot status={badge.status} testId="agent-settings-host-status" />
+        </span>
+        <Icon className="size-4 shrink-0" data-testid="agent-settings-host-icon" />
+      </span>
+      <span className="truncate">{label}</span>
+      <span className="sr-only">
+        , {badge.status === "unknown" ? "status unknown" : badge.status}
+      </span>
+    </span>
+  );
+}
+
+/** The model, effort and worker harness the agent's new work starts on, and the host it runs on. */
+function ModelSettings({
+  agent,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  agent: OmniAgent;
+  canEdit: boolean;
+  saving: boolean;
+  onSave: (patch: { model?: string | null; effort?: string | null }) => Promise<boolean>;
+}) {
+  const chat = useAgentChat(agent);
+  const hosts = useHosts({ includeSandbox: true, enabled: canEdit || chat.hostId !== null });
+  const onlineHost = (hostId: string | null | undefined) =>
+    hostId
+      ? ((hosts.data ?? []).find((host) => host.host_id === hostId && host.status === "online")
+          ?.host_id ?? null)
+      : null;
+  // Live model lists and the resolved defaults come from where a new chat starts:
+  // the board's saved host, else the chat's, when this viewer can reach it.
+  const catalogHostId = onlineHost(agent.host_id) ?? onlineHost(chat.hostId);
+  const harness = useAgentChatHarness(agent, chat.wrapper);
+  const choices = useAgentModelChoices({ name: agent.name, harness }, catalogHostId, {
+    poll: false,
+  });
+  // What "Default" resolves to, as the composer chip shows it for a new chat.
+  const { data: resolved } = useAgentLaunchDefaults(catalogHostId, harness, agent.project_id);
+  const model = agent.model ?? null;
+  const effort = agent.effort ?? null;
+  // A saved model or level the lists don't offer still shows, so nothing is lost silently.
+  const modelMissing = model !== null && !choices.modelOptions.some((m) => m.id === model);
+  const effortOptions = choices.knownEffortLevels(model) ?? ALL_EFFORTS;
+  const effortMissing = effort !== null && !effortOptions.some((e) => e.value === effort);
+  const resolvedModel = resolved?.model
+    ? (choices.modelOptions.find((m) => m.id === resolved.model)?.label ??
+      formatStatusModelLabel(resolved.model, choices.hostModelOptions))
+    : null;
+  const resolvedEffort = resolved?.effort ? normalizeEffortLabel(resolved.effort) : null;
+  const defaultModelLabel = resolvedModel ? `Default · ${resolvedModel}` : "Default";
+  const defaultEffortLabel = resolvedEffort ? `Default · ${resolvedEffort}` : "Default";
+  const modelLabel =
+    model === null
+      ? defaultModelLabel
+      : (choices.modelOptions.find((m) => m.id === model)?.label ?? model);
+  const managed =
+    agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
+  // With no saved host, workers start on any online host rather than the chat's.
+  const workersElsewhere = chat.hostId !== null && !managed && !agent.host_id;
+
+  return (
+    <SettingsGroup title="Model" testId="agent-settings-model">
+      <Row label="Default model">
+        {!canEdit ? (
+          <span data-testid="agent-settings-model-value">{modelLabel}</span>
+        ) : (
+          <Select
+            value={model ?? DEFAULT_CHOICE}
+            disabled={saving}
+            onValueChange={(next) => {
+              const picked = next === DEFAULT_CHOICE ? null : next;
+              if (picked === model) return;
+              // A level the new model lacks goes too, so the pair never disagrees.
+              const clearEffort = effort !== null && choices.effortClearsOnModel(effort, picked);
+              void onSave({ model: picked, ...(clearEffort ? { effort: null } : {}) });
+            }}
+            componentId="agents.settings.model"
+            valueHasNoPii
+          >
+            <SelectTrigger
+              aria-label="Default model"
+              data-testid="agent-settings-model-trigger"
+              className="w-64"
+            >
+              <SelectValue placeholder="Default">{modelLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
+              {choices.modelOptions.map((option) => (
+                <SelectItem key={option.id} value={option.id}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              {modelMissing && <SelectItem value={model}>{model}</SelectItem>}
+            </SelectContent>
+          </Select>
+        )}
+      </Row>
+      <Row label="Default effort">
+        {!canEdit ? (
+          <span data-testid="agent-settings-effort-value">
+            {effort === null ? defaultEffortLabel : normalizeEffortLabel(effort)}
+          </span>
+        ) : (
+          <Select
+            value={effort ?? DEFAULT_CHOICE}
+            disabled={saving}
+            onValueChange={(next) => {
+              const picked = next === DEFAULT_CHOICE ? null : next;
+              if (picked !== effort) void onSave({ effort: picked });
+            }}
+            componentId="agents.settings.effort"
+            valueHasNoPii
+          >
+            <SelectTrigger
+              aria-label="Default effort"
+              data-testid="agent-settings-effort-trigger"
+              className="w-64"
+            >
+              <SelectValue placeholder="Default">
+                {effort === null ? defaultEffortLabel : normalizeEffortLabel(effort)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
+              {effortOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+              {effortMissing && (
+                <SelectItem value={effort}>{normalizeEffortLabel(effort)}</SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        )}
+      </Row>
+      <WorkerHarnessRow agent={agent} canManage={canEdit} />
+      <Row label="Chat host">
+        <AgentHostValue
+          agent={agent}
+          chatSessionId={chat.sessionId}
+          chatHostId={chat.hostId}
+          hosts={hosts.data}
+          hostsPending={hosts.isLoading}
+        />
+      </Row>
+      <p className="mt-2 text-sm text-muted-foreground" data-testid="agent-settings-model-helper">
+        Running chats keep their model.
+        {workersElsewhere && " New workers start on any online host."}
+      </p>
+    </SettingsGroup>
+  );
+}
+
 /** The harness new workers on the agent's board start on; Managers change it. */
-function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
+function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: boolean }) {
   const queryClient = useQueryClient();
   const queryKey = workerHarnessQueryKey(agent.project_id);
   const setting = useQuery({
@@ -833,54 +1160,55 @@ function WorkerHarnessSettings({ agent, canManage }: { agent: OmniAgent; canMana
   }
 
   return (
-    <SettingsGroup title="Advanced" testId="agent-settings-advanced">
-      <Row label="Default harness for new workers">
-        {!data && setting.isError ? (
-          // Where the setting's route is off (no Factory), the agent's saved value still reads.
-          <span data-testid="agent-settings-harness">
-            {nativeCodingAgentForHarness(agent.worker_harness ?? DEFAULT_WORKER_HARNESS)
-              ?.displayName ?? agent.worker_harness}
-          </span>
-        ) : !data ? (
-          <span className="text-muted-foreground">Loading…</span>
-        ) : !canManage ? (
-          <span data-testid="agent-settings-harness">{currentName}</span>
-        ) : (
-          <div className="flex flex-col items-start gap-2">
-            <Select
-              value={data.worker_harness}
-              disabled={saving}
-              onValueChange={(harness) => void choose(harness)}
-              componentId="agents.settings.worker_harness"
-              valueHasNoPii
-            >
-              <SelectTrigger
-                aria-label="Default harness for new workers"
-                data-testid="agent-settings-harness-trigger"
-                className="w-48"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {choices.map((option) => (
-                  <SelectItem key={option.harness} value={option.harness}>
-                    {harnessName(option)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <span className="text-sm text-muted-foreground">
-              New workers start on it; running ones keep theirs.
-            </span>
-          </div>
-        )}
-        {error && (
-          <p className="mt-1 text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        )}
-      </Row>
-    </SettingsGroup>
+    <Row label="Worker harness">
+      {!data && setting.isError ? (
+        // Where the setting's route is off (no Factory), the agent's saved value still reads.
+        <span data-testid="agent-settings-harness">
+          {nativeCodingAgentForHarness(agent.worker_harness ?? DEFAULT_WORKER_HARNESS)
+            ?.displayName ?? agent.worker_harness}
+        </span>
+      ) : !data ? (
+        <span className="text-muted-foreground">Loading…</span>
+      ) : !canManage ? (
+        <span data-testid="agent-settings-harness">{currentName}</span>
+      ) : (
+        <Select
+          value={data.worker_harness}
+          disabled={saving}
+          onValueChange={(harness) => void choose(harness)}
+          componentId="agents.settings.worker_harness"
+          valueHasNoPii
+        >
+          <SelectTrigger
+            aria-label="Worker harness"
+            data-testid="agent-settings-harness-trigger"
+            className="w-64"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {choices.map((option) => (
+              <SelectItem key={option.harness} value={option.harness}>
+                {harnessName(option)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      {data && (
+        <p
+          className="mt-1 text-sm text-muted-foreground"
+          data-testid="agent-settings-harness-helper"
+        >
+          New workers on this agent&apos;s board start with it.
+        </p>
+      )}
+      {error && (
+        <p className="mt-1 text-sm text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </Row>
   );
 }
 

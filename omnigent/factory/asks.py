@@ -85,6 +85,8 @@ class Ask:
     asker: str | None = None
     raised_by_session_id: str | None = None
     options: tuple[str, ...] = ()
+    #: Whether the ask is a standing-rule conflict, marked by ``rule-conflict`` on its write.
+    rule_conflict: bool = False
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -92,6 +94,7 @@ class Ask:
             "responders": list(self.responders),
             "question": self.question,
             "options": list(self.options),
+            **({"rule_conflict": True} if self.rule_conflict else {}),
         }
 
     def view(self, *, owner: str | None = None) -> dict[str, Any]:
@@ -123,6 +126,7 @@ class Ask:
             raised_at=event.created_at,
             asker=event.actor.user_id if by_person else None,
             raised_by_session_id=event.actor.session_id,
+            rule_conflict=event.payload.get("rule_conflict") is True,
         )
 
 

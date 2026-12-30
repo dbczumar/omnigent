@@ -755,6 +755,95 @@ async def test_resolve_project_id_pages_to_an_existing_project():
     assert [r.url.params.get("after") for r in requests] == [None, other["id"]]
 
 
+async def test_resolve_project_id_takes_an_existing_projects_id_without_creating():
+    requests: list[httpx.Request] = []
+    agent_project = {"id": PROJECT_ID, "name": "Builder A"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET", "a known project id must not become a new project"
+        return httpx.Response(200, json={"data": [agent_project], "has_more": False})
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == (PROJECT_ID, False)
+    assert len(requests) == 1
+
+
+async def test_resolve_project_id_prefers_a_name_match_over_an_id_match():
+    named_like_an_id = {"id": "1" * 32, "name": PROJECT_ID}
+    with_that_id = {"id": PROJECT_ID, "name": "Builder A"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("after") == with_that_id["id"]:
+            return httpx.Response(200, json={"data": [named_like_an_id], "has_more": False})
+        return httpx.Response(
+            200, json={"data": [with_that_id], "has_more": True, "last_id": PROJECT_ID}
+        )
+
+    async with _client(handler) as client:
+        assert await resolve_project_id(client, PROJECT_ID) == ("1" * 32, False)
+
+
+async def test_resolve_project_id_refuses_to_name_a_project_after_a_deleted_agents_id():
+    requests: list[httpx.Request] = []
+    deleted = {
+        "id": PROJECT_ID,
+        "name": "Builder A (deleted)",
+        "config": {"omni_agent": {"deleted": {"at": 1}}},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET", "an id must never become a project's name"
+        if request.url.path == f"/v1/projects/{PROJECT_ID}":
+            return httpx.Response(200, json=deleted)
+        return httpx.Response(200, json={"data": [deleted], "has_more": False})
+
+    async with _client(handler) as client:
+        with pytest.raises(ValueError, match="pass the project's name"):
+            await resolve_project_id(client, PROJECT_ID)
+
+
+async def test_resolve_project_id_takes_a_shared_projects_id_without_creating():
+    """A project shared with the caller is off their own pages but readable by id."""
+    requests: list[httpx.Request] = []
+    shared = {"id": PROJECT_ID, "name": "Builder B", "shared": True, "omni_agent_id": PROJECT_ID}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET", "a shared project's id must not become a new project"
+        if request.url.path == f"/v1/projects/{PROJECT_ID}":
+            return httpx.Response(200, json=shared)
+        return httpx.Response(
+            200, json={"data": [{"id": "1" * 32, "name": "Mine"}], "has_more": False}
+        )
+
+    async with _client(handler) as client:
+        dashed = "-".join(
+            [
+                PROJECT_ID[:8],
+                PROJECT_ID[8:12],
+                PROJECT_ID[12:16],
+                PROJECT_ID[16:20],
+                PROJECT_ID[20:],
+            ]
+        )
+        assert await resolve_project_id(client, dashed.upper()) == (PROJECT_ID, False)
+    assert [r.url.path for r in requests] == ["/v1/projects", f"/v1/projects/{PROJECT_ID}"]
+
+
+async def test_resolve_project_id_refuses_an_unknown_id_instead_of_creating_it():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET", "an unknown id must not become a project's name"
+        if request.url.path == f"/v1/projects/{MISSING}":
+            return httpx.Response(404, json={"error": "Project not found"})
+        return httpx.Response(200, json={"data": [], "has_more": False})
+
+    async with _client(handler) as client:
+        with pytest.raises(ValueError, match="no project of yours has the id"):
+            await resolve_project_id(client, MISSING)
+
+
 async def test_resolve_project_id_stops_at_the_page_cap_without_creating():
     requests: list[httpx.Request] = []
 
@@ -893,3 +982,22 @@ async def test_update_only_archives_another_sub_agent(session_id, args, error):
         )
     assert error in result["error"], result
     assert not [r for r in requests if r.method != "GET"]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (200, {"id": PROJECT_ID, "name": "Team board", "shared": True}, "no project of yours"),
+        (503, {"error": "unavailable"}, "could not read project"),
+    ],
+)
+async def test_resolve_project_id_takes_no_unfileable_or_unreadable_id(status, body, message):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET", "an id must never become a project's name"
+        if request.url.path == f"/v1/projects/{PROJECT_ID}":
+            return httpx.Response(status, json=body)
+        return httpx.Response(200, json={"data": [], "has_more": False})
+
+    async with _client(handler) as client:
+        with pytest.raises(ValueError, match=message):
+            await resolve_project_id(client, PROJECT_ID)

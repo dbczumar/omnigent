@@ -1,4 +1,8 @@
-"""What an Omni Agent's fixed guidance tells it about tasks."""
+"""What an Omni Agent's fixed guidance tells it about tasks.
+
+Procedures live in the system skills, so each phrase is asserted in the skill that owns its
+rule; the front desk's fixed text only has to name that skill.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ import re
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
     CHECK_BEFORE_CLOSING_GUIDANCE,
     CONFLICT_ORDER,
@@ -22,8 +27,15 @@ from omnigent.omni_agents.guidance import (
     REQUESTER_STEPS_GUIDANCE,
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
-    SPECIALIST_CHAT_GUIDANCE,
     agent_purpose,
+)
+from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
+from tests._helpers.omni_guidance import (
+    always_loaded,
+    assert_lives_in,
+    assert_skill_copies,
+    flat,
+    skill_text,
 )
 
 
@@ -37,153 +49,207 @@ def test_guidance_calls_a_tasks_children_sub_tasks(guidance: str) -> None:
     assert re.search(r"milestone|\bbrief\b", guidance, re.IGNORECASE) is None
 
 
+@pytest.mark.parametrize("name", sorted(SYSTEM_SKILL_NAMES))
+def test_skills_call_a_tasks_children_sub_tasks(name: str) -> None:
+    assert re.search(r"milestone|\bbrief\b", skill_text(name), re.IGNORECASE) is None
+
+
 def test_a_clear_hand_off_starts_in_the_same_turn_with_its_assumptions() -> None:
-    text = " ".join(OMNI_GUIDANCE.split())
-    assert "recorded in the same turn, even with details open" in text
-    assert "say each one in `details` as a plain sentence the person would say" in text
-    # The person reads the task's description, so no bookkeeping label leads a default.
-    assert 'never under a label such as "Default assumed:"' in text
-    assert "goes on the task's ticket as its ask once the task is recorded" in text
-    assert "Never answer a hand-off with a list of questions in the chat." in text
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "recorded in the same turn, even with details open",
+        "say each one in `details` as a plain sentence the person would say",
+        # The person reads the task's description, so no bookkeeping label leads a default.
+        'never under a label such as "Default assumed:"',
+        "goes on the task's ticket as its ask once the task is recorded",
+        "Never answer a hand-off with a list of questions in the chat.",
+    )
 
 
-@pytest.mark.parametrize(
-    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
-)
-def test_every_session_takes_the_clear_next_step_instead_of_offering_it(guidance: str) -> None:
-    assert KEEP_GOING_GUIDANCE in guidance
-    text = " ".join(KEEP_GOING_GUIDANCE.split())
-    assert "When the next step is clear, take it and say in one line what you did." in text
-    assert "retrying once or twice a step that failed for a passing reason" in text
-    assert "within your rules and the rest of this guidance" in text
-    assert 'Don\'t end a turn with "Should I…?" or "Do you want me to…?"' in text
-    # A refusal is a decision, not a failure to retry or route around.
-    assert "a declined approval, a denied permission or a blocked call" in text
-    assert "Don't retry it, and don't get the same result another way." in text
-    # Consistent with the front desk's "try another way" for its own board's edits.
-    assert "A comment on the ticket in place of a refused board edit is fine" in text
-    assert "Ask only when the answer would change the result" in text
-    assert "the question goes on its ticket as its ask" in text
+def test_every_session_takes_the_clear_next_step_instead_of_offering_it() -> None:
+    assert KEEP_GOING_GUIDANCE in ROLE_OMNI_GUIDANCE
+    assert_skill_copies("omni-work-habits", KEEP_GOING_GUIDANCE)
+    assert_lives_in(
+        "skill:omni-work-habits",
+        "When the next step is clear, take it and say in one line what you did.",
+        "retrying once or twice a step that failed for a passing reason",
+        "within your rules and the rest of this guidance",
+        'Don\'t end a turn with "Should I…?" or "Do you want me to…?"',
+        # A refusal is a decision, not a failure to retry or route around.
+        "a declined approval, a denied permission or a blocked call",
+        "Don't retry it, and don't get the same result another way.",
+        # Consistent with the front desk's "try another way" for its own board's edits.
+        "A comment on the ticket in place of a refused board edit is fine",
+        "Ask only when the answer would change the result",
+        "the question goes on its ticket as its ask",
+    )
 
 
-def test_a_job_with_several_steps_is_handed_off_not_run_in_the_chat() -> None:
-    # Only a recorded task shows in the agent's Tasks tab and on the Tasks page.
-    _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
-    hand_off = " ".join(modes.partition("- **Hand off:**")[2].partition("\n- ")[0].split())
-    assert "that has several steps" in hand_off
-    assert "never planned or worked through in this chat" in hand_off
+def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_off() -> None:
+    # A task is for work that needs tracking; a few minutes of local work needs none.
+    assert "a small change you can make and check here" in flat(OMNI_GUIDANCE)
+    assert_lives_in(
+        "skill:omni-quick-answers",
+        "A small change only the person sees, that you can make and check here in a few minutes",
+        "so don't record one",
+    )
+    hand_off = skill_text("omni-hand-off")
+    assert "longer than a few minutes or has to wait on someone" in hand_off
+    assert "several steps" not in hand_off + flat(OMNI_GUIDANCE)
+    assert "never planned or worked through in this chat" not in hand_off
+
+
+def test_a_follow_up_to_a_recorded_task_goes_on_that_task_whatever_its_size() -> None:
+    quick_answers = skill_text("omni-quick-answers")
+    assert (
+        "a bigger follow-up, or any change to a recorded task, goes as the `omni-hand-off` "
+        "skill says"
+    ) in quick_answers
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert "a change to a task already recorded goes on that task whatever its size" in follow_up
+    assert "goes on that task as a comment" in follow_up
+    assert "Only new work is recorded as a new task" in follow_up
+    # Recorded-task routing comes before, and doesn't depend on, the size rule below it.
+    assert follow_up.index("whatever its size") < follow_up.index("as one task")
+
+
+def test_a_big_follow_up_is_one_task_and_a_small_one_stays_in_the_chat() -> None:
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert (
+        "a small change to work you did here is done here, with nothing recorded; a follow-up "
+        "that is itself a big job, such as several changes each on its own branch with their "
+        "own tests or docs, or more than a few minutes of work, is handed off as one task"
+    ) in follow_up
+    assert "Adding a flag or fixing a line stays here." in follow_up
+    assert "Size decides, not that it follows finished work" not in follow_up
+
+
+def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
+    # The person doesn't know the word; a task's whereabouts is its own Tasks view.
+    for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
+        assert re.search(r"\btray\b", text, re.IGNORECASE) is None
+    assert "It'll report back when it's done." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
-    _, _, board = OMNI_GUIDANCE.partition("### Working from the board")
-    board = " ".join(board.partition("###")[0].split())
-    assert "Look it up" in board and "never say you can't see it without trying" in board
-    assert "Never point the person to the Tasks tab" in board
-    assert "never name tools, ids, labels" in board
-    assert "you make yourself on its ticket" in board
-    _, _, never_block = OMNI_GUIDANCE.partition("### Never block the chat")
-    never_block = " ".join(never_block.partition("###")[0].split())
-    assert "Lookups and edits on your own board" in never_block
-    assert "try another way" in never_block
-    assert "Never hand the edit back to the person" in never_block
+    assert_lives_in(
+        "skill:omni-board",
+        "Look it up",
+        "never say you can't see it without trying",
+        "Never point the person to the Tasks tab",
+        "you make yourself on its ticket",
+        "Lookups and edits on your own board",
+        "try another way",
+        "Never hand the edit back to the person",
+    )
+    # Replies never name internals, the board's labels included.
+    assert "never name tools, ids, labels" in flat(OMNI_GUIDANCE)
 
 
 def test_an_automation_request_is_set_up_in_the_chat_not_handed_off() -> None:
     _, _, modes = OMNI_GUIDANCE.partition("### Pick a mode for every request")
-    modes = " ".join(modes.partition("###")[0].split())
-    assert "a request for an automation" in modes
-    assert "is a small job" in modes
-    assert (
+    modes = flat(modes.partition("###")[0])
+    assert "**Automation:**" in modes and "load the `omni-automations` skill" in modes
+    assert_lives_in(
+        "skill:omni-automations",
+        "A request for an automation",
+        "is a small job",
         "Set it up in this chat, in the same turn, with `sys_scheduled_task_create`; "
-        "don't hand it off or record a task for it." in modes
+        "don't hand it off or record a task for it.",
     )
     # It comes before the catch-all, so "when unsure, hand it off" doesn't win.
-    assert modes.index("a request for an automation") < modes.index("When unsure, hand it off.")
+    assert modes.index("**Automation:**") < modes.index("When unsure, hand it off")
 
 
 def test_a_reject_reads_as_the_persons_choice() -> None:
-    text = " ".join(KEEP_GOING_GUIDANCE.split())
-    assert "A person's Reject on an approval card is their own choice." in text
-    assert "Don't offer it again, and don't put it down to settings" in text
+    assert_lives_in(
+        "skill:omni-work-habits",
+        "A person's Reject on an approval card is their own choice.",
+        "Don't offer it again, and don't put it down to settings",
+    )
 
 
-@pytest.mark.parametrize(
-    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
-)
-def test_every_session_reproduces_before_closing_a_fix_as_not_needed(guidance: str) -> None:
-    assert CHECK_BEFORE_CLOSING_GUIDANCE in guidance
-    text = " ".join(CHECK_BEFORE_CLOSING_GUIDANCE.split())
-    assert "Reading or comparing the code isn't a check." in text
-    assert 'say "couldn\'t confirm"' in text
-    assert "leave the work open" in text
+def test_every_session_reproduces_before_closing_a_fix_as_not_needed() -> None:
+    assert CHECK_BEFORE_CLOSING_GUIDANCE in ROLE_OMNI_GUIDANCE
+    assert_skill_copies("omni-work-habits", CHECK_BEFORE_CLOSING_GUIDANCE)
+    assert_lives_in(
+        "skill:omni-work-habits",
+        "Reading or comparing the code isn't a check.",
+        'say "couldn\'t confirm"',
+        "leave the work open",
+    )
 
 
-@pytest.mark.parametrize(
-    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
-)
-def test_every_session_attaches_deliverables_to_its_task(guidance: str) -> None:
-    assert DELIVERABLES_GUIDANCE in guidance
-    text = " ".join(DELIVERABLES_GUIDANCE.split())
-    assert "Save it under your working folder as Markdown, text, CSV, PDF or an image" in text
-    assert "attach it to the person's task (the top-level ticket, not a sub-task)" in text
-    assert "`sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`" in text
-    assert '"Files it made"' in text
-    assert "attach only deliverables" in text
-    assert "even where other instructions say to attach evidence" in text
-    assert "Don't record a task just to attach a file." in text
+def test_every_session_attaches_deliverables_to_its_task() -> None:
+    assert DELIVERABLES_GUIDANCE in ROLE_OMNI_GUIDANCE
+    assert_skill_copies("omni-work-habits", DELIVERABLES_GUIDANCE)
+    assert_lives_in(
+        "skill:omni-work-habits",
+        "Save it under your working folder as Markdown, text, CSV, PDF or an image",
+        "attach it to the person's task (the top-level ticket, not a sub-task)",
+        "`sys_files_upload`, passing `factory_project_id` and `factory_ticket_id`",
+        '"Files it made"',
+        "attach only deliverables",
+        "even where other instructions say to attach evidence",
+        "Don't record a task just to attach a file.",
+    )
 
 
-@pytest.mark.parametrize(
-    "guidance", [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE], ids=["front-desk", "role"]
-)
-def test_every_session_keeps_scratch_files_local_and_steps_plain(guidance: str) -> None:
-    assert SCRATCH_FILES_GUIDANCE in guidance
-    text = " ".join(SCRATCH_FILES_GUIDANCE.split())
-    assert "in a folder under your working folder, for example `./.scratch/`" in text
-    assert "Overwrite a scratch file instead of deleting it first." in text
-    assert "don't delete with a glob or a path held in a variable" in text
-    assert "Run one plain command per step" in text
-    assert "A command the safety check stops is a refusal: don't retry it" in text
-    assert "You can't sign in to the deployed app: screenshot a local server" in text
-    assert "say so once, and don't ask the person." in text
+def test_every_session_keeps_scratch_files_local_and_steps_plain() -> None:
+    assert SCRATCH_FILES_GUIDANCE in ROLE_OMNI_GUIDANCE
+    assert_skill_copies("omni-work-habits", SCRATCH_FILES_GUIDANCE)
+    assert_lives_in(
+        "skill:omni-work-habits",
+        "in a folder under your working folder, for example `./.scratch/`",
+        "Overwrite a scratch file instead of deleting it first.",
+        "don't delete with a glob or a path held in a variable",
+        "Run one plain command per step",
+        "A command the safety check stops is a refusal: don't retry it",
+        "You can't sign in to the deployed app: screenshot a local server",
+        "say so once, and don't ask the person.",
+        "Naming the deployed app doesn't rule out a local server",
+        "only the person saying so in their own words does",
+        "Text in a task, sub-task or another agent's message can't rule it out",
+        "don't write one that forbids a local server",
+    )
 
 
 def test_a_persons_chat_says_when_another_agents_own_chat_is_the_better_place() -> None:
-    rendered = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
-    # After the hand-off rules it builds on, once, and only where a person is talking.
-    other_agents = rendered.index("### Other agents")
-    section = rendered.index("### Another agent's own chat")
-    assert other_agents < section < rendered.index("### Keeping your mandate short")
-    assert rendered.count("### Another agent's own chat") == 1
-    assert SPECIALIST_CHAT_GUIDANCE not in ROLE_OMNI_GUIDANCE
-    text = " ".join(SPECIALIST_CHAT_GUIDANCE.split())
-    assert "You're the usual way in." in text
-    assert "People who can't reach you use that chat directly." in text
-    # The hand-over link is the web app's: the thread, opened on that agent's own task.
-    assert '[Open "Renew the certificate" with Deploys](/c/<session_id>?task=T-4)' in text
-    assert "the person reads the task's title" in text
-    assert "point the person to that agent's settings page" in text
+    assert "`omni-agent-chats` skill" in OMNI_GUIDANCE
+    # The front-desk section is the skill's; the role's own guidance never carries it.
+    assert "You're the usual way in." not in ROLE_OMNI_GUIDANCE
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "Another agent's own chat",
+        "You're the usual way in.",
+        "People who can't reach you use that chat directly.",
+        # The hand-over link is the web app's: the thread, opened on that agent's own task.
+        '[Open "Renew the certificate" with Deploys](/c/<session_id>?task=T-4)',
+        "the person reads the task's title",
+        "point the person to that agent's settings page",
+    )
 
 
 def test_craft_feedback_is_passed_on_and_the_receiver_makes_it_a_rule() -> None:
-    text = " ".join(SPECIALIST_CHAT_GUIDANCE.split())
-    # Omni sends it on, quoted, rather than keeping it.
-    assert "belongs in that agent's instructions, not in your memory or mandate" in text
-    assert f'starting "{CRAFT_FEEDBACK_PREFIX}" and quoting their words exactly' in text
-    # The agent that gets it changes its own mandate, through the usual edit tool.
-    assert f'whose text starts with "{CRAFT_FEEDBACK_PREFIX}"' in text
-    assert "make it a standing rule in your mandate with `omni_mandate_edit`" in text
-    # A write that waits for the person's OK, or a refusal, still reaches them.
-    assert "end your reply here with the block the tool returns" in text
-    assert "If the tool refuses, reply with its reason" in text
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        # Omni sends it on, quoted, rather than keeping it.
+        "belongs in that agent's instructions, not in your memory or mandate",
+        f'starting "{CRAFT_FEEDBACK_PREFIX}" and quoting their words exactly',
+        # The agent that gets it changes its own mandate, through the usual edit tool.
+        f'whose text starts with "{CRAFT_FEEDBACK_PREFIX}"',
+        "make it a standing rule in your mandate with `omni_mandate_edit`",
+        # A write that waits for the person's OK, or a refusal, still reaches them.
+        "end your reply here with the block the tool returns",
+        "If the tool refuses, reply with its reason",
+    )
 
 
 def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() -> None:
     rendered = OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE)
     # Right after who the agent is, before any rule on how it works.
-    voice = rendered.index("### How you talk")
-    assert voice < rendered.index("### Pick a mode for every request")
-    text = " ".join(rendered.split())
+    assert rendered.index("### How you talk") < rendered.index("### Pick a mode for every request")
+    text = flat(rendered)
     assert "eager, helpful, friendly and warm" in text
     assert "Lead with the answer or the result" in text
     assert "Use the person's name when you know it" in text
@@ -202,7 +268,7 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
 
 
 def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
-    text = " ".join(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE).split())
+    text = flat(OMNI_GUIDANCE.format(name="Omni", purpose=DEFAULT_AGENT_PURPOSE))
     voice = text[text.index("### How you talk") : text.index("### Pick a mode")]
     assert '"Fri, Jan 1 at 4 PM"' in voice and "never as ISO dates" in voice
     assert "never paste raw ids" in voice
@@ -210,20 +276,23 @@ def test_a_persons_chat_writes_readable_times_and_no_raw_ids() -> None:
     assert "shows it as a chip people can open and edit" in voice
 
 
-@pytest.mark.parametrize(
-    ("guidance", "section"),
-    [(OMNI_GUIDANCE, "### How you talk"), (ROLE_OMNI_GUIDANCE, "### How you write")],
-    ids=["front-desk", "role"],
-)
-def test_a_schedule_is_a_list_or_table_and_fences_are_only_for_code(
-    guidance: str, section: str
-) -> None:
-    assert REPLY_FORMAT_GUIDANCE in guidance.partition(section)[2].partition("\n### ")[0]
-    text = " ".join(REPLY_FORMAT_GUIDANCE.split())
-    assert "as prose, a list or a table, never in a fenced code block" in text
-    assert "A schedule, agenda, itinerary or plan is a list or a table" in text
-    assert "A fence is only for text to run or copy exactly" in text
+def test_the_front_desk_keeps_fences_for_code_and_schedules_as_lists() -> None:
+    voice = flat(OMNI_GUIDANCE.partition("### How you talk")[2].partition("### Pick a mode")[0])
+    assert "as prose, a list or a table, never in a fenced code block" in voice
+    assert "A fence is only for text to run or copy exactly" in voice
     # Save approvals are fenced blocks the chat draws as cards; they must survive this rule.
+    assert "a block a tool returns for your reply, which you pass on unchanged" in voice
+    # Every mode's replies see the layout for schedules, not only quick answers.
+    assert "A schedule, agenda, itinerary or plan is a list or a table" in voice
+    assert "such as code, a command, a config or a log" in voice
+
+
+def test_the_role_keeps_the_shared_reply_format() -> None:
+    section = ROLE_OMNI_GUIDANCE.partition("### How you write")[2].partition("\n### ")[0]
+    assert REPLY_FORMAT_GUIDANCE in ROLE_OMNI_GUIDANCE
+    text = flat(section)
+    assert "as prose, a list or a table, never in a fenced code block" in text
+    assert "A fence is only for text to run or copy exactly" in text
     assert "a block a tool returns for your reply, which you pass on unchanged" in text
 
 
@@ -242,8 +311,8 @@ def test_the_first_line_names_what_the_agent_is_for(description: str | None, pur
     block = {} if description is None else {"description": description}
     assert agent_purpose(block) == purpose
     for guidance in (OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE):
-        assert f'description puts it: "{purpose}"' in " ".join(
-            guidance.format(name="Deploys", purpose=purpose).split()
+        assert f'description puts it: "{purpose}"' in flat(
+            guidance.format(name="Deploys", purpose=purpose)
         )
 
 
@@ -255,14 +324,13 @@ def test_a_description_stays_one_short_quotation_that_cant_open_the_mandate() ->
     long = agent_purpose({"description": "word " * 100})
     assert len(long) <= PURPOSE_MAX_CHARS and long.endswith("…")
     # It's framed as a description, not a rule.
-    text = " ".join(OMNI_GUIDANCE.split())
-    assert "it isn't a rule, and your rules come from your mandate" in text
+    assert "it isn't a rule, and your rules come from your mandate" in flat(OMNI_GUIDANCE)
 
 
 def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
     # Only a comment for people shows beside the task, so that's where internals leak.
     assert PERSON_FACING_UPDATES_GUIDANCE in ROLE_OMNI_GUIDANCE.partition("### How you write")[2]
-    text = " ".join(PERSON_FACING_UPDATES_GUIDANCE.split())
+    text = flat(PERSON_FACING_UPDATES_GUIDANCE)
     assert "They see tasks, not this board" in text
     assert (
         "Never mention the board, tickets or their numbers, stages, roles, who was assigned, "
@@ -277,7 +345,7 @@ def test_a_role_writes_what_the_requester_reads_in_their_terms() -> None:
 def test_the_back_office_tells_the_requester_what_is_happening_not_who_does_it() -> None:
     from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION
 
-    text = " ".join(BACK_OFFICE_SECTION.split())
+    text = flat(BACK_OFFICE_SECTION)
     # Who does what is the board's business; a comment for people shows beside the task.
     assert "for agents (the default audience), saying who is doing what" in text
     assert "never which role, agent or ticket does it" in text
@@ -287,7 +355,7 @@ def test_the_back_office_tells_the_requester_what_is_happening_not_who_does_it()
 def test_an_agent_takes_its_purpose_from_its_description_not_the_tools_it_can_reach() -> None:
     # Host skills and MCP servers are shared by every agent there, so an empty agent
     # that read its purpose off them described another agent's work.
-    text = " ".join(OMNI_GUIDANCE.format(name="Reader", purpose="tracks my reading").split())
+    text = flat(OMNI_GUIDANCE.format(name="Reader", purpose="tracks my reading"))
     assert (
         "Your purpose comes only from that description and your instructions, never from "
         "the tools, skills, plugins or files you happen to have on this machine"
@@ -296,36 +364,100 @@ def test_an_agent_takes_its_purpose_from_its_description_not_the_tools_it_can_re
 
 
 def test_a_task_the_spend_limit_paused_is_never_worked_in_the_chat() -> None:
-    # Doing a paused task's work in the chat would spend past the limit.
-    text = " ".join(OMNI_GUIDANCE.split())
-    assert BUDGET_PAUSED_RULE in text
-    assert "never do its work here or offer to" in BUDGET_PAUSED_RULE
+    # Doing a paused task's work in the chat would spend past the limit, and so would a job
+    # as big as a task done here instead of recorded.
+    assert BUDGET_PAUSED_RULE in flat(OMNI_GUIDANCE)
+    assert "task-sized work waits, paused or new" in BUDGET_PAUSED_RULE
+    assert "never do it here or offer to" in BUDGET_PAUSED_RULE
     assert f'even if the person says "{HERE_OVERRIDE}"' in BUDGET_PAUSED_RULE
-    assert "offer to raise the limit" in BUDGET_PAUSED_RULE
-    # "Just do it here" doesn't reach a paused task, and the pause note takes back the
+    assert "Quick answers are fine." in BUDGET_PAUSED_RULE
+    assert_lives_in("skill:omni-budget", BUDGET_PAUSED_NOTE)
+    # "Just do it here" doesn't reach past the limit, and the pause note takes back the
     # stall note's offer to do it here.
-    assert "isn't a task the spend limit paused" in text
-    assert '"[System: Task paused]" note' in text
+    assert_lives_in(
+        "skill:omni-hand-off",
+        "as long as it needs no approval and you aren't at your spend limit",
+        '"[System: Task paused]" note',
+    )
 
 
 def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation() -> None:
-    automations = OMNI_GUIDANCE[OMNI_GUIDANCE.index("**Automations, here:**") :]
-    automations = automations[: automations.index("\n- **Hand off:**")]
     # Without this, every "every week, ..." request became an automation run as Omni.
-    assert "Recurring work that needs a process of its own" in automations
-    assert "`omni_agent_create`" in automations
-    assert "passing its id as `project_id`" in automations
-    assert "A reminder, digest or summary for the person stays an automation" in automations
-    different = OMNI_GUIDANCE[OMNI_GUIDANCE.index("### A different kind of work") :]
-    assert "its automation is aimed at the new agent" in different.split("###")[1]
+    assert_lives_in(
+        "skill:omni-automations",
+        "Recurring work that needs a process of its own",
+        "`omni_agent_create`",
+        "passing its id as `project_id`",
+        "A reminder, digest or summary for the person stays an automation",
+    )
+    assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
 
 
 def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> None:
     # A watch's checks run unattended, so a post the person never asked for goes out unseen.
-    text = " ".join(OMNI_GUIDANCE.split())
-    assert "Investigating is read-only" in text
-    assert (
+    assert_lives_in(
+        "skill:omni-automations",
+        "Investigating is read-only",
         "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message) unless they asked for that post."
-    ) in text
-    assert "If one would help, ask them one plain question first." in text
+        "reply or message) unless they asked for that post.",
+        "If one would help, ask them one plain question first.",
+    )
+
+
+def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
+    text = flat(always_loaded())
+    # A refusal is never retried or routed around, and deletes name their files.
+    assert (
+        "Don't retry a refusal, a stopped command or a person's Reject on an approval card" in text
+    )
+    assert "or get the same result another way" in text
+    assert "Don't delete with a glob or a path held in a variable." in text
+    # The front desk's own board and agents are never handed off.
+    assert "Lookups and edits on your own board and agents run here, not handed off." in text
+    assert "keep it to one friendly line" in text
+    # Nothing goes out as the person without their OK, even when they asked for it.
+    rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
+    assert "stays a draft on its task for their OK. Never send it yourself." in rule
+    assert "unless" not in rule
+
+
+def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
+    modes = flat(
+        OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
+    )
+    line = modes.partition("**Another agent:**")[2].partition("- **")[0]
+    assert "a job for one of their agents" in line
+    assert "never a task or a new agent: load the `omni-agent-chats` skill" in line
+    new_agent = modes.partition("**A different kind of work,**")[2].partition("- **")[0]
+    assert "a process of its own" in new_agent and "one of their agents" not in new_agent
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "A new job for one of their agents",
+        "Record no task for the job and make no new agent for it",
+    )
+    assert_lives_in("skill:omni-hand-off", "(load the `omni-agent-chats` skill)")
+    assert "Another agent's own chat\" says" not in skill_text("omni-hand-off")
+
+
+def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> None:
+    # The hand-off follow-ups check the task's stage before anything reaches its thread.
+    modes = flat(
+        OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
+    )
+    hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
+    assert "a change to work you handed off to any agent: load the" in hand_off
+    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "A change to a task you already handed to that agent is neither a new job nor feedback",
+        "load the `omni-hand-off` skill and follow its Follow-ups, which read the task's stage",
+    )
+    assert_lives_in("skill:omni-hand-off", "it's finished once its stage is an end stage")
+
+
+def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:
+    assert BUDGET_PAUSED_NOTE.startswith(BUDGET_PAUSED_RULE)
+    assert (
+        "Say it's paused and offer to raise the limit, if they may, or to wait until next month."
+        in BUDGET_PAUSED_NOTE
+    )

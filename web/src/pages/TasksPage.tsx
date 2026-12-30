@@ -15,14 +15,14 @@
 
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ClockIcon, Loader2Icon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import {
-  ClockIcon,
-  InfoIcon,
-  Loader2Icon,
-  PlusIcon,
-  SearchIcon,
-  TriangleAlertIcon,
-} from "lucide-react";
+  PAGE_COLUMN_MAX_WIDTH,
+  PAGE_COLUMN_PADDING,
+  PageHeader,
+  PageHeaderNewButton,
+} from "@/components/PageHeader";
+import { FilterTabs } from "@/components/FilterTabs";
 import { PageScroll } from "@/components/PageScroll";
 import { PermissionsModal } from "@/components/PermissionsModal";
 import { Button } from "@/components/ui/button";
@@ -89,6 +89,9 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
 // A phone splits the row into equal 44px tabs, so the longer labels shorten to fit 390px.
 const VIEW_TAB_CLASS = "h-8 flex-none px-3 max-md:h-11 max-md:flex-1";
 
+/** Shown, and announced, when automations exist but none match the search or filter. */
+const NO_RESULTS_MESSAGE = "No automations found";
+
 /** The tab's name, shortened on a phone; its aria-label keeps the full name. */
 function ViewTabLabel({ full, short }: { full: string; short: string }) {
   return (
@@ -147,9 +150,6 @@ function filterAndSortTasks(
 export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }) {
   useDocumentTitle("Automations");
   const newTaskButtonRef = useRef<HTMLButtonElement>(null);
-  const introButtonRef = useRef<HTMLButtonElement>(null);
-  // The guide shows once by itself; each click on the info button reopens it.
-  const [introOpens, setIntroOpens] = useState(0);
   const [pointerTabInteraction, setPointerTabInteraction] = useState(false);
   const { trackClick, trackValueChange } = useOmnigentAnalytics();
   // A single shared, slowly-ticking clock for the whole list. Passing it down to
@@ -201,7 +201,6 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
     refetch,
   } = useScheduledTasks({
     active: view === "yours",
-    loadIfMissing: introOpens > 0,
   });
   const sharedQuery = useSharedScheduledTasks(sharedListAvailable && view === "shared");
   const requestedView = useRef<string>(view);
@@ -387,7 +386,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
 
   const hasAnyTasks = (tasks ?? []).length > 0;
   const hasAnyShared = sharedTasks.length > 0;
-  const listControls = (hasAny: boolean) => (
+  const listControls = (hasAny: boolean, noResults: boolean) => (
     <TaskListControls
       search={search}
       onSearchChange={setSearch}
@@ -399,6 +398,7 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
       sort={sort}
       onSortChange={setSort}
       showFilters={hasAny}
+      noResults={noResults}
     />
   );
 
@@ -419,45 +419,27 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
 
   return (
     <PageScroll
-      maxWidthClassName="max-w-4xl"
+      maxWidthClassName={PAGE_COLUMN_MAX_WIDTH}
       className="[scrollbar-gutter:stable]"
-      contentClassName="px-4 md:px-8"
+      contentClassName={PAGE_COLUMN_PADDING}
     >
-      {tasks !== undefined && (view === "yours" || introOpens > 0) && (
-        <AutomationsIntro
-          openCount={introOpens}
-          onClose={() => (introOpens > 0 ? introButtonRef : newTaskButtonRef).current?.focus()}
-        />
+      {tasks !== undefined && view === "yours" && (
+        <AutomationsIntro onClose={() => newTaskButtonRef.current?.focus()} />
       )}
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-1">
-            <h1 className="text-2xl font-medium">Automations</h1>
-            <Button
-              ref={introButtonRef}
-              variant="ghost"
-              size="icon-xs"
-              aria-label="About automations"
-              data-testid="tasks-intro-button"
-              componentId="tasks.intro.open"
-              className="mobile-touch-target text-muted-foreground"
-              onClick={() => setIntroOpens((n) => n + 1)}
-            >
-              <InfoIcon className="size-4" />
-            </Button>
-          </div>
-        </div>
-        <Button
-          ref={newTaskButtonRef}
-          data-testid="new-task-button"
-          className="mobile-touch-target shrink-0"
-          componentId="tasks.new"
-          onClick={openManual}
-        >
-          <PlusIcon />
-          New
-        </Button>
-      </div>
+      <PageHeader
+        title="Automations"
+        subtitle="Work that runs on a schedule or when something happens."
+        action={
+          <PageHeaderNewButton
+            ref={newTaskButtonRef}
+            data-testid="new-task-button"
+            componentId="tasks.new"
+            onClick={openManual}
+          >
+            New automation
+          </PageHeaderNewButton>
+        }
+      />
 
       <Tabs
         value={view}
@@ -510,7 +492,10 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           </TabsTrigger>
         </TabsList>
         <TabsContent value="yours" className="mt-4">
-          {listControls(hasAnyTasks)}
+          {listControls(
+            hasAnyTasks,
+            !isError && !isLoading && hasAnyTasks && filtered.length === 0,
+          )}
 
           {isError ? (
             <div
@@ -562,7 +547,13 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
           )}
         </TabsContent>
         <TabsContent value="shared" className="mt-4">
-          {listControls(hasAnyShared)}
+          {listControls(
+            hasAnyShared,
+            !sharedQuery.isError &&
+              !sharedQuery.isLoading &&
+              hasAnyShared &&
+              sharedFiltered.length === 0,
+          )}
           {sharedQuery.isError ? (
             <div
               role="alert"
@@ -587,8 +578,12 @@ export function TasksPage({ templatesOnly = false }: { templatesOnly?: boolean }
             </div>
           ) : sharedFiltered.length === 0 ? (
             <div className="py-8" data-testid="shared-tasks-empty-state">
-              <div className="py-10 text-center text-ui text-muted-foreground">
-                {hasAnyShared ? "No automations found" : "No automations are shared with you yet"}
+              {/* The search status region announces the no-results message; hidden here so it isn't read twice. */}
+              <div
+                className="py-10 text-center text-ui text-muted-foreground"
+                aria-hidden={hasAnyShared || undefined}
+              >
+                {hasAnyShared ? NO_RESULTS_MESSAGE : "No automations are shared with you yet"}
               </div>
             </div>
           ) : (
@@ -680,6 +675,7 @@ function TaskListControls({
   sort,
   onSortChange,
   showFilters,
+  noResults,
 }: {
   search: string;
   onSearchChange: (value: string) => void;
@@ -688,9 +684,15 @@ function TaskListControls({
   sort: SortOrder;
   onSortChange: (value: SortOrder) => void;
   showFilters: boolean;
+  /** The list has automations but none match the search or filter. */
+  noResults: boolean;
 }) {
   return (
     <div className="mb-4 flex flex-col gap-5">
+      {/* Always mounted so screen readers announce the message when results run out. */}
+      <div role="status" className="sr-only" data-testid="tasks-results-status">
+        {noResults ? NO_RESULTS_MESSAGE : ""}
+      </div>
       <div className="relative">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -703,26 +705,15 @@ function TaskListControls({
         />
       </div>
       {showFilters && (
-        <div className="flex items-center justify-between gap-2">
-          <div aria-label="Filter automations" className="flex items-center gap-1">
-            {FILTER_TABS.map((tab) => (
-              <button
-                key={tab.value}
-                type="button"
-                aria-pressed={filter === tab.value}
-                data-testid={`tasks-filter-${tab.value}`}
-                onClick={() => onFilterChange(tab.value)}
-                className={cn(
-                  "mobile-touch-target rounded-md px-3 py-1 text-ui font-medium transition-colors",
-                  filter === tab.value
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+        // Wraps rather than squeezing the sort trigger, which would clip its label on a phone.
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <FilterTabs
+            options={FILTER_TABS}
+            value={filter}
+            onChange={onFilterChange}
+            ariaLabel="Filter automations"
+            testIdPrefix="tasks-filter"
+          />
           <Select
             value={sort}
             onValueChange={(value) => onSortChange(value as SortOrder)}
@@ -733,7 +724,7 @@ function TaskListControls({
               size="sm"
               aria-label="Sort automations"
               data-testid="tasks-sort"
-              className="mobile-touch-target"
+              className="mobile-touch-target shrink-0"
             >
               <span className="text-muted-foreground">Sort:</span>
               <SelectValue />
@@ -760,7 +751,10 @@ function EmptyState({ hasAny }: { hasAny: boolean }) {
   return (
     <div className="py-8" data-testid="tasks-empty-state">
       {hasAny ? (
-        <div className="py-10 text-center text-ui text-muted-foreground">No automations found</div>
+        // The search status region announces this; hidden here so it isn't read twice.
+        <div className="py-10 text-center text-ui text-muted-foreground" aria-hidden>
+          {NO_RESULTS_MESSAGE}
+        </div>
       ) : (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
           <ClockIcon className="size-8 text-muted-foreground/50" />
