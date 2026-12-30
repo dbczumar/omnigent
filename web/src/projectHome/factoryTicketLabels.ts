@@ -178,10 +178,12 @@ export function splitAskContext(text: string): { question: string; context: stri
 }
 
 /**
- * An ask's question as the viewer reads it: a leading @mention addressing them is dropped and
- * any other mention of them reads "you", so "@ada@example.com Which color?" is "Which color?".
- * Pass ``address: false`` for text that may not address anyone, such as a status line, so a
- * leading mention stays its subject ("you approved the plan"). Code is left as written.
+ * An ask's question as the viewer reads it: a @mention addressing them is dropped, at the start
+ * of the text, or after a sentence end or line start when more text follows, and any other
+ * mention of them reads "you", so "@ada@example.com Which color?" is "Which color?" and
+ * "Nothing pushed. @ada@example.com Approve?" is "Nothing pushed. Approve?". Pass
+ * ``address: false`` for text that may not address anyone, such as a status line, so a leading
+ * mention stays its subject ("you approved the plan"). Code is left as written.
  */
 export function questionForViewer(
   question: string,
@@ -193,19 +195,46 @@ export function questionForViewer(
   // The mention ends where the email does; a sentence's closing period isn't part of it.
   const mention = `@${escaped}(?![\\w-]|\\.\\w)`;
   // Not an address when more people follow, as in "@ada and @bob, which color?".
-  const leading = new RegExp(`^\\s*${mention}(?!\\s*,?\\s*(?:(?:and|or)\\b|&|@))[,:]?\\s*`, "i");
-  const startsWithViewer = new RegExp(`^\\s*${mention}`, "i");
-  const anywhere = new RegExp(mention, "gi");
-  const parts = question.split(/(```[\s\S]*?```|`[^`\n]*`)/);
-  const first = parts[0]!;
-  const addressed = address && leading.test(first);
-  const capitalize = startsWithViewer.test(first);
-  if (addressed) parts[0] = first.replace(leading, "");
-  const text = parts
-    .map((part, index) => (index % 2 ? part : part.replace(anywhere, "you")))
-    .join("");
-  if (!text.trim()) return question;
-  return capitalize ? text.replace(/^\s*/, "").replace(/^./, (c) => c.toUpperCase()) : text;
+  const notMore = "(?!\\s*,?\\s*(?:(?:and|or)\\b|&|@))";
+  const leadingAddress = new RegExp(`^${notMore}[,:]?\\s*`);
+  // Mid-text, an address needs more text after it: "Done. @ada." reads "Done. You."
+  const midAddress = new RegExp(`^${notMore}(?:[,:]\\s*|\\s+)(?=\\S)`);
+  // A code span is matched only to be skipped, so a mention inside it is never touched.
+  const token = new RegExp(
+    `(\`\`\`[\\s\\S]*?\`\`\`|\`[^\`\\n]*\`)|(^\\s*|[.!?]\\s+|\\n\\s*)?${mention}`,
+    "gi",
+  );
+  let out = "";
+  let cursor = 0;
+  let capitalizeNext = false;
+  const emit = (text: string) => {
+    if (!text) return;
+    out += capitalizeNext ? text[0]!.toUpperCase() + text.slice(1) : text;
+    capitalizeNext = false;
+  };
+  for (const match of question.matchAll(token)) {
+    const [whole, code, boundary] = match;
+    if (code !== undefined) continue;
+    const offset = match.index!;
+    // Text start, a sentence end, or a line start: the mention begins a sentence.
+    const starts = offset === 0 || boundary !== undefined;
+    const rest = question.slice(offset + whole.length);
+    const tail = address && starts ? (offset === 0 ? leadingAddress : midAddress).exec(rest) : null;
+    emit(question.slice(cursor, offset));
+    if (tail) {
+      // The address is dropped with its punctuation; the sentence before it keeps its boundary.
+      if (offset > 0) out += boundary ?? "";
+      capitalizeNext = true;
+      cursor = offset + whole.length + tail[0].length;
+    } else {
+      if (offset > 0) out += boundary ?? "";
+      out += starts ? "You" : "you";
+      capitalizeNext = false;
+      cursor = offset + whole.length;
+    }
+  }
+  emit(question.slice(cursor));
+  return out.trim() ? out : question;
 }
 
 // The server's brief for a waiting task: "Question: …" or "Question on “Title”: …".

@@ -47,6 +47,54 @@ describe("questionForViewer", () => {
       "Run `git log --author=@ada.l@example.com`?",
     );
   });
+
+  it("drops a viewer address that starts a sentence after a sentence end", () => {
+    expect(
+      questionForViewer(
+        "Nothing has been merged or pushed. @ann@example.com Do you approve merging …?",
+        "ann@example.com",
+      ),
+    ).toBe("Nothing has been merged or pushed. Do you approve merging …?");
+    expect(questionForViewer("Nothing pushed. @ada.l@example.com, do you approve?", me)).toBe(
+      "Nothing pushed. Do you approve?",
+    );
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com and @bob@example.com, which?", me),
+    ).toBe("Nothing pushed. You and @bob@example.com, which?");
+  });
+
+  it("drops a viewer address that starts a line", () => {
+    expect(questionForViewer("Pushed the branch.\n@ada.l@example.com Which color?", me)).toBe(
+      "Pushed the branch.\nWhich color?",
+    );
+    expect(questionForViewer("Status\n@ada.l@example.com: which color?", me)).toBe(
+      "Status\nWhich color?",
+    );
+  });
+
+  it("keeps a mid-sentence reference as you", () => {
+    expect(questionForViewer("Pick the color assigned to @ada.l@example.com.", me)).toBe(
+      "Pick the color assigned to you.",
+    );
+    expect(questionForViewer("Pushed. Ask @ada.l@example.com Which color?", me)).toBe(
+      "Pushed. Ask you Which color?",
+    );
+    expect(questionForViewer("Done. @ada.l@example.com.", me)).toBe("Done. You.");
+  });
+
+  it("leaves a mention inside backticks as written after a sentence end", () => {
+    expect(questionForViewer("Nothing pushed. `@ada.l@example.com Which?`", me)).toBe(
+      "Nothing pushed. `@ada.l@example.com Which?`",
+    );
+  });
+
+  it("keeps a sentence-start address as its subject when address is false", () => {
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com approved the plan.", me, {
+        address: false,
+      }),
+    ).toBe("Nothing pushed. You approved the plan.");
+  });
 });
 
 describe("briefForViewer", () => {

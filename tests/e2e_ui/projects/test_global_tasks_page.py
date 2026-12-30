@@ -388,3 +388,63 @@ def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned
     assert abs(chip["x"] + chip["width"] + 10 - agent["x"]) < 1.5, (chip, agent)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))
+
+
+def _seed_needs_you_ask(base_url: str, db_uri: str, question: str) -> str:
+    """Files a ticket for this user, raises an agent's ask on it, and returns its title.
+
+    ``question`` may name the user as ``{me}``, as an ask routed to them does.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    title = f"Merge the fix {suffix}"
+    board = _board(base_url, f"merge-{suffix}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": title})
+    me = str(asked["requested_by"])
+    ask = Ask(QUESTION, (me,), question.format(me=me))
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "merge"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    return title
+
+
+_MERGE_QUESTION = "Nothing has been merged or pushed. @{me} Do you approve merging the branch?"
+# A card shows only the sentence that asks, so the lead-up is left to the task.
+_MERGE_SHOWN = "Do you approve merging the branch?"
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card.get_by_text(_MERGE_SHOWN)).to_be_visible(timeout=60_000)
+    expect(card).not_to_contain_text(" you Do")
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-desktop.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card.get_by_text(_MERGE_SHOWN)).to_be_visible(timeout=60_000)
+    expect(card).not_to_contain_text(" you Do")
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-phone.png"))
