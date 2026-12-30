@@ -237,7 +237,9 @@ function AgentActivityRow({
           {fit.sourcesMerged ? (
             <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} setHold={setHold} />
           ) : (
-            watches.map((watch) => <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />)
+            watches.map((watch) => (
+              <WatchChip key={watch.id} watch={watch} nowMs={nowMs} navigate={navigate} />
+            ))
           )}
         </div>
       )}
@@ -447,7 +449,16 @@ function TaskHoverDetail({
   );
 }
 
-function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
+/** A watch's chip; it opens the automation, whose page lists its runs. */
+function WatchChip({
+  watch,
+  nowMs,
+  navigate,
+}: {
+  watch: ScheduledTask;
+  nowMs: number;
+  navigate: (to: string) => void;
+}) {
   const source = watchSourceOf(watch);
   const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
   // A check in progress shows its spinner, and no age until it finishes.
@@ -455,12 +466,13 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
   const age = isWatchChecking(watch) ? null : checkedAgeLabel(watchCheckedAt(watch), nowMs) || null;
   const accessibleName = watchAccessibleName(watch.name, age, isWatchChecking(watch));
   return (
-    <span
-      role="img"
+    <button
+      type="button"
       data-testid="agent-activity-watch"
       title={watch.name}
       aria-label={accessibleName}
-      className={WATCH_CHIP_CLASS}
+      className={cn(WATCH_CHIP_CLASS, "cursor-pointer hover:text-foreground", TOUCH_TARGET_CLASS)}
+      onClick={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
     >
       {isWatchChecking(watch) ? (
         <RunningDot className="size-3" />
@@ -469,7 +481,7 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
       )}
       <span className="min-w-0 truncate">{watchSourceLabel(watch)}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
-    </span>
+    </button>
   );
 }
 
