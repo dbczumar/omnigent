@@ -8160,6 +8160,56 @@ async def _note_workspace_recreated_on_host(
         _publish_external_conversation_item(conv.id, persisted[0])
 
 
+RUNNER_AUTO_RELAUNCHED_NOTICE_CODE = "runner_auto_relaunched"
+
+
+async def note_runner_auto_relaunched(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    *,
+    host_name: str,
+    bound_minutes: int,
+) -> None:
+    """
+    Persist and publish the notice that a silent runner was relaunched once.
+
+    Lets a person see the automatic retry in the session before a second miss fails it. A
+    persistence failure is logged, not raised: the relaunch is already under way.
+
+    :param conv: The session whose runner was relaunched.
+    :param conversation_store: Store used for the durable append.
+    :param host_name: The host the runner is relaunched on, e.g. ``"laptop"``.
+    :param bound_minutes: The connect bound that expired, in minutes.
+    """
+    item = NewConversationItem(
+        type="error",
+        response_id=generate_task_id(),
+        data=ErrorData(
+            source="execution",
+            code=RUNNER_AUTO_RELAUNCHED_NOTICE_CODE,
+            title="Runner didn't connect, so it was relaunched",
+            message=(
+                f"The runner on {host_name} didn't connect within {bound_minutes} minutes, "
+                "so it was started again once on the same host. If it doesn't connect "
+                "either, the session fails and you can restart it or pick another host."
+            ),
+            level="info",
+        ),
+    )
+    try:
+        persisted = await asyncio.to_thread(conversation_store.append, conv.id, [item])
+    except Exception:  # noqa: BLE001
+        _logger.warning(
+            "Failed to persist runner auto-relaunch notice for session %s",
+            conv.id,
+            exc_info=True,
+            extra={"session_id": conv.id},
+        )
+        return
+    if persisted:
+        _publish_external_conversation_item(conv.id, persisted[0])
+
+
 async def _launch_runner_on_host_impl(
     conv: Conversation,
     conversation_store: ConversationStore,
@@ -13866,6 +13916,13 @@ def _reject_server_reserved_label_seed(
         raise OmnigentError(
             "The ticket worker label is server-owned", code=ErrorCode.INVALID_INPUT
         )
+    from omnigent.factory.worker_shipping import SHIPPING_ISSUED_LABEL_KEY
+
+    if any(key.casefold() == SHIPPING_ISSUED_LABEL_KEY for key in labels):
+        # The merge guard judges a run by it; clearing it would leave the run's rules unheld.
+        raise OmnigentError(
+            "The worker shipping label is server-owned", code=ErrorCode.INVALID_INPUT
+        )
     from omnigent.omni_agents.inline_jobs import INLINE_JOB_GUARD_LABEL_KEY
 
     for key in list(labels):
@@ -14955,9 +15012,24 @@ def _mcp_ok_response(rpc_id: int | str | None, result: dict[str, Any]) -> Respon
 #: the person's decision, so the agent doesn't take it for a settings or hook block and
 #: ask for the same call again.
 USER_DECLINED_TOOL_CALL_MESSAGE = (
-    "The user declined this tool call. It's their decision, not a setting or a hook: "
-    "say you won't do it and move on, without retrying it or offering it again."
+    "The user declined this tool call. This was their decision, not a settings or hook "
+    "block. Acknowledge it briefly, and don't retry it, offer it again, or suggest a "
+    "workaround this turn."
 )
+
+
+def user_declined_reason(content: Any = None) -> str:
+    """
+    Return the denial text for a person's Reject, with the note they typed, if any.
+
+    :param content: The decline's ``content``, e.g. ``{"feedback": "use the other folder"}``;
+        ``None`` or a note-less dict when they typed nothing.
+    :returns: :data:`USER_DECLINED_TOOL_CALL_MESSAGE`, plus their note when given.
+    """
+    note = content.get("feedback") if isinstance(content, dict) else None
+    if isinstance(note, str) and note.strip():
+        return f"{USER_DECLINED_TOOL_CALL_MESSAGE} The user's note: {note.strip()}"
+    return USER_DECLINED_TOOL_CALL_MESSAGE
 
 
 def _mcp_error_response(

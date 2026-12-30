@@ -43,7 +43,8 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.responder import ticket_batch_turn
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import WAITING_LABEL
-from omnigent.factory.ticket_store import NOTIFICATION_QUEUED, EventActor
+from omnigent.factory.system_actors import FAILURE_WATCH_AGENT_ID
+from omnigent.factory.ticket_store import NOTIFICATION_QUEUED, EventActor, TicketChange
 from omnigent.factory.tickets import event_view
 from omnigent.factory.work_rules import software_template, work_rules_fingerprint
 from omnigent.planes.api import TurnDeliveryRequest
@@ -2623,6 +2624,32 @@ async def test_an_unreadable_link_skips_only_its_ticket(scan_board, github):
     activity = board.factory.tickets.scan_ticket_activity(project.id, [damaged["id"]])
     assert not any(event.actor.agent_id == SYSTEM_ACTOR for event in activity[damaged["id"]])
     assert len(_reminders(board, project, healthy)) == 1
+
+
+def test_the_failure_watch_reads_as_system_and_a_persons_wait_removal_as_theirs(scan_board):
+    board, _clock = scan_board
+    project = board.project()
+    blocker = _ticket(board, project)
+    ticket = _ticket(board, project)
+    board.factory.tickets.edit_ticket(
+        project.id,
+        ticket["id"],
+        actor=EventActor(user_id=OWNER, agent_id=FAILURE_WATCH_AGENT_ID),
+        edit=lambda _project, _ticket, _event: TicketChange(
+            comment={"text": "The back office wasn't running, so it was started again."}
+        ),
+    )
+    person = board.person(project)
+    wait = {"key": "waiting", "value": f"on T-{blocker['number']}"}
+    tickets.update_ticket(board.factory, person, ticket["id"], add_labels=[wait])
+    tickets.update_ticket(board.factory, person, ticket["id"], remove_labels=["waiting"])
+    events = board.factory.tickets.list_events(project.id, ticket["id"]).items
+    revived = next(event for event in events if event.actor.agent_id == FAILURE_WATCH_AGENT_ID)
+    removed = events[-1]
+
+    assert event_view(revived, Roles())["system"] is True
+    assert removed.actor.agent_id is None
+    assert "system" not in event_view(removed, Roles())
 
 
 def test_system_reminder_reads_as_system_in_activity_and_digest(scan_board):

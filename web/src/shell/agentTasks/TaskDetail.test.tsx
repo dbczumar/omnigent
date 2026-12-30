@@ -614,6 +614,28 @@ it("leaves the task's progress posts out of its activity, showing it as the late
   expect(screen.queryByText("Work update")).toBeNull();
 });
 
+it("leaves out a role the board restarted that runs again, and keeps a restart that failed", async () => {
+  const revived = "The back office wasn't running, so it was started again.";
+  const flagged = "The back office couldn't be started: it stopped at once.";
+  server.ticket = { ...server.ticket, ask: null, latest_update: null };
+  const watchLine = (position: number, payload: Record<string, unknown>) => ({
+    ...event(position, ""),
+    kind: "execution",
+    session_id: null,
+    system: true,
+    payload: { system_actor: "failure-watch", failure_watch: { kind: "revive" }, ...payload },
+  });
+  server.events = [
+    event(1, "Opened both pull requests."),
+    watchLine(2, { text: revived, audience: "agents" }),
+    watchLine(3, { text: flagged }),
+  ];
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
+  expect(await screen.findByText("Opened both pull requests.")).toBeInTheDocument();
+  expect(screen.getByText(flagged)).toBeInTheDocument();
+  expect(screen.queryByText(revived)).toBeNull();
+});
+
 const ROUTING_LABEL_KEYS = [
   "stuck-via",
   "stuck-urgent",

@@ -1271,7 +1271,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             agent = require_agent(request, user_id, agent_id)
             if owner == "all":
                 if (agent_level(factory, agent.project, user_id) or 0) < LEVEL_MANAGE:
@@ -1321,7 +1321,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             if not user_id:
                 return []
             return [
@@ -1336,7 +1336,8 @@ def create_omni_agents_router(
     async def session_standing_approvals(request: Request, session_id: str) -> dict[str, Any]:
         """The rules a task worker starts with, read by its runner at launch.
 
-        Its task's person's rules on its agent; none for any other session.
+        Its task's person's rules on its agent, and its project's shipping rules when the
+        owner turned them on; none for any other session.
         """
         from omnigent.omni_agents import standing_approvals
         from omnigent.server.permissions import check_session_access
@@ -1344,7 +1345,7 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
         factory = getattr(request.app.state, "factory", None)
 
-        def read() -> list[Any]:
+        def read() -> tuple[list[Any], list[dict[str, Any]]]:
             conversation = conversation_store.get_conversation(session_id)
             if conversation is None or (
                 permission_store is not None
@@ -1359,10 +1360,26 @@ def create_omni_agents_router(
             ):
                 raise OmnigentError("Session not found", code=ErrorCode.NOT_FOUND)
             if factory is None:
-                return []
-            return standing_approvals.rules_for_session(factory, conversation)
+                return [], []
+            from omnigent.factory.worker_shipping import (
+                SHIPPING_ISSUED_LABEL_KEY,
+                rules_issued,
+                shipping_rules,
+            )
 
-        return approvals_list(await asyncio.to_thread(read))
+            shipping = shipping_rules(factory, conversation)
+            # Before the runner gets them: the merge guard holds a run that has them.
+            if shipping or rules_issued(conversation):
+                conversation_store.set_labels(
+                    conversation.id, {SHIPPING_ISSUED_LABEL_KEY: "1" if shipping else "0"}
+                )
+            return standing_approvals.rules_for_session(factory, conversation), shipping
+
+        saved, shipping = await asyncio.to_thread(read)
+        listed = approvals_list(saved)
+        # The project's pre-authorized pushes and merge, when its owner turned them on.
+        listed["data"].extend(shipping)
+        return listed
 
     def slack_app_response(agent: OmniAgent) -> dict[str, Any]:
         manager = agent.access in ("owner", SHARED_ACCESS[LEVEL_MANAGE])
