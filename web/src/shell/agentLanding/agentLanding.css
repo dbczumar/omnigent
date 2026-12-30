@@ -121,6 +121,14 @@
 
 /* The mobile layout centres the greeting above the composer, so it needs no offsets.
    Matches the `max-md` variant in index.css, which leaves the desktop app out. */
+/* A landing docked above the composer starts at the header's edge, so its starter cards fit
+   a laptop window without scrolling. */
+@media (width >= 1181px) {
+  [data-docked] > * > .agent-landing {
+    padding-top: 0;
+  }
+}
+
 @media (width < 1181px) {
   .agent-landing:not([data-desktop-app] *) {
     padding-top: 0;
