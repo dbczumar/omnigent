@@ -1167,7 +1167,9 @@ const DONE_LINE_PREVIEW_SEPARATOR = " is done: ";
 /** A done line without its preview, which the expanded result repeats in full. */
 function withoutDonePreview(text: string): string {
   const at = text.indexOf(DONE_LINE_PREVIEW_SEPARATOR);
-  return at < 0 ? text : text.slice(0, at + " is done".length);
+  // Only the subject's own outcome: a stuck line's reason may say "is done:" too.
+  if (at < 0 || text.slice(0, at).includes(":")) return text;
+  return text.slice(0, at + " is done".length);
 }
 
 /**

@@ -1959,6 +1959,13 @@ describe("TaskNotice", () => {
     );
   });
 
+  it("keeps a stuck line whole while its result is expanded", () => {
+    const text = "The import task is stuck: the copy is done: the check still fails.";
+    render(<TaskNotice text={text} detail="The check fails on row 3." />);
+    fireEvent.click(screen.getByRole("button", { name: "Show result" }));
+    expect(screen.getByRole("note")).toHaveTextContent(text);
+  });
+
   it("offers no result toggle on a line without one", () => {
     render(<TaskNotice text="The export task is done: shipped the fix." />);
     expect(screen.queryByTestId("task-notice-detail-toggle")).toBeNull();
