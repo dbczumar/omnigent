@@ -42,7 +42,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from omnigent.errors import OmnigentError
+from omnigent.factory.stages import DONE, project_stages
+from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.omni_agents import agent_block
+from omnigent.planes.project_records import factory_settings
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_READ
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
@@ -75,6 +78,10 @@ LINK_OTHER_SESSION = "A person's chat can only link its own sessions to tickets"
 SUMMARY_REFUSED = (
     "ticket_summary counts every requester's tickets, so it isn't available in a "
     "person's chat; use ticket_list instead"
+)
+FINISHED_HAND_OFF_REOPEN = (
+    "Not reopened: the agent it was handed to has finished it, so nothing would work on it. "
+    "Record the change as new work with omni_task_record."
 )
 
 
@@ -223,6 +230,47 @@ def ticket_id_in_scope(factory: FactoryRuntime, scope: PersonScope, ticket_id: s
     return ticket_in_scope(factory, scope, ticket)
 
 
+def reopens_finished_hand_off(
+    ticket: Any, stage_id: str, end_stage_ids: Iterable[str], done_stage_ids: Iterable[str]
+) -> bool:
+    """Whether moving *ticket* to *stage_id* reopens a task another agent has finished.
+
+    A handed-off task is labeled with the agent it went to. Once that agent's work closes it
+    as done, no worker is left to pick a reopened copy up, so it waits on nothing. A
+    cancelled one can still be reopened, so a mistaken cancel can be undone.
+    """
+    handed_off = any(
+        isinstance(label, Mapping) and label.get("key") == HANDED_OFF_LABEL
+        for label in _field(ticket, "labels") or []
+    )
+    return (
+        handed_off
+        and _field(ticket, "stage_id") in set(done_stage_ids)
+        and stage_id not in set(end_stage_ids)
+    )
+
+
+def _reopens_hand_off(
+    factory: FactoryRuntime, scope: PersonScope, arguments: Mapping[str, Any]
+) -> bool:
+    """Fails open: a project or ticket that can't be read leaves the call to the board."""
+    ticket_id = arguments.get("ticket_id")
+    stage_id = arguments.get("stage_id")
+    if not isinstance(ticket_id, str) or not isinstance(stage_id, str):
+        return False
+    try:
+        project = factory.project(scope.project_id, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(scope.project_id, ticket_id)
+        if project is None or ticket is None:
+            return False
+        ends = project_stages(factory_settings(project.config)).end_stages
+    except Exception:
+        _logger.warning("Couldn't check a reopen of %s", ticket_id, exc_info=True)
+        return False
+    done = [stage.id for stage in ends if stage.outcome == DONE]
+    return reopens_finished_hand_off(ticket, stage_id, [stage.id for stage in ends], done)
+
+
 def _named_ticket_ids(arguments: Mapping[str, Any]) -> list[str]:
     ids: list[str] = []
     for key in ("ticket_id", "source_ticket_id", "parent_ticket_id"):
@@ -309,6 +357,8 @@ def refusal(
         refused = _child_refusal(factory, scope, tool, arguments)
         if refused is not None:
             return refused
+    if tool == "ticket_update" and _reopens_hand_off(factory, scope, arguments):
+        return FINISHED_HAND_OFF_REOPEN
     session_id = arguments.get("session_id")
     if (
         tool in {"ticket_link_session", "ticket_unlink_session"}

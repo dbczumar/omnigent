@@ -5695,7 +5695,9 @@ function ComposerImpl(
                 : sendBlockedOffline && sendDisabledReason === null
                   ? offlinePlaceholder
                   : hasPendingElicitation
-                    ? "Queue a message…"
+                    ? showPhoneReplyHint
+                      ? "Reply…"
+                      : readyPlaceholder
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
                       : showPhoneReplyHint

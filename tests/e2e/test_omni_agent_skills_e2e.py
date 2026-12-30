@@ -172,7 +172,7 @@ async def test_a_taught_skill_is_saved_edited_and_deleted_with_managers_and_edit
 _PENDING_WORDS = ("OK", "once", "until", "yet", "saved", "approve", "below", "pending")
 
 
-async def test_a_chats_reply_beside_the_save_card_says_only_what_the_skill_does(
+async def test_a_chats_reply_beside_the_save_card_only_leads_into_it(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
     client, db_uri = factory_server
@@ -205,13 +205,8 @@ async def test_a_chats_reply_beside_the_save_card_says_only_what_the_skill_does(
     await ask("omni_skill_delete", name="review-mysql-migrations")
     _record([{"replies": replies}])
 
-    everyone = "the skill `review-mysql-migrations` for everyone who uses this agent"
-    assert list(replies.values()) == [
-        f"This adds {everyone}: Checklist for reviewing MySQL migrations.",
-        f"This updates {everyone}.",
-        f"This updates {everyone}: Use when a migration adds an index?",
-        f"This removes {everyone}.",
-    ]
+    # Neutral either way the person answers, and nothing the card already says.
+    assert list(replies.values()) == ["Here's the review-mysql-migrations skill:"] * 4
     for reply in replies.values():
         assert "\n" not in reply
         assert not [w for w in _PENDING_WORDS if re.search(rf"\b{w}\b", reply, re.I)], reply

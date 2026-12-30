@@ -28,7 +28,6 @@ from omnigent.omni_agents.mandate_edits import level_role
 from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
-    INDEX_DESCRIPTION_MAX_CHARS,
     NOT_YOURS_SKILL,
     SKILL_NAME_MAX_CHARS,
     SKILLS_GUIDANCE,
@@ -84,25 +83,14 @@ CHAT_REPLY_RULE = (
 )
 
 
-def _chat_reply(change: SkillChange, *, delete: bool, exists: bool) -> str:
-    """The one line a chat replies with beside the save card.
+def _chat_reply(change: SkillChange) -> str:
+    """The lead-in a chat writes just above the save card.
 
-    The card asks for the person's OK and then shows their answer, so this line says only
-    what the skill does: a line about its pending state would contradict the card once
-    it's answered.
+    The card names the skill, says what it does and shows the person's answer, so the
+    lead-in only points at it: any outcome or description here repeats the card, and reads
+    wrong once the person discards it.
     """
-    everyone = f"the skill `{change.name}` for everyone who uses this agent"
-    if delete:
-        return f"This removes {everyone}."
-    line = f"This {'updates' if exists else 'adds'} {everyone}"
-    if not change.description:
-        return line + "."
-    description = change.description
-    if len(description) > INDEX_DESCRIPTION_MAX_CHARS:
-        description = description[: INDEX_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
-    if description[-1] not in ".!?…":
-        description += "."
-    return f"{line}: {description}"
+    return f"Here's the {change.name} skill:"
 
 
 class SkillSource(BaseModel):
@@ -297,11 +285,7 @@ class OmniSkillTools:
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": _chat_reply(
-                        change,
-                        delete=delete,
-                        exists=read_skill(self._factory, project_id, change.name) is not None,
-                    ),
+                    "reply": _chat_reply(change),
                     "how_to_reply": CHAT_REPLY_RULE,
                 }
             )

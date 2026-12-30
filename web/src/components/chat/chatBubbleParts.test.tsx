@@ -3014,7 +3014,7 @@ describe("system-injected user items", () => {
     const user = (
       itemId: string,
       content: Extract<Bubble, { kind: "user" }>["content"],
-    ): Bubble => ({
+    ): Extract<Bubble, { kind: "user" }> => ({
       kind: "user",
       itemId,
       content,
