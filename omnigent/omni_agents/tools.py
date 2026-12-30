@@ -408,7 +408,9 @@ def _introduce_schema() -> dict[str, Any]:
             "Set your own name, icon, one-line description and starting instructions. The "
             "person's header and Agents list show the name and icon at once. Only in a "
             "person's chat with you, for its owner or a Manager. Returns your new name and "
-            "icon. Only works in an Omni Agent's sessions."
+            "icon. If your purpose is ongoing and you have no watches yet, set them up now "
+            "(load the `omni-new-agent` skill). "
+            "Only works in an Omni Agent's sessions."
         ),
         "inputSchema": schema,
     }
