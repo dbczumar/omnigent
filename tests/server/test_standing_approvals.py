@@ -101,6 +101,70 @@ def test_offered_rule_reads_the_published_card() -> None:
     assert sa.offered_rule(None) is None
 
 
+def _saved(harness: str, rule: dict[str, Any], owner: str = BOB) -> sa.StandingApproval:
+    return sa.StandingApproval(
+        id="sa_test",
+        agent_id="agent-1",
+        owner=owner,
+        harness=harness,
+        rule=rule,
+        label=sa.rule_label(rule),
+        created_at=0,
+        created_from_session_id=None,
+    )
+
+
+BOBS_WORKER = ("agent-1", BOB)
+WEBFETCH_GITHUB = {"type": "domain", "tool": "WebFetch", "domain": "github.com"}
+
+
+def test_a_rule_clears_only_the_same_tool_in_the_same_persons_session() -> None:
+    rule = _saved("claude", BASH)
+    assert sa.covers_prompt(rule, "claude", BASH, BOBS_WORKER)
+    # A tool-wide rule covers every call of its tool, including a WebFetch of any domain.
+    tool_wide_fetch = _saved("claude", {"type": "tool", "tool": "WebFetch"})
+    assert sa.covers_prompt(tool_wide_fetch, "claude", WEBFETCH_GITHUB, BOBS_WORKER)
+    # A different tool stays waiting.
+    assert not sa.covers_prompt(rule, "claude", {"type": "tool", "tool": "Edit"}, BOBS_WORKER)
+    # Another person's session stays waiting, even with the same tool.
+    assert not sa.covers_prompt(rule, "claude", BASH, ("agent-1", CAROL))
+    # Nor does a session on another agent, which the rule never covers.
+    assert not sa.covers_prompt(rule, "claude", BASH, ("agent-2", BOB))
+    # A session that isn't a task worker has no person, so it stays waiting too.
+    assert not sa.covers_prompt(rule, "claude", BASH, None)
+    # The harness must match.
+    assert not sa.covers_prompt(
+        rule, "codex", {"type": "command_prefix", "command": ["x"]}, BOBS_WORKER
+    )
+
+
+def test_a_domain_or_prefix_rule_clears_only_its_own_pattern() -> None:
+    domain = _saved("claude", WEBFETCH_GITHUB)
+    assert sa.covers_prompt(domain, "claude", WEBFETCH_GITHUB, BOBS_WORKER)
+    other_host = {**WEBFETCH_GITHUB, "domain": "example.com"}
+    assert not sa.covers_prompt(domain, "claude", other_host, BOBS_WORKER)
+    # A prompt that isn't scoped to a domain is wider than the rule, so it waits.
+    assert not sa.covers_prompt(
+        domain, "claude", {"type": "tool", "tool": "WebFetch"}, BOBS_WORKER
+    )
+    prefix = _saved("codex", {"type": "command_prefix", "command": ["git", "push"]})
+    assert sa.covers_prompt(
+        prefix, "codex", {"type": "command_prefix", "command": ["git", "push"]}, BOBS_WORKER
+    )
+    assert not sa.covers_prompt(
+        prefix, "codex", {"type": "command_prefix", "command": ["git", "push", "-f"]}, BOBS_WORKER
+    )
+    assert not sa.covers_prompt(
+        prefix, "codex", {"type": "command_prefix", "command": ["git", "pull"]}, BOBS_WORKER
+    )
+
+
+def test_rule_kind_names_the_scope_the_prompt_names() -> None:
+    assert sa.rule_kind(BASH) == "Bash"
+    assert sa.rule_kind(WEBFETCH_GITHUB) == "WebFetch(domain:github.com)"
+    assert sa.rule_kind({"type": "command_prefix", "command": ["git", "push"]}) == "git push"
+
+
 def test_ids_round_trip_and_reject_anything_else() -> None:
     key = sa._key(BOB, "claude", BASH)
     approval_id = sa._id_for_key(key)

@@ -252,6 +252,8 @@ def _approval(session_id: str, event: dict[str, Any], *, through_agent: bool) ->
         "native_delivery_action": pinned if pinned in ("accept", "decline") else None,
         # What "Don't ask again" would keep allowing, when the prompt offers it.
         "remember": _remember_label(params),
+        # The scope "Don't ask again" names on the row, e.g. "Bash" or "WebFetch(domain:x)".
+        "remember_kind": _remember_kind(params),
         # Sent back with "Don't ask again", so the rule saved is the one shown.
         "remember_fingerprint": _remember_fingerprint(params),
     }
@@ -271,6 +273,19 @@ def _remember_label(params: Any) -> str | None:
         return None
     try:
         return rule_label(normalized_rule(*offered))
+    except OmnigentError:
+        return None
+
+
+def _remember_kind(params: Any) -> str | None:
+    from omnigent.errors import OmnigentError
+    from omnigent.omni_agents.standing_approvals import normalized_rule, offered_rule, rule_kind
+
+    offered = offered_rule(params)
+    if offered is None:
+        return None
+    try:
+        return rule_kind(normalized_rule(*offered))
     except OmnigentError:
         return None
 

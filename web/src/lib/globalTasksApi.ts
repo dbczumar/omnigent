@@ -125,6 +125,8 @@ export interface TaskApproval {
   native_delivery_action?: "accept" | "decline" | null;
   /** What "Don't ask again" would keep allowing on the person's later workers, if offered. */
   remember?: string | null;
+  /** The scope "Don't ask again" names, e.g. "Bash" or "WebFetch(domain:x.com)", if offered. */
+  remember_kind?: string | null;
   /** Sent back with "Don't ask again", so the rule saved is the request shown. */
   remember_fingerprint?: string | null;
 }

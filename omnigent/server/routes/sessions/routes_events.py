@@ -355,6 +355,7 @@ from omnigent.server.routes._sessions.orchestration import (
     _wait_for_host_reconnect,
     ensure_runner_connected,
 )
+from omnigent.server.routes.sessions.routes_elicitations import clear_covered_prompts
 from omnigent.server.scheduled import session_triggers
 from omnigent.server.scheduled.telemetry import start_fire_stage
 from omnigent.server.schemas import (
@@ -3723,12 +3724,20 @@ def register_events_routes(
                 permission_store=permission_store,
                 conversation_store=conversation_store,
             )
-            await _save_card_standing_approval(
+            saved = await _save_card_standing_approval(
                 getattr(request.app.state, "factory", None),
                 conv,
                 card,
                 body.data or {},
                 user_id=user_id,
+            )
+            await clear_covered_prompts(
+                getattr(request.app.state, "factory", None),
+                conversation_store,
+                runner_router,
+                saved,
+                answered=(session_id, str((body.data or {}).get("elicitation_id", ""))),
+                resolved_by=created_by,
             )
             await settle_pending_count_writes()
             # Apply any policy writes deferred by the relay tool-call ASK gate
