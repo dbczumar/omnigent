@@ -1,15 +1,20 @@
 """Keep an Omni chat's hand-off ticket in step with the ticket its receiving agent filed.
 
 The receiving agent files its own ticket on its board, labeled with the chat that asked
-(ASKED_BY_LABEL), and replies with its number. Once the chat's ticket is linked to that
-receiver it records it as ``project:ticket`` under HAND_OFF_TASK_LABEL, which survives the
-cross-project related_ids drop. From then on the chat's ticket closes when the receiver
+(ASKED_BY_LABEL) and with the reference the delivered request carried (HAND_OFF_REF_LABEL):
+the chat's ticket. The server links the two when the receiver is filed, once the request is
+shown to have been delivered to that board for that chat. A hand-off sent before requests
+carried a reference is linked from the agent's acknowledgement, or from the one candidate filed
+after it. Once the chat's ticket is linked to that receiver it records it as
+``project:ticket`` under HAND_OFF_TASK_LABEL, which survives the cross-project related_ids
+drop. From then on the chat's ticket closes when the receiver
 finishes or is cancelled, and a Stuck flag saying it hasn't started is cleared. Its stage
 otherwise stays where the chat left it, and the Tasks row reads the link for the agent's start
 and for any question the agent asks.
 
-Linking happens on the failure watch's pass, which also heals tickets recorded before the link
-existed. The receiver's own event path only copies the state onto tickets already linked.
+The failure watch's pass links what filing didn't, which also heals tickets recorded before
+the link existed. The receiver's own event path only copies the state onto tickets already
+linked.
 
 Only a ticket on the agent's own board, filed from or for a hand-off the server delivered, is
 ever linked or read, since the labels are writable from the board. The one exception is a
@@ -29,6 +34,7 @@ from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_NAMED_EVENT,
+    HAND_OFF_REF_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_failure_reason,
     hand_off_named_item_id,
@@ -73,13 +79,22 @@ def _without(ticket: Ticket, *keys: str) -> list[dict[str, str]]:
     return [dict(label) for label in ticket.labels if label.get("key") not in keys]
 
 
-def link_of(ticket: Ticket) -> tuple[str, str] | None:
-    """The receiving agent's ticket a chat's ticket is linked to, as (project id, ticket id)."""
-    value = _value(ticket, HAND_OFF_TASK_LABEL)
+def _ref(ticket: Ticket, key: str) -> tuple[str, str] | None:
+    value = _value(ticket, key)
     if value is None:
         return None
     project_id, _, ticket_id = value.partition(":")
     return (project_id, ticket_id) if project_id and ticket_id else None
+
+
+def link_of(ticket: Ticket) -> tuple[str, str] | None:
+    """The receiving agent's ticket a chat's ticket is linked to, as (project id, ticket id)."""
+    return _ref(ticket, HAND_OFF_TASK_LABEL)
+
+
+def reference_of(ticket: Ticket) -> tuple[str, str] | None:
+    """The chat's ticket a receiver was filed for, by the request's reference, if it has one."""
+    return _ref(ticket, HAND_OFF_REF_LABEL)
 
 
 def _is_receiver(receiver: Ticket, chat_id: str, thread_id: str, board_id: str) -> bool:
@@ -110,6 +125,21 @@ def _hand_off_of(factory: FactoryRuntime, sender: Ticket) -> tuple[str, str, str
     if not hand_off_sent(factory, sender, chat_id, thread_id):
         return None
     return chat_id, thread_id, thread.project_id
+
+
+def _references(receiver: Ticket, sender: Ticket, chat_id: str, board_id: str) -> bool:
+    """Whether *receiver* was filed for *sender*'s delivered request, by its reference.
+
+    The reference is only a claim, since the labels are writable from the board: it counts
+    when the sender's request went to the receiver's board for the chat the receiver names
+    as its asker, and the receiver came after it.
+    """
+    return (
+        reference_of(receiver) == (sender.project_id, sender.id)
+        and receiver.project_id == board_id
+        and _value(receiver, ASKED_BY_LABEL) == chat_id
+        and receiver.created_at >= sender.created_at
+    )
 
 
 def _named(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
@@ -235,12 +265,14 @@ def _receiver_for(
     """The agent's ticket a chat's hand-off was filed as, once the agent has acknowledged it.
 
     Boards count their own numbers, so the number can't be the key: the receiver is the
-    board's ticket filed from the chat, or for its thread, after the hand-off. When the
-    acknowledgement names a number, only that candidate counts. Without one, as when the agent
-    filed its ticket but never replied in the chat, a candidate no other hand-off of the chat is
-    linked to is taken only when it is the one with the request's title, or the one there is
-    when the chat handed that agent nothing else: the order the pass reads hand-offs in mustn't
-    give one request another's ticket.
+    board's ticket filed from the chat, or for its thread, after the hand-off. One whose
+    reference names this hand-off is taken first. Otherwise, for a request sent before
+    references, only candidates without one count. When the acknowledgement names a number,
+    only that candidate counts. Without one, as when the agent filed its ticket but never
+    replied in the chat, a candidate no other hand-off of the chat is linked to is taken only
+    when it is the one with the request's title, or the one there is when the chat handed
+    that agent nothing else: the order the pass reads hand-offs in mustn't give one request
+    another's ticket.
     """
     hand_off = _hand_off_of(factory, sender)
     if hand_off is None:
@@ -249,6 +281,13 @@ def _receiver_for(
     candidates = _board_candidates(factory, board_id, chat_id, thread_id, sender.created_at)
     if not candidates:
         return None
+    referenced = next(
+        (ticket for ticket in candidates if _references(ticket, sender, chat_id, board_id)), None
+    )
+    if referenced is not None:
+        return referenced
+    # A receiver with a reference was filed for the hand-off it names, never this one.
+    candidates = [ticket for ticket in candidates if reference_of(ticket) is None]
     named = _named_number(acknowledged) if acknowledged is not None else None
     if named is not None:
         return next((ticket for ticket in candidates if ticket.number == named), None)
@@ -480,7 +519,7 @@ def sync_hand_off(
     sender: Ticket,
     acknowledged: str | None,
 ) -> tuple[Ticket | None, bool]:
-    """Link a chat's hand-off ticket to its receiver if the acknowledgement names it, then sync.
+    """Link a chat's hand-off ticket to its receiver if one is found for it, then sync.
 
     This is the fallback on each failure-watch pass. It also links and heals a ticket recorded
     before the link existed.
@@ -503,6 +542,35 @@ def sync_hand_off(
             return None, False
         _link(factory, project, sender, receiver)
     return receiver, _sync(factory, project, sender, receiver)
+
+
+def link_by_reference(factory: FactoryRuntime, receiver: Ticket) -> Ticket | None:
+    """Link the chat's ticket a just-filed *receiver*'s reference names, then sync it.
+
+    Nothing is linked for a reference to a request the server didn't deliver to the
+    receiver's board for its asking chat, or for a chat's ticket already linked elsewhere.
+
+    :returns: The chat's ticket linked, or ``None``.
+    """
+    ref = reference_of(receiver)
+    if ref is None:
+        return None
+    sender = factory.tickets.get_ticket(ref[0], ref[1])
+    hand_off = _hand_off_of(factory, sender) if sender is not None else None
+    if sender is None or hand_off is None:
+        return None
+    chat_id, _thread_id, board_id = hand_off
+    if not _references(receiver, sender, chat_id, board_id):
+        return None
+    current = _linked(factory, sender)
+    if current is not None and current.id != receiver.id:
+        return None
+    project = factory.project(sender.project_id, refresh_gate=False)
+    if project is None:
+        return None
+    _link(factory, project, sender, receiver)
+    _sync(factory, project, sender, receiver)
+    return sender
 
 
 def named_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:

@@ -645,6 +645,8 @@ class FailureWatch:
                     role = assignee_role(ticket.labels)
                     if (
                         not role
+                        # A task handed to another agent has no worker here: that agent owns it.
+                        or label_value(ticket, HANDED_OFF_LABEL) is not None
                         or role in roles.retired
                         or role not in roles.names
                         or (
@@ -747,19 +749,10 @@ class FailureWatch:
         if receiver is not None:
             # The agent filed its own ticket for it, so it has started, replied in chat or not.
             started = True
-        via = label_value(ticket, STUCK_VIA_LABEL)
-        if via is not None:
-            # Flagged for the agent's own task being stuck: clear it once that one isn't.
-            theirs = await asyncio.to_thread(self._ticket_at, via)
-            their_stuck = (
-                await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
-            )
-            if theirs is None or their_stuck is None:
-                await self._roll_up(project, ticket, None, f"{agent} is moving on it again.")
-            else:
-                await self._roll_up(
-                    project, ticket, via, _their_reason(agent, theirs, their_stuck)
-                )
+        if label_value(ticket, STUCK_VIA_LABEL) is not None:
+            # The agent's own stuck work is its own coordinator's to handle: the chat's ticket
+            # follows only its questions, its completion and a failure it raises itself.
+            await self._roll_up(project, ticket, None, f"{agent} is handling it.")
             return
         flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
         failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
@@ -771,18 +764,6 @@ class FailureWatch:
             # A request noted queued when sent says so once its thread takes it; a Stuck
             # flag coming off says it started instead.
             await self._note_taken(project, ticket, agent)
-        theirs = receiver if started is True and not ours else None
-        their_stuck = (
-            await asyncio.to_thread(self._open_stuck, theirs) if theirs is not None else None
-        )
-        if theirs is not None and their_stuck is not None:
-            await self._roll_up(
-                project,
-                ticket,
-                f"{theirs.project_id}:{theirs.id}",
-                _their_reason(agent, theirs, their_stuck),
-            )
-            return
 
         def applies(locked: Ticket) -> bool:
             return (
