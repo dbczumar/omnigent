@@ -718,9 +718,12 @@ describe("AgentTasksPanel", () => {
     // An older server doesn't say whether a task has started, so it reads as in progress.
     const open = within(progress).getByTestId("global-task-t-open");
     expect(open).not.toHaveTextContent("To do");
-    // A task nobody has picked up folds into In progress, with no Not started group.
-    expect(screen.queryByTestId("global-tasks-group-not-started")).toBeNull();
-    expect(within(progress).getByTestId("global-task-t-waiting")).toBeInTheDocument();
+    // A task nobody has picked up waits under To do, with the board's To do icon.
+    const waiting = within(screen.getByTestId("global-tasks-group-to-do")).getByTestId(
+      "global-task-t-waiting",
+    );
+    expect(within(waiting).getByRole("img", { name: "To do" })).toBeInTheDocument();
+    expect(within(work).getByRole("img", { name: "In progress" })).toBeInTheDocument();
     // Done folds away, as on the Tasks page.
     const done = screen.getByTestId("global-tasks-done");
     await userEvent.click(within(done).getByTestId("task-group-toggle-done"));
