@@ -227,6 +227,29 @@ def inherited_source_labels(
     return copied if any(label["key"] == TASK_SOURCE_LABEL for label in copied) else []
 
 
+def shared_source_labels(
+    parent_labels: Iterable[Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """The source labels a ticket filed on another board copies from its parent's.
+
+    Who asked and what they said stay on their own board, as does a chat's or person's link.
+    """
+    source = task_source(parent_labels)
+    if source is None:
+        return []
+    automation = source["automation"] or {}
+    private_link = source["kind"] in ("chat", "person")
+    return TaskSource(
+        kind=source["kind"],
+        name=source["name"],
+        where=source["where"],
+        when=source["when"],
+        url=None if private_link else source["url"],
+        automation_id=automation.get("id"),
+        automation_name=automation.get("name"),
+    ).labels()
+
+
 def has_source(labels: Iterable[Mapping[str, Any]]) -> bool:
     return any(label.get("key") == TASK_SOURCE_LABEL for label in labels)
 

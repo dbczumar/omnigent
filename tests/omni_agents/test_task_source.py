@@ -282,15 +282,65 @@ def test_a_ticket_an_agent_files_on_another_board_names_the_task_or_agent(
     board: _Board,
 ) -> None:
     agent = _agent_board(board)
-    source = TaskSource(kind="jira", name="Jira", when=4, quote="Login broken")
+    source = TaskSource(
+        kind="jira",
+        name="Jira",
+        where="LOGIN",
+        who="carol",
+        when=4,
+        url="https://jira.example.com/browse/LOGIN-1",
+        quote="Login broken",
+        automation_id="auto-1",
+        automation_name="Triage",
+    )
     task = tickets.create_ticket(
         board.factory, board.person(agent), title="Fix login", labels=source.labels()
     )
-    # A back office filing for one of its tasks passes that task's source on.
-    assert _intake_source(board.factory, agent, task["id"]) == source.labels()
+    # A back office filing for one of its tasks passes on the part of its source
+    # that isn't who asked or what they said.
+    shared = task_source(_intake_source(board.factory, agent, task["id"]))
+    assert shared == {
+        **task_source(source.labels()),  # type: ignore[dict-item]
+        "who": None,
+        "quote": None,
+    }
     # Otherwise it's the filing agent's request.
     filed = task_source(_intake_source(board.factory, agent, None))
     assert filed is not None
     assert (filed["kind"], filed["name"], filed["who"]) == ("agent", agent.name, agent.name)
     # A board that isn't an agent's names no source.
     assert _intake_source(board.factory, board.project(), None) == []
+
+
+def test_a_chats_words_and_asker_stay_off_the_board_its_work_is_filed_on(
+    board: _Board,
+) -> None:
+    agent = _agent_board(board)
+    source = TaskSource(
+        kind="chat",
+        name="Chat",
+        who="alice@example.com",
+        when=5,
+        url="https://omni.example.com/chat/1",
+        quote="Please look at my private notes",
+    )
+    task = tickets.create_ticket(
+        board.factory, board.person(agent), title="Look at notes", labels=source.labels()
+    )
+    labels = _intake_source(board.factory, agent, task["id"])
+    assert task_source(labels) == {
+        "kind": "chat",
+        "name": "Chat",
+        "where": None,
+        "who": None,
+        "when": 5,
+        "url": None,
+        "quote": None,
+        "automation": None,
+    }
+    assert "alice" not in json.dumps(labels)
+    # A sub-task on the chat's own board keeps all of it.
+    sub = tickets.create_ticket(
+        board.factory, board.person(agent), title="Read notes", parent_ticket_id=task["id"]
+    )
+    assert task_source(sub["labels"]) == task_source(source.labels())
