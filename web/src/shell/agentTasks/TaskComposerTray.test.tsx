@@ -1,21 +1,25 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getTicket } from "@/lib/factoryApi";
-import { OMNI_AGENT_TASK_CHAT_LABEL } from "@/lib/omniAgentsApi";
-import { getFocusedTask, openTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import {
+  getFocusedTask,
+  openTask,
+  resetTaskFocusForTesting,
+  showTaskDetail,
+} from "@/store/taskFocus";
 import { TaskComposerTray } from "./TaskComposerTray";
 
-vi.mock("@/lib/factoryApi", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  getTicket: vi.fn(),
+vi.mock("./TaskDetail", () => ({
+  TaskDetail: ({ ticketId }: { ticketId: string }) => <div>Detail of {ticketId}</div>,
 }));
-vi.mock("./TaskDetail", () => ({ TaskDetail: () => null }));
+
+const TASK = { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Ship the export" };
 
 afterEach(() => {
   resetTaskFocusForTesting();
-  vi.mocked(getTicket).mockReset();
+  vi.unstubAllGlobals();
 });
 
 function renderTray(labels: Record<string, string>) {
@@ -31,38 +35,40 @@ function renderTray(labels: Record<string, string>) {
 }
 
 describe("TaskComposerTray", () => {
-  it("focuses a chat about one task on it where nothing stored the focus", async () => {
-    vi.mocked(getTicket).mockResolvedValue({
-      id: "t-7",
-      number: 7,
-      title: "Ship the export",
-    } as Awaited<ReturnType<typeof getTicket>>);
-    renderTray({ [OMNI_AGENT_TASK_CHAT_LABEL]: "t-7" });
-    expect(await screen.findByTestId("composer-task-tray")).toHaveTextContent(
-      "Chatting about T-7 ·Ship the export",
-    );
-    expect(getTicket).toHaveBeenCalledWith("p-agent", "t-7");
-    expect(getFocusedTask("conv_1")).toEqual({
-      projectId: "p-agent",
-      ticketId: "t-7",
-      number: 7,
-      title: "Ship the export",
-    });
-    // The chat stays about its task.
-    expect(screen.queryByRole("button", { name: "Stop chatting about this task" })).toBeNull();
+  it("says what the chat is about, and × ends the focus", () => {
+    openTask("conv_1", TASK);
+    renderTray({ [OMNI_AGENT_THREAD_LABEL]: "p-agent" });
+    const tray = screen.getByTestId("composer-task-tray");
+    expect(tray).toHaveTextContent("Chatting about T-7 ·");
+    expect(tray).toHaveTextContent("Ship the export");
+    fireEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
+    expect(getFocusedTask("conv_1")).toBeNull();
+    expect(screen.queryByTestId("composer-task-tray")).toBeNull();
   });
 
-  it("keeps the stored focus of a chat about one task without a lookup", () => {
-    openTask("conv_1", { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Export" });
-    renderTray({ [OMNI_AGENT_TASK_CHAT_LABEL]: "t-7" });
-    expect(screen.getByTestId("composer-task-tray")).toHaveTextContent("Export");
-    expect(getTicket).not.toHaveBeenCalled();
+  it("shows the task's detail over the chat on a phone, where no Tasks tab hosts it", () => {
+    openTask("conv_1", TASK);
+    renderTray({ [OMNI_AGENT_THREAD_LABEL]: "p-agent" });
+    expect(screen.queryByText("Detail of t-7")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-task-tray-open"));
+    expect(screen.getByText("Detail of t-7")).toBeVisible();
   });
 
-  it("lets any other chat stop chatting about its task", () => {
-    openTask("conv_1", { projectId: "p-agent", ticketId: "t-7", number: 7, title: "Export" });
+  it("shows a detail opened elsewhere over the chat when no Tasks tab hosts it", () => {
+    openTask("conv_1", TASK);
     renderTray({});
-    expect(screen.getByRole("button", { name: "Stop chatting about this task" })).toBeVisible();
-    expect(getTicket).not.toHaveBeenCalled();
+    act(() => showTaskDetail("conv_1"));
+    expect(screen.getByText("Detail of t-7")).toBeVisible();
+  });
+
+  it("leaves the detail to the desktop rail's agent Tasks tab", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+    );
+    openTask("conv_1", TASK);
+    renderTray({ [OMNI_AGENT_THREAD_LABEL]: "p-agent" });
+    fireEvent.click(screen.getByTestId("composer-task-tray-open"));
+    expect(screen.queryByText("Detail of t-7")).toBeNull();
   });
 });

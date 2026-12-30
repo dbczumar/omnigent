@@ -82,44 +82,6 @@ export interface OmniAgentThread {
 /** Chat label naming the agent a thread belongs to (server: `THREAD_LABEL_KEY`). */
 export const OMNI_AGENT_THREAD_LABEL = "omni_agent_thread";
 
-/** Server-set label on a person's chat about one task: its ticket id (server: `TASK_CHAT_LABEL_KEY`). */
-export const OMNI_AGENT_TASK_CHAT_LABEL = "omni_agent_task_chat";
-
-/** The new-chat page's parameter naming the task the chat it starts is about. */
-export const TASK_CHAT_PARAM = "task-chat";
-
-/**
- * The agent a chat talks with: the thread's label, or for a chat about one task, its project
- * (an agent's id is its project's). Null for any other chat.
- */
-export function agentOfChat(
-  labels: Record<string, string> | null | undefined,
-  projectId: string | null | undefined,
-): string | null {
-  const thread = labels?.[OMNI_AGENT_THREAD_LABEL];
-  if (thread) return thread;
-  return labels?.[OMNI_AGENT_TASK_CHAT_LABEL] && projectId ? projectId : null;
-}
-
-export interface OmniAgentTaskChat {
-  agent_id: string;
-  ticket_id: string;
-  conversation_id: string | null;
-  claimed?: boolean;
-}
-
-/** The caller's chat about the task *ticketId* on the agent's board, or null before its first open. */
-export async function getOmniAgentTaskChat(
-  agentId: string,
-  ticketId: string,
-): Promise<OmniAgentTaskChat> {
-  return json(
-    await authenticatedFetch(
-      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
-    ),
-  );
-}
-
 /** A task the person files from Tasks › New task onto one of their agents' boards. */
 export interface NewOmniAgentTask {
   title: string;
@@ -149,29 +111,6 @@ export async function fileOmniAgentTask(agentId: string, task: NewOmniAgentTask)
       // A new task only adds, so one the rate limiter refused waits out the limit and is sent again.
       retryRateLimited: true,
     }),
-  );
-}
-
-/**
- * Make the new chat *conversationId* the caller's chat about *ticketId*. When one already
- * exists it wins and *conversationId* is archived; the reply names the chat to open.
- */
-export async function claimOmniAgentTaskChat(
-  agentId: string,
-  ticketId: string,
-  conversationId: string,
-): Promise<OmniAgentTaskChat> {
-  return json(
-    await authenticatedFetch(
-      `${BASE}/${encodeURIComponent(agentId)}/tasks/${encodeURIComponent(ticketId)}/chat`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation_id: conversationId }),
-        retryRateLimited: true,
-        replaces: `omni-agent:${agentId}:task-chat:${ticketId}`,
-      },
-    ),
   );
 }
 
