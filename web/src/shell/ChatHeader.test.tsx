@@ -278,13 +278,15 @@ describe("ChatHeader — deployed Share presentation", () => {
       });
       if (factory) {
         expect(screen.queryByRole("button", { name: "Share session" })).toBeNull();
-        expect(screen.getByRole("link", { name: "Project Share" })).toHaveAttribute(
-          "href",
-          "/projects/Work?projectId=project&share=open",
-        );
+        const projectShare = screen.getByRole("link", { name: "Share project" });
+        expect(projectShare).toHaveAttribute("href", "/projects/Work?projectId=project&share=open");
+        // It is the header's Share button, not bare text beside the panel toggle.
+        expect(projectShare).toHaveTextContent(/^Share$/);
+        expect(projectShare).toHaveClass("share-button-glassy", "h-6", "rounded-[6px]");
+        expect(screen.queryByText("Project Share")).toBeNull();
       } else {
         expect(screen.getByRole("button", { name: "Share session" })).toBeEnabled();
-        expect(screen.queryByRole("link", { name: "Project Share" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Share project" })).toBeNull();
       }
     },
   );
