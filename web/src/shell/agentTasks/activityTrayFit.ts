@@ -130,20 +130,23 @@ export function measureActivityTray(row: HTMLElement): ActivityTrayMeasurements 
 
 /**
  * The tray's fit, kept current as the row resizes and its chips change. Measured after every
- * commit, before paint, so a new chip never shows at the last fit. The copies it measures don't
- * depend on the fit, so a fit can't change what it measures and loop.
+ * commit, before paint, so a new chip never shows at the last fit, and the commit that closes a
+ * held menu fits again. The copies it measures and the row's width don't depend on the fit, so a
+ * fit can't change what it measures and loop.
  */
 export function useActivityTrayFit(
   row: RefObject<HTMLElement | null>,
   taskCount: number,
   compact: boolean,
+  /** A menu or hover card is open on a chip: keep the fit, and fit again once it closes. */
+  held: boolean,
 ): ActivityTrayFit {
   const [fit, setFit] = useState(() => showEverything(taskCount));
-  const latest = useRef({ fit, compact });
-  latest.current = { fit, compact };
+  const latest = useRef({ fit, compact, held });
+  latest.current = { fit, compact, held };
   const refit = () => {
     const element = row.current;
-    if (!element) return;
+    if (!element || latest.current.held) return;
     const measured = measureActivityTray(element);
     const next = measured
       ? fitActivityTray(measured, latest.current.compact)
@@ -160,22 +163,13 @@ export function useActivityTrayFit(
   useLayoutEffect(() => {
     const element = row.current;
     if (!element || typeof ResizeObserver === "undefined") return;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        refitRef.current();
-      });
-    });
+    // A fit doesn't resize the row or the copies, so fitting in the callback can't re-trigger it.
+    const observer = new ResizeObserver(() => refitRef.current());
     observer.observe(element);
     // A late web font changes the copies' widths without resizing the row.
     const sizers = element.querySelector("[data-bar-sizers]");
     if (sizers?.firstElementChild) observer.observe(sizers.firstElementChild);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [row]);
   return fit;
 }

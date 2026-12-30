@@ -745,18 +745,25 @@ def _seed_busy_agent(base_url: str, db_uri: str) -> str:
 
 
 # The tray's single-row readout: its box, its own and each group's scroll and client widths, and
-# the box of each chip it shows.
+# the box of each chip it shows beside its group's edges.
 _ROW_READOUT_JS = """(tray) => {
   const groups = [...tray.querySelectorAll(
     '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
   )];
-  const chips = groups.flatMap((group) => [...group.children]).map((chip) => {
-    const r = chip.getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom, height: r.height, text: chip.textContent };
+  const chips = groups.flatMap((group) => {
+    const g = group.getBoundingClientRect();
+    return [...group.children].map((chip) => {
+      const r = chip.getBoundingClientRect();
+      return {
+        top: r.top, bottom: r.bottom, height: r.height, left: r.left, right: r.right,
+        groupLeft: g.left, groupRight: g.right, text: chip.textContent,
+      };
+    });
   });
   const r = tray.getBoundingClientRect();
   return {
     height: r.height,
+    right: r.right,
     overflow: [tray, ...groups].map((el) => ({
       scroll: el.scrollWidth, client: el.clientWidth, id: el.dataset.testid,
     })),
@@ -778,6 +785,12 @@ def _check_one_row(page: Page) -> None:
     assert top < bottom, chips
     tallest = max(chip["height"] for chip in chips)
     assert readout["height"] <= max(tallest + 16, _TOUCH_MIN_PX + 1), readout
+    # A group clips what overflows it, which scroll widths don't show: every chip lies whole
+    # inside its group and the tray.
+    for chip in chips:
+        assert chip["left"] >= chip["groupLeft"] - 0.5, chip
+        assert chip["right"] <= chip["groupRight"] + 0.5, chip
+        assert chip["right"] <= readout["right"] + 0.5, (chip, readout["right"])
     for box in readout["overflow"]:
         assert box["scroll"] <= box["client"], box
 
@@ -816,7 +829,7 @@ def test_many_chips_merge_sources_then_tasks_into_one_row(
     hidden = len(_MANY_TASK_TITLES) - shown.count()
     assert 1 <= hidden < len(_MANY_TASK_TITLES), hidden
     expect(more).to_have_text(f"+{hidden} more")
-    expect(more).to_have_attribute("aria-label", f"{hidden} more running tasks")
+    expect(more).to_have_attribute("aria-label", f"+{hidden} more running tasks")
     _check_one_row(page)
 
     more.click()

@@ -45,6 +45,16 @@ describe("fitActivityTray", () => {
     expect(fit.sourcesMerged).toBe(false);
   });
 
+  it("pays only the gaps between the chips a sources-only row shows", () => {
+    // 3 × 100 + 2 gaps = 312: an exact fit, with no gap for an empty task group.
+    expect(
+      fitActivityTray(measurements({ available: 312, sources: [100, 100, 100] }), false),
+    ).toEqual({ shownTasks: 0, tasksMerged: false, sourcesMerged: false });
+    expect(
+      fitActivityTray(measurements({ available: 311, sources: [100, 100, 100] }), false),
+    ).toEqual({ shownTasks: 0, tasksMerged: false, sourcesMerged: true });
+  });
+
   it("merges the sources before any task goes into +N more", () => {
     // 200 + 150 + 6 + 90 + 6 = 452: both tasks fit beside "Watching 3".
     const fit = fitActivityTray(

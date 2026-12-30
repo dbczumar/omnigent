@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleIcon, EyeIcon, ExternalLinkIcon, SquareIcon } from "lucide-react";
-import { type ComponentType, useRef } from "react";
+import { type ComponentType, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
@@ -173,7 +173,19 @@ function AgentActivityRow({
 }) {
   const navigate = useNavigate();
   const rowRef = useRef<HTMLDivElement>(null);
-  const fit = useActivityTrayFit(rowRef, tasks.length, useIsMobileViewport());
+  // The open menus and hover cards, by chip. While any is open the fit holds, so the chip it
+  // hangs from doesn't move or fold away under it.
+  const [holds, setHolds] = useState<ReadonlySet<string>>(() => new Set());
+  const setHold = useCallback((key: string, open: boolean) => {
+    setHolds((current) => {
+      if (current.has(key) === open) return current;
+      const next = new Set(current);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const fit = useActivityTrayFit(rowRef, tasks.length, useIsMobileViewport(), holds.size > 0);
   const shownTasks = fit.tasksMerged ? [] : tasks.slice(0, fit.shownTasks);
   const hiddenTasks = fit.tasksMerged ? [] : tasks.slice(fit.shownTasks);
   return (
@@ -185,42 +197,47 @@ function AgentActivityRow({
       )}
       data-testid="agent-activity-tray"
     >
-      {/* With a task to show, the tasks keep at least one chip's width, so the source chips shrink
-          before a task is hidden. */}
-      <div
-        className={cn(
-          "flex flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible",
-          tasks.length > 0 ? "min-w-[4.5rem]" : "min-w-0",
-        )}
-        data-testid="agent-activity-tasks"
-      >
-        {shownTasks.map(({ row, running, isNew }) => (
-          <TaskChip
-            key={row.id}
-            row={row}
-            running={running}
-            isNew={isNew}
-            conversationId={conversationId}
-            onOpen={() => onOpen(row)}
-            refreshRow={refreshRow}
-          />
-        ))}
-        {(fit.tasksMerged || hiddenTasks.length > 0) && (
-          <WorkingOnMenu
-            tasks={tasks}
-            hidden={fit.tasksMerged ? tasks : hiddenTasks}
-            merged={fit.tasksMerged}
-            onOpen={onOpen}
-          />
-        )}
-      </div>
+      {/* The tasks keep at least one chip's width, so the source chips shrink before a task is
+          hidden. With no tasks the group isn't there, so the row pays no gap for it. */}
+      {tasks.length > 0 && (
+        <div
+          className="flex min-w-[4.5rem] flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible"
+          data-testid="agent-activity-tasks"
+        >
+          {shownTasks.map(({ row, running, isNew }) => (
+            <TaskChip
+              key={row.id}
+              row={row}
+              running={running}
+              isNew={isNew}
+              conversationId={conversationId}
+              onOpen={() => onOpen(row)}
+              refreshRow={refreshRow}
+              holdKey={`task:${row.id}`}
+              setHold={setHold}
+            />
+          ))}
+          {(fit.tasksMerged || hiddenTasks.length > 0) && (
+            <WorkingOnMenu
+              tasks={tasks}
+              hidden={fit.tasksMerged ? tasks : hiddenTasks}
+              merged={fit.tasksMerged}
+              onOpen={onOpen}
+              setHold={setHold}
+            />
+          )}
+        </div>
+      )}
       {watches.length > 0 && (
         <div
-          className="flex min-w-0 shrink items-center gap-1.5"
+          className={cn(
+            "flex min-w-0 shrink items-center gap-1.5",
+            tasks.length === 0 && "ml-auto",
+          )}
           data-testid="agent-activity-sources"
         >
           {fit.sourcesMerged ? (
-            <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} />
+            <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} setHold={setHold} />
           ) : (
             watches.map((watch) => <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />)
           )}
@@ -238,6 +255,8 @@ function TaskChip({
   conversationId,
   onOpen,
   refreshRow,
+  holdKey,
+  setHold,
 }: {
   row: GlobalTask;
   running: boolean;
@@ -246,9 +265,12 @@ function TaskChip({
   conversationId: string | null;
   onOpen: () => void;
   refreshRow: (id: string) => Promise<GlobalTask | null>;
+  holdKey: string;
+  setHold: (key: string, open: boolean) => void;
 }) {
+  useReleaseHoldOnUnmount(holdKey, setHold);
   return (
-    <HoverCard openDelay={250} closeDelay={100}>
+    <HoverCard openDelay={250} closeDelay={100} onOpenChange={(open) => setHold(holdKey, open)}>
       <span className={CHIP_CLASS}>
         <HoverCardTrigger asChild>
           <button
@@ -476,11 +498,28 @@ function tasksCountLabel(tasks: readonly TrayTask[]): string {
   return running > 0 ? `${running} running` : `${tasks.length} new`;
 }
 
-/** A merged task chip's accessible name, e.g. "5 more running tasks, including new ones". */
-function tasksAccessibleName(lead: string, tasks: readonly TrayTask[]): string {
-  const kind = tasks.every((task) => task.running) ? "running tasks" : "tasks";
+/**
+ * A merged task chip's accessible name, which starts with its visible label: "+5 more running
+ * tasks", "3 running tasks", "2 new tasks", or "1 running, 3 tasks, including new ones".
+ */
+function mergedTasksAccessibleName(
+  label: string,
+  tasks: readonly TrayTask[],
+  merged: boolean,
+): string {
+  const running = tasks.filter((task) => task.running).length;
   const news = tasks.some((task) => task.isNew) ? ", including new ones" : "";
-  return `${lead} ${kind}${news}`;
+  // "N running" and "N new" already say what kind of tasks they count.
+  if (merged && running > 0 && running < tasks.length) {
+    return `${label}, ${tasks.length} tasks${news}`;
+  }
+  if (merged) return `${label} tasks${running > 0 ? news : ""}`;
+  return `${label} ${running === tasks.length ? "running tasks" : "tasks"}${news}`;
+}
+
+/** Hands a chip's hold back when the chip goes while its menu or card is open. */
+function useReleaseHoldOnUnmount(key: string, setHold: (key: string, open: boolean) => void) {
+  useEffect(() => () => setHold(key, false), [key, setHold]);
 }
 
 /**
@@ -492,20 +531,20 @@ function WorkingOnMenu({
   hidden,
   merged,
   onOpen,
+  setHold,
 }: {
   tasks: readonly TrayTask[];
   hidden: readonly TrayTask[];
   merged: boolean;
   onOpen: (row: GlobalTask) => void;
+  setHold: (key: string, open: boolean) => void;
 }) {
+  useReleaseHoldOnUnmount("working-on", setHold);
   const isMobile = useIsMobileViewport();
   const running = tasks.filter((task) => task.running);
   const filed = tasks.filter((task) => !task.running);
   const label = merged ? tasksCountLabel(tasks) : `+${hidden.length} more`;
-  const accessibleName = tasksAccessibleName(
-    merged ? String(tasks.length) : `${hidden.length} more`,
-    hidden,
-  );
+  const accessibleName = mergedTasksAccessibleName(label, hidden, merged);
   const item = ({ row, running: isRunning, isNew }: TrayTask) => (
     <DropdownMenuItem
       key={row.id}
@@ -528,7 +567,7 @@ function WorkingOnMenu({
     </DropdownMenuItem>
   );
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setHold("working-on", open)}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -576,15 +615,18 @@ function WatchingMenu({
   watches,
   nowMs,
   navigate,
+  setHold,
 }: {
   watches: readonly ScheduledTask[];
   nowMs: number;
   navigate: (to: string) => void;
+  setHold: (key: string, open: boolean) => void;
 }) {
+  useReleaseHoldOnUnmount("watching", setHold);
   const isMobile = useIsMobileViewport();
   const checking = watches.some((watch) => watch.checking);
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setHold("watching", open)}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"

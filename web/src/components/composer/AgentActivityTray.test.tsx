@@ -600,7 +600,7 @@ describe("AgentActivityTray", () => {
       layOutTray(420);
       renderTray();
       expect(screen.getAllByRole("button", { name: /^Running / })).toHaveLength(2);
-      const more = screen.getByRole("button", { name: "1 more running tasks" });
+      const more = screen.getByRole("button", { name: "+1 more running tasks" });
       expect(more).toHaveTextContent("+1 more");
       expect(within(more).queryByTestId("agent-activity-new")).toBeNull();
       expect(screen.getByRole("button", { name: "Watching 3 sources" })).toBeInTheDocument();
@@ -628,7 +628,7 @@ describe("AgentActivityTray", () => {
       layOutTray(280);
       renderTray();
       const more = await screen.findByRole("button", {
-        name: "1 more tasks, including new ones",
+        name: "+1 more tasks, including new ones",
       });
       expect(within(more).getByTestId("agent-activity-new")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Running 1" })).toBeInTheDocument();
@@ -642,7 +642,7 @@ describe("AgentActivityTray", () => {
       layOutTray(250);
       renderTray("chat-1");
       const clicker = user();
-      await clicker.click(screen.getByRole("button", { name: "2 more running tasks" }));
+      await clicker.click(screen.getByRole("button", { name: "+2 more running tasks" }));
       const menu = await screen.findByRole("menu");
       expect(within(menu).getByText("Working on 3")).toBeInTheDocument();
       const items = within(menu).getAllByRole("menuitem");
@@ -685,6 +685,76 @@ describe("AgentActivityTray", () => {
       const trigger = screen.getByRole("button", { name: "Watching 2 sources" });
       expect(within(trigger).queryByTestId("running-dot")).toBeNull();
       expect(trigger.querySelector("svg")).not.toBeNull();
+    });
+
+    it("names a merged chip by its visible label first", async () => {
+      vi.mocked(useIsMobileViewport).mockReturnValue(true);
+      mockAutomations([automation({ id: "g1" })]);
+      vi.mocked(listScheduledTaskRuns).mockResolvedValue([
+        run({ id: "f1", added: false }),
+        run({ id: "f2", added: false }),
+      ]);
+      mockAgentTasks([
+        task({ id: "r1", title: "Running 1", running: true }),
+        task({ id: "f1", title: "Filed one" }),
+        task({ id: "f2", title: "Filed two" }),
+      ]);
+      layOutTray(200);
+      renderTray();
+      const chip = await screen.findByRole("button", {
+        name: "1 running, 3 tasks, including new ones",
+      });
+      expect(chip).toHaveTextContent("1 running");
+    });
+
+    it("names a chip of just-filed tasks N new tasks", async () => {
+      vi.mocked(useIsMobileViewport).mockReturnValue(true);
+      mockAutomations([automation({ id: "g1" })]);
+      vi.mocked(listScheduledTaskRuns).mockResolvedValue([
+        run({ id: "f1", added: false }),
+        run({ id: "f2", added: false }),
+      ]);
+      mockAgentTasks([
+        task({ id: "f1", title: "Filed one" }),
+        task({ id: "f2", title: "Filed two" }),
+      ]);
+      layOutTray(200);
+      renderTray();
+      const chip = await screen.findByRole("button", { name: "2 new tasks" });
+      expect(chip).toHaveTextContent("2 new");
+    });
+
+    it("keeps the fit while a merged chip's menu is open, and fits again once it closes", async () => {
+      const rows = [1, 2, 3].map((n) =>
+        task({ id: `r${n}`, title: `Running ${n}`, running: true }),
+      );
+      mockAgentTasks(rows);
+      layOutTray(250);
+      const { rerender, client } = renderTray();
+      const clicker = user();
+      await clicker.click(screen.getByRole("button", { name: "+2 more running tasks" }));
+      await screen.findByRole("menu");
+      // The row widens and the list re-reads while the menu is open: the chips stay put.
+      layOutTray(1000);
+      mockAgentTasks([...rows]);
+      const tray = (
+        <QueryClientProvider client={client}>
+          <AgentActivityTray boardId={BOARD} conversationId={null} />
+        </QueryClientProvider>
+      );
+      rerender(tray);
+      expect(screen.getByTestId("agent-activity-more")).toBeInTheDocument();
+      await clicker.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByTestId("agent-activity-more")).toBeNull());
+      expect(screen.getAllByRole("button", { name: /^Running / })).toHaveLength(3);
+    });
+
+    it("leaves out the task group when there are no tasks", () => {
+      layOutTray(1000);
+      mockAutomations([automation({ id: "g1" }), automation({ id: "g2", name: "More mail" })]);
+      renderTray();
+      expect(screen.queryByTestId("agent-activity-tasks")).toBeNull();
+      expect(screen.getByTestId("agent-activity-sources")).toHaveClass("ml-auto");
     });
 
     it("on a phone shows just N running and Watching N", async () => {
