@@ -33,7 +33,7 @@ from omnigent.factory.background import (
     project_owner_scope,
 )
 from omnigent.factory.priority import PRIORITY_URGENT, URGENT_STALL_MINUTES
-from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.project_settings import factory_enabled, factory_settings
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import project_stages
 from omnigent.factory.stall import (
@@ -301,6 +301,7 @@ class BoardScan:
         ] = LRUCache(1024)
         self._scan_tick = 0
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
+        self._tick_inactive: Counter[str] = Counter()
         self._closed_logged_at = -math.inf
         self._closed_gates: tuple[bool, bool, bool] | None = None
 
@@ -328,6 +329,14 @@ class BoardScan:
 
     def _open(self) -> bool:
         return self._enabled() and self._runtime.background_enabled() and self._digest_writes()
+
+    def _inactive_reason(self, project: Project) -> str:
+        """Which of :meth:`FactoryRuntime.project_active`'s gates is shut, for the tick log."""
+        if not self._runtime.enabled_for(project.user_id):
+            return "owner off"
+        if not factory_enabled(project.config):
+            return "factory off"
+        return "no lead"
 
     async def maybe_scan(
         self,
@@ -368,22 +377,26 @@ class BoardScan:
         # One line per tick, so a scan that never reaches a board shows why on a deployment.
         tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0}
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
+        self._tick_inactive = Counter()
         try:
             await self._scan_tick_body(leased, renew, resolve, deadline, tick)
         except BaseException as error:
             tick["outcome"] = f"failed: {type(error).__name__}"
             raise
         finally:
+            inactive = ", ".join(f"{n} {why}" for why, n in sorted(self._tick_inactive.items()))
             _logger.info(
-                "Board scan tick %s: %s; %s board keys, %s visited, %s active; "
-                "branch waits %s checked, %s ended",
+                "Board scan tick %s: %s; %s board keys, %s visited, %s active%s; "
+                "branch waits %s checked, %s ended; rotation after %s",
                 self._scan_tick,
                 tick["outcome"],
                 tick["keys"],
                 tick["visited"],
                 self._tick_counts["active"],
+                f" (inactive: {inactive})" if inactive else "",
                 self._tick_counts["checked"],
                 self._tick_counts["ended"],
+                self._project_after[1] if self._project_after else "the start",
             )
 
     async def _scan_tick_body(
@@ -485,6 +498,7 @@ class BoardScan:
     ) -> None:
         project = await asyncio.to_thread(self._runtime.project, project_id)
         if project is None:
+            self._tick_inactive["deleted"] += 1
             self._cycles.pop((workspace, project_id), None)
             self._finished_after.pop((workspace, project_id), None)
             return
@@ -492,6 +506,7 @@ class BoardScan:
         scope = await project_owner_scope(self._runtime, project, self._owner_scope)
         with scope:
             if not await asyncio.to_thread(self._runtime.project_active, project):
+                self._tick_inactive[await asyncio.to_thread(self._inactive_reason, project)] += 1
                 return
             self._tick_counts["active"] += 1
             raw = project.config.get("reliability")

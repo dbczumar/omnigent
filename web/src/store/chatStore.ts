@@ -11246,8 +11246,15 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         sessionModelSeeded: false,
         pendingModelChange: null,
         // A re-report of the spent model (a relaunch) leaves the move pending, as on
-        // the server until a message hands the pane the new model.
+        // the server until a message hands the pane the new model. A switch to any
+        // other model is the person's pick, which the server's request follows.
         ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+        ...(s.budgetMovedModel !== null &&
+        event.model !== s.budgetMovedModel &&
+        s.llmModel !== null &&
+        event.model !== s.llmModel
+          ? { budgetMovedModel: null, sessionModelOverride: event.model }
+          : {}),
       }));
       return;
     case "error":
