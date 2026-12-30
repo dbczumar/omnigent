@@ -76,7 +76,13 @@ from omnigent.factory.assignees import (
     stored_assignee,
 )
 from omnigent.factory.board_scan import SYSTEM_ACTOR
-from omnigent.factory.decisions import RULE_CONFLICT_LABEL, record_rule_conflict_decision
+from omnigent.factory.decisions import (
+    RULE_CONFLICT_LABEL,
+    is_open_rule_conflict,
+    open_rule_conflicts,
+    record_rule_conflict_decision,
+    repeat_conflict_refusal,
+)
 from omnigent.factory.identity_store import (
     IDENTITY_PAGE_MAX,
     effective_router,
@@ -158,6 +164,7 @@ from omnigent.factory.ticket_store import (
     ticket_cursor,
     ticket_filter,
 )
+from omnigent.factory.waits import release_waits_on_ticket
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
@@ -1202,6 +1209,54 @@ def _keep_decision(
     )
 
 
+def _end_conflict_waits(
+    factory: FactoryRuntime, caller: FactoryCaller, ticket: Ticket, *, answered: bool
+) -> None:
+    """Release the workers waiting on a rule-conflict question that just closed.
+
+    The write that closed it is already committed, so a failure here is logged, not raised.
+    """
+    outcome = "answered" if answered else "closed"
+    if ticket.number is None:
+        return
+    try:
+        release_waits_on_ticket(
+            factory,
+            caller.project,
+            _stages(caller.project),
+            ticket.number,
+            f"the rule-conflict question on T-{ticket.number} was {outcome}",
+        )
+    except Exception:
+        logger.warning("Couldn't end the waits on T-%s's question", ticket.number, exc_info=True)
+
+
+def _refuse_repeat_rule_conflict(
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    before: Sequence[Mapping[str, Any]],
+    after: Sequence[Mapping[str, Any]],
+    ticket_id: str | None,
+) -> None:
+    """Refuse an agent's write that opens a rule-conflict ask while another one stands.
+
+    *before* and *after* are the ticket's labels around the write, so a rule-conflict
+    marker added to an open ask, or an ask raised on a marked ticket, counts too. The
+    refusal names the open asks; the agent decides whether its conflict is one of them.
+    """
+    if (
+        caller.source_session_id is None
+        or is_open_rule_conflict(before)
+        or not is_open_rule_conflict(after)
+    ):
+        return
+    open_asks = open_rule_conflicts(
+        factory, caller.project, _stages(caller.project), except_ticket_id=ticket_id
+    )
+    if open_asks:
+        raise _invalid(repeat_conflict_refusal(open_asks))
+
+
 def _ask_events(
     settled: _Settled, *, redacted: Sequence[dict[str, Any]] = ()
 ) -> tuple[tuple[str, dict[str, Any]], ...]:
@@ -1272,6 +1327,7 @@ def create_ticket(
         labels = escalation.with_defaults(caller.project, labels)
     validated_labels = _labels(factory, caller.project, labels)
     stored = _scanned_labels(caller, validated_labels, found)
+    _refuse_repeat_rule_conflict(factory, caller, [], stored, None)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
     if level:
         created["priority"] = level
@@ -1530,6 +1586,8 @@ def update_ticket(
 
     # The rule-conflict answer this write settles, set by the edit that runs once.
     decided: list[Ask] = []
+    # Whether the ticket had an open rule-conflict ask before this write, set by that edit.
+    conflict_was_open = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         _check_position(ticket, expected_last_position)
@@ -1537,6 +1595,9 @@ def update_ticket(
             return TicketChange()
         # A task realized through a project stays linked to it.
         task_projects.check_label_change(ticket.labels, added, removed, checked=linking)
+        after_labels = labels_after(ticket.labels, added, sorted(removed))
+        _refuse_repeat_rule_conflict(factory, caller, ticket.labels, after_labels, ticket_key)
+        conflict_was_open[0] = is_open_rule_conflict(ticket.labels)
         stages = _stages(project) if project is not None else None
         previous = stages.get(ticket.stage_id) if stages is not None else None
         target = _stage(stages, stage_id) if stages is not None and stage_id is not None else None
@@ -1675,6 +1736,8 @@ def update_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
+    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
     if any(event.kind == "updated" for event in events):
         changes = {
             {"stage_id": "stage", "related_ids": "related"}.get(field, field)
@@ -1767,11 +1830,13 @@ def comment_on_ticket(
 
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
+    conflict_was_open = [False]
 
     def edit(project: Project | None, ticket: Ticket, latest: TicketEvent | None) -> TicketChange:
         _check_position(ticket, expected_last_position)
         if final:
             _require_complete(_stages(project).get(ticket.stage_id))
+        conflict_was_open[0] = is_open_rule_conflict(ticket.labels)
         settled = _settle(
             caller,
             _Reads(),
@@ -1828,6 +1893,8 @@ def comment_on_ticket(
     factory.ticket_events_written(ticket, events)
     if decided:
         _keep_decision(factory, caller, ticket, decided[0], events)
+    if conflict_was_open[0] and NEEDS_HUMAN_LABEL not in label_values(ticket.labels):
+        _end_conflict_waits(factory, caller, ticket, answered=bool(decided))
     factory.queue_usage(
         "ticket.commented",
         project_id=caller.project.id,
