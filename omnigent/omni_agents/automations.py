@@ -668,11 +668,15 @@ def _file_task(
     conversation_id: str,
     thread: str | None = None,
     link: str | None = None,
+    *,
+    run: ScheduledTaskRun | None = None,
+    item: str | None = None,
 ) -> str:
     """File the run's task on the agent's board, noting its *thread* and *link*; returns the
-    ticket id."""
+    ticket id. Its source is *task*'s service, quoting the *item* the run handled."""
     from omnigent.factory.stages import project_stages
     from omnigent.omni_agents.escalation import labels_for_new_ticket
+    from omnigent.omni_agents.task_source import automation_source
     from omnigent.planes.project_records import EventActor, factory_settings
 
     assert outcome.task_title is not None
@@ -682,6 +686,12 @@ def _file_task(
         labels.append({"key": THREAD_TICKET_LABEL_KEY, "value": thread})
     if link is not None:
         labels.append({"key": SOURCE_LINK_TICKET_LABEL_KEY, "value": link})
+    when = (run.fired_at or run.scheduled_at) if run is not None else None
+    # The item's words, without the link it opens with, which the source keeps on its own.
+    quote = (item or "").replace(link, " ").strip(" -–—:|") if link else item
+    labels.extend(
+        automation_source(task, when=when or int(time.time()), url=link, quote=quote).labels()
+    )
     ticket = factory.tickets.create_ticket(
         project.id,
         title=outcome.task_title,
@@ -983,7 +993,15 @@ def resolve_run_outcome(
                 )[:_LABEL_VALUE_MAX_CHARS]
             else:
                 labels[ticket_key] = _file_task(
-                    factory, project, task, outcome, conversation_id, thread, link
+                    factory,
+                    project,
+                    task,
+                    outcome,
+                    conversation_id,
+                    thread,
+                    link,
+                    run=run,
+                    item=item,
                 )
                 # Named at once, so a retry after a failed write below doesn't file it again.
                 conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})

@@ -996,6 +996,7 @@ def create_omni_agents_router(
         """
         from omnigent.factory.ticket_routes import run_write
         from omnigent.factory.tickets import comment_on_ticket, create_ticket
+        from omnigent.omni_agents.task_source import person_source
 
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
@@ -1006,6 +1007,7 @@ def create_omni_agents_router(
             labels = [{"key": TASK_LABEL_KEY, "value": ""}]
             if body.target_date:
                 labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
+            labels.extend(person_source(user_id, when=int(time.time())).labels())
             assigned = ensure_back_office(factory, agent.project)
             if assigned:
                 labels.append(

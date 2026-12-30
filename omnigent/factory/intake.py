@@ -212,6 +212,25 @@ def _note_filed(
         factory.ticket_activity_hinted(own.id, (task_id,))
 
 
+def _intake_source(
+    factory: FactoryRuntime, own: Project, task_id: str | None
+) -> list[dict[str, str]]:
+    """The source of a ticket an agent files on another board: the task's it's filed for,
+    else the filing agent's; none from a board that isn't an agent's."""
+    from omnigent.omni_agents import agent_block
+    from omnigent.omni_agents.task_source import agent_source, inherited_source_labels
+
+    if task_id is not None:
+        parent_id = parse_id(task_id)
+        task = factory.tickets.get_ticket(own.id, parent_id) if parent_id is not None else None
+        inherited = inherited_source_labels(task.labels) if task is not None else []
+        if inherited:
+            return inherited
+    if agent_block(own.config) is None:
+        return []
+    return agent_source(own.name, when=int(time.time())).labels()
+
+
 def file_ticket(
     factory: FactoryRuntime,
     source: Conversation,
@@ -260,7 +279,7 @@ def file_ticket(
             f"can be at most {tickets.DESCRIPTION_MAX_CHARS} characters",
             code=ErrorCode.INVALID_INPUT,
         )
-    labels = labels_for_new_ticket(target, [])
+    labels = labels_for_new_ticket(target, _intake_source(factory, own, task_id))
     payload: dict[str, Any] = {
         "title": title,
         "description": description,

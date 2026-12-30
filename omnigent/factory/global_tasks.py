@@ -62,6 +62,7 @@ from omnigent.factory.ticket_card_status import TicketWorkers, boards_ticket_wor
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
+from omnigent.omni_agents.task_source import task_source
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.server.routes._auth_helpers import require_user
 
@@ -258,6 +259,8 @@ def _task_row(
         "target_date": _label(ticket, TARGET_DATE_LABEL),
         "priority": priority_name(ticket.priority),
         "category": _label(ticket, CATEGORY_LABEL),
+        # Where the task came from; ``None`` for one filed before sources were recorded.
+        "source": task_source(ticket.labels),
         "labels": _shown_labels(ticket, roles),
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
@@ -801,6 +804,7 @@ def list_tasks(
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
     category: str | None = None,
+    source: str | None = None,
     own_board: bool = False,
     phases: ListPhases | None = None,
 ) -> dict[str, Any]:
@@ -826,7 +830,8 @@ def list_tasks(
     the whole board for its Managers, both of the others for anyone else.
 
     *category* keeps only the listed tasks in that category, matched ignoring case and
-    spacing; a milestone's own category doesn't list it.
+    spacing; a milestone's own category doesn't list it. *source* keeps only the listed
+    tasks whose source is that kind, such as ``slack``; one with no source never matches.
 
     :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*.
     """
@@ -1188,6 +1193,8 @@ def list_tasks(
     if category is not None:
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
+    if source is not None:
+        rows = [row for row in rows if (row.get("source") or {}).get("kind") == source]
     # Only for the rows shown: the worker reads cost a few queries per board.
     listed_keys = {(row["project_id"], row["id"]) for row in rows}
     for key in list(listed_keys):
@@ -1327,6 +1334,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         project: str | None = Query(default=None, min_length=1, max_length=64),
         task_filter: Annotated[AgentTaskFilter | None, Query(alias="filter")] = None,
         category: str | None = Query(default=None, min_length=1, max_length=CATEGORY_MAX_CHARS),
+        source: str | None = Query(default=None, min_length=1, max_length=64),
     ) -> dict[str, Any]:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
@@ -1341,6 +1349,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             project_id=project,
             agent_filter=task_filter,
             category=category,
+            source=source,
             phases=phases,
         )
         response.headers["Server-Timing"] = phases.header()
