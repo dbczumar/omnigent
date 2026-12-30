@@ -27,11 +27,7 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
-import {
-  PHONE_TAP_HEIGHT,
-  TaskFilterChips,
-  TaskFilterMenu,
-} from "@/pages/globalTasks/TaskFilterMenu";
+import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import {
   applyTaskFilters,
@@ -137,22 +133,23 @@ export function GlobalTasksPage() {
       className="[scrollbar-gutter:stable]"
       contentClassName="px-4 md:px-8"
     >
-      <div className="mb-6 flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
+      {/* The subtitle runs full width under the title row, so a phone keeps it short. */}
+      <div className="mb-6 flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-4">
           <h1 className="text-2xl font-medium">Tasks</h1>
-          <p className="text-ui text-muted-foreground">
-            Work you've handed to agents, and what they need from you.
-          </p>
+          <Button
+            className={cn("shrink-0", PHONE_TAP_HEIGHT)}
+            componentId="global-tasks.new"
+            data-testid="global-tasks-new"
+            onClick={() => setNewOpen(true)}
+          >
+            <PlusIcon />
+            New task
+          </Button>
         </div>
-        <Button
-          className={cn("shrink-0", PHONE_TAP_HEIGHT)}
-          componentId="global-tasks.new"
-          data-testid="global-tasks-new"
-          onClick={() => setNewOpen(true)}
-        >
-          <PlusIcon />
-          New task
-        </Button>
+        <p className="text-ui text-muted-foreground">
+          Work you've handed to agents, and what they need from you.
+        </p>
       </div>
 
       <div className="relative mb-4">
@@ -164,7 +161,7 @@ export function GlobalTasksPage() {
           aria-label="Search tasks"
           componentId="global-tasks.search"
           data-testid="global-tasks-search"
-          className="pl-9"
+          className={cn("pl-9", PHONE_TAP_HEIGHT)}
         />
       </div>
 
@@ -196,20 +193,17 @@ export function GlobalTasksPage() {
               value={show}
               onValueChange={(value) => setShow(value as TaskShow)}
             >
-              <DropdownMenuRadioItem value="mine">Mine</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all">Everything I can see</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
+                Mine
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
+                Everything I can see
+              </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <TaskFilterChips
-          keys={FILTER_KEYS}
-          filters={filters}
-          options={options}
-          onChange={setFilters}
-        />
-
-        <TaskFilterMenu
+        <TaskFilterControls
           keys={FILTER_KEYS}
           filters={filters}
           options={options}
@@ -236,11 +230,17 @@ export function GlobalTasksPage() {
                 value={grouping}
                 onValueChange={(value) => setGroupBy(value as GroupBy)}
               >
-                <DropdownMenuRadioItem value="state">State</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
+                  State
+                </DropdownMenuRadioItem>
                 {hasProjects && (
-                  <DropdownMenuRadioItem value="project">Project</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
+                    Project
+                  </DropdownMenuRadioItem>
                 )}
-                <DropdownMenuRadioItem value="agent">Agent</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
+                  Agent
+                </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
               <DropdownMenuSeparator />
               <DropdownMenuLabel>Show done tasks from</DropdownMenuLabel>
@@ -249,7 +249,11 @@ export function GlobalTasksPage() {
                 onValueChange={(value) => setDoneDays(Number(value))}
               >
                 {DONE_WINDOWS.map((window) => (
-                  <DropdownMenuRadioItem key={window.days} value={String(window.days)}>
+                  <DropdownMenuRadioItem
+                    key={window.days}
+                    value={String(window.days)}
+                    className="mobile-touch-target"
+                  >
                     {window.label}
                   </DropdownMenuRadioItem>
                 ))}

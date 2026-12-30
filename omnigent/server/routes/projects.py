@@ -27,6 +27,7 @@ from omnigent.entities import Project
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_enabled, project_config_view
 from omnigent.factory.session_overlay import auto_compact_window_value
+from omnigent.omni_agents import agent_block
 from omnigent.runner.identity import PROJECT_MOVE_TARGET_HEADER
 from omnigent.server.agent_session_scope import agent_scope_enabled
 from omnigent.server.auth import AuthProvider
@@ -151,12 +152,17 @@ def _shared_header_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def shared_project_response(project: Project, level: int) -> dict[str, Any]:
-    """A project shared with the caller, with only its header's facts from the owner's config."""
+    """A project shared with the caller, with only its header's facts from the owner's config.
+
+    ``omni_agent_id`` is read before the header keeps only its own config keys, so a shared
+    Omni Agent's backing project stays marked for the sidebar to leave out.
+    """
     return {
         **_to_response(project, config=_shared_header_config(project.config)),
         "shared": True,
         "permission_level": level,
         "owner_id": project.user_id,
+        "omni_agent_id": project.id if agent_block(project.config) is not None else None,
     }
 
 

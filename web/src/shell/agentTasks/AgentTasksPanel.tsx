@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openAgentTaskChat, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
-import { TaskFilterChips, TaskFilterMenu } from "@/pages/globalTasks/TaskFilterMenu";
+import { TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -268,22 +268,13 @@ function AgentTaskList({
     <div className="mb-3 flex flex-wrap items-center gap-2">
       {showBar}
       {showTaskFilters && (
-        <>
-          <TaskFilterChips
-            keys={AGENT_PANEL_FILTER_KEYS}
-            filters={taskFilters}
-            options={options}
-            onChange={onTaskFilters}
-            idPrefix="agent-tasks"
-          />
-          <TaskFilterMenu
-            keys={AGENT_PANEL_FILTER_KEYS}
-            filters={taskFilters}
-            options={options}
-            onChange={onTaskFilters}
-            idPrefix="agent-tasks"
-          />
-        </>
+        <TaskFilterControls
+          keys={AGENT_PANEL_FILTER_KEYS}
+          filters={taskFilters}
+          options={options}
+          onChange={onTaskFilters}
+          idPrefix="agent-tasks"
+        />
       )}
     </div>
   );

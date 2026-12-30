@@ -31,6 +31,14 @@ export interface OmniAgent {
   icon: string;
   /** Harness the agent's workers run on, when one is set. */
   worker_harness: string | null;
+  /** The model new chats and workers start on, or null for the harness's own pick. */
+  model?: string | null;
+  /** The effort new chats and workers start on, or null for the harness's own. */
+  effort?: string | null;
+  /** The host the agent's board runs on, when one is set. */
+  host_id?: string | null;
+  /** `"managed"` when the agent runs on sandboxes rather than a host. */
+  host_type?: string | null;
   /** The agent that made this one, when an agent did. */
   created_by?: string | null;
   promoted?: boolean;
@@ -293,6 +301,10 @@ export async function updateOmniAgent(
     icon?: string;
     /** Micro-dollars; null removes the limit. */
     monthly_limit_micros?: number | null;
+    /** The model new chats and workers start on; null returns to the harness's pick. */
+    model?: string | null;
+    /** The effort new chats and workers start on; null clears it. */
+    effort?: string | null;
   },
 ): Promise<OmniAgent> {
   return json(

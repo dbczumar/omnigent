@@ -1,11 +1,14 @@
-import { FilterIcon, FolderIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, FilterIcon, FolderIcon, XIcon } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -51,14 +54,82 @@ interface TaskFilterProps {
   idPrefix?: string;
 }
 
-/** One chip per filter in use, saying what it keeps, with a button that clears it. */
-export function TaskFilterChips({
+/**
+ * The chips for the filters in use, each with a button that clears it, then the Filter button:
+ * a submenu per filter on a wide screen, or one filter's choices at a time on a phone.
+ */
+export function TaskFilterControls({
   keys,
   filters,
   options,
   onChange,
   idPrefix = "global-tasks",
 }: TaskFilterProps) {
+  const isMobile = useIsMobileViewport();
+  // On a phone, the Filter menu shows one filter's choices in its place, as the ⋯ menu's Move does.
+  const [filterPage, setFilterPage] = useState<FilterKey | null>(null);
+  // Choices toggled while the Filter menu is open stay listed until it closes, so a mis-tap
+  // can be undone in place.
+  const [toggledChoices, setToggledChoices] = useState<ReadonlySet<string>>(new Set());
+  // A picked value's name, for when no task in the list carries it any more.
+  const pickedLabels = useRef(new Map<string, string>());
+
+  const choiceLabel = (key: FilterKey, value: string) =>
+    options[key].find((option) => option.value === value)?.label ??
+    pickedLabels.current.get(`${key}:${value}`) ??
+    value;
+
+  // A value with no tasks in this view would only empty the list, so it's offered once picked.
+  const filterChoices = (key: FilterKey) => {
+    const listed = new Set(options[key].map((option) => option.value));
+    const choices = [
+      ...options[key].filter(
+        (option) =>
+          option.count > 0 ||
+          filters[key].includes(option.value) ||
+          toggledChoices.has(`${key}:${option.value}`),
+      ),
+      ...filters[key]
+        .filter((value) => !listed.has(value))
+        .map((value) => ({ value, label: choiceLabel(key, value), count: 0 })),
+    ];
+    return (
+      <>
+        <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
+        {choices.length === 0 && (
+          <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
+        )}
+        {choices.map((option) => (
+          <DropdownMenuCheckboxItem
+            key={option.value}
+            checked={filters[key].includes(option.value)}
+            onSelect={(event) => event.preventDefault()}
+            onCheckedChange={() => {
+              pickedLabels.current.set(`${key}:${option.value}`, option.label);
+              setToggledChoices((current) => new Set(current).add(`${key}:${option.value}`));
+              onChange(toggleFilter(filters, key, option.value));
+            }}
+            className="mobile-touch-target items-start"
+          >
+            {key === "project" && option.value !== NO_PROJECT && (
+              <FolderIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            )}
+            {/* A long name takes two lines at most, so its count stays in the column. */}
+            <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere whitespace-normal">
+              {option.label}
+            </span>
+            <span
+              className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
+              data-testid={`${idPrefix}-filter-count-${key}-${option.value}`}
+            >
+              {option.count}
+            </span>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </>
+    );
+  };
+
   return (
     <>
       {keys
@@ -73,9 +144,7 @@ export function TaskFilterChips({
             )}
           >
             <span className="text-muted-foreground">{FILTER_NAMES[key]} is</span>
-            {filters[key]
-              .map((value) => options[key].find((option) => option.value === value)?.label ?? value)
-              .join(", ")}
+            {filters[key].map((value) => choiceLabel(key, value)).join(", ")}
             <button
               type="button"
               aria-label={`Clear ${FILTER_NAMES[key]} filter`}
@@ -86,74 +155,72 @@ export function TaskFilterChips({
             </button>
           </span>
         ))}
-    </>
-  );
-}
 
-/** The Filter button: a submenu per filter, each choice with how many rows it keeps. */
-export function TaskFilterMenu({
-  keys,
-  filters,
-  options,
-  onChange,
-  idPrefix = "global-tasks",
-}: TaskFilterProps) {
-  const isMobile = useIsMobileViewport();
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          componentId={`${idPrefix}.filter`}
-          data-testid={`${idPrefix}-filter`}
-          className={PHONE_TAP_HEIGHT}
-        >
-          <FilterIcon className="size-3.5" />
-          Filter
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        {keys.map((key) => (
-          <DropdownMenuSub key={key}>
-            <DropdownMenuSubTrigger data-testid={`${idPrefix}-filter-${key}`}>
-              {FILTER_NAMES[key]}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              // On a phone it overlaps its parent menu, so names get more than the strip beside it.
-              sideOffset={isMobile ? -96 : undefined}
-              className="max-w-(--radix-dropdown-menu-content-available-width)"
-            >
-              <DropdownMenuLabel>{FILTER_NAMES[key]}</DropdownMenuLabel>
-              {options[key].length === 0 && (
-                <div className="px-2 py-1.5 text-sm text-muted-foreground">Nothing yet</div>
-              )}
-              {options[key].map((option) => (
-                <DropdownMenuCheckboxItem
-                  key={option.value}
-                  checked={filters[key].includes(option.value)}
-                  onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={() => onChange(toggleFilter(filters, key, option.value))}
-                >
-                  {key === "project" && option.value !== NO_PROJECT && (
-                    <FolderIcon className="size-4 text-muted-foreground" />
-                  )}
-                  {/* A name too long for the screen wraps, so its count stays in the column. */}
-                  <span className="min-w-0 flex-1 wrap-anywhere whitespace-normal">
-                    {option.label}
-                  </span>
-                  <span
-                    className="shrink-0 pl-4 text-right text-xs text-muted-foreground tabular-nums"
-                    data-testid={`${idPrefix}-filter-count-${key}-${option.value}`}
-                  >
-                    {option.count}
-                  </span>
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(menuOpen) => {
+          if (menuOpen) return;
+          setFilterPage(null);
+          setToggledChoices(new Set());
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            componentId={`${idPrefix}.filter`}
+            data-testid={`${idPrefix}-filter`}
+            className={PHONE_TAP_HEIGHT}
+          >
+            <FilterIcon className="size-3.5" />
+            Filter
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}>
+          {isMobile && filterPage !== null ? (
+            <>
+              <DropdownMenuItem
+                data-testid={`${idPrefix}-filter-back`}
+                className="mobile-touch-target"
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setFilterPage(null);
+                }}
+              >
+                <ChevronLeftIcon className="size-3.5" />
+                Back
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {filterChoices(filterPage)}
+            </>
+          ) : isMobile ? (
+            keys.map((key) => (
+              <DropdownMenuItem
+                key={key}
+                data-testid={`${idPrefix}-filter-${key}`}
+                className="mobile-touch-target"
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setFilterPage(key);
+                }}
+              >
+                <span className="flex-1">{FILTER_NAMES[key]}</span>
+                <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+              </DropdownMenuItem>
+            ))
+          ) : (
+            keys.map((key) => (
+              <DropdownMenuSub key={key}>
+                <DropdownMenuSubTrigger data-testid={`${idPrefix}-filter-${key}`}>
+                  {FILTER_NAMES[key]}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="max-w-(--radix-dropdown-menu-content-available-width)">
+                  {filterChoices(key)}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ))
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
