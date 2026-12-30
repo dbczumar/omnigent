@@ -6,9 +6,13 @@ import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { relativeTime } from "@/lib/relativeTime";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
+  decodeTriggerPrompt,
   isTriggerPrompt,
+  slackChannels,
+  slackTriggerChannels,
   TRIGGER_TEMPLATES,
   triggerPromptSource,
+  triggerServiceName,
 } from "@/components/scheduled/triggerTemplates";
 
 /** The label the server gives a session that works a task; its value is that task's id. */
@@ -53,6 +57,31 @@ export function watchesOfAgent(boardId: string, automations: readonly ScheduledT
 export function watchSourceOf(task: ScheduledTask) {
   const source = triggerPromptSource(task.prompt);
   return source === null ? null : TRIGGER_TEMPLATES[source];
+}
+
+/** Longest automation name a watch chip shows as its label, before it is cut short. */
+const WATCH_NAME_LABEL_MAX = 24;
+
+/**
+ * A watch chip's source label: the service, e.g. "PagerDuty", or a Slack watch's channel, e.g.
+ * "#general". A Slack watch with no named channel, such as a direct message, takes the service
+ * name. A prompt with no known source falls back to the automation's own name, cut short.
+ */
+export function watchSourceLabel(task: ScheduledTask): string {
+  const source = watchSourceOf(task);
+  if (source === null) {
+    const name = task.name;
+    return name.length > WATCH_NAME_LABEL_MAX
+      ? `${name.slice(0, WATCH_NAME_LABEL_MAX - 1)}…`
+      : name;
+  }
+  const config = decodeTriggerPrompt(task.prompt);
+  if (config !== null && slackTriggerChannels(config) !== null) {
+    // A channel an ID names has no readable name, so only a "#name" entry is shown.
+    const first = slackChannels(config.scope).split(", ")[0];
+    if (first.startsWith("#")) return first;
+  }
+  return triggerServiceName(source.source);
 }
 
 /** The short age a watch was last checked, e.g. "2m", or null before its first check. */

@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
+  emptyTriggerFields,
+  encodeTriggerPrompt,
+  type TriggerSource,
+} from "@/components/scheduled/triggerTemplates";
+import {
   agentBoardOfSession,
   checkedAgeLabel,
   isTicketWorkerOf,
@@ -11,6 +16,7 @@ import {
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
+  watchSourceLabel,
   watchSourceOf,
   workerSessionsOf,
 } from "./agentActivity";
@@ -165,5 +171,62 @@ describe("just-filed tasks", () => {
       NOW_MS,
     );
     expect(filed.size).toBe(0);
+  });
+});
+
+/** A watch prompt encoded the way the automation form saves it, with its trigger header. */
+function triggerPrompt(
+  source: TriggerSource,
+  event: string,
+  scope: string,
+  extra: { scopeOperator?: "contains" } = {},
+): string {
+  return encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields(source),
+      source,
+      event,
+      scope,
+      ...extra,
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+}
+
+describe("watchSourceLabel", () => {
+  it("names a Gmail watch by its service", () => {
+    expect(watchSourceLabel(task({ name: "Inbound mail", prompt: GMAIL }))).toBe("Gmail");
+  });
+
+  it("names a PagerDuty watch by its service, not its automation name", () => {
+    const prompt = triggerPrompt("pagerduty", "triggered", "Omnigent", {
+      scopeOperator: "contains",
+    });
+    expect(
+      watchSourceLabel(task({ name: "Omnigent PagerDuty on-call investigator", prompt })),
+    ).toBe("PagerDuty");
+  });
+
+  it("names a Slack channel watch by the channel", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general");
+  });
+
+  it("names a Slack watch with no named channel by the service", () => {
+    const direct = triggerPrompt("slack", "dm", "@teammate");
+    expect(watchSourceLabel(task({ name: "Direct messages", prompt: direct }))).toBe("Slack");
+    const byId = triggerPrompt("slack", "posted", "C0123ABCD");
+    expect(watchSourceLabel(task({ name: "By channel ID", prompt: byId }))).toBe("Slack");
+  });
+
+  it("falls back to the automation's name, cut short, for a prompt with no known source", () => {
+    expect(
+      watchSourceLabel(
+        task({ name: "Watch the vendor invoices inbox for overdue payments", prompt: "Plain." }),
+      ),
+    ).toBe("Watch the vendor invoic…");
+    expect(watchSourceLabel(task({ name: "Short", prompt: "Plain." }))).toBe("Short");
   });
 });

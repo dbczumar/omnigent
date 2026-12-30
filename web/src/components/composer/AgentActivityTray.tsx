@@ -17,6 +17,7 @@ import {
   tasksFiledByWatches,
   TRAY_CHIP_LIMIT,
   watchesOfAgent,
+  watchSourceLabel,
   watchSourceOf,
   workerSessionsOf,
 } from "@/shell/agentTasks/agentActivity";
@@ -33,14 +34,22 @@ const NO_ROWS: readonly GlobalTask[] = [];
 
 /**
  * Styled like the composer's local-review chips. Task chips share the row and truncate their
- * titles down to a readable minimum. On a phone each chip is at least 44px tall, the touch size.
+ * titles down to a readable minimum.
  */
 const CHIP_CLASS =
-  "relative flex min-w-[4.5rem] shrink items-center justify-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px] max-md:min-h-12 max-md:py-0";
+  "flex min-w-[4.5rem] shrink items-center justify-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
 
 /** A source chip keeps its whole name, so it never shrinks or truncates. */
 const WATCH_CHIP_CLASS =
-  "flex min-w-[4.5rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-md:min-h-12 max-md:py-0";
+  "flex min-w-[4.5rem] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
+
+/**
+ * On a phone, a tap target is at least 44px tall: an invisible extension above and below the
+ * element, which is at least 44px wide itself. It stays inside the element's own width, so it
+ * never reaches a neighbouring chip across the gap.
+ */
+const TOUCH_TARGET_CLASS =
+  "max-md:relative max-md:after:absolute max-md:after:inset-x-0 max-md:after:-top-[26px] max-md:after:bottom-0 max-md:after:content-['']";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source
@@ -96,11 +105,11 @@ export function AgentActivityTray({
   // Task chips sit on the left and clip at their own edge; source chips stay whole on the right.
   return (
     <ComposerChipRow
-      className="flex-nowrap justify-between gap-1.5 overflow-hidden whitespace-nowrap"
+      className="flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap"
       data-testid="agent-activity-tray"
     >
       <div
-        className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+        className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible"
         data-testid="agent-activity-tasks"
       >
         {shownRunning.map((row) => (
@@ -156,7 +165,10 @@ function TaskChip({
           <button
             type="button"
             data-hit-kind={running ? "running" : "filed"}
-            className="flex min-w-0 cursor-pointer items-center gap-1 hover:text-foreground max-md:self-stretch"
+            className={cn(
+              "flex min-w-0 cursor-pointer items-center gap-1 hover:text-foreground",
+              TOUCH_TARGET_CLASS,
+            )}
             onClick={onOpen}
           >
             {running ? (
@@ -312,13 +324,19 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
   // A check in progress shows its spinner, and no age until it finishes.
   const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs);
   return (
-    <span data-testid="agent-activity-watch" data-hit-kind="watch" className={WATCH_CHIP_CLASS}>
+    <span
+      data-testid="agent-activity-watch"
+      data-hit-kind="watch"
+      title={watch.name}
+      aria-label={watch.name}
+      className={cn(WATCH_CHIP_CLASS, TOUCH_TARGET_CLASS)}
+    >
       {watch.checking ? (
         <RunningDot className="size-3" />
       ) : (
         <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
       )}
-      <span>{watch.name}</span>
+      <span>{watchSourceLabel(watch)}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
     </span>
   );

@@ -317,8 +317,11 @@ describe("AgentActivityTray", () => {
     mockAutomations([automation({ id: "g1", name: "Gmail emails", lastCheckedAt: NOW_S - 240 })]);
     renderTray();
     const watch = screen.getByTestId("agent-activity-watch");
-    expect(within(watch).getByText("Gmail emails")).toBeInTheDocument();
+    expect(within(watch).getByText("Gmail")).toBeInTheDocument();
     expect(within(watch).getByText("4m")).toBeInTheDocument();
+    // The full automation name is the chip's title and accessible name.
+    expect(watch).toHaveAttribute("title", "Gmail emails");
+    expect(watch).toHaveAttribute("aria-label", "Gmail emails");
     expect(within(watch).queryByTestId("running-dot")).toBeNull();
   });
 
@@ -370,9 +373,7 @@ describe("AgentActivityTray", () => {
     expect(
       await within(tasks).findByRole("button", { name: "Fix the composer draft" }),
     ).toBeVisible();
-    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent(
-      "Omnigent PagerDuty on-call investigator",
-    );
+    expect(within(sources).getByTestId("agent-activity-watch")).toHaveTextContent("Gmail");
     expect(within(sources).queryByRole("button")).toBeNull();
   });
 
