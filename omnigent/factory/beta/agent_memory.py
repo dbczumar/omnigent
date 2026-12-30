@@ -67,8 +67,9 @@ NO_SOURCE = (
 )
 NO_ONES_TASK = (
     "This session's task isn't one person's, and only a task's requester and Managers "
-    "see it, so it can't be the `source` of shared memory. Cite a file, CI run, doc or "
-    "PR everyone can see. Nothing was saved."
+    "see it, so it can't be the `source` of shared memory. Keep it on the ticket, where "
+    "its audience can see it, or cite a file, CI run, doc or PR everyone with access can "
+    "see. Nothing was saved."
 )
 #: Sources only a task's requester and Managers can see.
 TASK_SOURCE_KINDS = frozenset({"ticket", "work_result"})
@@ -184,6 +185,8 @@ def _own_notes(call: BetaToolCall, role: str, path: str, refusal: str) -> BetaSt
     """*refusal*, naming where the role's own notes would keep what *path* holds."""
     from omnigent.factory.beta.tools import _worker_ticket
 
+    if not in_prefix(path, "/project"):
+        return BetaStoreError(refusal)
     rest = path.removeprefix("/project")
     ticket_id = _worker_ticket(call)
     folder = f"/identities/{role}" + (f"/tickets/{ticket_id}" if ticket_id else "")
@@ -277,7 +280,7 @@ def agent_memory_change(
     # A Manager's answer on their own task is shared at once; anyone else's stays theirs.
     if options.source.kind in TASK_SOURCE_KINDS and not _manages(requester_level):
         if requester is None:
-            raise _own_notes(call, role, path, NO_ONES_TASK)
+            raise BetaStoreError(NO_ONES_TASK)
         return _save_for(
             call, requester, path, options.text, "A task isn't a source everyone can see"
         )

@@ -369,9 +369,7 @@ async def test_a_task_worker_saves_what_it_learns_for_later_tasks_by_audience(
             text="Seen on both tasks.",
             source={"kind": "ticket", "ref": alice_task},
         )
-        assert failed and text.startswith(
-            f"Refused: {NO_ONES_TASK} To keep it in your role's own notes"
-        ), text
+        assert failed and text == f"Refused: {NO_ONES_TASK}", text
         assert memory.read("/project/resources/both") is None
     finally:
         for undo in unregister:
@@ -569,9 +567,7 @@ async def test_a_session_on_no_ticket_acts_for_the_person_whose_task_it_cites(
             text="A chore.",
             source={"kind": "ticket", "ref": plain.id},
         )
-        assert failed and text.startswith(
-            f"Refused: {NO_ONES_TASK} To keep it in your role's own notes"
-        ), text
+        assert failed and text == f"Refused: {NO_ONES_TASK}", text
         assert memory.read("/project/resources/chore") is None
 
         # A worker on a task keeps acting for that task's person, whatever it cites.
@@ -603,9 +599,7 @@ async def test_a_session_on_no_ticket_acts_for_the_person_whose_task_it_cites(
             text="After Bob left.",
             source={"kind": "ticket", "ref": bob_task},
         )
-        assert failed and text.startswith(
-            f"Refused: {NO_ONES_TASK} To keep it in your role's own notes"
-        ), text
+        assert failed and text == f"Refused: {NO_ONES_TASK}", text
         assert _mine(store, BOB, f"/agents/{project_id}/resources/after") is None
 
         # A wrong field name is named, so the next try can fix it.

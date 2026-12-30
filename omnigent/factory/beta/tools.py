@@ -76,7 +76,6 @@ from omnigent.omni_agents import agent_block
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.project_text_refresh import refresh_after_project_text_edit
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
-from omnigent.util.uuid import parse_uuid
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -523,7 +522,7 @@ def _memory_write_arguments(arguments: Any) -> tuple[Any, str | None]:
     source = args.get("source")
     if isinstance(source, str):
         ref = source.strip()
-        if not (_TICKET_SOURCE_REF.fullmatch(ref) or parse_uuid(ref) is not None):
+        if not _TICKET_SOURCE_REF.fullmatch(ref):
             raise BetaStoreError(MEMORY_SOURCE_SHAPE)
         args["source"] = {"kind": "ticket", "ref": ref}
     return args, note

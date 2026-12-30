@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from omnigent.factory.beta.agent_memory import NO_ONES_TASK
-from omnigent.factory.beta.memory import working_state_path
+from omnigent.factory.beta.memory import MemoryList, working_state_path
 from omnigent.factory.beta.tools import DESCRIPTION_DROPPED, MEMORY_SOURCE_SHAPE
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore
@@ -141,7 +141,7 @@ async def test_a_save_in_a_persons_own_memory_shape_lands_on_the_board(
             undo()
 
 
-async def test_a_ticket_no_one_owns_isnt_shared_and_the_refusal_names_where_it_fits(
+async def test_a_ticket_no_one_owns_isnt_shared_or_steered_into_role_notes(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
@@ -169,21 +169,11 @@ async def test_a_ticket_no_one_owns_isnt_shared_and_the_refusal_names_where_it_f
             text="The chore runs nightly.",
             source={"kind": "ticket", "ref": plain.id},
         )
-        own = f"/identities/{role}/resources/chore"
-        assert failed and text.startswith(f"Refused: {NO_ONES_TASK}"), text
-        assert f"write it to {own} with no `source`" in text, text
+        assert failed and text == f"Refused: {NO_ONES_TASK}", text
         assert memory.read("/project/resources/chore") is None
-
-        # The path it names works on the next try.
-        failed, text = await _call(
-            client,
-            coordinator,
-            "memory_write",
-            parse_json=False,
-            path=own,
-            text="The chore runs nightly.",
-        )
-        assert not failed and text == f"Memory saved at {own}.", text
+        # Nor is it steered into the role's notes, which members who can't see the ticket read.
+        listed = memory.list_entries(MemoryList(path_prefix=f"/identities/{role}"))
+        assert listed["entries"] == [], listed
 
         # Someone who joins later without managing the agent finds nothing shared from it.
         project = SqlAlchemyProjectStore(db_uri).get(project_id, user_id=ALICE)
@@ -197,7 +187,7 @@ async def test_a_ticket_no_one_owns_isnt_shared_and_the_refusal_names_where_it_f
         failed, text = await _call(
             client, later, "memory_search", parse_json=False, query="nightly"
         )
-        assert '"path": "/project/' not in text, text
+        assert "nightly" not in text, text
     finally:
         for undo in unregister:
             undo()
