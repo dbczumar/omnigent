@@ -24,6 +24,9 @@ _REPLY = {"text": "Answered after the restart."}
 _WAITING_TITLE = "Reconnecting to the server"
 _RESTART_TOAST = "Omnigent is restarting"
 _QUEUED_CHIP = "Waiting for server"
+# A phone row also holds the grip and the 44px action buttons, which leave the message about
+# 40% of the strip.
+_MIN_MESSAGE_SHARE_OF_STRIP = 0.3
 # Past the ten-second mark a deploy restart can reach.
 _LONG_OUTAGE_S = 20
 
@@ -94,6 +97,8 @@ def test_a_message_sent_during_a_server_restart_is_answered_once(
     expect(page.get_by_test_id("working-indicator")).to_have_count(0)
     expect(page.get_by_text(_QUEUED_CHIP)).to_be_visible()
     _shot(page, viewport, "waiting")
+    if viewport[0] < 768:
+        _assert_message_keeps_its_line(page, text)
 
     restart_server()
     expect(page.get_by_text("Answered after the restart.")).to_be_visible(timeout=120_000)
@@ -158,6 +163,23 @@ def test_a_message_sent_during_a_long_server_restart_is_answered_once(
     expect(page.get_by_test_id("working-indicator")).to_have_count(0)
     assert _stored_user_turns(base_url, session_id, _MARKER) == 1
     _shot(page, viewport, "long-after-reload")
+
+
+def _assert_message_keeps_its_line(page: Page, text: str) -> None:
+    """On a phone the held message keeps a full first line and the status sits below it."""
+    strip = page.get_by_test_id("composer-queued-strip")
+    message = strip.get_by_title(text, exact=True)
+    status = strip.get_by_text(_QUEUED_CHIP, exact=True)
+    strip_box = strip.bounding_box()
+    message_box = message.bounding_box()
+    status_box = status.bounding_box()
+    assert strip_box and message_box and status_box, "queued row has no layout box"
+    assert message_box["width"] > _MIN_MESSAGE_SHARE_OF_STRIP * strip_box["width"], (
+        f"message text is {message_box['width']:.0f}px of a {strip_box['width']:.0f}px strip"
+    )
+    assert status_box["y"] >= message_box["y"] + message_box["height"] - 1, (
+        f"status at y={status_box['y']:.0f} shares the message's line (y={message_box['y']:.0f})"
+    )
 
 
 def _shot(page: Page, viewport: tuple[int, int], moment: str) -> None:
