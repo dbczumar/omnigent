@@ -16898,6 +16898,21 @@ describe("NewChatLandingScreen new agent", () => {
         url === "/v1/omni-agents" && (init as RequestInit | undefined)?.method === "POST",
     );
   }
+  function callsTo(url: string): unknown[][] {
+    return authenticatedFetchMock.mock.calls.filter(([called]) => called === url);
+  }
+  /** Typing starts the agent early; leaving without a send must take back all it started. */
+  async function expectNothingLeftBehind(): Promise<void> {
+    for (const [, init] of agentCreateCalls()) {
+      expect(JSON.parse(String((init as RequestInit).body))).toEqual({ warm: true });
+    }
+    await waitFor(() =>
+      expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toHaveLength(
+        agentCreateCalls().length,
+      ),
+    );
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toEqual([]);
+  }
 
   beforeEach(() => {
     setupLandingMocks();
@@ -16935,7 +16950,7 @@ describe("NewChatLandingScreen new agent", () => {
     });
     unmount();
     await act(async () => {});
-    expect(agentCreateCalls()).toEqual([]);
+    await expectNothingLeftBehind();
   });
 
   it("keeps an unsent request with the new-agent chat, out of the plain composer", async () => {
@@ -16952,7 +16967,7 @@ describe("NewChatLandingScreen new agent", () => {
 
     renderLanding({}, "/?new-agent=1");
     expect(await screen.findByTestId("new-chat-landing-input")).toHaveValue(request);
-    expect(agentCreateCalls()).toEqual([]);
+    await expectNothingLeftBehind();
   });
 
   it("creates the agent once on the first send, then sends the message into its chat", async () => {
@@ -16965,10 +16980,15 @@ describe("NewChatLandingScreen new agent", () => {
     fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
 
     const { body } = await readCreateBody();
-    expect(agentCreateCalls()).toHaveLength(1);
-    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: "{}" });
-    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
     await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    // Started while the person typed, then kept by the send.
+    expect(agentCreateCalls()).toHaveLength(1);
+    expect(agentCreateCalls()[0]![1]).toMatchObject({ body: JSON.stringify({ warm: true }) });
+    expect(callsTo("/v1/sessions")).toHaveLength(1);
+    expect(body.labels).toMatchObject({ omni_agent_thread: "omni_new" });
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/claim-warm`)).toHaveLength(1);
+    expect(callsTo(`/v1/omni-agents/${NEW_AGENT.id}/discard-warm`)).toEqual([]);
+    expect(setPendingInitialPromptMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(setPendingInitialPromptMock.mock.calls[0]![1])).toContain(message);
   });
 
@@ -16994,9 +17014,16 @@ describe("NewChatLandingScreen new agent", () => {
       target: { value: "Watch the alerts" },
     });
     fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
-    await waitFor(() => expect(agentCreateCalls()).toHaveLength(1));
-    expect(JSON.parse(String((agentCreateCalls()[0]![1] as RequestInit).body))).toEqual({
-      chosen_name: "Pager Pal",
+    await waitFor(() => expect(setPendingInitialPromptMock).toHaveBeenCalled());
+    expect(agentCreateCalls()).toHaveLength(1);
+    const renames = authenticatedFetchMock.mock.calls.filter(
+      ([url, init]) =>
+        url === `/v1/omni-agents/${NEW_AGENT.id}` &&
+        (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(renames).toHaveLength(1);
+    expect(JSON.parse(String((renames[0]![1] as RequestInit).body))).toEqual({
+      name: "Pager Pal",
       icon: "ducky",
     });
   });

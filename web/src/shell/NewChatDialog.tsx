@@ -8,11 +8,14 @@ import { peekNextAgentThreadFocus } from "@/store/taskFocus";
 import { withTaskFocusHint } from "@/lib/taskFocusHint";
 import {
   canChatWithOmniAgent,
+  claimWarmOmniAgent,
   createOmniAgent,
+  discardWarmOmniAgent,
   listOmniAgents,
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
+  updateOmniAgent,
 } from "@/lib/omniAgentsApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
@@ -485,6 +488,7 @@ import { ApiError } from "@/lib/apiError";
 import type { SessionListWireItem } from "@/lib/sessionListCache";
 import { nextPushedSession } from "@/lib/sessionUpdatesSocket";
 import { CLIENT_CREATE_TOKEN_LABEL, newTempConversation } from "@/lib/tempConversationId";
+import { type WarmLaunch, type WarmStart, useWarmNewAgent } from "./useWarmNewAgent";
 import { FileMentionMenu } from "@/components/FileMentionMenu";
 import { FileDropOverlay } from "@/components/FileDropOverlay";
 import { useMentionBrowser } from "@/hooks/useMentionBrowser";
@@ -2694,8 +2698,11 @@ export function NewChatLandingScreen({
   const content = (
     <NewChatLandingContent
       key={
-        landingDraftSlot(newAgentLanding, siblingSourceId, projectName ?? params.get("project") ?? "") ??
-        "standalone"
+        landingDraftSlot(
+          newAgentLanding,
+          siblingSourceId,
+          projectName ?? params.get("project") ?? "",
+        ) ?? "standalone"
       }
       siblingSourceId={siblingSourceId}
       siblingSource={source.data}
@@ -7615,6 +7622,50 @@ function NewChatLandingContent({
     };
   };
 
+  /**
+   * What a new agent's session would launch with if sent now, for starting it while the
+   * person types; ``null`` where only the ordinary send applies. Claude Code on an online
+   * host only: other paths (sandboxes, Smart Routing, attachments) keep their own setup.
+   */
+  const warmLaunch = (): WarmLaunch | null => {
+    if (!newAgentLanding || sandboxSelected || selectedHostId === null) return null;
+    if (selectedHost?.status !== "online" || files.length > 0) return null;
+    if (smartRoutingHarnessSelected || pickedHarness === AUTO_HARNESS_ID) return null;
+    if (effectiveAgentId == null || effectiveAgentId === PENDING_AGENT_ID) return null;
+    const agent = agentList.find((entry) => entry.id === effectiveAgentId);
+    const labels = nativeWrapperLabelsForAgent(agent);
+    if (labels == null || nativeCodingAgentForAvailableAgent(agent)?.harness !== "claude-native") {
+      return null;
+    }
+    // As in the agent's own composer: its automatic reviewer and the host's default model,
+    // unless the person picked otherwise here.
+    const picked = pickerEdits?.agentId === effectiveAgentId ? pickerEdits.options : null;
+    const mode =
+      picked?.mode != null ? permissionMode : automaticReviewPermissionMode("claude-native");
+    const { costControlOverride, model, effort } = launchModelSettings(agent);
+    return {
+      hostId: selectedHostId,
+      agentId: effectiveAgentId,
+      labels,
+      ...(pickedHarness ? { harness: pickedHarness } : {}),
+      ...(mode ? { terminalLaunchArgs: ["--permission-mode", mode] } : {}),
+      ...(picked !== null && model ? { model } : {}),
+      ...(picked !== null && effort ? { effort } : {}),
+      ...(costControlOverride ? { costControl: costControlOverride } : {}),
+    };
+  };
+  const warmNewAgent = useWarmNewAgent();
+  // Started once the person shows they're making one: typing, or picking how it runs.
+  // A draft restored on reopening the page isn't that, so only typing here counts.
+  const [typedHere, setTypedHere] = useState(false);
+  const warmWanted =
+    newAgentLanding && ((typedHere && message.trim() !== "") || pickerEdits !== null);
+  const warmLaunchNow = warmWanted ? warmLaunch() : null;
+  const warmLaunchKey = warmLaunchNow === null ? null : JSON.stringify(warmLaunchNow);
+  useEffect(() => {
+    if (warmLaunchKey !== null) warmNewAgent.warm(JSON.parse(warmLaunchKey) as WarmLaunch);
+  }, [warmLaunchKey, warmNewAgent]);
+
   /** What Create project saves as the project's placement and session defaults. */
   const homeProjectRequest = (): HomeProjectRequest => {
     const { model, effort } = launchModelSettings(
@@ -7638,6 +7689,42 @@ function NewChatLandingContent({
   };
 
   /**
+   * A first send into the session started while the person typed: it already runs, so the
+   * message goes straight to its chat, which delivers it as any first message.
+   */
+  async function sendToWarmAgent(warmed: WarmStart, createLocation: string) {
+    try {
+      // Picked before sending, so the agent's introduction keeps them.
+      if (newAgentName || newAgentIcon) {
+        await updateOmniAgent(warmed.agentId, {
+          ...(newAgentName ? { name: newAgentName } : {}),
+          ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+        });
+      }
+    } catch (err) {
+      void discardWarmOmniAgent(warmed.agentId).catch(() => {});
+      throw err;
+    }
+    void claimWarmOmniAgent(warmed.agentId)
+      .catch(() => {
+        /* its first turn ends the warm start too, when it names itself */
+      })
+      .finally(() => void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }));
+    void queryClient.invalidateQueries({ queryKey: ["projects"] });
+    void queryClient.refetchQueries({ queryKey: ["conversations"] });
+    const prompt = outgoingPrompt();
+    recordOptimisticTitle(warmed.sessionId, prompt);
+    setPendingInitialPrompt(warmed.sessionId, { text: prompt, skill: null, files: [] });
+    submittedRef.current = true;
+    writeLandingDraft(draftState, null);
+    storeLandingDraft(draftSlot, draftViewerRef.current, null);
+    keptLinkedRef.current = null;
+    forgetKeptLinkedPrompt(draftSlot, null);
+    if (!onScreenRef.current || window.location.href !== createLocation) return;
+    navigate(`/c/${warmed.sessionId}`, { replace: true });
+  }
+
+  /**
    * A new agent's first send: create the agent, then hand the message to its project's
    * composer, which sends it as any agent's first message. A failed create keeps the draft.
    */
@@ -7650,6 +7737,12 @@ function NewChatLandingContent({
     const createLocation = window.location.href;
     const text = draftRef.current.message;
     try {
+      const launch = warmLaunch();
+      const warmed = launch === null ? null : await warmNewAgent.take(launch);
+      if (warmed !== null) {
+        await sendToWarmAgent(warmed, createLocation);
+        return;
+      }
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
@@ -9445,6 +9538,7 @@ function NewChatLandingContent({
                   noteMentionTextChange(e);
                   slashCompletion.onSelectionChange(e.currentTarget);
                   setMessage(e.currentTarget.value);
+                  setTypedHere(true);
                   // A rejected attachment is never added, so there's no chip to
                   // remove and nothing else would ever clear this. Left sticky it
                   // reads as a blocker on a composer the user can actually submit.

@@ -48,6 +48,8 @@ export interface OmniAgent {
   is_new?: boolean;
   /** Still on its placeholder name, which its first turn replaces. */
   unnamed?: boolean;
+  /** Started by the New agent composer ahead of its first message; unlisted until sent. */
+  warm?: boolean;
   /** The monthly spend limit in micro-dollars, or null for no limit. */
   monthly_limit_micros?: number | null;
   /** When the agent was archived, for one in Settings › Archived. */
@@ -160,6 +162,8 @@ export async function createOmniAgent(input: {
   chosen_name?: string;
   /** An avatar the person picked before the first message, kept the same way. */
   icon?: string;
+  /** Started before the first message, so its session is up by send. */
+  warm?: boolean;
 }): Promise<OmniAgent> {
   return json(
     await authenticatedFetch(BASE, {
@@ -169,6 +173,29 @@ export async function createOmniAgent(input: {
       retryRateLimited: true,
     }),
   );
+}
+
+/** Ends a warm start as its first message goes out, so the agent is listed. */
+export async function claimWarmOmniAgent(agentId: string): Promise<OmniAgent> {
+  return json(
+    await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/claim-warm`, {
+      method: "POST",
+    }),
+  );
+}
+
+/**
+ * Deletes a warm start nobody sent to. The server keeps it once it has a person's message,
+ * so a send racing this is safe. *keepalive* lets it outlive a page being closed.
+ */
+export async function discardWarmOmniAgent(
+  agentId: string,
+  { keepalive = false }: { keepalive?: boolean } = {},
+): Promise<void> {
+  await authenticatedFetch(`${BASE}/${encodeURIComponent(agentId)}/discard-warm`, {
+    method: "POST",
+    keepalive,
+  });
 }
 
 /** With *peek*, only reads the thread: opening it also turns the agent on and arms its check-in. */
