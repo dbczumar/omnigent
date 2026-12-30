@@ -10,6 +10,7 @@ from omnigent.runtime.project_instructions_notice import (
     PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
     SAVED_FULL_TEXT_NOTICE,
     _sections,
+    compose_session_start_update,
     hook_chunks,
     startup_context_parts,
 )
@@ -105,7 +106,7 @@ def test_a_binding_part_under_the_cap_has_no_saved_line() -> None:
 def test_a_resent_subsection_replaces_the_launch_copy_in_its_place() -> None:
     update = (
         PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
-        + "## Omni Agent\n\n### How you talk\n"
+        + "## Omni Agent\nYou are Omni.\n\n### How you talk\n"
         + "New guidance. " * 800
         + "\n\n"
         + _small_launch("Sign as Grace.")
@@ -168,3 +169,57 @@ def test_an_indented_fence_keeps_its_heading_like_lines_inside_one_section() -> 
         "## A\n  ```\n\n## fake\n  ```",
         "## B\nbody",
     ]
+
+
+def test_a_new_subsection_goes_after_the_last_subsection_of_its_parent() -> None:
+    launch = "## A\nintro A\n\n### x\nX\n\n## B\nintro B"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\nintro A\n\n### z\nZ"
+
+    text = "".join(startup_context_parts(update, launch))
+
+    assert text.index("### x") < text.index("### z") < text.index("## B")
+
+
+def test_a_new_subsection_under_a_new_parent_follows_that_parent() -> None:
+    launch = "## A\nintro A\n\n### x\nX"
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## C\nintro C\n\n### z\nZ"
+
+    text = "".join(startup_context_parts(update, launch))
+
+    assert text.index("## C") < text.index("### z")
+
+
+def test_a_resent_subsection_under_a_repeated_title_keeps_every_launch_copy() -> None:
+    launch = "## A\nintro\n\n### N\nfirst N\n\n### N\nsecond N"
+    update = (
+        PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
+        + "## A\nintro\n\n### N\nfirst N\n\n### N\nedited"
+    )
+
+    text = "".join(startup_context_parts(update, launch))
+
+    assert "first N" in text and "second N" not in text and "edited" in text
+    assert startup_context_parts("", launch) == (launch, "")
+
+
+def test_a_removed_section_is_dropped_from_the_launch_copy_and_still_named() -> None:
+    launch = (
+        "## A\nintro A\n\n### gone\nGONE.\n\n### keep\nKEEP\n\n## Dropped\nDROPPED.\n\n## B\n"
+        + "b. " * 3000
+    )
+    current = "## A\nintro A\n\n### keep\nKEEP2\n\n## B\n" + "b. " * 3000
+    update = compose_session_start_update(current, launched=(launch,))
+
+    text = "".join(startup_context_parts(update, launch))
+
+    assert "GONE." not in text and "DROPPED." not in text
+    assert "KEEP2" in text and "KEEP\n" not in text
+    assert '"### gone"' in text and '"## Dropped"' in text
+
+
+def test_a_resent_bare_parent_heading_removes_the_launch_intro_under_it() -> None:
+    update = PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + "## A\n\n### x\nX2"
+
+    text = "".join(startup_context_parts(update, "## A\nintro\n\n### x\nX1"))
+
+    assert "intro" not in text and "X2" in text and "X1" not in text

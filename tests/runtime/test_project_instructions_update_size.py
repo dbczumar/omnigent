@@ -8,6 +8,7 @@ import uuid
 
 from omnigent.harnesses.claude_native.bridge import CLAUDE_INSTRUCTIONS_UPDATE_FILE
 from omnigent.runtime.project_instructions_notice import (
+    _CHUNK_NOTICE,
     AGENT_MANDATE_HEADING,
     HOOK_CONTEXT_CAP_CHARS,
     HOOK_CONTEXT_CHUNKS,
@@ -97,10 +98,9 @@ def test_a_launch_subsection_is_replaced_only_under_the_parent_that_resent_it() 
     binding, rest = startup_context_parts(update, launch)
     context = "\n\n".join(part for part in (binding, rest) if part)
 
-    assert "Expand." in context
     # Only the "### Notes" under the parent that resent it is replaced.
-    assert "## First part\nIntro one.\n\n### Notes\nKeep it short." in context
-    assert "Keep it short." not in context.split("## Second part", 1)[1].split("Expand.")[0]
+    assert context.endswith("## Second part\nIntro two.\n\n### Notes\nExpand.")
+    assert "## First part\nIntro one.\n\n### Notes\n" + "Keep it short. " * 400 in context
 
 
 def test_the_mandate_comes_first_and_a_removed_section_is_named() -> None:
@@ -299,10 +299,14 @@ def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
     assert _reassembled(chunks) == rules
 
 
+_BOARD_HEADING = "### Working from the board"
+_BOARD_PARENT = "## Omni Agent\nYou are Omni."
+
+
 def _board_guidance(board_chars: int) -> str:
-    """Omni guidance whose one "##" section has a "###" subsection of *board_chars* characters."""
-    body = "Board line. " * (board_chars // len("Board line. "))
-    return f"## Omni Agent\nYou are Omni.\n\n### Working from the board\n{body}"
+    """Omni guidance whose one "##" section has a "###" subsection of exactly *board_chars*."""
+    body = ("Board line. " * board_chars)[:board_chars]
+    return f"{_BOARD_PARENT}\n\n{_BOARD_HEADING}\n{body}"
 
 
 def _delivers_whole(bridge, board_chars: int) -> bool:
@@ -312,17 +316,27 @@ def _delivers_whole(bridge, board_chars: int) -> bool:
     )
 
 
-def _largest_whole_board(bridge) -> int:
-    """The largest board whose edit delivers whole; one character more does not."""
-    fits, over = 0, HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS * 2
-    assert _delivers_whole(bridge, fits) and not _delivers_whole(bridge, over)
-    while over - fits > 1:
-        middle = (fits + over) // 2
-        if _delivers_whole(bridge, middle):
-            fits = middle
-        else:
-            over = middle
-    return fits
+def _largest_whole_board_chars() -> int:
+    """The longest board edit the hooks carry whole, derived from the chunk limits.
+
+    The rest payload fills HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS, less the opening
+    line of each hook. The first hooks budget for a two-digit opening; the last one's
+    opening is single-digit, so it takes the extra room. Out of that space the rest payload
+    spends its notice, the "##" intro that leads the subsection, the blank line between
+    sections, and the subsection's heading line.
+    """
+    budgeted_opening = len(_CHUNK_NOTICE.format(count=99, index=99))
+    last_opening = len(_CHUNK_NOTICE.format(count=HOOK_CONTEXT_CHUNKS, index=HOOK_CONTEXT_CHUNKS))
+    openings = (HOOK_CONTEXT_CHUNKS - 1) * budgeted_opening + last_opening
+    room = HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS - openings
+    overhead = (
+        len(PROJECT_INSTRUCTIONS_REST_NOTICE)
+        + len(_BOARD_PARENT)
+        + len("\n\n")
+        + len(_BOARD_HEADING)
+        + len("\n")
+    )
+    return room - overhead
 
 
 def test_an_update_just_under_the_chunked_limit_is_delivered_whole() -> None:
@@ -331,7 +345,7 @@ def test_an_update_just_under_the_chunked_limit_is_delivered_whole() -> None:
     bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
     bridge.mkdir(parents=True, mode=0o700)
     try:
-        under = _largest_whole_board(bridge)
+        under = _largest_whole_board_chars()
         assert _delivers_whole(bridge, under)
         # The edit is the instructions text itself, so the chunks it is cut into carry it.
         update = bridge / CLAUDE_INSTRUCTIONS_UPDATE_FILE
@@ -346,8 +360,23 @@ def test_an_update_just_over_the_chunked_limit_is_not_delivered_whole() -> None:
     bridge = bridge_dir_for_bridge_id(f"size-test-{uuid.uuid4().hex}")
     bridge.mkdir(parents=True, mode=0o700)
     try:
-        over = _largest_whole_board(bridge) + 1
+        over = _largest_whole_board_chars() + 1
         # Not whole, so the runner posts the preview notice for this update.
         assert not _delivers_whole(bridge, over)
     finally:
         shutil.rmtree(bridge, ignore_errors=True)
+
+
+def test_a_removed_subsection_title_that_survives_elsewhere_names_its_parent() -> None:
+    notes = "Keep it short. " * 700
+    launch = _twin_notes_guidance(notes)
+    current = f"## First part\nIntro one.\n\n## Second part\nIntro two.\n\n### Notes\n{notes}"
+    assert len(PROJECT_INSTRUCTIONS_SESSION_START_NOTICE + current) > INLINE_UPDATE_BUDGET_CHARS
+
+    update = compose_session_start_update(current, launched=(launch,))
+    binding, rest = startup_context_parts(update, launch)
+    text = binding + rest
+
+    assert '"### Notes under ## First part"' in update
+    assert "Intro one.\n\n### Notes" not in text
+    assert "## Second part\nIntro two.\n\n### Notes\n" + notes in text
