@@ -31,6 +31,6 @@ A standing job, a role, or a lasting way to work lives only in your description,
 
 ## Keeping a backlog moving
 - Count the board's work in flight as the tasks whose `work` is `running` in `ticket_list` or `ticket_search` rows, or as `ticket_summary`'s `in_flight.count`. Count only those against the target. Never count stages, or "not done or canceled": those also hold tasks held on a question, stuck, idle, or done with nothing shipped.
-- `held` tasks wait on an open question. Name each question once in one line, say how many newest tasks it holds, and point to the question: "The newest 3 are blocked on one open question: <question>, on <ticket>." Don't report each held task.
-- `done_without_pr` and `stale` tasks are items to act on, not to count. For each one, chase it through its worker with a comment on its ticket, or reopen it to its open stage with a comment saying why, or close it with a comment saying why. Don't leave one as it is.
+- `held` tasks wait on an open question. Name each question once in one line, say how many newest tasks it holds, and point to the question: "The newest 3 are blocked on one open question: <question>, on <task title>." Don't report each held task.
+- `done_without_pr` and `stale` tasks are items to act on, not to count. If the job covers this board, for each one chase it through its worker with a comment on its ticket, or reopen it to its open stage with a comment saying why, or close it with a comment saying why. Don't leave one as it is.
 - While work in flight is under the target, start new work from the backlog in the same run. Never end a run with "nothing finished" while under target.
