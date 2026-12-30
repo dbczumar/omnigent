@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -12,7 +13,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -299,6 +300,8 @@ class BoardScan:
             tuple[str, tuple[str, str, str]], tuple[float, int, github_pr_status.BranchHead]
         ] = LRUCache(1024)
         self._scan_tick = 0
+        self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
+        self._closed_logged_at = -math.inf
 
     async def _seconds_between_scans(self) -> float | None:
         """The scan interval, read off the event loop: ``None`` is off, a failed read is 60 s."""
@@ -333,7 +336,22 @@ class BoardScan:
         resolve: ResolveProjects | None = None,
     ) -> None:
         """Scan the pod's slice or use the existing election without project ownership."""
-        if not await asyncio.to_thread(self._open) or self._monotonic() < self._next_at:
+        if self._monotonic() < self._next_at:
+            return
+        if not await asyncio.to_thread(self._open):
+            if self._monotonic() >= self._closed_logged_at + SCAN_SECONDS:
+                self._closed_logged_at = self._monotonic()
+                gates = await asyncio.to_thread(
+                    lambda: (
+                        self._enabled(),
+                        self._runtime.background_enabled(),
+                        self._digest_writes(),
+                    )
+                )
+                _logger.info(
+                    "Board scan tick skipped: closed (enabled %s, background %s, digests %s)",
+                    *gates,
+                )
             return
         seconds = await self._seconds_between_scans()
         # Off: check the setting again after the built-in interval.
@@ -342,27 +360,75 @@ class BoardScan:
             return
         self._scan_tick += 1
         deadline = self._monotonic() + 90
+        # One line per tick, so a scan that never reaches a board shows why on a deployment.
+        tick: dict[str, Any] = {"outcome": "scanned", "keys": 0, "visited": 0}
+        self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
+        try:
+            await self._scan_tick_body(leased, renew, resolve, deadline, tick)
+        finally:
+            _logger.info(
+                "Board scan tick %s: %s; %s board keys, %s visited, %s active; "
+                "branch waits %s checked, %s ended",
+                self._scan_tick,
+                tick["outcome"],
+                tick["keys"],
+                tick["visited"],
+                self._tick_counts["active"],
+                self._tick_counts["checked"],
+                self._tick_counts["ended"],
+            )
+
+    async def _scan_tick_body(
+        self,
+        leased: bool,
+        renew: Callable[[], bool] | None,
+        resolve: ResolveProjects | None,
+        deadline: float,
+        tick: dict[str, Any],
+    ) -> None:
+        """One scan tick, recording in *tick* how far it got."""
         try:
             if self._owned_projects is not None:
                 if resolve is None:
                     resolve = self._runtime.project_ownership.for_tick(self._owned_projects)
             elif leased:
                 if not self._runtime.beta_ready():
+                    tick["outcome"] = "lease storage unavailable"
                     _logger.warning("Board stall scan deferred: lease storage unavailable")
                     return
+                refused: dict[str, Any] = {}
                 with workspace_scope(DEFAULT_WORKSPACE_ID):
                     saved = await asyncio.to_thread(
-                        self._runtime.beta.acquire_lease, SCAN_LEASE, self._holder, 120
+                        functools.partial(
+                            self._runtime.beta.acquire_lease,
+                            SCAN_LEASE,
+                            self._holder,
+                            120,
+                            refused=refused,
+                        )
                     )
                 if saved is None:
+                    until = refused.get("lease_until")
+                    expiry = (
+                        "an unknown time"
+                        if until is None
+                        else datetime.fromtimestamp(until, UTC).strftime("%H:%M:%SZ")
+                    )
+                    tick["outcome"] = (
+                        f"lease held by {refused.get('holder') or 'an unreadable holder'}"
+                        f" until {expiry} (this server is {self._holder})"
+                    )
                     return
             elif renew is not None and not await asyncio.to_thread(renew):
+                tick["outcome"] = "lost the outbox lease"
                 return
             if not await asyncio.to_thread(self._open):
+                tick["outcome"] = "closed"
                 return
             keys = await asyncio.to_thread(
                 self._runtime.tickets.scan_project_keys, self._project_after
             )
+            tick["keys"] = len(keys)
             candidates = keys[:4]
             owned = None
             if resolve is not None:
@@ -371,15 +437,19 @@ class BoardScan:
                 owned = (await resolve([project_id for _, project_id in candidates])).owned
             budget = _ReminderBudget()
             for workspace, project_id in candidates:
-                if (
-                    not budget.remaining
-                    or not await asyncio.to_thread(self._open)
-                    or self._monotonic() >= deadline
-                ):
+                if not budget.remaining:
+                    tick["outcome"] = "stopped: reminder budget spent"
+                    return
+                if not await asyncio.to_thread(self._open):
+                    tick["outcome"] = "stopped: closed"
+                    return
+                if self._monotonic() >= deadline:
+                    tick["outcome"] = "stopped: out of time"
                     return
                 self._project_after = (workspace, project_id)
                 if owned is not None and project_id not in owned:
                     continue
+                tick["visited"] += 1
                 try:
                     with background_scope(workspace):
                         await self._project(workspace, project_id, deadline, budget)
@@ -395,6 +465,7 @@ class BoardScan:
             if len(keys) <= 4:
                 self._project_after = None
         except (SQLAlchemyError, ValueError, EnvelopeCipherUnavailableError):
+            tick["outcome"] = "unavailable"
             _logger.warning(
                 "Board stall scan unavailable",
                 exc_info=True,
@@ -414,6 +485,7 @@ class BoardScan:
         with scope:
             if not await asyncio.to_thread(self._runtime.project_active, project):
                 return
+            self._tick_counts["active"] += 1
             raw = project.config.get("reliability")
             settings = raw if isinstance(raw, dict) else {}
             if settings.get("enabled") is False:
@@ -423,12 +495,15 @@ class BoardScan:
             # Waits on other tickets end on every board the scan reminds on, watched or not.
             on_branches: list[tuple[Ticket, BranchWait]] = []
             await asyncio.to_thread(release_waits, self._runtime, project, stage_list, on_branches)
+            self._tick_counts["checked"] += len(on_branches)
             try:
-                await release_branch_waits(
-                    self._runtime,
-                    project,
-                    on_branches,
-                    lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
+                self._tick_counts["ended"] += len(
+                    await release_branch_waits(
+                        self._runtime,
+                        project,
+                        on_branches,
+                        lambda keys, fresh: self._branch_heads(project.user_id, keys, fresh=fresh),
+                    )
                 )
             except Exception:
                 _logger.warning("Board scan could not check branch waits", exc_info=True)
