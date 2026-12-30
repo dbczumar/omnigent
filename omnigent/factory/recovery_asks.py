@@ -2,12 +2,15 @@
 
 A task that hasn't started waits for its agent's router to pick it up. When the router has
 no session, nothing will, so the task is stalled and the person who filed it has to say what
-happens. The Tasks list shows that as a question under Needs you, with answers that run for
-every task the question covers.
+happens. A task whose worker stayed down after its restarts goes to the coordinator, which
+retries or cancels it; the person is asked only when there's no coordinator to take it, or
+the work is Urgent. The Tasks list shows each as a question under Needs you, with answers
+that run for every task the question covers.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -23,9 +26,16 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 NOT_STARTED_CAUSE = "not_started"
+STILL_DOWN_CAUSE = "still_down"
 START = "start"
+RETRY = "retry"
 CANCEL = "cancel"
 _NOT_STARTED_PREFIX = f"{NOT_STARTED_CAUSE}:"
+_STILL_DOWN_PREFIX = f"{STILL_DOWN_CAUSE}:"
+#: The Stuck flag the failure watch sets once a worker's restarts ran out.
+RESTARTS_DIDNT_HELP = re.compile(r"(urgent, and )?\d+ restarts? didn't help: .*", re.S)
+#: Set with that flag when the board has no coordinator to take it, so a person is asked.
+STILL_DOWN_ASK_LABEL = "stuck-ask"
 #: How long a new task waits before it counts as stalled: filing starts the router, and the
 #: failure watch revives one within a minute, so a person is asked only once both have had a go.
 NOT_STARTED_GRACE_SECONDS = 3 * 60
@@ -37,11 +47,17 @@ def not_started_ask_id(project_id: str) -> str:
     return f"{_NOT_STARTED_PREFIX}{project_id}"
 
 
+def still_down_ask_id(project_id: str) -> str:
+    """The id of an agent's still-down question, one per agent like the not-started one."""
+    return f"{_STILL_DOWN_PREFIX}{project_id}"
+
+
 def board_of_ask(ask_id: str) -> str | None:
     """The agent's board a question id names, or ``None`` for an id no question has."""
-    if not ask_id.startswith(_NOT_STARTED_PREFIX):
-        return None
-    return ask_id[len(_NOT_STARTED_PREFIX) :] or None
+    for prefix in (_NOT_STARTED_PREFIX, _STILL_DOWN_PREFIX):
+        if ask_id.startswith(prefix):
+            return ask_id[len(prefix) :] or None
+    return None
 
 
 def cancel_stage(project: Project) -> Stage | None:
@@ -121,6 +137,65 @@ def unstarted_ask(
     }
 
 
+def is_still_down(row: Mapping[str, Any]) -> bool:
+    """Whether a listed task is open and flagged Stuck because its worker's restarts ran out."""
+    reason = row["stuck_reason"]
+    return (
+        row["state"] != "done"
+        and reason is not None
+        and RESTARTS_DIDNT_HELP.fullmatch(reason) is not None
+    )
+
+
+def _for_a_person(row: Mapping[str, Any], *, router_down: bool) -> bool:
+    """Whether a still-down task is the person's to answer rather than the coordinator's.
+
+    The coordinator is told and retries or cancels it. A person is asked when there's no
+    coordinator to tell, or when the work is Urgent and can't wait on one.
+    """
+    if router_down or row["priority"] == "Urgent":
+        return True
+    if str(row["stuck_reason"]).startswith("urgent, and "):
+        return True
+    return any(label.get("key") == STILL_DOWN_ASK_LABEL for label in row["labels"])
+
+
+def still_down_ask(
+    project: Project,
+    stuck: Sequence[Mapping[str, Any]],
+    tasks: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """The question for an agent's *stuck* tickets, shown on the *tasks* they belong to.
+
+    A stuck sub-task is answered on its task, the row the person sees. Try again acts on the
+    stuck tickets themselves; Cancel cancels the tasks. Its time is the oldest task's.
+    """
+    covered = sorted(tasks, key=lambda row: row["created_at"])
+    count = len(covered)
+    options = [{"id": RETRY, "label": "Try again"}]
+    if cancel_stage(project) is not None:
+        label = "Cancel the task" if count == 1 else f"Cancel {count} tasks"
+        options.append({"id": CANCEL, "label": label})
+    noun = "task" if count == 1 else "tasks"
+    return {
+        "id": still_down_ask_id(project.id),
+        "question": f"{project.name} couldn't keep its work running, so {count} {noun} stopped.",
+        "options": options,
+        "ticket_ids": [{"project_id": project.id, "ticket_id": row["id"]} for row in covered],
+        "retry_ticket_ids": [
+            {"project_id": project.id, "ticket_id": row["id"]}
+            for row in sorted(stuck, key=lambda row: row["created_at"])
+        ],
+        "raised_at": covered[0]["created_at"],
+        "cause": {
+            "kind": STILL_DOWN_CAUSE,
+            "agent": project.name,
+            "agent_id": project.id,
+            "host": None,
+        },
+    }
+
+
 def not_started_asks(
     factory: FactoryRuntime,
     projects: Mapping[str, tuple[Project, int]],
@@ -128,40 +203,57 @@ def not_started_asks(
     children: set[tuple[str, str]],
     user_id: str | None,
     *,
+    parents: Mapping[tuple[str, str], tuple[str, str]] | None = None,
     now: float | None = None,
 ) -> list[dict[str, Any]]:
-    """One question per agent board whose router is down with unstarted tasks on it.
+    """One question per agent board and cause the person has to answer.
 
-    Only boards the caller can edit count, since its answers change tasks, and only boards
-    with Factory on, since nothing runs on the rest. Below Manager the question covers the
-    caller's own tasks: everyone's are the Managers' to see. A sub-task waits on its task,
-    so only tasks are covered.
+    That's a board whose router is down with unstarted tasks on it, and a board with work
+    whose worker stayed down after its restarts and no coordinator to take it (see
+    :func:`_for_a_person`). Only boards the caller can edit count, since its answers change
+    tasks, and only boards with Factory on, since nothing runs on the rest. Below Manager a
+    question covers the caller's own tasks: everyone's are the Managers' to see. A sub-task
+    that hasn't started waits on its task, so only tasks count for that; a stuck sub-task is
+    asked about on its task, found through *parents*.
     """
     cutoff = (time.time() if now is None else now) - NOT_STARTED_GRACE_SECONDS
+    parents = parents or {}
     by_board: dict[str, list[Mapping[str, Any]]] = {}
+    down_by_board: dict[str, list[tuple[Mapping[str, Any], Mapping[str, Any]]]] = {}
     for key, row in built.items():
+        if is_still_down(row):
+            task = built.get(parents.get(key, key)) if key in children else row
+            if task is not None and task["state"] != "done":
+                down_by_board.setdefault(key[0], []).append((row, task))
+            continue
         if key in children or not is_unstarted(row) or row["created_at"] > cutoff:
             continue
         by_board.setdefault(key[0], []).append(row)
     asks: list[dict[str, Any]] = []
-    for project_id, rows in by_board.items():
+    for project_id in sorted(by_board.keys() | down_by_board.keys()):
         project, level = projects[project_id]
         if level < LEVEL_EDIT or agent_block(project.config) is None:
             continue
-        if level < LEVEL_MANAGE:
-            rows = [
-                row
-                for row in rows
-                if user_id is not None and user_id in (row["requested_by"], row["owner_id"])
-            ]
-        if not rows or not factory.project_active(project):
+
+        def theirs(row: Mapping[str, Any], level: int = level) -> bool:
+            return level >= LEVEL_MANAGE or (
+                user_id is not None and user_id in (row["requested_by"], row["owner_id"])
+            )
+
+        rows = [row for row in by_board.get(project_id, []) if theirs(row)]
+        down = [pair for pair in down_by_board.get(project_id, []) if theirs(pair[1])]
+        if not (rows or down) or not factory.project_active(project):
             continue
         roles = project_roles(factory.identities, project)
         router = roles.router
-        down = router is not None and router_is_down(
+        router_down = router is not None and router_is_down(
             factory, project, router, roles.sessions.get(router)
         )
-        ask = unstarted_ask(project, rows, roles, router_down=down)
+        ask = unstarted_ask(project, rows, roles, router_down=router_down)
         if ask is not None:
             asks.append(ask)
+        asked = [pair for pair in down if _for_a_person(pair[0], router_down=router_down)]
+        if asked:
+            tasks = {pair[1]["id"]: pair[1] for pair in asked}
+            asks.append(still_down_ask(project, [pair[0] for pair in asked], list(tasks.values())))
     return asks
