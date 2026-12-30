@@ -414,8 +414,18 @@ def _seed_needs_you_ask(base_url: str, db_uri: str, question: str) -> str:
 
 
 _MERGE_QUESTION = "Nothing has been merged or pushed. @{me} Do you approve merging the branch?"
-# A card shows only the sentence that asks, so the lead-up is left to the task.
-_MERGE_SHOWN = "Do you approve merging the branch?"
+
+
+def _merge_card_text(title: str) -> re.Pattern[str]:
+    """A Needs you card's whole text: its title, time, the asking sentence, and Reply.
+
+    The card shows only the sentence that asks, so the lead-up is left to the task.
+    """
+    # The parts sit in flex items, so their text meets without a space.
+    return re.compile(
+        rf"^\s*{re.escape(title)}\s*\d{{1,2}}:\d{{2}}\s*[AP]M\s*"
+        r"Do you approve merging the branch\?\s*Reply\s*$"
+    )
 
 
 @_DESKTOP
@@ -428,8 +438,7 @@ def test_needs_you_drops_a_mention_that_starts_a_sentence(
     page.goto(f"{base_url}/inbox")
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
-    expect(card.get_by_text(_MERGE_SHOWN)).to_be_visible(timeout=60_000)
-    expect(card).not_to_contain_text(" you Do")
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
     if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "needs-you-desktop.png"))
 
@@ -444,7 +453,6 @@ def test_phone_needs_you_drops_a_mention_that_starts_a_sentence(
     page.goto(f"{base_url}/inbox")
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
-    expect(card.get_by_text(_MERGE_SHOWN)).to_be_visible(timeout=60_000)
-    expect(card).not_to_contain_text(" you Do")
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
     if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "needs-you-phone.png"))

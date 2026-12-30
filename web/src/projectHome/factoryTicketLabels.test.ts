@@ -82,6 +82,40 @@ describe("questionForViewer", () => {
     expect(questionForViewer("Done. @ada.l@example.com.", me)).toBe("Done. You.");
   });
 
+  it("reads a sentence-start mention before a lowercase verb as its subject", () => {
+    expect(questionForViewer("CI failed. @ada.l@example.com reverted the config.", me)).toBe(
+      "CI failed. You reverted the config.",
+    );
+    expect(questionForViewer("Blocked. @ada.l@example.com, reverted the config?", me)).toBe(
+      "Blocked. Reverted the config?",
+    );
+  });
+
+  it("reads a sentence-start annotation or dash after the mention as its subject", () => {
+    expect(questionForViewer("Review:\n@ada.l@example.com (design)", me)).toBe(
+      "Review:\nYou (design)",
+    );
+    expect(questionForViewer("Blocked.\n@ada.l@example.com — which?", me)).toBe(
+      "Blocked.\nYou — which?",
+    );
+    expect(questionForViewer("@ada.l@example.com (design)", me)).toBe("You (design)");
+  });
+
+  it("keeps a mid-sentence mention before a lowercase word as you", () => {
+    expect(questionForViewer("Pick the one @ada.l@example.com reverted.", me)).toBe(
+      "Pick the one you reverted.",
+    );
+  });
+
+  it("does not start a sentence after an abbreviation's period", () => {
+    expect(questionForViewer("Pick one. e.g. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. e.g. you For the mock?",
+    );
+    expect(questionForViewer("Pick one. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. For the mock?",
+    );
+  });
+
   it("leaves a mention inside backticks as written after a sentence end", () => {
     expect(questionForViewer("Nothing pushed. `@ada.l@example.com Which?`", me)).toBe(
       "Nothing pushed. `@ada.l@example.com Which?`",
@@ -115,6 +149,15 @@ describe("briefForViewer", () => {
     expect(
       briefForViewer("Question on a sub-task on another board: @ada.l@example.com Which?", me),
     ).toBe("Question on a sub-task on another board: Which?");
+  });
+
+  it("reads a status line shown under an open ask as its subject, not an address", () => {
+    expect(briefForViewer("Blocked. @ada.l@example.com reverted the config.", me)).toBe(
+      "Blocked. You reverted the config.",
+    );
+    expect(briefForViewer("Waiting.\n@ada.l@example.com (design) reviewing", me)).toBe(
+      "Waiting.\nYou (design) reviewing",
+    );
   });
 
   it("reads any other brief as a status line", () => {
