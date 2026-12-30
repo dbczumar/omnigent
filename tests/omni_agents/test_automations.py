@@ -1113,8 +1113,13 @@ def test_a_failed_recording_is_retried_by_the_repeat_sweep_once_its_reply_ends(
     store = SqlAlchemyConversationStore(db_uri)
     factory = factory_app.state.factory
 
-    def run_with_reply(reply: str) -> ScheduledTaskRun:
-        conversation_id = _conversation_with_reply(db_uri, reply)
+    def run_with_reply(reply: str, *, then_person: str | None = None) -> ScheduledTaskRun:
+        conversation_id = store.create_conversation(title="automation run").id
+        _say(db_uri, conversation_id, "user", f"Check the queue.\n\n{AGENT_RUN_BRIEF_MARKER}")
+        _say(db_uri, conversation_id, "assistant", reply)
+        if then_person is not None:
+            _say(db_uri, conversation_id, "user", then_person)
+            _say(db_uri, conversation_id, "assistant", "Done.\nTASK: Rename the queue")
         run_id = uuid.uuid4().hex
         tasks.create_run(
             run_id,
@@ -1130,6 +1135,7 @@ def test_a_failed_recording_is_retried_by_the_repeat_sweep_once_its_reply_ends(
 
     failed = run_with_reply("I couldn't reach the queue.\nTASK: Connect the incident queue")
     still_writing = run_with_reply("Reading the queue now.")
+    chatted_after = run_with_reply("Reading the queue now.", then_person="Rename it, please.")
 
     real_file_task = automations._file_task
     calls: list[str] = []
@@ -1156,8 +1162,84 @@ def test_a_failed_recording_is_retried_by_the_repeat_sweep_once_its_reply_ends(
     key = outcome_label_keys(still_writing.id)[0]
     assert still_writing.conversation_id is not None
     assert store.get_labels(still_writing.conversation_id, (key,)) == {}
+    # The owner's own turn isn't the run's outcome, even when it ends in a task line.
+    key = outcome_label_keys(chatted_after.id)[0]
+    assert chatted_after.conversation_id is not None
+    assert store.get_labels(chatted_after.conversation_id, (key,)) == {}
     # Nothing left that ended the way the brief asks.
     assert sweep_unrecorded_outcomes(**sweep, require_outcome_line=True) == 0
+
+
+def test_a_retry_after_the_task_was_filed_neither_files_nor_comments_again(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recording that fails after filing its task keeps the task it filed on retry."""
+    from omnigent.omni_agents import automations
+
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Watch the queue",
+        "Check the queue.",
+        "FREQ=DAILY",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+        project_id=agent_project.id,
+    )
+    now = time.time()
+    store = SqlAlchemyConversationStore(db_uri)
+    factory = factory_app.state.factory
+    conversation_id = store.create_conversation(title="automation run").id
+    _say(db_uri, conversation_id, "user", f"Check the queue.\n\n{AGENT_RUN_BRIEF_MARKER}")
+    _say(db_uri, conversation_id, "assistant", "No queue yet.\nTASK: Connect the incident queue")
+    run_id = uuid.uuid4().hex
+    tasks.create_run(
+        run_id,
+        task.id,
+        "succeeded",
+        scheduled_at=int(now) - 120,
+        conversation_id=conversation_id,
+        finished_at=int(now) - 60,
+    )
+    run = tasks.get_run(run_id)
+    assert run is not None
+    outcome_key = outcome_label_keys(run.id)[0]
+
+    real_set_labels = store.set_labels
+    broke: list[bool] = []
+
+    def outcome_write_once_broken(cid: str, labels: dict[str, str], *a: Any, **k: Any) -> Any:
+        if outcome_key in labels and not broke:
+            broke.append(True)
+            raise RuntimeError("the sessions database was busy")
+        return real_set_labels(cid, labels, *a, **k)
+
+    monkeypatch.setattr(store, "set_labels", outcome_write_once_broken)
+    comments: list[str] = []
+    monkeypatch.setattr(automations, "_add_to_task", lambda *a, **k: comments.append("comment"))
+    assert not resolve_run_outcome(
+        task=task, run=run, conversation_store=store, factory=factory, project=agent_project
+    )
+    assert broke == [True]
+    filed = factory.tickets.list_tickets(agent_project.id).items
+    assert [ticket.title for ticket in filed] == ["Connect the incident queue"]
+
+    assert resolve_run_outcome(
+        task=task,
+        run=run,
+        conversation_store=store,
+        factory=factory,
+        project=agent_project,
+        require_reply=True,
+        require_outcome_line=True,
+    )
+    fields = run_outcome_fields(store, factory, run, agent_project.id)
+    assert fields["agent_outcome"] is not None
+    assert [ticket.id for ticket in factory.tickets.list_tickets(agent_project.id).items] == [
+        filed[0].id
+    ]
+    assert comments == []
 
 
 def test_the_outcome_sweep_runs_after_startup_then_on_its_timer_until_cancelled() -> None:

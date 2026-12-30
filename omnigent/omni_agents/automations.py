@@ -750,8 +750,13 @@ def resolve_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
-        if (require_reply and reply is None) or (
-            require_outcome_line and not has_outcome_line(reply)
+        # A later sweep reads whatever turn the session is on, which may be a person's own.
+        if (
+            (require_reply and reply is None)
+            or (require_outcome_line and not has_outcome_line(reply))
+            or (
+                require_outcome_line and not is_agent_run_turn(conversation_store, conversation_id)
+            )
         ):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -777,8 +782,12 @@ def resolve_run_outcome(
         thread = run_thread(run, reply)
         # Each item a check listed is its own problem, whatever its run calls it.
         title = outcome.task_title if source is None else None
+        # A ticket named by an attempt that failed before recording its outcome.
+        named = conversation_store.get_labels(conversation_id, (ticket_key,)).get(ticket_key)
         open_task = _find_open_task(factory, project, task, thread, title)
-        if open_task is not None and _added_to_task(
+        if named is not None and (open_task is None or open_task.id != named):
+            labels[ticket_key] = named
+        elif open_task is not None and _added_to_task(
             factory,
             project,
             open_task,
@@ -799,6 +808,8 @@ def resolve_run_outcome(
                 labels[ticket_key] = _file_task(
                     factory, project, task, outcome, conversation_id, thread
                 )
+                # Named at once, so a retry after a failed write below doesn't file it again.
+                conversation_store.set_labels(conversation_id, {ticket_key: labels[ticket_key]})
         conversation_store.set_labels(conversation_id, labels)
         if source is not None and requester is not None:
             _request_next_match(task, source, conversation_store, requester)
