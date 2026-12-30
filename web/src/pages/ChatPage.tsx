@@ -1142,6 +1142,7 @@ export function ChatPage() {
         return;
       }
       if (
+        hasPendingOwnElicitation(chat.blocks, chat.conversationId) ||
         shouldQueueSend(
           chat.conversationId,
           chat.status,
@@ -2932,6 +2933,7 @@ function ComposerImpl(
     status,
     sessionStatus,
     queuedMessages,
+    hasPendingElicitation,
     conversationId,
     boundAgentId,
     unreachable,
@@ -3802,11 +3804,7 @@ function ComposerImpl(
   );
   const showInterruptButton =
     stopsQueue ||
-    (isWorking &&
-      (!hasDraft ||
-        hasPendingElicitation ||
-        isTempConvId(conversationId) ||
-        hasPendingInitialMessage));
+    (isWorking && (!hasDraft || isTempConvId(conversationId) || hasPendingInitialMessage));
   const interruptLabel = stopsQueue ? "Stop" : "Interrupt";
 
   // Drain externally-queued attachments (file viewer "Attach to agent") into
@@ -4775,8 +4773,8 @@ function ComposerImpl(
       sendDisabledReason !== null
     )
       return;
-    // A message sent now would sit unread behind the card, so the draft stays and Enter says why.
-    if (hasPendingElicitation) {
+    // A message queues behind the card and goes once it's answered; a command can't wait there.
+    if (hasPendingElicitation && (command !== undefined || /^[/!]/.test(trimmed))) {
       toast.info(PENDING_REQUEST_SEND_REASON);
       return;
     }
@@ -5680,7 +5678,7 @@ function ComposerImpl(
                 : sendBlockedOffline && sendDisabledReason === null
                   ? offlinePlaceholder
                   : hasPendingElicitation
-                    ? "Respond to the pending request above to continue"
+                    ? "Queues until you answer above"
                     : disabled && sendDisabledReason === null
                       ? "Waiting for agents…"
                       : showPhoneReplyHint
@@ -6017,8 +6015,7 @@ function ComposerImpl(
                             disabled ||
                             isReadOnly ||
                             sendBlockedOffline ||
-                            sendDisabledReason !== null ||
-                            hasPendingElicitation
+                            sendDisabledReason !== null
                       }
                       title={
                         showInterruptButton

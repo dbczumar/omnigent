@@ -62,6 +62,7 @@ import { userInputElicitationKey } from "@/lib/askUserQuestion";
 import { type ApprovalSendFailure, approvalSendFailureReason } from "@/lib/approvalSendFailure";
 import { clearAskUserQuestionDraft } from "@/lib/askUserQuestionDrafts";
 import {
+  hasPendingOwnElicitation,
   itemIdsShownBy,
   LIVE_ITEM_PREFIX,
   orderedTranscriptItemIds,
@@ -3140,7 +3141,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       sideChatSettingsPending(s.conversationId) ||
       s.boundAgentId === null ||
       s.sessionStatus === "running" ||
-      holdsInitialDraft(s)
+      holdsInitialDraft(s) ||
+      // The session's own open card parks its turn; the queue goes once it's answered.
+      hasPendingOwnElicitation(s.blocks, s.conversationId)
     ) {
       return;
     }

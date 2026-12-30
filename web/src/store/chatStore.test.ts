@@ -15343,6 +15343,51 @@ describe("chatStore — client-side message queue", () => {
     expect(sendSpy).not.toHaveBeenCalled();
   });
 
+  it("holds a queued message behind this session's open card until it's answered", () => {
+    const sendSpy = vi.fn().mockResolvedValue(undefined);
+    const card: ElicitationBlock = {
+      type: "elicitation",
+      ctx: { agent: null, depth: 0, turn: 0, timestamp: 0, responseId: "resp_1", itemId: null },
+      elicitationId: "elic_1",
+      targetSessionId: null,
+      message: "Allow shell command?",
+      phase: "tool_call",
+      policyName: "ask-before-shell",
+      contentPreview: "{}",
+      requestedSchema: {},
+      url: null,
+      status: "pending",
+      response: null,
+    };
+    // A card can park a turn the server already reports as idle; the queue must still wait.
+    useChatStore.setState({
+      conversationId: "conv_card",
+      boundAgentId: "agent_xyz",
+      status: "idle",
+      sessionStatus: "idle",
+      blocks: [card],
+      send: sendSpy,
+    });
+    useChatStore.getState().enqueueMessage("after you approve", undefined);
+    useChatStore.getState().maybeFlushQueuedHead();
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(useChatStore.getState().queuedMessages.map((m) => m.text)).toEqual([
+      "after you approve",
+    ]);
+
+    useChatStore.setState({
+      blocks: [{ ...card, status: "responded", response: { action: "accept" } }],
+    });
+    useChatStore.getState().maybeFlushQueuedHead();
+    expect(sendSpy).toHaveBeenCalledWith(
+      "after you approve",
+      "agent_xyz",
+      undefined,
+      expect.anything(),
+    );
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
+
   it("posts startup follow-ups in order while the native model is still loading", async () => {
     useChatStore.setState({
       conversationId: "conv_startup",
