@@ -48,6 +48,10 @@ _logger = logging.getLogger(__name__)
 # Waits between tries to brief a task project's lead: about half a minute in all, long
 # enough for hosts to reconnect after a server restart, so the person never has to ask.
 _LEAD_BRIEF_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
+# Refusals a lead's start can outgrow: no host for it yet, or a start under way at once.
+_LEAD_BRIEF_RETRY_CODES = frozenset(
+    {ErrorCode.FACTORY_ROLE_AGENT_REQUIRED, ErrorCode.RUNNER_UNAVAILABLE, ErrorCode.CONFLICT}
+)
 
 #: The task's label naming the project it's realized through.
 TASK_PROJECT_LABEL = "project"
@@ -426,6 +430,7 @@ async def brief_project_lead(
     that finds no host to run on, is tried again for about half a minute before this
     gives up.
     """
+    from omnigent.factory.session_overlay import uses_sandbox_placement
     from omnigent.inner._subprocess_lifecycle import to_thread_joined
 
     if not made and not (handoff and handoff.strip()):
@@ -455,17 +460,30 @@ async def brief_project_lead(
             session_id = await workers.keep_coordinator(
                 project, brief=brief, replace_hostless=hostless
             )
+        except OmnigentError as exc:
+            if delay is None or exc.code not in _LEAD_BRIEF_RETRY_CODES:
+                raise
+            _logger.info("Lead of %s didn't take its brief; retrying", project.id, exc_info=True)
+            session_id = ""
         except Exception:
             if delay is None:
                 raise
             _logger.info("Lead of %s didn't take its brief; retrying", project.id, exc_info=True)
-            session_id = None
-        if session_id is not None:
-            # A lead started with no host holds its brief where nothing can run it.
+            session_id = ""
+        if session_id is None:
+            # The board has no lead to brief.
+            return False
+        if session_id:
             session = await to_thread_joined(factory.project_session, project, session_id)
-            if session is None or session.host_id is not None or session.runner_id is not None:
+            # A sandbox lead gets its host when its launch binds it, so it's briefed already.
+            if session is not None and (
+                session.host_id is not None
+                or session.runner_id is not None
+                or uses_sandbox_placement({}, project.config)
+            ):
                 return True
-            hostless = True
+            # A lead started with no host holds its brief where nothing can run it.
+            hostless = session is not None
         if delay is None:
             return False
         await asyncio.sleep(delay)

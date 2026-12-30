@@ -350,6 +350,9 @@ def _asking_mode(factory: FactoryRuntime, project: Project, ticket: Ticket) -> s
 #: How old a session with no host and no runner must be before it counts as stranded,
 #: so a start still placing itself is left alone.
 STRANDED_AFTER_SECONDS = 120
+#: How long a caller that saw a coordinator start with no host waits before replacing it,
+#: so a start that is still binding its host is left alone.
+HOSTLESS_BRIEF_REPLACE_AFTER_SECONDS = 10
 
 
 def _host_runs_harness(host: Any, harness: str | None) -> bool:
@@ -1129,9 +1132,9 @@ class TicketWorkers:
         host starts it where that ticket's workers would. *brief*, a ``(text, key)`` pair,
         is sent to the coordinator whether it starts or is already live, in place of the
         restart turn, and the session it went to is returned; *key* makes a repeat of the
-        same brief one turn. With *replace_hostless*, a live coordinator that never got a
-        host is replaced as soon as a host can take it, not only once it's had time to place
-        itself: for a caller that already saw it start without one.
+        same brief one turn. With *replace_hostless*, for a caller that already saw it start
+        without one, a live coordinator that never got a host is replaced once a host can
+        take it and it's a few seconds old, not only after the usual wait.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.coordinator_tools import ensure_coordinator_tools
@@ -1202,7 +1205,9 @@ class TicketWorkers:
                             project,
                             session,
                             placement,
-                            min_age=0.0 if replace_hostless else None,
+                            min_age=HOSTLESS_BRIEF_REPLACE_AFTER_SECONDS
+                            if replace_hostless
+                            else None,
                         )
                     ):
                         if brief is not None:
