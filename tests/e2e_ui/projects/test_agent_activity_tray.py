@@ -829,7 +829,8 @@ def test_many_chips_merge_sources_then_tasks_into_one_row(
     hidden = len(_MANY_TASK_TITLES) - shown.count()
     assert 1 <= hidden < len(_MANY_TASK_TITLES), hidden
     expect(more).to_have_text(f"+{hidden} more")
-    expect(more).to_have_attribute("aria-label", f"+{hidden} more running tasks")
+    noun = "task" if hidden == 1 else "tasks"
+    expect(more).to_have_attribute("aria-label", f"+{hidden} more running {noun}")
     _check_one_row(page)
 
     more.click()

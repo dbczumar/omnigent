@@ -600,7 +600,7 @@ describe("AgentActivityTray", () => {
       layOutTray(420);
       renderTray();
       expect(screen.getAllByRole("button", { name: /^Running / })).toHaveLength(2);
-      const more = screen.getByRole("button", { name: "+1 more running tasks" });
+      const more = screen.getByRole("button", { name: "+1 more running task" });
       expect(more).toHaveTextContent("+1 more");
       expect(within(more).queryByTestId("agent-activity-new")).toBeNull();
       expect(screen.getByRole("button", { name: "Watching 3 sources" })).toBeInTheDocument();
@@ -628,7 +628,7 @@ describe("AgentActivityTray", () => {
       layOutTray(280);
       renderTray();
       const more = await screen.findByRole("button", {
-        name: "+1 more tasks, including new ones",
+        name: "+1 more task, including a new one",
       });
       expect(within(more).getByTestId("agent-activity-new")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Running 1" })).toBeInTheDocument();

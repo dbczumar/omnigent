@@ -498,9 +498,15 @@ function tasksCountLabel(tasks: readonly TrayTask[]): string {
   return running > 0 ? `${running} running` : `${tasks.length} new`;
 }
 
+/** "task" or "tasks" for `count` of them. */
+function taskNoun(count: number): string {
+  return count === 1 ? "task" : "tasks";
+}
+
 /**
  * A merged task chip's accessible name, which starts with its visible label: "+5 more running
- * tasks", "3 running tasks", "2 new tasks", or "1 running, 3 tasks, including new ones".
+ * tasks", "+1 more task, including a new one", "3 running tasks", "1 new task", or "1 running,
+ * 3 tasks, including new ones".
  */
 function mergedTasksAccessibleName(
   label: string,
@@ -508,13 +514,20 @@ function mergedTasksAccessibleName(
   merged: boolean,
 ): string {
   const running = tasks.filter((task) => task.running).length;
-  const news = tasks.some((task) => task.isNew) ? ", including new ones" : "";
+  const newCount = tasks.filter((task) => task.isNew).length;
+  const news =
+    newCount === 0 ? "" : newCount === 1 ? ", including a new one" : ", including new ones";
   // "N running" and "N new" already say what kind of tasks they count.
   if (merged && running > 0 && running < tasks.length) {
-    return `${label}, ${tasks.length} tasks${news}`;
+    return `${label}, ${tasks.length} ${taskNoun(tasks.length)}${news}`;
   }
-  if (merged) return `${label} tasks${running > 0 ? news : ""}`;
-  return `${label} ${running === tasks.length ? "running tasks" : "tasks"}${news}`;
+  if (merged) {
+    return running > 0
+      ? `${label} ${taskNoun(running)}${news}`
+      : `${label} ${taskNoun(tasks.length)}`;
+  }
+  const noun = taskNoun(tasks.length);
+  return `${label} ${running === tasks.length ? `running ${noun}` : noun}${news}`;
 }
 
 /** Hands a chip's hold back when the chip goes while its menu or card is open. */
