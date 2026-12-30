@@ -71,6 +71,16 @@ export function WorkflowsPage() {
     () => matching(shared.workflows, query),
     [shared.workflows, query],
   );
+  // True when the "No workflows found" empty state below is showing.
+  const noMatches =
+    hasAnyWorkflows &&
+    !isError &&
+    !isLoading &&
+    filtered.length === 0 &&
+    sharedFiltered.length === 0 &&
+    !shared.isLoading &&
+    !shared.isError &&
+    !shared.pagination.hasMore;
   const clone = (workflow: SavedWorkflow) =>
     cloneWorkflow.mutate(workflow.id, {
       onSuccess: (copy) => navigate(`/workflows/${copy.id}`),
@@ -109,6 +119,15 @@ export function WorkflowsPage() {
             data-testid="workflows-search"
             className="pl-9"
           />
+          {/* Present before any search, so screen readers hear a no-match result as it appears. */}
+          <span
+            role="status"
+            aria-live="polite"
+            className="sr-only"
+            data-testid="workflows-search-status"
+          >
+            {noMatches ? NO_MATCHES_MESSAGE : ""}
+          </span>
         </div>
       )}
 
@@ -279,11 +298,13 @@ function matching(workflows: readonly SavedWorkflow[], query: string): readonly 
   );
 }
 
+const NO_MATCHES_MESSAGE = "No workflows found";
+
 function EmptyState({ hasAny }: { hasAny: boolean }) {
   return (
     <div className="py-8" data-testid="workflows-empty-state">
       {hasAny ? (
-        <div className="py-10 text-center text-ui text-muted-foreground">No workflows found</div>
+        <div className="py-10 text-center text-ui text-muted-foreground">{NO_MATCHES_MESSAGE}</div>
       ) : (
         <div className="flex flex-col items-center gap-2 py-8 text-center">
           <WorkflowIcon className="size-8 text-muted-foreground/50" />
