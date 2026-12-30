@@ -10,7 +10,7 @@ from omnigent.omni_agents.guidance import (
     OMNI_GUIDANCE,
     TASK_TOOL_NAME,
 )
-from tests._helpers.omni_guidance import assert_lives_in, flat
+from tests._helpers.omni_guidance import always_loaded, assert_lives_in, flat
 
 
 def _modes() -> str:
@@ -32,7 +32,7 @@ def test_taking_on_a_job_is_a_mode_of_its_own_before_hand_off() -> None:
     assert job < modes.index("When unsure, hand it off")
     text = _mode("Taking on a job")
     assert "an ongoing responsibility with no finished state" in text
-    assert '"keep my PRs moving"' in text
+    assert '"automate my job"' in text
     assert "load the `omni-standing-jobs` skill" in text
     assert_lives_in(
         "skill:omni-standing-jobs", '"be my on-call bot"', 'even with no "every" or "whenever"'
@@ -46,13 +46,13 @@ def test_the_job_mode_names_the_real_mandate_automation_and_task_tools() -> None
         'take it on as "Standing jobs" says, below',
         f"`{AUTOMATION_CREATE_TOOL_NAME}`",
         # Slack's real events need named channels or senders; a broad sweep is a schedule.
-        "a `trigger_template` only when the person names the channels or senders",
-        "`posted` in #channels, `dm` from @sender or `group_dm` with @people",
-        'otherwise a weekday `rrule`, as for "look at my Slack and get done what I need to do"',
-        "Set up exactly one automation for it",
+        "a `trigger_template` only when the person names the channels or senders to watch",
+        "(`posted` in #channels, `dm` from @sender or `group_dm` with @people)",
+        'set up its automations as "Automations for a job" says, below',
+        "`FREQ=MINUTELY;INTERVAL=15`",
     )
     assert_lives_in(home, f"`{DESCRIBE_TOOL_NAME}`", f"`{MANDATE_TOOL_NAME}`")
-    assert_lives_in(home, 'set up its one automation, as "Taking on a job" says')
+    assert_lives_in(home, 'set up its automations as "Automations for a job" says')
     assert "mention" not in _mode("Taking on a job").lower()
 
 
@@ -61,21 +61,47 @@ def test_the_job_itself_is_never_a_task_and_a_clear_one_off_still_is() -> None:
         "skill:omni-standing-jobs",
         "Don't ask; if it might be a one-off, treat it as a job",
         'A clear one-off ("go through today\'s Slack once") is a single task: hand it off.',
-        "lives only in your description, mandate and automation, never in a task",
-        "A concrete item the request names may become one task",
+        "lives only in your description, mandate and automations, never in a task",
+        "Record no task for the job itself",
     )
     assert f"`{TASK_TOOL_NAME}`" not in _mode("Taking on a job")
 
 
-def test_the_standing_job_skill_forbids_per_item_tasks_and_unasked_writes() -> None:
+def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -> None:
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "Never record per-item tasks for what the job finds",
-        "never start workers for those items, unless the person asks for a particular item",
-        "Watching never writes",
-        "without asking the person first",
-        "each run lists what it found in its reply and writes nothing until the person says to",
+        "the job does the work, and each new item gets its own task",
+        "Each new item the job finds becomes its own task, titled as that item, "
+        "and its workers do it",
+        "Don't wait to be asked for each item.",
+        "Report-only is for when the person asks for it",
         "say so in that line and stop; don't do the job by hand",
+    )
+
+
+def test_a_job_sends_as_the_person_except_to_senior_or_unknown_recipients() -> None:
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        "Inside the job, send in the person's name on your own (a message, a PR review comment "
+        "but not an approval, or a calendar reply).",
+        "A send to someone at director, VP or Senior Staff engineer level or above, or whose "
+        "level you can't confirm, goes on the item's task as a draft for their OK, and nobody "
+        "sends it.",
+        "Other outside writes, such as pushes, merges and approvals on a service, still wait",
+        "unless they approved that write for this job when they gave it.",
+    )
+
+
+def test_automate_my_job_takes_the_whole_job_path() -> None:
+    routing = flat(always_loaded())
+    assert 'such as "automate my job": load the `omni-standing-jobs` skill' in routing
+    assert_lives_in(
+        "skill:omni-standing-jobs",
+        '"automate my job and do all my work"',
+        "Taking on someone's whole job means every automation below, the first pass now, and a "
+        "task for each item found.",
+        "No weekday or business-hours limit unless the person asks for one.",
+        "run each new automation once with `sys_scheduled_task_run`",
     )
 
 
@@ -147,9 +173,12 @@ def test_a_handed_off_job_goes_in_the_receivers_mandate_and_only_a_piece_is_file
         f"If it's an ongoing job rather than a piece of work, add the job to your mandate "
         f"with `{MANDATE_TOOL_NAME}` instead and file only its first concrete piece" in ask
     )
-    assert (
-        "later passes watch and report, and file or change nothing without the person's OK" in ask
-    )
+    assert "each new item it finds then becomes its own task, which its workers do" in ask
+    assert "Report-only only when the person asks." in ask
+    assert "In a job, send in the person's name yourself, except to a director" in ask
+    assert "or anyone whose level you can't confirm: draft those on the task." in ask
+    assert "Outside a job, nothing is sent as the person." in ask
+    assert "Other outside writes wait for their OK" in ask
     assert (
         'If it has no concrete first piece, file nothing and reply "T-7: taken on as a job' in ask
     )

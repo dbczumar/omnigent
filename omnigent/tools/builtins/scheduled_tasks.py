@@ -135,8 +135,9 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         "reviewer (pr only), qualifiers. "
         "linear: 'created' (teams); label, status, priority, project, assignee, creator, text. "
         "slack: 'posted' (#channels; also follows replies in their threads for a day), 'dm' "
-        "(@sender; no author condition), 'group_dm' (@people); text, topic, author. Slack "
-        "sessions always reply in the message's thread. "
+        "(@sender; no author condition), 'group_dm' (@people), 'dm_to_me' and 'mention' (both "
+        "with scope ''): direct messages and group DMs sent to you by anyone, and messages that "
+        "mention you; text, topic, author. Slack sessions always reply in the message's thread. "
         "google_calendar: 'invited', 'ended' (calendars, e.g. 'primary'; scope_operator 'in' "
         "only); title, organizer, attendee, external, topic. Its link back goes in the event's "
         "description, which every guest sees. "
@@ -165,7 +166,10 @@ _TRIGGER_TEMPLATE_PROPERTY: dict[str, Any] = {
         },
         "scope": {
             "type": "string",
-            "description": "Comma-separated, e.g. 'Checkout API, Payments'.",
+            "description": (
+                "Comma-separated, e.g. 'Checkout API, Payments'. Empty for Slack 'dm_to_me' and "
+                "'mention'."
+            ),
         },
         "scope_operator": {
             "type": "string",
@@ -251,10 +255,10 @@ class SysScheduledTaskCreateTool(Tool):
             "Provide the prompt to send, the agent to run unless it's you, and either an rrule "
             "or a trigger_config; or, to watch an outside service such as PagerDuty, Jira, "
             "GitHub, Linear, Slack, Google Calendar or Gmail, a trigger_template in place of "
-            "all three. A watch's sessions only read and report what they find (a Slack "
-            "watch's reply goes in the message's thread). Put a post to the service in "
-            "instructions, or set link_back true, only when the person asked for a post; "
-            "posts are made as the person. "
+            "all three. A watch's sessions only read and report what they find, and a job's "
+            "sessions do the work on each new item. A Slack watch's reply goes in the message's "
+            "thread. Put a post to the service in instructions, or set link_back true, only when "
+            "the person asked for a post; posts are made as the person. "
             "The workspace is optional: a connected-host "
             "directory (defaulting to its home), or a repository URL for "
             "managed_sandbox (defaulting to the provider's repository). With "

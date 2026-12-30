@@ -749,8 +749,12 @@ def hand_off_ask(number: int | str) -> str:
         "File it on your board as one task and reply to this session with your task number "
         "only, not whether work has started. If it's an ongoing job rather than a piece of "
         f"work, add the job to your mandate with `{MANDATE_TOOL_NAME}` instead and file only "
-        "its first concrete piece; later passes watch and report, and file or change "
-        "nothing without the person's OK. If it has "
+        "its first concrete piece; each new item it finds then becomes its own task, which its "
+        "workers do. Report-only only when the person asks. In a job, send in the person's name "
+        "yourself, except to a director, VP, Senior Staff or above, or anyone whose level you "
+        "can't confirm: draft those on the task. Outside a job, nothing is sent as the person. "
+        "Other outside writes wait for their OK unless they approved that write for the job. "
+        "If it has "
         f'no concrete first piece, file nothing and reply "T-{number}: taken on as a job, '
         'no task". If you filed a task and need the person for anything, ask on it with '
         "`needs-human`, not only here, so it reaches their Tasks page. Reply again when it's "
