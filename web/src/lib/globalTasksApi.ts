@@ -273,10 +273,21 @@ export interface Subtask {
   updated_at: number | null;
 }
 
+/** The ticket on another agent's board that asks the viewer down a task's hand-off. */
+export interface HandOffAsk {
+  project_id: string;
+  ticket_id: string;
+  number: number | null;
+  title: string;
+  project_name: string;
+}
+
 export interface TaskSubtasks {
   task_id: string;
   progress: TaskProgress | null;
   data: Subtask[];
+  /** Omitted by older servers. */
+  hand_off_ask?: HandOffAsk | null;
 }
 
 /**
