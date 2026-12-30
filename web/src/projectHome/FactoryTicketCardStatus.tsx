@@ -194,6 +194,11 @@ function handOffWaitText(agent: string): string {
   return `Waiting on ${agent}`;
 }
 
+/** A `waiting` label's value as the wait it records: "on T-55" reads "Waiting on T-55". */
+export function recordedWaitText(value: string): string {
+  return /^(?:on|for|until)\b/i.test(value) ? `Waiting ${value}` : `Waiting: ${value}`;
+}
+
 function isStale(status: TicketCardStatus, now: number): boolean {
   return now - (status.receivedAt ?? status.observed_at * 1000) >= EXPIRE_MS;
 }
@@ -204,6 +209,7 @@ export function TicketCardStatusLine({
   ask,
   waitChip,
   handedTo,
+  recordedWait,
 }: {
   status: TicketCardStatus | null | undefined;
   ask?: TicketAsk | null;
@@ -211,6 +217,8 @@ export function TicketCardStatusLine({
   waitChip?: "shown" | "coarse";
   /** The agent a handed-off task still waits on, by name; the card decides when it does. */
   handedTo?: string;
+  /** The `waiting` label's value, when the card decides it says more than "Waiting". */
+  recordedWait?: string;
 }) {
   const { enabled, viewerId } = useCardStatus();
   const personWait = status?.wait?.kind === "person";
@@ -220,6 +228,7 @@ export function TicketCardStatusLine({
     if (personWait && (askNeedsViewer(ask, viewerId) || waitChip === "shown")) return null;
     const serverNow = status.observed_at * 1000 + elapsedSinceReceipt(status, now);
     if (handedTo) return handOffWaitText(handedTo);
+    if (recordedWait) return recordedWaitText(recordedWait);
     return waitText(status.wait, serverNow, viewerId, ask);
   });
   if (text === null) return null;
@@ -562,6 +571,7 @@ export function useCardLinkMetadata(
   activityMark: boolean,
   ask?: TicketAsk | null,
   handOff?: string,
+  recordedWait?: string,
 ): { title: string | undefined; statusParts: string[] } {
   const { enabled, viewerId } = useCardStatus();
   const select = useMemo(() => {
@@ -573,12 +583,14 @@ export function useCardLinkMetadata(
         enabled && status?.wait
           ? handOff
             ? handOffWaitText(handOff)
-            : waitText(
-                status.wait,
-                status.observed_at * 1000 + elapsedSinceReceipt(status, now),
-                viewerId,
-                ask,
-              )
+            : recordedWait
+              ? recordedWaitText(recordedWait)
+              : waitText(
+                  status.wait,
+                  status.observed_at * 1000 + elapsedSinceReceipt(status, now),
+                  viewerId,
+                  ask,
+                )
           : null;
       const lines = [
         ownerId ? `Owner: ${personName(ownerId)}` : null,
@@ -600,7 +612,7 @@ export function useCardLinkMetadata(
       return () => value;
     }
     return read;
-  }, [enabled, viewerId, ownerId, status, activityMark, ask, handOff]);
+  }, [enabled, viewerId, ownerId, status, activityMark, ask, handOff, recordedWait]);
   return useCardClock(
     select,
     (previous, next) =>
