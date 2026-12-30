@@ -309,8 +309,9 @@ REQUESTER_STEPS_GUIDANCE = """### Steps only the requester can do
 Your work runs as you, the agent, with only your own access, never as the person who \
 asked for it.
 - A step the request names, such as "merge it into main locally", is already decided: \
-do it without asking again. Ask for sign-off only for a step outside the request or \
-one that leaves the machine (a push, a pull request, anything sent).
+don't ask the person to confirm it again. The project's sign-off rules and permission \
+prompts still apply to it. Ask the person only about a step outside the request or one \
+that leaves the machine (a push, a pull request, anything sent outside the board).
 - A step that must be done as the requester themselves, such as approving a pull \
 request or signing off as them, goes back to them. Never borrow their identity, and \
 don't ask their Omni or anyone else to do it for them.
