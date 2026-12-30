@@ -279,16 +279,17 @@ STRANDED_AFTER_SECONDS = 120
 
 
 def _host_runs_harness(host: Any, harness: str | None) -> bool:
-    """Whether *host* reports *harness* ready. With no harness known, any host will do.
+    """Whether *host* may run *harness*. With no harness known, any host will do.
 
-    A host that hasn't reported it, or reports it needs auth or is missing, is passed over:
-    a worker started there stalls without a runner.
+    A host that reports the harness missing or needing auth is passed over: a worker started
+    there stalls without a runner. A host that hasn't reported it yet is kept, as the web
+    composer does, so a freshly connected host isn't mistaken for an unusable one.
     """
     from omnigent.harness_availability import reported_harness_availability
 
     if harness is None:
         return True
-    return reported_harness_availability(harness, host.configured_harnesses)[0] is True
+    return reported_harness_availability(harness, host.configured_harnesses)[0] is not False
 
 
 def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
@@ -385,6 +386,19 @@ def _is_placement_stuck_reason(value: object) -> bool:
 
     return value == OWN_WORK_NO_HOST_REASON or (
         isinstance(value, str) and value.startswith(NO_HARNESS_HOST_REASON_PREFIX)
+    )
+
+
+def _runs_on_owned_hosts(project: Project) -> bool:
+    """Whether a project's workers are placed on the owner's own hosts."""
+    from omnigent.factory.session_overlay import SANDBOX_HOST_CHOICE
+    from omnigent.omni_agents import agent_block
+
+    config = project.config
+    return (
+        agent_block(config) is not None
+        and config.get("host_type") != "managed"
+        and config.get("host_id") != SANDBOX_HOST_CHOICE
     )
 
 
@@ -975,8 +989,9 @@ class TicketWorkers:
         placement = await asyncio.to_thread(
             _task_placement, self._app, self._factory, project, ticket, harness
         )
-        if placement is None:
-            # Fail at once with the reason, not on a host that can't run the harness.
+        if placement is None and _runs_on_owned_hosts(project):
+            # Fail at once with the reason, not on a host that can't run the harness. Sandbox
+            # projects and non-agent projects never place on the owner's hosts, so they skip this.
             reason = await asyncio.to_thread(_no_usable_host_reason, self._app, project, harness)
             if reason is not None:
                 _logger.info("Not starting a worker for %s: %s", ticket.id, reason)

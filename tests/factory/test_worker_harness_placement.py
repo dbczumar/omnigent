@@ -87,7 +87,10 @@ def test_with_no_harness_known_the_first_live_host_still_takes_the_task(
 def test_no_owned_host_that_can_run_the_harness_leaves_the_task_unplaced(
     every_host_live: None,
 ) -> None:
-    hosts = [_host("stale", {"codex-native": False}), _host("unreported", None)]
+    hosts = [
+        _host("stale", {"codex-native": False}),
+        _host("auth", {"codex-native": "needs-auth"}),
+    ]
 
     placement = ticket_workers._task_placement(
         _app(hosts), _factory(), _project(), None, CODEX_NATIVE_CODING_AGENT.harness
@@ -104,7 +107,7 @@ def test_a_host_counts_for_a_harness_only_when_it_reports_it_ready() -> None:
     )
     assert not ticket_workers._host_runs_harness(_host("h", {"codex-native": False}), harness)
     assert not ticket_workers._host_runs_harness(_host("h", {"claude-native": True}), harness)
-    assert not ticket_workers._host_runs_harness(_host("h", None), harness)
+    assert ticket_workers._host_runs_harness(_host("h", None), harness)
     assert ticket_workers._host_runs_harness(_host("h", None), None)
 
 
