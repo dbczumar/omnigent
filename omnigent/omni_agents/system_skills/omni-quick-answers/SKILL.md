@@ -14,6 +14,6 @@ Answer a question, advice or a lookup you can answer yourself in your reply, wit
 ## A helper that reports late
 If a helper reports after you've answered, add nothing, or at most one line saying what's new. Never repeat or reword the answer you already gave.
 
-A change to work you did here is done here too, with nothing recorded. A change to a task already recorded goes on that task, as the `omni-hand-off` skill says.
+A small change to work you did here is done here too, with nothing recorded; a bigger follow-up, or any change to a recorded task, goes as the `omni-hand-off` skill says.
 
 A person who says "track this" wants a task: hand it off as the `omni-hand-off` skill says.

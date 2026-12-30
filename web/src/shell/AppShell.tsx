@@ -1242,6 +1242,8 @@ function AppShellImpl() {
     !chatIsRouteSession || approvalsReadOnly || !isEditorLevel(permissionLevel),
   );
   const terminalFirst = sessionLabels["omnigent.ui"] === "terminal";
+  // The terminal view takes the pane, so the chat's orb and the frost that hangs with it stay off.
+  const terminalViewOpen = terminalFirst && panelOpen;
   const {
     terminals,
     agentTerminal,
@@ -4017,7 +4019,7 @@ function AppShellImpl() {
                     agentSettingsTo={header.agentSettingsTo}
                     agentThreadId={header.agentThreadId}
                     leadPortrait={
-                      headerThreadAgent ? (
+                      terminalViewOpen ? undefined : headerThreadAgent ? (
                         <FactoryLeadPortrait
                           name={headerThreadAgent.name}
                           agentName={header.activeSession?.agentName}

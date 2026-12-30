@@ -67,6 +67,7 @@ from omnigent.factory.work_rules import (
     software_template,
     work_rules_fingerprint,
 )
+from omnigent.factory.worker_shipping import ships_prs
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import MANAGER_ACTS_AS_OWNER_WARNING, agent_block, runs_as_owner
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ, canonical_grantee_id
@@ -122,6 +123,8 @@ class FactorySettingsChange(BaseModel):
     max_concurrent_helpers: StrictInt | None = None
     # The settings store checks each repo and the total size.
     repo_attribution: RepoAttribution | None = None
+    # Owner-only: the project's ticket workers push and merge their own reviewed PR.
+    workers_ship_prs: StrictBool | None = None
 
     @field_validator("work_rules", mode="before")
     @classmethod
@@ -163,6 +166,7 @@ def settings_view(
         "ticket_filters": True,
         "ticket_action_filters": {"needs": ["you", "input"], "unknown_counts": True},
         "ticket_filter_groups": list(filter_groups()),
+        "workers_ship_prs": ships_prs(settings),
     }
     if caller.is_owner and isinstance(rules, WorkRules):
         view["approval_limits"] = {

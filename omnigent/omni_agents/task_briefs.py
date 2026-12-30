@@ -26,6 +26,7 @@ from omnigent.factory.asks import ASK_EVENT, QUESTION, needs_human
 from omnigent.factory.background import background_scope
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL
 from omnigent.factory.stages import DONE, Stages, project_stages
+from omnigent.factory.stall import without_wait
 from omnigent.factory.sub_tasks import (
     SubTask,
     TaskProgress,
@@ -526,7 +527,14 @@ class TaskBriefs:
             }
             if current is not None:
                 payload["previous_stage"] = current.snapshot()
-            return TicketChange(stage_id=done.id, latest_update=text, payload=payload)
+            # The dropped wait stays out of payload changes: the close line already says why.
+            labels = without_wait(locked.labels)
+            return TicketChange(
+                stage_id=done.id,
+                labels=labels if labels != locked.labels else None,
+                latest_update=text,
+                payload=payload,
+            )
 
         written = self._factory.tickets.edit_ticket(project.id, task.id, actor=actor, edit=edit)
         if written is None or not written[1]:

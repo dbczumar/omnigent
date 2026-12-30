@@ -283,21 +283,66 @@ def ticket_workers(
 
     :param links: The newest links per ticket, as ``card_session_ids`` returns them.
     """
-    sessions, readable = _linked_sessions(caller, access, _candidates(dict(links)))
-    now = now_epoch()
-    found: dict[str, TicketWorkers] = {}
-    for ticket_id, session_ids in links.items():
-        shown = [session_id for session_id in session_ids if session_id in readable]
-        running = [
-            sessions[session_id]
-            for session_id in shown
-            if _agent_state(sessions[session_id], now) == "running"
-        ]
-        found[ticket_id] = TicketWorkers(
-            session_ids=shown,
-            running=bool(running),
-            step=next((step for session in running if (step := session_step(session))), None),
+    found = boards_ticket_workers(caller.principal_id, access, {caller.project.id: links})
+    return {ticket_id: workers for (_board, ticket_id), workers in found.items()}
+
+
+def boards_ticket_workers(
+    principal_id: str | None,
+    access: FactoryAccess,
+    links: Mapping[str, Mapping[str, list[str]]],
+) -> dict[tuple[str, str], TicketWorkers]:
+    """:func:`ticket_workers` for several boards' tickets, by ``(board id, ticket id)``.
+
+    The sessions and their access are read once for every board, so a list spanning many
+    boards costs no more reads than one board's cards.
+
+    :param links: Each board's newest links per ticket, as ``card_session_ids`` returns them.
+    """
+    candidates = {board: _candidates(dict(board_links)) for board, board_links in links.items()}
+    sessions = (
+        access.conversation_store.get_conversations(
+            list(dict.fromkeys(sid for ids in candidates.values() for sid in ids)),
+            label_keys=(LATEST_ACTIVITY_ERROR_LABEL_KEY, PROJECT_IDENTITY_LABEL_KEY),
         )
+        if any(candidates.values())
+        else {}
+    )
+    # Top-level sessions filed on the board that links them, as one board's cards count them.
+    eligible = {
+        board: {
+            sid
+            for sid in ids
+            if (session := sessions.get(sid)) is not None
+            and session.parent_conversation_id is None
+            and parse_id(session.project_id) == parse_id(board)
+        }
+        for board, ids in candidates.items()
+    }
+    readable = _readable(
+        access,
+        principal_id,
+        [sessions[sid] for sid in dict.fromkeys(sid for ids in eligible.values() for sid in ids)],
+    )
+    now = now_epoch()
+    found: dict[tuple[str, str], TicketWorkers] = {}
+    for board, board_links in links.items():
+        for ticket_id, session_ids in board_links.items():
+            shown = [
+                session_id
+                for session_id in session_ids
+                if session_id in readable and session_id in eligible[board]
+            ]
+            running = [
+                sessions[session_id]
+                for session_id in shown
+                if _agent_state(sessions[session_id], now) == "running"
+            ]
+            found[(board, ticket_id)] = TicketWorkers(
+                session_ids=shown,
+                running=bool(running),
+                step=next((step for session in running if (step := session_step(session))), None),
+            )
     return found
 
 
