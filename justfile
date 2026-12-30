@@ -315,7 +315,8 @@ lint base="": _ensure-uv
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "{{base}}" ]; then
-        uv run --no-sync pre-commit run --from-ref "$(git merge-base "{{base}}" HEAD)" --to-ref HEAD
+        from=$(git merge-base "{{base}}" HEAD)
+        uv run --no-sync pre-commit run --from-ref "$from" --to-ref HEAD
     else
         uv run --no-sync pre-commit run
     fi
