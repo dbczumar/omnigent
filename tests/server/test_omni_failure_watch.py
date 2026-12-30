@@ -75,6 +75,7 @@ from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import (
     PENDING_INPUT_RESPONSE_ID,
     PROJECT_IDENTITY_LABEL_KEY,
+    RUNNER_LIVENESS_TTL_S,
     STARTUP_LABEL,
 )
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
@@ -642,7 +643,7 @@ _UNKNOWN_REASON = "its runner stopped answering mid-turn"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("start", ["stale_runner", "no_runner"])
+@pytest.mark.parametrize("start", ["stale_runner", "cleared_heartbeat", "no_runner"])
 async def test_an_urgent_worker_reading_unknown_is_asked_and_restarted_only_past_the_grace(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -650,11 +651,12 @@ async def test_an_urgent_worker_reading_unknown_is_asked_and_restarted_only_past
 ) -> None:
     ctx = await _ticket_with_worker(client_for, db_uri, urgent=True)
     now = time.time()
-    # A stale heartbeat grace runs from the runner's last heartbeat; a worker with no runner
-    # yet runs from its creation, which is no later than this moment.
+    # The allowance starts when a stale heartbeat went stale, when a cleared heartbeat's worker
+    # last wrote, and when a worker with no runner was created; each is no later than now.
     anchor = int(now) - 100 if start == "stale_runner" else int(now)
-    if start == "stale_runner":
+    if start != "no_runner":
         assert ctx.conversations.set_runner_id(ctx.worker, "runner-1")
+    if start == "stale_runner":
         ctx.conversations.touch_runner_liveness(["runner-1"], anchor)
     ctx.conversations.set_session_live_status(ctx.worker, "running")
     delivery = _RecordingDelivery()
@@ -665,7 +667,8 @@ async def test_an_urgent_worker_reading_unknown_is_asked_and_restarted_only_past
     assert delivery.sent == [] and _ticket_texts(ctx) == []
     assert not {"needs-human", URGENT_ASK_LABEL, STUCK_LABEL} & _ticket_flags(ctx)
 
-    clock[0] = anchor + STRANDED_AFTER_SECONDS + 1
+    since = anchor + RUNNER_LIVENESS_TTL_S if start == "stale_runner" else anchor
+    clock[0] = since + STRANDED_AFTER_SECONDS + 1
     await watch.check_once()
     assert [target for target, _ in delivery.sent] == [ctx.lead_session]
     texts = _ticket_texts(ctx)
