@@ -711,7 +711,11 @@ def list_tasks(
     }
     done_since = now - max(done_days, 0) * DAY_SECONDS
     from omnigent.omni_agents.hand_off_link import asking_of, hand_off_waiting, linked_receiver
-    from omnigent.omni_agents.hand_offs import hand_off_stall_reason, hand_off_view
+    from omnigent.omni_agents.hand_offs import (
+        hand_off_sent_at,
+        hand_off_stall_reason,
+        hand_off_view,
+    )
 
     sessions = factory.conversation_store
     from omnigent.factory.task_approvals import pending_approvals
@@ -774,7 +778,9 @@ def list_tasks(
         if hand_off is not None and hand_off["stalled"] and row["stuck_reason"] is None:
             # The failure watch labels it within a pass; the list says so already.
             row["stuck"] = True
-            row["stuck_reason"] = hand_off_stall_reason(hand_off["agent"], now - ticket.created_at)
+            row["stuck_reason"] = hand_off_stall_reason(
+                hand_off["agent"], now - hand_off_sent_at(ticket)
+            )
         row["task_project"] = _task_project(ticket, visible_by_id)
         _with_progress(
             row,

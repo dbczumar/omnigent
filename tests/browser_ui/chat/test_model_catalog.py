@@ -175,7 +175,7 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     chat.update_session(model_override="openai/gpt-5.5")
     page.goto(chat.url)
     _open_models(page)
-    # The models sit in the top-level menu, which is the scroll container.
+    # The models sit in the top-level menu.
     menu = page.get_by_test_id("composer-agent-menu")
     expect(menu.get_by_role("menuitem", name="OpenAI 5")).to_have_attribute(
         "aria-expanded", "true"
@@ -198,8 +198,9 @@ def test_long_catalog_groups_by_creator_and_searches_by_keyboard(
     )
     assert abs(label_left - row_left) < 0.5, (label_left, row_left)
 
-    # The menu keeps its height cap, and search stays reachable after scrolling.
-    scrolled = menu.evaluate(
+    # The menu keeps its height cap, and search stays reachable after scrolling the
+    # models, which scroll inside it below a pinned Harness row.
+    scrolled = menu.get_by_test_id("composer-agent-config-menu").evaluate(
         "element => { element.scrollTop = element.scrollHeight; return element.scrollTop; }"
     )
     assert scrolled > 0

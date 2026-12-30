@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import time
@@ -905,8 +906,7 @@ _LONG_REPLY = "\n\n".join(
 
 # How far above the transcript's end the reader sits: the reply's lines pass under the tray row.
 _SCROLLED_UP_PX = 300
-# The page background in the light theme, which the tray row shows between its chips.
-_PAGE_BACKGROUND = (255, 255, 255)
+# How far a sampled pixel's channels may stray from the page background's.
 _PAGE_BACKGROUND_TOLERANCE = 6
 
 # The scroller of the first reply, marked for the test.
@@ -927,7 +927,9 @@ _MARK_SCROLLER_JS = """() => {
 }"""
 
 # The tray row's box, the gap points in it that no chip covers (relative to the row), what the
-# hit test returns at each, and the reply text whose line boxes sit inside the row.
+# hit test returns at each, the reply text whose line boxes sit inside the row, the composer
+# card's top edge and radius, the reply text under the card's corner notches, and the page
+# background.
 _TRAY_GAPS_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
   const row = tray.getBoundingClientRect();
@@ -955,37 +957,123 @@ _TRAY_GAPS_JS = """() => {
       });
     }
   }
-  const textUnderRow = [];
-  const bubbles = assistantReplies();
-  for (const bubble of bubbles) {
-    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      for (const box of range.getClientRects()) {
-        const overlaps = box.bottom > row.top && box.top < row.bottom;
-        if (overlaps && box.right > row.left && box.left < row.right) {
-          textUnderRow.push(node.textContent.slice(0, 40));
+  // The reply text whose line boxes overlap the band from top to bottom, within the given spans.
+  const textBetween = (top, bottom, spans = [[row.left, row.right]]) => {
+    const found = [];
+    for (const bubble of assistantReplies()) {
+      const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        for (const box of range.getClientRects()) {
+          const overlaps = box.bottom > top && box.top < bottom;
+          if (overlaps && spans.some(([left, right]) => box.right > left && box.left < right)) {
+            found.push(node.textContent.slice(0, 40));
+          }
         }
       }
     }
-  }
+    return found;
+  };
+  // The composer card's top edge and corner radius: the band under the row ends at the corners.
+  const card = document.querySelector('[data-composer-card]');
+  const cardBox = card.getBoundingClientRect();
+  const radius = parseFloat(getComputedStyle(card).borderTopLeftRadius);
   return {
     row: { left: row.left, top: row.top, width: row.width, height: row.height },
     gaps,
-    textUnderRow,
+    textUnderRow: textBetween(row.top, row.bottom),
+    card: { left: cardBox.left, top: cardBox.top, width: cardBox.width, radius },
+    // Only the notches count: text under the card's straight middle would make the probe moot.
+    textUnderBand: textBetween(row.bottom, cardBox.top + radius, [
+      [cardBox.left, cardBox.left + radius + 4],
+      [cardBox.right - radius - 4, cardBox.right],
+    ]),
     background: getComputedStyle(tray).backgroundColor,
+    pageBackground: getComputedStyle(document.body).backgroundColor,
   };
 }"""
 
 
+def _css_rgb(css: str) -> tuple[int, int, int]:
+    """The red, green and blue of an opaque computed ``rgb()`` colour."""
+    match = re.fullmatch(
+        r"rgba?\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)(?:,\s*[\d.]+)?\)",
+        css.strip(),
+    )
+    assert match, f"not an rgb colour: {css}"
+    return tuple(round(float(channel)) for channel in match.groups())  # type: ignore[return-value]
+
+
+def _band_points(row: dict, card: dict) -> list[tuple[float, float]]:
+    """Pixel centres between the tray row's bottom and the composer card's rounded top corners.
+
+    Above the card's top edge every point is outside the card. Below it, only the corner notches
+    are outside the card's painted rounded shape, so the points are taken from those notches.
+    """
+    radius = card["radius"]
+    row_bottom = row["top"] + row["height"]
+    left, right = row["left"], row["left"] + row["width"]
+    points: list[tuple[float, float]] = []
+    y = row_bottom + 0.5
+    while y < card["top"]:
+        points += [(x + 0.5, y) for x in range(int(left) + 1, int(right) - 1, 2)]
+        y += 2
+    card_left, card_right = card["left"], card["left"] + card["width"]
+    centres = {
+        "left": (card_left + radius, card["top"] + radius),
+        "right": (card_right - radius, card["top"] + radius),
+    }
+    for py in range(math.floor(max(row_bottom, card["top"])), math.ceil(card["top"] + radius)):
+        for px in range(math.floor(card_left), math.ceil(card_right)):
+            cx, cy = (px + 0.5, py + 0.5)
+            if cy >= card["top"] + radius:
+                continue
+            if card_left + radius <= cx <= card_right - radius:
+                continue
+            centre = centres["left"] if cx < card_left + radius else centres["right"]
+            # The card's glass casts a faint shadow a few pixels past its edge, which the card
+            # paints over the page and which is not chat text, so only the deeper notch is probed.
+            if math.hypot(cx - centre[0], cy - centre[1]) > radius + 4.0:
+                points.append((cx, cy))
+    return points
+
+
+def _pixels_off_background(
+    page: Page,
+    clip: dict,
+    points: list[tuple[float, float]],
+    background: tuple[int, int, int],
+) -> list[tuple[tuple[float, float], tuple[int, int, int]]]:
+    """The points, in CSS pixels, whose screenshot pixel is not the page background."""
+    shot = Image.open(io.BytesIO(page.screenshot(clip=clip))).convert("RGB")
+    scale = shot.width / clip["width"]
+    bad = []
+    for x, y in points:
+        pixel = shot.getpixel(
+            (
+                min(int((x - clip["x"]) * scale), shot.width - 1),
+                min(int((y - clip["y"]) * scale), shot.height - 1),
+            )
+        )
+        if any(
+            abs(channel - expected) > _PAGE_BACKGROUND_TOLERANCE
+            for channel, expected in zip(pixel, background, strict=True)
+        ):
+            bad.append(((x, y), pixel))
+    return bad
+
+
 @_PHONE
+@pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.timeout(300)
 def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
-    page: Page, tray_server: tuple[str, str]
+    page: Page, tray_server: tuple[str, str], theme: str
 ) -> None:
     base_url, db_uri = tray_server
     session_id = _seed_busy_agent(base_url, db_uri)
+    # The app follows the system colour scheme unless the person picked one.
+    page.emulate_media(color_scheme=theme)
     seed_committed_items(
         session_id,
         [
@@ -1016,6 +1104,9 @@ def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
         f"{len(_MANY_TASK_TITLES)} running", timeout=60_000
     )
     expect(page.get_by_text("Paragraph 12:")).to_be_attached(timeout=60_000)
+    assert page.evaluate("document.documentElement.classList.contains('dark')") == (
+        theme == "dark"
+    ), "the app did not take the requested colour scheme"
     assert page.evaluate(_MARK_SCROLLER_JS), "no scrolling transcript holds the reply"
     page.evaluate(
         """(offset) => {
@@ -1037,48 +1128,42 @@ def test_phone_tray_row_covers_a_long_reply_scrolled_under_it(
     )
     geometry = page.evaluate(_TRAY_GAPS_JS)
     row = geometry["row"]
-    print(f"row={row} background={geometry['background']}")
+    card = geometry["card"]
+    background = _css_rgb(geometry["pageBackground"])
+    print(f"row={row} card={card} background={geometry['background']} page={background}")
     print(f"text under row: {geometry['textUnderRow']}")
+    print(f"text under band: {geometry['textUnderBand']}")
     hits = geometry["gaps"]
     assert hits, "no uncovered point in the tray row to sample"
     assert geometry["textUnderRow"], "no reply text sits behind the tray row; the probe is moot"
 
     # What the reader sees: the pixels between and past the chips must be the page background.
-    shot = Image.open(
-        io.BytesIO(
-            page.screenshot(
-                clip={
-                    "x": row["left"],
-                    "y": row["top"],
-                    "width": row["width"],
-                    "height": row["height"],
-                }
-            )
-        )
-    ).convert("RGB")
-    scale = shot.width / row["width"]
-    showing_text = [
-        (
-            gap,
-            shot.getpixel(
-                (
-                    min(int(gap["x"] * scale), shot.width - 1),
-                    min(int(gap["y"] * scale), shot.height - 1),
-                )
-            ),
-        )
-        for gap in hits
-    ]
-    bad = [
-        (gap, pixel)
-        for gap, pixel in showing_text
-        if any(
-            abs(channel - expected) > _PAGE_BACKGROUND_TOLERANCE
-            for channel, expected in zip(pixel, _PAGE_BACKGROUND, strict=True)
-        )
-    ]
-    print(f"gap points={len(hits)} not page background={len(bad)} first={bad[:3]}")
-    assert not bad, f"reply text shows in the tray row's gaps: {bad[:5]}"
+    row_points = [(row["left"] + gap["x"], row["top"] + gap["y"]) for gap in hits]
+    row_clip = {"x": row["left"], "y": row["top"], "width": row["width"], "height": row["height"]}
+    row_bad = _pixels_off_background(page, row_clip, row_points, background)
+    print(f"gap points={len(row_points)} not page background={len(row_bad)} first={row_bad[:3]}")
+
+    # The band from the row's bottom to the card's corner reach, outside the card's painted
+    # corners: with the tray row extended behind the card, the reader sees the page background.
+    band_bottom = card["top"] + card["radius"]
+    band_clip = {
+        "x": row["left"],
+        "y": row["top"] + row["height"],
+        "width": row["width"],
+        "height": band_bottom - (row["top"] + row["height"]),
+    }
+    band_points = _band_points(row, card)
+    assert band_points, "no point between the tray row and the composer card's corners"
+    assert geometry["textUnderBand"], (
+        "no reply text sits under the card's corners; the probe is moot"
+    )
+    band_bad = _pixels_off_background(page, band_clip, band_points, background)
+    print(
+        f"band points={len(band_points)} not page background={len(band_bad)} first={band_bad[:3]}"
+    )
+
+    assert not row_bad, f"reply text shows in the tray row's gaps: {row_bad[:5]}"
+    assert not band_bad, f"reply text shows at the composer card's top corners: {band_bad[:5]}"
 
 
 @pytest.mark.browser_context_args(
