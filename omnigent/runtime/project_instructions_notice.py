@@ -285,6 +285,7 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
         launch_sections,
         _section_keys(launch_sections),
         removed,
+        whole_text=update.startswith(_WHOLE_TEXT_NOTICES),
     )
     closing = [closing_line] if closing_line else []
     whole = "\n\n".join([*update_binding, *merged, *closing])
@@ -302,6 +303,8 @@ def _merge_into_launch(
     launch_sections: list[str],
     launch_keys: list[tuple[str, str] | None],
     removed: list[str],
+    *,
+    whole_text: bool,
 ) -> list[str]:
     """The launch sections in their place, each replaced by the update's section under its key.
 
@@ -312,10 +315,12 @@ def _merge_into_launch(
     the update carries first.
 
     :param removed: The titles from the update's no-longer-apply line, see :func:`_removal_title`.
+    :param whole_text: The update is the whole text as it now stands, so the launch sections it
+        doesn't carry are gone.
     """
-    if _repeats(update_keys) or (_repeats(launch_keys) and update_sections):
-        # Sections can't be matched one to one when a key repeats. compose resends the whole
-        # text then, so the update's sections are the text.
+    if whole_text or _repeats(update_keys) or (_repeats(launch_keys) and update_sections):
+        # A repeated key can't be matched one to one. compose resends the whole text when the
+        # launch repeats a key, so the update's sections are the text here too.
         return [s for s in update_sections if not _is_binding(s)]
     update_has_binding = any(_is_binding(s) for s in update_sections)
     # A bare "##" in the update has lost its intro, so it replaces the launch's intro too.
@@ -410,6 +415,12 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     return _binding_first(_with_parents(current, keys, changed)), tail
 
 
+# Updates that carry the whole text, not a change to it: the text as it now stands, or none.
+_WHOLE_TEXT_NOTICES = (
+    PROJECT_INSTRUCTIONS_SESSION_START_NOTICE,
+    PROJECT_INSTRUCTIONS_REMOVED_NOTICE,
+)
+
 # Opens the line that names the sections an update removed. Each name is a JSON string, so a
 # title with a quote in it still reads back as one name.
 _REMOVED_LINE_LEAD = "These sections Omnigent supplied earlier no longer apply: "
@@ -429,12 +440,23 @@ def _removal_title(key: tuple[str, str], titles: list[str]) -> str:
 
 
 def _split_removed(text: str) -> tuple[str, str, list[str]]:
-    """*text* without its no-longer-apply line, that line, and the titles it names."""
+    """*text* without its no-longer-apply line, that line, and the titles it names.
+
+    The line counts only as one paragraph ending in a list of strings. Guidance that quotes
+    the lead without that shape is text, so it can't fail the hook.
+    """
     start = text.rfind(_REMOVED_LINE_LEAD)
     if start == -1 or (start > 0 and not text[:start].endswith("\n\n")):
         return text, "", []
     line = text[start:]
-    names = json.loads("[" + line[len(_REMOVED_LINE_LEAD) : -1] + "]")
+    if "\n" in line or not line.endswith("."):
+        return text, "", []
+    try:
+        names = json.loads("[" + line[len(_REMOVED_LINE_LEAD) : -1] + "]")
+    except ValueError:
+        return text, "", []
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return text, "", []
     return text[:start].rstrip("\n"), line, names
 
 
