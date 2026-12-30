@@ -353,3 +353,41 @@ def test_phone_agent_chat_switches_harness_from_its_menu(
     expect(menu).to_be_focused()
     after = httpx.get(f"{base_url}/v1/sessions/{thread_id}", timeout=20.0).json()["agent_id"]
     assert after != before
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_agent_with_no_host_names_it_first_and_keeps_its_harness_in_its_menu(
+    page: Page, agent_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = agent_server
+    name = "Weekly release checker"
+    response = httpx.post(f"{base_url}/v1/omni-agents", json={"name": name}, timeout=20.0)
+    response.raise_for_status()
+    agent = dict(response.json())
+    project = httpx.get(f"{base_url}/v1/projects/{agent['project_id']}", timeout=20.0).json()
+    page.goto(f"{base_url}/?project={project['name']}")
+    close = page.get_by_role("button", name="Close sidebar")
+    landing = page.get_by_test_id("agent-landing-no-host")
+    expect(close.or_(landing).first).to_be_visible(timeout=60_000)
+    if close.is_visible():
+        close.click()
+    expect(landing).to_contain_text(f"{name} needs a computer to work on", timeout=30_000)
+    expect(page.locator(_TITLE)).to_contain_text(name, timeout=30_000)
+    shots = os.environ.get("PHONE_AGENT_TITLE_SCREENSHOT_DIR")
+    if shots:
+        page.screenshot(path=str(Path(shots) / "no-host.png"))
+    # The bar keeps no harness button of its own: ⋯ carries it.
+    expect(page.get_by_test_id("new-chat-landing-agent-select")).to_be_hidden(timeout=30_000)
+    selector = f"{_TITLE} > :nth-child(2)"
+    page.wait_for_function(f"() => ({_SHOWN})({selector!r}) === 'shown'", timeout=10_000)
+    prefix, given = page.evaluate(f"(args) => ({_PREFIX_FITS})(args)", [selector, _NAME_MIN_CHARS])
+    assert given >= prefix, (
+        f"{given}px of {name!r} shows, {prefix}px needed for {_NAME_MIN_CHARS} characters;"
+        f" bar: {page.evaluate(_BAR)}"
+    )
+    page.get_by_test_id("header-landing-actions").click()
+    entry = page.get_by_test_id("header-harness-entry")
+    expect(entry).to_be_visible(timeout=10_000)
+    if shots:
+        page.screenshot(path=str(Path(shots) / "no-host-menu.png"))

@@ -102,6 +102,13 @@ async def test_an_agent_boards_coordinator_coordinates_and_its_workers_do_the_wo
     assert coordinator is not None
     policy = policy_store.get(coordinator_tools_policy_id(coordinator.id), coordinator.id)
     assert policy is not None and policy.enabled
+    # A coordinator that kept running through a deploy, started before the allowlist was,
+    # gets it on the board's next write without being restarted.
+    release_coordinator_tools(policy_store, coordinator.id)
+    project = factory.project(project_id)
+    assert await TicketWorkers(app, factory).keep_coordinator(project) is None
+    assert factory.live_router_session(project).id == coordinator.id
+    assert policy_store.get(coordinator_tools_policy_id(coordinator.id), coordinator.id)
 
     conversations = SqlAlchemyConversationStore(db_uri)
     as_coordinator = _as_session(db_uri, coordinator.id)
