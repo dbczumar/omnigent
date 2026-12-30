@@ -195,9 +195,9 @@ describe("ComposerAddMenu's placement", () => {
     return wrapper.style.transform;
   }
 
-  it("spans the composer card, just above it, in a main window", async () => {
+  it("sits just above the composer card, capped at 320px wide, in a main window", async () => {
     const menu = openInCard();
-    expect(menu).toHaveStyle({ width: "640px" });
+    expect(menu).toHaveStyle({ width: "320px" });
     // Its bottom edge sits on the card's top (40), not on the trigger (400).
     expect(await placement(menu)).toMatch(/, 34px\)$/);
   });

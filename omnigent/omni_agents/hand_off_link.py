@@ -173,17 +173,18 @@ def _receiver_for(
 
     Boards count their own numbers, so the number can't be the key: the receiver is the
     board's ticket filed from the chat, or for its thread, after the hand-off. When the
-    acknowledgement names a number, only that candidate counts. Without one, a candidate is
-    taken only when it is the one receiver no other hand-off of the chat is linked to.
+    acknowledgement names a number, only that candidate counts. Without one, including when the
+    agent filed its ticket but never replied in the chat, a candidate is taken only when it is
+    the one receiver no other hand-off of the chat is linked to.
     """
     hand_off = _hand_off_of(factory, sender)
-    if hand_off is None or acknowledged is None:
+    if hand_off is None:
         return None
     chat_id, thread_id, board_id = hand_off
     candidates = _board_candidates(factory, board_id, chat_id, thread_id, sender.created_at)
     if not candidates:
         return None
-    named = _named_number(acknowledged)
+    named = _named_number(acknowledged) if acknowledged is not None else None
     if named is not None:
         return next((ticket for ticket in candidates if ticket.number == named), None)
     taken = _taken_by_others(factory, sender, chat_id, board_id)
@@ -279,20 +280,41 @@ def linked_receiver(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
     return _linked(factory, sender)
 
 
-def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | None:
-    """A reference to *receiver* while it waits on a person in an open stage, else ``None``.
+#: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.
+_ASKING_SUB_TASKS = 20
 
-    The chat's row points at the asking ticket instead of repeating its question.
-    """
-    if not _has(receiver, NEEDS_HUMAN_LABEL):
+
+def _open_ask_ref(factory: FactoryRuntime, ticket: Ticket) -> dict[str, str] | None:
+    if not _has(ticket, NEEDS_HUMAN_LABEL):
         return None
-    board = factory.project(receiver.project_id, refresh_gate=False)
+    board = factory.project(ticket.project_id, refresh_gate=False)
     if board is None:
         return None
-    stage = project_stages(factory_settings(board.config)).get(receiver.stage_id)
+    stage = project_stages(factory_settings(board.config)).get(ticket.stage_id)
     if stage is None or stage.is_complete:
         return None
-    return {"project_id": receiver.project_id, "ticket_id": receiver.id}
+    return {"project_id": ticket.project_id, "ticket_id": ticket.id}
+
+
+def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | None:
+    """A reference to the ticket waiting on a person for *receiver*, else ``None``.
+
+    That is *receiver* itself or one of its open sub-tasks, since the receiving agent often
+    asks on the sub-task it is working. The chat's row points at the asking ticket instead
+    of repeating its question.
+    """
+    own = _open_ask_ref(factory, receiver)
+    if own is not None:
+        return own
+    family = factory.tickets.get_family(receiver.project_id, receiver.id)
+    if family is None:
+        return None
+    for ref in family.children[:_ASKING_SUB_TASKS]:
+        child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
+        asking = _open_ask_ref(factory, child) if child is not None else None
+        if asking is not None:
+            return asking
+    return None
 
 
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:

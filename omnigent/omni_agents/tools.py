@@ -165,7 +165,8 @@ class TaskRecord(BaseModel):
         max_length=_DESCRIPTION_MAX_CHARS,
         description=(
             "Anything more they said: context, constraints, answers to questions, and the "
-            "defaults you chose for anything they left open, each as a plain sentence."
+            "defaults you chose for anything they left open, each as a plain sentence the "
+            'person would say, never under a label such as "Default assumed:".'
         ),
     )
     handed_to: str | None = Field(
@@ -174,7 +175,8 @@ class TaskRecord(BaseModel):
         max_length=64,
         description=(
             f"The id of the agent from {AGENT_LIST_TOOL_NAME} that does this task, when it "
-            "isn't you. Left out, your own workers do it."
+            "isn't you. Left out, your own workers do it. This call sends that agent the "
+            "request, so don't send it again."
         ),
     )
     asked_by_session: str | None = Field(
@@ -182,7 +184,8 @@ class TaskRecord(BaseModel):
         pattern=r"^[0-9a-f]{32}$",
         description=(
             "When another agent's message asked for this, the session id from that "
-            "message's header, so the task names that agent and you can tell it later."
+            "message's header, so the task names that agent and you can tell it later. "
+            "Never write the id in details."
         ),
     )
     category: str | None = Field(
@@ -253,8 +256,10 @@ _SCHEMA = {
     "description": (
         "Record a task someone gave this Omni Agent, as one ticket on the agent's board. "
         "Returns the ticket's id, number and title, and `reply`: the one hand-off line to "
-        "send back. On the person's first task, if someone else manages the agent, `notice` "
-        "is the privacy note the chat already shows them. With `handed_to`, the task is "
+        "send back as is, adding no task number. Never say the task exists before this "
+        "returns its number. On the person's first task, if someone else manages the agent, "
+        "`notice` is the privacy note the chat already shows them; don't repeat it. With "
+        "`handed_to`, the task is "
         "labeled for that agent and "
         "the request is sent into the person's thread with it (`handed_to.session_id`), "
         "starting a turn there; `delivered` is false, and `reply` says why, when it "
@@ -271,7 +276,9 @@ _MANDATE_SCHEMA = {
         "Agent's mandate, leaving the rest as it is. The mandate holds standing rules "
         f"only, in about {MANDATE_TARGET_TOKENS:,} tokens. Returns its new size, and a "
         "`note` when it's over that target, and `saved`: false when it was proposed for "
-        "a person to accept instead. Managers see each change in the mandate's history "
+        "a person to accept instead. Never rewrite the whole text. Over the target, tidy "
+        "it before adding more: merge rules that overlap and move procedures, reference "
+        "material and facts into memory. Managers see each change in the mandate's history "
         "and can undo it. Only a Manager can change it: in a person's chat, that person; "
         "on a task, the person it's for. Otherwise it's refused. Only works in an Omni "
         "Agent's sessions."
@@ -506,8 +513,8 @@ _SCALE_UP_SCHEMA = {
         "mandate. The task keeps its sub-tasks and links to the project. One way only, "
         "and calling it again returns the same project. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
-        "already was a project. Needs Manager access; only works in an Omni Agent's "
-        "sessions."
+        "already was a project. Never try to undo it or remove the task's `project` "
+        "label. Needs Manager access; only works in an Omni Agent's sessions."
     ),
     "inputSchema": TaskScaleUp.model_json_schema(),
 }
@@ -521,7 +528,10 @@ _SOURCES_SCHEMA = {
         "that isn't, GitHub's waiting pull requests as `items`, and `summary`, one line "
         "naming what's connected. Read chat and calendar through the MCP tools `via` "
         "names. Call it first when the owner asks to be caught up or what's on their "
-        "plate. Only works in the owner's own chats and runs on an Omni Agent."
+        "plate. A board read whose result has `owner_sources` already ran this check for "
+        "the turn: use that, and call this once only when it's marked unavailable. Name "
+        "each source you couldn't read with its `how_to_connect`. Only works in the "
+        "owner's own chats and runs on an Omni Agent."
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
 }

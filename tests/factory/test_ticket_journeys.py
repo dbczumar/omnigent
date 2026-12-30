@@ -3641,3 +3641,33 @@ async def test_old_ask_events_have_no_options(board: Any) -> None:
     detail = await board.request("GET", "/" + ticket.id)
     assert detail["ask"]["options"] == []
     assert (await board.request("GET"))["data"][0]["ask"]["options"] == []
+
+
+async def test_a_related_ticket_on_another_board_is_listed_for_whoever_can_read_it(
+    board: Any, db_uri: str
+) -> None:
+    other_board = await _project(board.client, db_uri)
+    elsewhere = await board.client.post(
+        f"/v1/projects/{other_board}/tickets",
+        headers=AS_ALICE,
+        json={"title": "On my other board"},
+    )
+    assert elsewhere.status_code == 200, elsewhere.text
+    here = await board.request("POST", title="Here")
+    ticket = await board.request("POST", title="Linked from both")
+    gone = uuid.uuid4().hex
+    await board.request(
+        "PATCH", f"/{ticket['id']}", related_ids=[here["id"], elsewhere.json()["id"], gone]
+    )
+
+    listed = await board.request("GET", f"/{ticket['id']}/related")
+    by_id = {item["id"]: item for item in listed["data"]}
+    assert set(by_id) == {here["id"], elsewhere.json()["id"]}
+    assert by_id[elsewhere.json()["id"]]["project_id"] == other_board
+    assert by_id[elsewhere.json()["id"]]["title"] == "On my other board"
+    assert by_id[here["id"]]["project_id"] == board.project
+
+    # Someone who reads only this board sees its own related ticket, not the other board's.
+    _share(db_uri, board.project, LEVEL_READ)
+    shared = await board.request("GET", f"/{ticket['id']}/related", user=AS_BOB)
+    assert [item["id"] for item in shared["data"]] == [here["id"]]
