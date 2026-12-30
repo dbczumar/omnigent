@@ -112,17 +112,16 @@ def create_omni_activation_router(auth_provider: AuthProvider | None) -> APIRout
             return shared
 
         try:
-            return await asyncio.to_thread(share)
+            shared = await asyncio.to_thread(share)
         finally:
             # A project made before a failed grant still shows in the owner's nav.
             if made:
                 announce_projects_changed(user_id)
-                if scaled is not None:
-                    try:
-                        await brief_project_lead(
-                            request.app, factory, scaled, handoff=None, made=True
-                        )
-                    except Exception:
-                        _logger.warning("Couldn't brief the lead of %s", scaled.id, exc_info=True)
+        if made and scaled is not None:
+            try:
+                await brief_project_lead(request.app, factory, scaled, handoff=None, made=True)
+            except Exception:
+                _logger.warning("Couldn't brief the lead of %s", scaled.id, exc_info=True)
+        return shared
 
     return router

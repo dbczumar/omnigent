@@ -1093,7 +1093,8 @@ class TicketWorkers:
         With *ticket_id*, the ticket whose write prompted the check, a board that saves no
         host starts it where that ticket's workers would. *brief*, a ``(text, key)`` pair,
         is sent to the coordinator whether it starts or is already live, in place of the
-        restart turn; *key* makes a repeat of the same brief one turn.
+        restart turn, and the session it went to is returned; *key* makes a repeat of the
+        same brief one turn.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.coordinator_tools import ensure_coordinator_tools
@@ -1144,6 +1145,7 @@ class TicketWorkers:
                 if live and (session.host_id is not None or session.runner_id is not None):
                     if brief is not None:
                         await self._deliver(project, session.id, brief[0], brief[1], None)
+                        return session.id
                     return None
                 ticket = (
                     await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
@@ -1163,6 +1165,7 @@ class TicketWorkers:
                     ):
                         if brief is not None:
                             await self._deliver(project, session.id, brief[0], brief[1], None)
+                            return session.id
                         return None
                     _logger.info("Replacing hostless coordinator %s", session.id)
                     await archive(_background_request(self._app), project.user_id, session.id)
@@ -1180,6 +1183,7 @@ class TicketWorkers:
                     # brief, though a brief carries someone's ask, so it still goes.
                     if brief is not None:
                         await self._deliver(project, session_id, brief[0], brief[1], None)
+                        return session_id
                     return None
                 # Only a task the coordinator owns reads Stuck when no host takes its brief.
                 owned = (

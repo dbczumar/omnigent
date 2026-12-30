@@ -22,7 +22,6 @@ task scales it up first, because Factory shares a whole board, not one ticket.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import uuid
@@ -327,8 +326,11 @@ def _sub_task_lines(factory: FactoryRuntime, board: Project, task: Ticket) -> li
         child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
         if child is None:
             continue
-        stage = stages.get(child.stage_id) if ref.project_id == board.id else None
-        where = f" ({stage.name})" if stage is not None else ""
+        if ref.project_id == board.id:
+            stage = stages.get(child.stage_id)
+            where = f" ({stage.name})" if stage is not None else ""
+        else:
+            where = " (on another board)"
         lines.append(f"- T-{child.number}: {child.title}{where}")
     return lines
 
@@ -356,22 +358,24 @@ def project_lead_brief(
 ) -> str:
     """The turn that tells a task project's lead what it's for and what's already under way.
 
-    Blocking. The person's words and comments are fenced as untrusted text.
+    Blocking. Every brief carries the whole context, so a Lead whose first brief never
+    arrived still learns it from the next. Titles, the person's words and comments are
+    fenced as untrusted text.
     """
     from omnigent.factory.instructions import fenced_data
 
     if made:
         lines = [
-            f"You're this project's Lead, started because {board.name}'s task "
-            f'T-{task.number}, "{task.title}", grew into a project. Its outcome is the '
-            "project's mandate. Start now: plan the work, keep this board true and give "
-            "it to the right roles.",
+            f"You're this project's Lead, started because a task on the agent's board, "
+            f"T-{task.number}, grew into a project. Its outcome is the project's mandate. "
+            "Start now: plan the work, keep this board true and give it to the right roles.",
         ]
     else:
         lines = [
-            f"There's a new ask about {board.name}'s task T-{task.number}, "
-            f'"{task.title}", which this project realizes. Act on it as this project\'s Lead.',
+            f"There's a new ask about the agent's task T-{task.number}, which this project "
+            "realizes. Act on it as this project's Lead.",
         ]
+    lines += ["", fenced_data("TASK", "The task's title", task.title, max_chars=_NAME_MAX_CHARS)]
     if handoff and handoff.strip():
         lines += [
             "",
@@ -380,25 +384,24 @@ def project_lead_brief(
                 "HANDOFF", "Passed on by the agent", handoff.strip(), max_chars=_HANDOFF_MAX_CHARS
             ),
         ]
-    if made:
-        comments = _recent_comments(factory, board, task)
-        if comments:
-            lines += [
-                "",
-                "The task's recent comments, oldest first:",
-                fenced_data(
-                    "COMMENTS", "Comments on the task", comments, max_chars=_COMMENTS_MAX_CHARS
-                ),
-            ]
-        sub_tasks = _sub_task_lines(factory, board, task)
-        if sub_tasks:
-            lines += [
-                "",
-                f"Work already under way: the task's sub-tasks, which {board.name}'s workers "
-                "carry out and this project's list shows under the task. Don't file copies "
-                "of them; file only new work on your own board.",
-                *sub_tasks,
-            ]
+    comments = _recent_comments(factory, board, task)
+    if comments:
+        lines += [
+            "",
+            "The task's recent comments, oldest first:",
+            fenced_data(
+                "COMMENTS", "Comments on the task", comments, max_chars=_COMMENTS_MAX_CHARS
+            ),
+        ]
+    sub_tasks = _sub_task_lines(factory, board, task)
+    if sub_tasks:
+        lines += [
+            "",
+            "Work already under way: the task's sub-tasks, which the agent's workers carry "
+            "out and this project's list shows under the task. Don't file copies of them; "
+            "file only new work on your own board.",
+            fenced_data("SUB_TASKS", "The task's sub-tasks", "\n".join(sub_tasks)),
+        ]
     return "\n".join(lines)
 
 
@@ -412,8 +415,9 @@ async def brief_project_lead(
 ) -> bool:
     """Start the task project's lead if it isn't running, and give it the task's context.
 
-    A just-made project gets the full brief; an existing one gets only the new ask, and
-    nothing when there's none. Returns whether a brief was sent.
+    A just-made project's lead is briefed once, however often this runs; each later ask is
+    its own turn. Nothing is sent for an existing project without an ask. Returns whether
+    a brief went to the lead's session, started or live; it may still be held for a host.
     """
     from omnigent.inner._subprocess_lifecycle import to_thread_joined
 
@@ -434,6 +438,6 @@ async def brief_project_lead(
     text = await to_thread_joined(
         project_lead_brief, factory, board, task, handoff=handoff, made=made
     )
-    key = hashlib.sha256(f"task-project:{project.id}:{text}".encode()).hexdigest()[:24]
-    await workers.keep_coordinator(project, brief=(text, f"task-project-{key}"))
-    return True
+    # The same ask said again later is a new turn, not a repeat to drop.
+    key = "made" if made else uuid.uuid4().hex
+    return await workers.keep_coordinator(project, brief=(text, f"task-project-{key}")) is not None

@@ -1769,7 +1769,7 @@ class OmniTaskTools:
                     request.app, self._factory, project, handoff=spec.handoff, made=made
                 )
             except Exception:
-                # The project stands, and calling again briefs its lead.
+                # The project stands; the next call with an ask briefs its lead in full.
                 _logger.warning("Couldn't brief the lead of %s", project.id, exc_info=True)
                 view["lead_briefed"] = False
         return {"result": {"output": json.dumps(view)}, "isError": False}

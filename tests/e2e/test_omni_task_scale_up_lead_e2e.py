@@ -23,12 +23,14 @@ import httpx
 import pytest
 import yaml
 
+from omnigent.factory.identity_store import LEAD_IDENTITY_UUID, identity_key
 from omnigent.runner.identity import (
     ORCHESTRATION_SOURCE_HEADER,
     RUNNER_TUNNEL_TOKEN_HEADER,
     token_bound_runner_id,
 )
 from omnigent.server.auth import LEVEL_OWNER, RESERVED_USER_LOCAL
+from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests._helpers.host import isolated_host
@@ -138,7 +140,8 @@ def _lead_turn(client: httpx.Client, db_uri: str, project_id: str, needle: str) 
     while True:
         sessions = _ok(client.get("/v1/sessions", params={"project_id": project_id, "limit": 50}))
         for session in sessions["data"]:
-            if session.get("project_id") != project_id:
+            role = (session.get("labels") or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+            if session.get("project_id") != project_id or identity_key(role) != LEAD_IDENTITY_UUID:
                 continue
             for text in _turn_texts(client, db_uri, session["id"]):
                 if needle in text:
@@ -208,6 +211,7 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
             assert "Billing goes first." in brief
             assert all(title in brief for title in _SUB_TASKS)
             assert "Don't file copies" in brief
+            assert "<<<SUB_TASKS" in brief and "<<<TASK" in brief
             # The project's list shows the task with its sub-tasks: the same tickets.
             listed = _ok(
                 client.get("/v1/factory/tasks", params={"show": "all", "project": project_id})
@@ -230,3 +234,5 @@ async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env
         followed, turn = _lead_turn(client, env.db_uri, project_id, "CI images over too")
     assert followed == lead
     assert "new ask" in turn
+    # A later ask carries the whole context too, so a Lead that missed its first brief learns it.
+    assert all(title in turn for title in _SUB_TASKS)
