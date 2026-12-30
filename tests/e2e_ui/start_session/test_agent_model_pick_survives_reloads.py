@@ -15,6 +15,7 @@ sends while the probe is cold.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 import uuid
@@ -25,7 +26,6 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e_ui.start_session.test_agent_first_chat_defaults import (  # noqa: F401
     _close_menus,
-    _open_models,
     claude_host,
 )
 
@@ -51,6 +51,21 @@ _COLD_PROBE_ON_FIRST_ANSWER = """(() => {
     return realFetch(input, init);
   };
 })();"""
+
+
+def _open_models(page: Page) -> None:
+    """Open the Claude Code model and effort menu from a phone's new-chat landing.
+
+    A phone keeps the landing's picker out of the bar: it sits in the ⋯ menu, which
+    opens the harness menu, so the bar's picker button stays hidden.
+    """
+    expect(page.get_by_test_id("new-chat-landing-agent-select")).to_be_hidden(timeout=30_000)
+    page.get_by_test_id("header-landing-actions").click()
+    page.get_by_test_id("header-harness-entry").click()
+    claude_row = page.get_by_role("menuitem", name=re.compile(r"^Claude Code"))
+    expect(claude_row.first).to_be_visible(timeout=30_000)
+    claude_row.first.get_by_text("Edit", exact=True).click()
+    expect(page.get_by_test_id("new-chat-landing-agent-models")).to_be_visible(timeout=30_000)
 
 
 def _online_host(base_url: str) -> str:
