@@ -382,7 +382,10 @@ export async function answerRecoveryAsk(
 
 export type TaskShow = "mine" | "all";
 
-/** Whose tasks an agent's panel lists; "all" is for the agent's owner and Managers. */
+/**
+ * Whose tasks an agent's panel lists; "all" is everything the viewer can see there, which is
+ * everyone's requests only for the agent's owner and Managers.
+ */
 export type AgentTaskFilter = "mine" | "projects" | "all";
 
 /**
