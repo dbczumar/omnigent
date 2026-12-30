@@ -53,7 +53,7 @@ from omnigent.omni_agents.failure_watch import (
     lasting_failure,
     read_cycle,
 )
-from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE, BUDGET_PAUSED_RULE
 from omnigent.omni_agents.hand_offs import (
     HAND_OFF_CHAT_LABEL,
     HAND_OFF_STALL_SECONDS,
@@ -1676,7 +1676,7 @@ async def test_a_stuck_line_then_the_limit_leaves_both_lines_naming_the_task(
     paused_note = notes[1][1]
     assert paused_note.startswith("[System: Task paused]\n")
     assert f"T-{ticket.number} is no longer stuck" in paused_note
-    assert BUDGET_PAUSED_RULE in paused_note and "take that back" in paused_note
+    assert BUDGET_PAUSED_NOTE in paused_note and "take that back" in paused_note
     assert "Write a two-line poem" in paused_note
 
 

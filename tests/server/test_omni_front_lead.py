@@ -14,7 +14,7 @@ import pytest
 
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.guidance import (
-    BUDGET_PAUSED_RULE,
+    BUDGET_PAUSED_NOTE,
     DEFAULT_AGENT_PURPOSE,
     HERE_OVERRIDE,
     OMNI_GUIDANCE,
@@ -180,7 +180,7 @@ async def test_a_task_recorded_at_the_spend_limit_says_paused_at_once(
             "It's paused for budget, so no work starts yet."
         )
         # The agent's own copy of the rule: the task stays paused in the chat too.
-        assert receipt["paused"] == BUDGET_PAUSED_RULE
+        assert receipt["paused"] == BUDGET_PAUSED_NOTE
         conversations = SqlAlchemyConversationStore(db_uri)
         paused = [line for line in _chat_lines(conversations, chat_id) if "paused" in line]
         assert len(paused) == 1 and paused[0].startswith(f"{reference} is paused: ")

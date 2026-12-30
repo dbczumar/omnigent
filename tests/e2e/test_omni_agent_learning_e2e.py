@@ -407,11 +407,16 @@ def test_a_taught_procedure_becomes_a_skill_used_next_time(stack: _Stack) -> Non
     missing = [line for line in expected if json.dumps(line)[1:-1] not in listed]
     assert not missing, f"Listed without a description: {missing}"
     # It loads it with Claude Code's Skill tool.
+    assert body in load_skill(stack, nxt, name)
+
+
+def load_skill(stack: _Stack, session_id: str, name: str) -> str:
+    """Have the chat's model load skill *name*; return what Claude Code sends back with it."""
     call_id = f"toolu_{uuid.uuid4().hex[:20]}"
     stack.send(
         _ALICE,
-        nxt,
-        "Cut the release.",
+        session_id,
+        f"Load {name}.",
         [
             {
                 "tool_calls": [
@@ -434,7 +439,6 @@ def test_a_taught_procedure_becomes_a_skill_used_next_time(stack: _Stack) -> Non
                     for block in content
                 ):
                     # Claude Code sends the loaded SKILL.md right after the tool result.
-                    assert body in json.dumps(messages[index:])
-                    return
+                    return json.dumps(messages[index:])
         time.sleep(0.5)
     raise AssertionError(f"Claude Code never answered the Skill call\n{stack.stack.log_tail()}")

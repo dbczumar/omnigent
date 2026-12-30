@@ -9,6 +9,7 @@ import pytest
 
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.omni_agents.guidance import OMNI_GUIDANCE
+from omnigent.omni_agents.memory import PERSONAL_ROOT, PREFERENCES_LEAF, personal_root
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
     SKILL_FILE,
@@ -28,6 +29,7 @@ from omnigent.omni_agents.system_skills import (
     system_skills,
 )
 from omnigent.spec.parser import _discover_skills
+from tests._helpers.omni_guidance import flat
 
 HAND_OFF = "omni-hand-off"
 
@@ -162,3 +164,11 @@ def test_a_broken_shipped_folder_leaves_the_other_skills_offered(
         assert system_skill(broken) is None
     finally:
         system_skills.cache_clear()
+
+
+def test_the_memory_skill_names_the_paths_memory_really_uses() -> None:
+    text = flat(load_system_skill(SYSTEM_SKILLS_DIR / "omni-feedback-and-memory").instructions)
+
+    assert f"under `{PERSONAL_ROOT}/<agent>/`" in text
+    assert f"one entry at `{PREFERENCES_LEAF}`" in text
+    assert personal_root("<agent>") == f"{PERSONAL_ROOT}/<agent>"

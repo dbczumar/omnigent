@@ -11,6 +11,7 @@ import re
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    BUDGET_PAUSED_NOTE,
     BUDGET_PAUSED_RULE,
     CHECK_BEFORE_CLOSING_GUIDANCE,
     CONFLICT_ORDER,
@@ -30,6 +31,7 @@ from omnigent.omni_agents.guidance import (
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
 from tests._helpers.omni_guidance import (
+    always_loaded,
     assert_lives_in,
     assert_skill_copies,
     flat,
@@ -244,10 +246,9 @@ def test_the_front_desk_keeps_fences_for_code_and_schedules_as_lists() -> None:
     assert "A fence is only for text to run or copy exactly" in voice
     # Save approvals are fenced blocks the chat draws as cards; they must survive this rule.
     assert "a block a tool returns for your reply, which you pass on unchanged" in voice
-    assert_lives_in(
-        "skill:omni-quick-answers",
-        "A schedule, agenda, itinerary or plan is a list or a table",
-    )
+    # Every mode's replies see the layout for schedules, not only quick answers.
+    assert "A schedule, agenda, itinerary or plan is a list or a table" in voice
+    assert "such as code, a command, a config or a log" in voice
 
 
 def test_the_role_keeps_the_shared_reply_format() -> None:
@@ -361,4 +362,47 @@ def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> N
         "never promise or make a post to an outside service as the person (a note, comment, "
         "reply or message) unless they asked for that post.",
         "If one would help, ask them one plain question first.",
+    )
+
+
+def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
+    text = flat(always_loaded())
+    # A refusal is never retried or routed around, and deletes name their files.
+    assert (
+        "Don't retry a refusal, a stopped command or a person's Reject on an approval card" in text
+    )
+    assert "or get the same result another way" in text
+    assert "Don't delete with a glob or a path held in a variable." in text
+    # The front desk's own board and agents are never handed off.
+    assert "Lookups and edits on your own board and agents run here, not handed off." in text
+    assert "keep it to one friendly line" in text
+    # Nothing goes out as the person without their OK, even when they asked for it.
+    rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
+    assert "stays a draft on its task for their OK. Never send it yourself." in rule
+    assert "unless" not in rule
+
+
+def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
+    modes = flat(
+        OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
+    )
+    line = modes.partition("**Another agent:**")[2].partition("- **")[0]
+    assert "a job for one of their agents" in line
+    assert "never a task or a new agent: load the `omni-agent-chats` skill" in line
+    new_agent = modes.partition("**A different kind of work,**")[2].partition("- **")[0]
+    assert "a process of its own" in new_agent and "one of their agents" not in new_agent
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "A new job for one of their agents",
+        "Record no task for the job and make no new agent for it",
+    )
+    assert_lives_in("skill:omni-hand-off", "(load the `omni-agent-chats` skill)")
+    assert "Another agent's own chat\" says" not in skill_text("omni-hand-off")
+
+
+def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:
+    assert BUDGET_PAUSED_NOTE.startswith(BUDGET_PAUSED_RULE)
+    assert (
+        "Say it's paused and offer to raise the limit, if they may, or to wait until next month."
+        in BUDGET_PAUSED_NOTE
     )

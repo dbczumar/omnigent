@@ -16,7 +16,11 @@ from typing import Any
 import pytest
 
 from omnigent.factory.instructions import FactoryInstructionsProvider, mandate_block
-from omnigent.omni_agents.guidance import OmniGuidanceProvider
+from omnigent.omni_agents.guidance import (
+    EMPTY_DESCRIPTION_NOTE,
+    NEW_AGENT_GUIDANCE,
+    OmniGuidanceProvider,
+)
 from omnigent.omni_agents.preferences import OmniPreferencesInstructionsProvider
 from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -97,4 +101,42 @@ async def test_always_loaded_guidance_fits_budget(
         f"A person chat loads {len(omni):,} characters of Omni's fixed guidance every turn, "
         f"over the {ALWAYS_LOADED_GUIDANCE_MAX_CHARS:,} budget. Move a mode's procedure "
         "into its system skill and leave only when to load it."
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "A new unnamed agent's first chat adds the naming steps and the empty-description "
+        "note to the owner chat's text, which already sits at the budget; it fits only once "
+        "those steps move out of the always-loaded text."
+    ),
+)
+async def test_a_new_agents_first_chat_fits_budget(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    record_property: Any,
+) -> None:
+    """The worst case: an agent made without a name, in its first chat."""
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    thread = _agent_in(db_uri, agent_id)
+    chat = SqlAlchemyConversationStore(db_uri).get_conversation(
+        thread[ORCHESTRATION_SOURCE_HEADER]
+    )
+    assert chat is not None
+
+    omni = (OmniGuidanceProvider(factory).current_instructions(chat) or "").strip()
+    # Measured only once both worst-case parts are really there.
+    assert omni.startswith(NEW_AGENT_GUIDANCE) and EMPTY_DESCRIPTION_NOTE in omni
+    record_property("new_agent_first_chat_guidance_chars", len(omni))
+    print(f"A new agent's first chat: {len(omni):,} characters")
+    assert len(omni) <= ALWAYS_LOADED_GUIDANCE_MAX_CHARS, (
+        f"A new agent's first chat loads {len(omni):,} characters of Omni's fixed guidance, "
+        f"over the {ALWAYS_LOADED_GUIDANCE_MAX_CHARS:,} budget."
     )

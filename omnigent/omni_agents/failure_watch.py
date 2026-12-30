@@ -75,7 +75,7 @@ from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
-from omnigent.omni_agents.guidance import BUDGET_PAUSED_RULE
+from omnigent.omni_agents.guidance import BUDGET_PAUSED_NOTE
 from omnigent.omni_agents.hand_off_delivery import (
     DELIVERY_NOTE_KIND,
     delivery_state,
@@ -1252,7 +1252,7 @@ class FailureWatch:
                 f"{watch_notice_header('Task paused')}\n"
                 f"{_reference(ticket)} is no longer stuck: the spend limit paused it. "
                 "The chat already shows the person a line saying so."
-                f"\n\n{{details}}\n\n{BUDGET_PAUSED_RULE} If you offered to do it here, "
+                f"\n\n{{details}}\n\n{BUDGET_PAUSED_NOTE} If you offered to do it here, "
                 "take that back in one line; don't repeat the paused line.",
                 f"omni-budget-paused:{ticket.id}:{written[1][-1].position}",
             )
