@@ -24,7 +24,19 @@ from collections.abc import Mapping, Sequence
 from itertools import batched
 from typing import Any, TypeVar
 
-from sqlalchemy import Row, Select, delete, func, literal, select, tuple_, union_all, update
+from sqlalchemy import (
+    Row,
+    Select,
+    and_,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -1152,6 +1164,139 @@ class SessionJournalStore:
         for (index, step_id, _), entry in zip(found, decoded, strict=True):
             statuses[index][step_id] = entry
         return statuses
+
+    def started_steps(self, conversation_ids: Sequence[str]) -> dict[str, str | None]:
+        """Each session's step in progress, read as its plan pill reads the journal.
+
+        A session's steps are its newest plan's, or with no plan the steps its statuses
+        name; the step in progress is the first of them, in that order, whose newest
+        status since the latest run started reads ``started``. Three batched reads per
+        batch of sessions, however long their plans.
+
+        :param conversation_ids: The sessions, e.g. a page of tasks' running workers.
+        :returns: By session ID, the step's name, or ``None`` when no step is in
+            progress; a session whose journal names no steps is left out.
+        """
+        entries = SqlSessionJournalEntry
+        found: dict[str, str | None] = {}
+        with self._session("read_started_steps") as session:
+            for batch in batched(dict.fromkeys(conversation_ids), self._run_boundary_batch_size):
+                plan_members = [
+                    select(
+                        _using(
+                            select(entries.__table__)
+                            .where(
+                                entries.workspace_id == current_workspace_id(),
+                                entries.conversation_id == conversation_id,
+                                entries.kind == _PLAN_KIND,
+                            )
+                            .order_by(entries.position.desc())
+                            .limit(1),
+                            "ix_session_journal_entries_kind",
+                        ).subquery()
+                    )
+                    for conversation_id in batch
+                ]
+                # MySQL applies a UNION deadline only on its first SELECT.
+                plan_members[0] = plan_members[0].prefix_with(
+                    "/*+ MAX_EXECUTION_TIME(1000) */", dialect="mysql"
+                )
+                plan_rows = list(session.execute(union_all(*plan_members)))
+                plans = {plan.conversation_id: plan for plan in self._entries(plan_rows)}
+                boundary_probes = [
+                    select(
+                        literal(conversation_id),
+                        _using(
+                            select(entries.position)
+                            .where(
+                                entries.workspace_id == current_workspace_id(),
+                                entries.conversation_id == conversation_id,
+                                entries.kind == _PLAN_STATUS_KIND,
+                            )
+                            .order_by(entries.position.desc())
+                            .limit(1),
+                            "ix_session_journal_entries_kind",
+                        ).scalar_subquery(),
+                    )
+                    for conversation_id in batch
+                ]
+                boundary_probes[0] = boundary_probes[0].prefix_with(
+                    "/*+ MAX_EXECUTION_TIME(1000) */", dialect="mysql"
+                )
+                boundaries = dict(session.execute(union_all(*boundary_probes)).tuples().all())
+                since_run_start = [
+                    entries.conversation_id == conversation_id
+                    if boundaries.get(conversation_id) is None
+                    else and_(
+                        entries.conversation_id == conversation_id,
+                        entries.position > boundaries[conversation_id],
+                    )
+                    for conversation_id in batch
+                ]
+                # Each step's first and newest status: the first orders a plan-less list.
+                spans = (
+                    _using(
+                        select(
+                            entries.conversation_id.label("conversation_id"),
+                            func.min(entries.position).label("first_position"),
+                            func.max(entries.position).label("newest_position"),
+                        )
+                        .where(
+                            entries.workspace_id == current_workspace_id(),
+                            entries.kind == _STATUS_KIND,
+                            entries.step.is_not(None),
+                            or_(*since_run_start),
+                        )
+                        .group_by(entries.conversation_id, entries.step),
+                        "ix_session_journal_entries_kind_step",
+                    )
+                ).subquery()
+                newest_rows = session.execute(
+                    select(entries.__table__, spans.c.first_position)
+                    .prefix_with("/*+ MAX_EXECUTION_TIME(1000) */", dialect="mysql")
+                    .join(
+                        spans,
+                        and_(
+                            entries.conversation_id == spans.c.conversation_id,
+                            entries.position == spans.c.newest_position,
+                        ),
+                    )
+                    .where(entries.workspace_id == current_workspace_id())
+                ).all()
+                first_seen = {
+                    (row.conversation_id, row.step): row.first_position for row in newest_rows
+                }
+                newest = {
+                    (entry.conversation_id, entry.step): entry
+                    for entry in self._entries(newest_rows)
+                }
+                for conversation_id in batch:
+                    plan = plans.get(conversation_id)
+                    if plan is not None:
+                        steps = [
+                            (step.get("id"), step.get("name") or step.get("id"))
+                            for step in plan.content.get("steps") or []
+                            if isinstance(step, Mapping)
+                        ]
+                    else:
+                        named = sorted(
+                            (position, step)
+                            for (owner, step), position in first_seen.items()
+                            if owner == conversation_id
+                        )
+                        steps = [(step, step) for _, step in named]
+                    if not steps:
+                        continue
+                    found[conversation_id] = next(
+                        (
+                            name
+                            for step_id, name in steps
+                            if (entry := newest.get((conversation_id, step_id))) is not None
+                            and entry.content.get("status") == "started"
+                        ),
+                        None,
+                    )
+        return found
 
 
 # ── Deletion with the session ─────────────────────────

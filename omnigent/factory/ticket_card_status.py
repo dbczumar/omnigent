@@ -29,6 +29,7 @@ from omnigent.factory.stall import (
 from omnigent.factory.ticket_store import CARD_AGENTS_TOTAL_MAX, CARD_SESSIONS_MAX, parse_id
 from omnigent.server.auth import LEVEL_READ, RESERVED_USER_PUBLIC, effective_admin
 from omnigent.server.permissions import project_session_levels, resolved_allows
+from omnigent.server.session_journal import open_store as open_journal_store
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY, runner_seen_is_fresh
 from omnigent.stores.conversation_store.activity_error import LATEST_ACTIVITY_ERROR_LABEL_KEY
 
@@ -265,8 +266,16 @@ class TicketWorkers:
     step: str | None
 
 
-def session_step(session: Conversation) -> str | None:
-    """The item of the session's own task list that's in progress, as the agent words it."""
+def session_step(session: Conversation, journal_steps: Mapping[str, str | None]) -> str | None:
+    """What the session says it's doing, read as its plan pill reads it.
+
+    A session whose journal names steps reports the one in progress, and only a session
+    without any falls back to the in-progress item of its own task list, as the agent words it.
+
+    :param journal_steps: Sessions' journal steps in progress, as ``started_steps`` reads them.
+    """
+    if session.id in journal_steps:
+        return journal_steps[session.id]
     for todo in session.session_todos:
         if todo.get("status") == "in_progress":
             return todo.get("activeForm") or todo.get("content") or None
@@ -285,20 +294,35 @@ def ticket_workers(
     """
     sessions, readable = _linked_sessions(caller, access, _candidates(dict(links)))
     now = now_epoch()
-    found: dict[str, TicketWorkers] = {}
+    shown_by_ticket: dict[str, list[str]] = {}
+    running_by_ticket: dict[str, list[Conversation]] = {}
     for ticket_id, session_ids in links.items():
         shown = [session_id for session_id in session_ids if session_id in readable]
-        running = [
+        shown_by_ticket[ticket_id] = shown
+        running_by_ticket[ticket_id] = [
             sessions[session_id]
             for session_id in shown
             if _agent_state(sessions[session_id], now) == "running"
         ]
-        found[ticket_id] = TicketWorkers(
-            session_ids=shown,
+    running_ids = [session.id for running in running_by_ticket.values() for session in running]
+    journal_steps: dict[str, str | None] = {}
+    if running_ids:
+        try:
+            journal = open_journal_store(access.conversation_store)
+            journal_steps = journal.started_steps(running_ids)
+        except Exception as exc:  # noqa: BLE001 -- A failed read keeps the task lists' steps.
+            _logger.warning("Could not read the workers' plan steps (%s)", type(exc).__name__)
+    return {
+        ticket_id: TicketWorkers(
+            session_ids=shown_by_ticket[ticket_id],
             running=bool(running),
-            step=next((step for session in running if (step := session_step(session))), None),
+            step=next(
+                (step for session in running if (step := session_step(session, journal_steps))),
+                None,
+            ),
         )
-    return found
+        for ticket_id, running in running_by_ticket.items()
+    }
 
 
 def name_linked_sessions(

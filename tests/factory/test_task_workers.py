@@ -140,6 +140,31 @@ async def test_a_done_task_reads_no_worker(board: Any, db_uri: str) -> None:
     assert (done["running"], done["step"], done["worker_session_ids"]) == (False, None, [])
 
 
+LOGIN_PLAN = [
+    {"id": "repro", "name": "Reproduce the bug", "goal": None, "depends_on": []},
+    {"id": "fix", "name": "Fix the login check", "goal": None, "depends_on": ["repro"]},
+]
+
+
+def _run_with_a_plan(sessions: Any, journal: Any, session_id: str, index: int) -> None:
+    """Runs the worker partway through a plan of steps, one more step each worker."""
+    sessions.set_session_todos(session_id, [TESTS])
+    sessions.set_session_live_status(session_id, "running")
+    steps = LOGIN_PLAN + [
+        {"id": f"extra-{n}", "name": f"Extra {n}", "goal": None, "depends_on": []}
+        for n in range(index)
+    ]
+    journal.append(session_id, "plan", {"name": "Login fix", "steps": steps}, idempotency_key="p")
+    journal.append(
+        session_id,
+        "status",
+        {"status": "done", "text": "Fails on an empty password."},
+        idempotency_key="repro-done",
+        step="repro",
+    )
+    journal.append(session_id, "status", {"status": "started"}, idempotency_key="f", step="fix")
+
+
 async def test_the_worker_reads_stay_batched_as_the_list_grows(
     board: Any,
     db_uri: str,
@@ -147,15 +172,21 @@ async def test_the_worker_reads_stay_batched_as_the_list_grows(
 ) -> None:
     """Guards that the list reads its tasks' workers once per page of a board's tickets, not
     once per task."""
+    from omnigent.db.utils import now_epoch
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
     sessions, _ = _worker(board, db_uri)
     from tests.server.test_project_access_provider import AGENT_ID
 
+    journal = SessionJournalStore(db_uri)
     for index in range(12):
         ticket = await board.request("POST", title=f"Task {index}")
         session = sessions.create_conversation(
             agent_id=AGENT_ID, project_id=board.project, runner_id=RUNNER, workspace="/"
         )
         await board.request("PUT", f"/{ticket['id']}/sessions/{session.id}")
+        _run_with_a_plan(sessions, journal, session.id, index)
+    sessions.touch_runner_liveness([RUNNER], now_epoch())
     calls: list[str] = []
     tickets = board.factory.tickets
     links = tickets.card_session_ids
@@ -171,6 +202,7 @@ async def test_the_worker_reads_stay_batched_as_the_list_grows(
 
     monkeypatch.setattr(tickets, "card_session_ids", counted_links)
     monkeypatch.setattr(type(board.factory.conversation_store), "get_conversations", counted_reads)
+    journal_reads = _count_journal_reads(monkeypatch)
     listed = await board.client.get(
         "/v1/factory/tasks", params={"show": "all", "project": board.project}, headers=AS_ALICE
     )
@@ -179,6 +211,26 @@ async def test_the_worker_reads_stay_batched_as_the_list_grows(
     assert len(rows) == 12 and all(len(row["worker_session_ids"]) == 1 for row in rows)
     assert calls.count("links") == 1
     assert calls.count("sessions") == 1
+    assert journal_reads == ["started_steps"]
+    assert {row["step"] for row in rows} == {"Fix the login check"}
+
+
+def _count_journal_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Records every plan read the list makes, by the journal store method it calls."""
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
+    reads: list[str] = []
+    for name in ("current_plan", "plan_step_statuses", "list_entries", "started_steps"):
+        original = getattr(SessionJournalStore, name)
+
+        def counted(
+            store: Any, *args: Any, _name: str = name, _original: Any = original, **kwargs: Any
+        ) -> Any:
+            reads.append(_name)
+            return _original(store, *args, **kwargs)
+
+        monkeypatch.setattr(SessionJournalStore, name, counted)
+    return reads
 
 
 async def test_the_list_reads_workers_only_for_the_rows_it_shows(
@@ -228,4 +280,76 @@ async def test_the_list_reads_workers_only_for_the_rows_it_shows(
 async def test_a_sessions_step_is_its_in_progress_item(
     todos: list[dict[str, str]], step: str | None
 ) -> None:
-    assert session_step(SimpleNamespace(session_todos=todos)) == step
+    assert session_step(SimpleNamespace(id="worker", session_todos=todos), {}) == step
+
+
+async def test_a_worker_with_a_plan_reports_the_plans_step_as_its_plan_pill_does(
+    board: Any,
+    db_uri: str,
+) -> None:
+    """Guards that a running worker with a plan shows the plan's step in progress on its task
+    row, as its plan pill does, rather than an item of its own task list."""
+    from omnigent.db.utils import now_epoch
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
+    sessions, session_id = _worker(board, db_uri)
+    ticket = await board.request("POST", title="Ship the login fix")
+    await board.request("PUT", f"/{ticket['id']}/sessions/{session_id}")
+    sessions.set_session_todos(session_id, [TESTS])
+    sessions.set_session_live_status(session_id, "running")
+    sessions.touch_runner_liveness([RUNNER], now_epoch())
+    assert (await _row(board, ticket["id"]))["step"] == "Running the tests"
+
+    journal = SessionJournalStore(db_uri)
+    steps = [
+        {"id": "repro", "name": "Reproduce the bug", "goal": None, "depends_on": []},
+        {"id": "fix", "name": "Fix the login check", "goal": None, "depends_on": ["repro"]},
+    ]
+    journal.append(
+        session_id, "plan", {"name": "Login fix", "steps": steps}, idempotency_key="plan"
+    )
+    # A plan with no step started shows no step, as the pill names none in progress.
+    assert (await _row(board, ticket["id"]))["step"] is None
+
+    journal.append(
+        session_id,
+        "status",
+        {"status": "done", "text": "Fails on an empty password."},
+        idempotency_key="repro-done",
+        step="repro",
+    )
+    journal.append(
+        session_id, "status", {"status": "started"}, idempotency_key="fix-start", step="fix"
+    )
+    assert (await _row(board, ticket["id"]))["step"] == "Fix the login check"
+
+
+async def test_a_worker_without_a_plan_reports_the_step_its_statuses_start(
+    board: Any,
+    db_uri: str,
+) -> None:
+    """Guards that a worker whose statuses name steps without a plan shows the one they
+    started, as its plan pill lists those steps, ahead of its own task list."""
+    from omnigent.db.utils import now_epoch
+    from omnigent.stores.session_journal_store import SessionJournalStore
+
+    sessions, session_id = _worker(board, db_uri)
+    ticket = await board.request("POST", title="Tidy the docs")
+    await board.request("PUT", f"/{ticket['id']}/sessions/{session_id}")
+    sessions.set_session_todos(session_id, [TESTS])
+    sessions.set_session_live_status(session_id, "running")
+    sessions.touch_runner_liveness([RUNNER], now_epoch())
+    journal = SessionJournalStore(db_uri)
+    journal.append(
+        session_id,
+        "status",
+        {"status": "done", "text": "Links checked."},
+        idempotency_key="links",
+        step="links",
+    )
+    assert (await _row(board, ticket["id"]))["step"] is None
+
+    journal.append(
+        session_id, "status", {"status": "started"}, idempotency_key="spelling", step="spelling"
+    )
+    assert (await _row(board, ticket["id"]))["step"] == "spelling"
