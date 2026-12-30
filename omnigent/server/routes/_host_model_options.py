@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from omnigent.host.frames import HostModelOptionsFrame, encode_host_frame
@@ -46,3 +47,25 @@ async def request_host_model_options(
         return await asyncio.wait_for(future, timeout=timeout_s)
     finally:
         host_conn.pending_model_options.pop(request_id, None)
+
+
+def host_model_options(
+    host_registry: HostRegistry, host_conn: HostConnection, *, timeout_s: float
+) -> Callable[[str], Awaitable[list[Any]]]:
+    """A ``model_options`` factory for :func:`default_model`, backed by *host_conn*.
+
+    A host that fails or answers without a usable list yields no models, so the
+    pick falls through to the harness's own default.
+    """
+
+    async def model_options(launch_harness: str) -> list[Any]:
+        result = await request_host_model_options(
+            host_registry=host_registry,
+            host_conn=host_conn,
+            harness=launch_harness,
+            timeout_s=timeout_s,
+        )
+        models = result.get("models") if result.get("status") == "ok" else None
+        return models if isinstance(models, list) else []
+
+    return model_options

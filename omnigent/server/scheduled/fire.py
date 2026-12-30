@@ -2865,6 +2865,78 @@ async def _spec_reasoning_effort(deps: FireDeps, task: ScheduledTask) -> str | N
         return None
 
 
+async def _unpinned_run_model(
+    deps: FireDeps,
+    task: ScheduledTask,
+    *,
+    harness: str | None,
+    agent_model: str | None,
+    project: Project | None,
+) -> str | None:
+    """The model to pin an unpinned run to, or ``None`` to leave it unpinned.
+
+    A run starts on the model a new session would, so it is pinned only when that
+    model is known out of budget or unresponsive on its host. Nothing recorded for
+    the host means no host round-trip.
+
+    :param agent_model: The agent spec's ``executor.model``, which an unpinned run
+        starts on unless the conversation pins another.
+    """
+    from omnigent.harness_aliases import canonicalize_harness
+    from omnigent.omni_agents.launch_defaults import (
+        answered_model,
+        default_model,
+        is_model_spent,
+        saved_launch_defaults,
+        skipped_models,
+    )
+    from omnigent.server.routes._host_model_options import host_model_options
+
+    if harness is None or task.host_id is None or deps.host_registry is None:
+        return None
+    host_conn = deps.host_registry.get(task.host_id)
+    if host_conn is None:
+        return None
+    canonical = canonicalize_harness(harness) or harness
+    skip = skipped_models(task.host_id, canonical)
+    if not skip:
+        return None
+    base_options = host_model_options(
+        deps.host_registry, host_conn, timeout_s=_RUN_MODEL_TIMEOUT_S
+    )
+    rows_by_harness: dict[str, Any] = {}
+
+    async def options(launch_harness: str) -> list[Any]:
+        # The picks below may ask the same host for one harness twice.
+        if launch_harness not in rows_by_harness:
+            rows_by_harness[launch_harness] = await base_options(launch_harness)
+        return rows_by_harness[launch_harness]
+
+    saved_model, _ = saved_launch_defaults(project)
+    proven = answered_model(project.id if project else None)
+    would_use = (
+        agent_model or saved_model or await default_model(canonical, options, proven=proven)
+    )
+    if would_use is None:
+        return None
+    try:
+        rows = await options(canonical)
+    except Exception:
+        # The host didn't list its models in time; the run starts on the harness default.
+        _logger.warning(
+            "Couldn't read host %s's models for a scheduled run", task.host_id, exc_info=True
+        )
+        return None
+    if not is_model_spent(rows, would_use, skip):
+        return None
+    working_saved = (
+        saved_model if saved_model and not is_model_spent(rows, saved_model, skip) else None
+    )
+    return await default_model(
+        canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
+    )
+
+
 async def _presentation_labels(
     deps: FireDeps, task: ScheduledTask, *, agent: Agent | None, harness: str | None
 ) -> dict[str, str]:
@@ -3270,11 +3342,20 @@ async def _create_session_resources(
         reasoning_effort = task.reasoning_effort
         if reasoning_effort is None:
             reasoning_effort = await _spec_reasoning_effort(deps, task)
-        if task.model_override is not None or reasoning_effort is not None:
+        model_override = task.model_override
+        if model_override is None:
+            model_override = await _unpinned_run_model(
+                deps,
+                task,
+                harness=harness,
+                agent_model=getattr(executor, "model", None),
+                project=project,
+            )
+        if model_override is not None or reasoning_effort is not None:
             updated: Conversation | None = await asyncio.to_thread(
                 deps.conversation_store.update_conversation,
                 conv.id,
-                model_override=task.model_override,
+                model_override=model_override,
                 reasoning_effort=reasoning_effort,
             )
             if updated is not None:
@@ -4665,6 +4746,8 @@ async def _fail_running_run(
         )
 
 
+# How long a run waits for its host's model list before starting on the harness default.
+_RUN_MODEL_TIMEOUT_S = 5.0
 #: How long a run's session may stream nothing before the run fails. Only time the
 #: session isn't parked on an approval or input card counts toward it. Some
 #: harnesses don't stream thinking, so this leaves room for a long first thought.
@@ -4993,6 +5076,8 @@ class _ClaimedRunRecorder:
             await _give_up_first_start(self._deps, task)
             return
         await self.finish("running", conversation_id=conv.id)
+        # Watched like a connected-host run, so a sandbox whose model never answers fails visibly.
+        _start_first_output_watch(self._deps, self.run_id, conv.id)
         # The runner launch after binding can fail before this write commits,
         # while the launch's own check still found no running run to fail.
         error = _managed_launch_failure(launch, launch_task)
