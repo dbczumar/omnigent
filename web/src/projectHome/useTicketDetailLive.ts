@@ -6,6 +6,7 @@ import {
   type TicketWatchSet,
   watchTicketSet,
 } from "@/lib/ticketActivityUpdates";
+import { factoryUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 
 /**
  * The most sub-tasks an open ticket watches: the unfinished ones, in the task's order. With
@@ -19,6 +20,11 @@ export const SUBTASK_REFRESH_DELAY_MS = 100;
  * are re-read this often there instead.
  */
 export const OFF_ROUTE_SUBTASK_POLL_MS = 10_000;
+/**
+ * Pushes need the tab's updates socket. While it's down (reconnecting, or blocked by a proxy)
+ * sub-tasks are re-read this often, the activity list's own fallback cadence.
+ */
+export const SOCKET_DOWN_SUBTASK_POLL_MS = 5_000;
 
 const FINISHED: ReadonlySet<Subtask["status"]> = new Set(["done", "dropped", null]);
 
@@ -107,6 +113,15 @@ export function useTicketDetailLive(
   }, [client, enabled, subtasksKey]);
 
   useEffect(() => {
+    if (!enabled) return;
+    const poll = setInterval(() => {
+      if (document.visibilityState !== "hidden" && !factoryUpdatesSocket.isConnected())
+        void client.invalidateQueries({ queryKey: subtasksKey, exact: true });
+    }, SOCKET_DOWN_SUBTASK_POLL_MS);
+    return () => clearInterval(poll);
+  }, [client, enabled, subtasksKey]);
+
+  useEffect(() => {
     const all = JSON.parse(watchedKey) as [string, string][];
     const route = factoryUpdatesRoutedProject();
     const heard = all.filter(([project]) => route === null || project === route);
@@ -115,10 +130,11 @@ export function useTicketDetailLive(
     for (const id of positions.current.keys()) if (!ids.has(id)) positions.current.delete(id);
     handle.current?.set(heard.map(([project_id, ticket_id]) => ({ project_id, ticket_id })));
     if (!enabled || heard.length === all.length) return;
-    const poll = setInterval(
-      () => void client.invalidateQueries({ queryKey: subtasksKey, exact: true }),
-      OFF_ROUTE_SUBTASK_POLL_MS,
-    );
+    const poll = setInterval(() => {
+      // While the socket is down the faster poll above covers every sub-task.
+      if (document.visibilityState !== "hidden" && factoryUpdatesSocket.isConnected())
+        void client.invalidateQueries({ queryKey: subtasksKey, exact: true });
+    }, OFF_ROUTE_SUBTASK_POLL_MS);
     return () => clearInterval(poll);
   }, [client, enabled, subtasksKey, watchedKey]);
 }
