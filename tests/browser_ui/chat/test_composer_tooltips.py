@@ -63,7 +63,7 @@ def test_pill_uses_one_tooltip_and_suppresses_it_while_picker_is_open(
     expect(tooltip).to_be_visible()
     expect(page.locator('[data-slot="tooltip-content"]')).to_have_count(1)
     expect(tooltip).to_contain_text("Harness: Claude")
-    expect(tooltip).to_contain_text("Model: Default")
+    expect(tooltip).to_contain_text("Model: Sonnet 5")
     expect(tooltip).to_contain_text("Connection: Databricks · oss")
 
     pill.click()

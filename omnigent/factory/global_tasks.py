@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from collections.abc import Sequence
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Query, Request
@@ -50,7 +51,7 @@ from omnigent.factory.sub_tasks import (
     sub_task_needs,
     sub_task_progress,
 )
-from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
+from omnigent.factory.ticket_card_status import TicketWorkers, boards_ticket_workers
 from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block, agent_name
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
@@ -99,6 +100,21 @@ class _RepeatedReads:
         return memoized
 
 
+class _ListedTickets(_RepeatedReads):
+    """Ticket reads, a batch read answering the tickets the list has already read."""
+
+    def get_tickets(self, project_id: str, ticket_ids: Sequence[str]) -> dict[str, Ticket]:
+        # A task's sub-tasks are mostly on its own board, so listed with it already.
+        known = {
+            ticket_id: ticket
+            for ticket_id in ticket_ids
+            if (ticket := self._answers.get(("get_ticket", (project_id, ticket_id), ())))
+            is not None
+        }
+        missing = [ticket_id for ticket_id in ticket_ids if ticket_id not in known]
+        return {**known, **(self._store.get_tickets(project_id, missing) if missing else {})}
+
+
 _CONVERSATION_READS = frozenset(
     {"list_items", "get_item", "get_conversation", "factory_delivery_echo"}
 )
@@ -111,7 +127,7 @@ class _ListReads:
     def __init__(self, factory: FactoryRuntime) -> None:
         self._factory = factory
         self._projects = _RepeatedReads(factory, frozenset({"project"}))
-        self.tickets = _RepeatedReads(factory.tickets, _TICKET_READS)
+        self.tickets = _ListedTickets(factory.tickets, _TICKET_READS)
         store = factory.conversation_store
         self.conversation_store = (
             _RepeatedReads(store, _CONVERSATION_READS) if store is not None else None
@@ -338,13 +354,12 @@ def _staffed_tickets(
 
 def _task_workers(
     factory: FactoryRuntime,
-    projects: dict[str, tuple[Project, int]],
     tickets: list[Ticket],
     stages: dict[str, Stages],
     user_id: str | None,
 ) -> dict[tuple[str, str], TicketWorkers]:
-    """The workers of each open task, read as the board's cards read theirs: per board, a
-    fixed number of batched reads for each page of its tickets."""
+    """The workers of each open task, read as the board's cards read theirs: a link read
+    per page of each board's tickets, then one read of every board's sessions."""
     store = factory.conversation_store
     if store is None:
         return {}
@@ -355,21 +370,32 @@ def _task_workers(
     for ticket in tickets:
         if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]:
             by_project.setdefault(ticket.project_id, []).append(ticket.id)
-    found: dict[tuple[str, str], TicketWorkers] = {}
+    links: dict[str, dict[str, list[str]]] = {}
     for project_id, ticket_ids in by_project.items():
-        project, level = projects[project_id]
-        caller = FactoryCaller(user_id, project, level)
         try:
+            board: dict[str, list[str]] = {}
             for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
-                links = factory.tickets.card_session_ids(
-                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                board.update(
+                    factory.tickets.card_session_ids(
+                        project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                    )
                 )
-                for ticket_id, workers in ticket_workers(caller, access, links).items():
-                    found[(project_id, ticket_id)] = workers
+            links[project_id] = board
         except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
             # A board whose sessions can't be read shows its tasks as not running.
             _logger.warning("Could not read task workers (%s)", type(exc).__name__)
-    return found
+    try:
+        # Every board's sessions in one read: read per board, the list grew with the boards.
+        return boards_ticket_workers(user_id, access, links)
+    except Exception:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # One board's unreadable sessions mustn't stop the others' showing.
+        found: dict[tuple[str, str], TicketWorkers] = {}
+        for project_id, board in links.items():
+            try:
+                found.update(boards_ticket_workers(user_id, access, {project_id: board}))
+            except Exception as exc:  # noqa: BLE001 -- As above.
+                _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+        return found
 
 
 def _with_progress(
@@ -1016,7 +1042,6 @@ def list_tasks(
             listed_keys.add(target)
     workers_of = _task_workers(
         factory,
-        projects,
         [ticket for ticket in tickets if (ticket.project_id, ticket.id) in listed_keys],
         stages,
         user_id,

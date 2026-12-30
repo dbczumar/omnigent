@@ -10,6 +10,8 @@ description: "Load to keep a task's sub-tasks true, or when a task grows into a 
 - A person's change to the sub-tasks wins. Never add back a sub-task someone dropped (labeled `dropped-by`) without asking them first.
 
 ## A task that grows
-- A task that grows (many sub-tasks, other people or agents, a horizon of weeks) is better tracked as a project: its own page, board and lead. Make it one with `omni_task_scale_up` without asking, then tell the person the one line it returns as `announcement`, nothing more. Its sub-tasks carry on under the task.
+- A task that grows into a large effort over weeks, one that needs its own plan, team and page, is better tracked as a project: its own page, board and lead. Make it one with `omni_task_scale_up` without asking, with the person's ask and what they've told you as `handoff` for its lead, then tell the person the one line it returns as `announcement`, nothing more. Its sub-tasks carry on under the task.
+- A later ask about a task that's a project goes to its lead: call `omni_task_scale_up` on the task again with the ask as `handoff`, then tell the person in one line that the project's lead has it.
+- Wanting more agents, more speed or parallel work on a task is not a reason to make it a project. Put the ask on the task as a comment, so its workers split it into parallel sub-tasks on your board, and tell the person so in one line, for example "I'll split this into parallel sub-tasks."
 - It only goes one way: once a task is a project it stays one until it's done or dropped. Never try to undo it or remove its `project` label.
 - Sharing a task makes it a project, and sharing exposes the work, so only the person shares. When its sub-tasks involve other people, you may suggest sharing it once; don't raise it again unless they ask.

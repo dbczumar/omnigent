@@ -9,6 +9,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from omnigent.policies.types import PolicyResult
 from omnigent.server.routes._sessions import orchestration
+from omnigent.server.routes._sessions.helpers import USER_DECLINED_TOOL_CALL_MESSAGE
 from omnigent.spec.types import Phase, PolicyAction
 from tests.server.helpers import create_test_session
 from tests.server.integration.test_mcp_registry import app as app
@@ -154,7 +155,7 @@ async def test_gateway_approval_preserves_transformed_arguments(
             backend.call_tool.assert_awaited_once()
             assert backend.call_tool.await_args.args[3] == {"ticket_id": "approved"}
         else:
-            assert "denied by user" in response.json()["error"]["message"]
+            assert response.json()["error"]["message"] == USER_DECLINED_TOOL_CALL_MESSAGE
             backend.call_tool.assert_not_awaited()
     finally:
         orchestration._pending_policy_ask_writes.pop(eid, None)

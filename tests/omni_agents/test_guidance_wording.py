@@ -99,12 +99,29 @@ def test_a_small_job_runs_in_the_chat_and_only_a_long_or_shared_one_is_handed_of
     assert "never planned or worked through in this chat" not in hand_off
 
 
-def test_a_follow_up_goes_on_its_task_or_the_chat_not_a_new_task() -> None:
-    assert "A change to work you did here is done here too" in skill_text("omni-quick-answers")
+def test_a_follow_up_to_a_recorded_task_goes_on_that_task_whatever_its_size() -> None:
+    quick_answers = skill_text("omni-quick-answers")
+    assert (
+        "a bigger follow-up, or any change to a recorded task, goes as the `omni-hand-off` "
+        "skill says"
+    ) in quick_answers
     follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
-    assert "a change to work you did here is done here, with nothing recorded" in follow_up
-    assert "goes on that task" in follow_up
+    assert "a change to a task already recorded goes on that task whatever its size" in follow_up
+    assert "goes on that task as a comment" in follow_up
     assert "Only new work is recorded as a new task" in follow_up
+    # Recorded-task routing comes before, and doesn't depend on, the size rule below it.
+    assert follow_up.index("whatever its size") < follow_up.index("as one task")
+
+
+def test_a_big_follow_up_is_one_task_and_a_small_one_stays_in_the_chat() -> None:
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    assert (
+        "a small change to work you did here is done here, with nothing recorded; a follow-up "
+        "that is itself a big job, such as several changes each on its own branch with their "
+        "own tests or docs, or more than a few minutes of work, is handed off as one task"
+    ) in follow_up
+    assert "Adding a flag or fixing a line stays here." in follow_up
+    assert "Size decides, not that it follows finished work" not in follow_up
 
 
 def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
@@ -420,6 +437,22 @@ def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
     )
     assert_lives_in("skill:omni-hand-off", "(load the `omni-agent-chats` skill)")
     assert "Another agent's own chat\" says" not in skill_text("omni-hand-off")
+
+
+def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> None:
+    # The hand-off follow-ups check the task's stage before anything reaches its thread.
+    modes = flat(
+        OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
+    )
+    hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
+    assert "a change to work you handed off to any agent: load the" in hand_off
+    assert "`omni-hand-off` skill before you record it" in hand_off
+    assert_lives_in(
+        "skill:omni-agent-chats",
+        "A change to a task you already handed to that agent is neither a new job nor feedback",
+        "load the `omni-hand-off` skill and follow its Follow-ups, which read the task's stage",
+    )
+    assert_lives_in("skill:omni-hand-off", "it's finished once its stage is an end stage")
 
 
 def test_a_paused_tasks_receipt_and_note_say_what_to_offer() -> None:

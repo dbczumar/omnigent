@@ -134,7 +134,9 @@ def _links(project: str) -> str:
 
 async def _project(client: httpx.AsyncClient, db_uri: str) -> str:
     """Another opted-in project of Alice's, next to the one the server was built with."""
-    project = (await client.post("/v1/projects", json={"name": uuid.uuid4().hex})).json()["id"]
+    project = (await client.post("/v1/projects", json={"name": f"P {uuid.uuid4().hex}"})).json()[
+        "id"
+    ]
     settings = SqlAlchemyFactorySettingsStore(db_uri)
     settings.update(project, actor_user_id=ALICE, changes={"enabled": True})
     return project

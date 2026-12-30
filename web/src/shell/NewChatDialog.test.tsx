@@ -4344,50 +4344,86 @@ describe("NewChatLandingScreen", () => {
   });
 
   it.each([false, true])(
-    "restores an offline remembered host and requires an explicit switch (managed=%s)",
+    "moves a remembered host that went offline to an online host (managed=%s)",
     async (managedSandboxesEnabled) => {
       localStorage.setItem("omnigent:last-host-choice", "host_2");
-      localStorage.setItem(
-        RECENT_KEY,
-        JSON.stringify({ host_1: ["/Users/corey/repo"], host_2: ["/work/repo"] }),
-      );
-      mockHosts([host("online", 1), host("offline", 2), host("offline", 3)]);
+      mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
       renderLanding({ managed_sandboxes_enabled: managedSandboxesEnabled });
 
       const chip = screen.getByTestId("new-chat-landing-host-chip");
-      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
-      const input = screen.getByTestId("new-chat-landing-input");
-      fireEvent.change(input, { target: { value: "Work on this repository" } });
-      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveAccessibleName(
-        "Working directory: /work/repo",
-      );
-      expect(screen.getByTestId("new-chat-landing-submit")).toBeDisabled();
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
-      expect(authenticatedFetchMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+      // An automatic move is not a user choice, so the remembered pick is kept.
       expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
 
       fireEvent.pointerDown(chip, { button: 0 });
-      expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
+      expect(screen.getByTestId("new-chat-landing-host-host_1")).toHaveAttribute(
         "data-active",
         "true",
       );
-      // The remembered host stays visible without also appearing in the offline group.
-      expect(screen.queryByTestId("new-chat-landing-host-host_3")).toBeNull();
       fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (1)" }));
       expect(
         within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
       ).toHaveLength(1);
       expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
-      expect(screen.getByTestId("new-chat-landing-host-host_1")).not.toHaveAttribute(
-        "aria-disabled",
-      );
-      fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
-      await waitFor(() => expect(screen.getByTestId("new-chat-landing-submit")).toBeEnabled());
-      expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
     },
   );
 
+  it("restores a remembered host that is offline when no host is online", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
+    renderLanding();
+
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    // The selected host is not repeated in the offline group, and nothing else is listed as selected.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (2)" }));
+    expect(
+      within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
+    ).toHaveLength(2);
+    expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+  });
+
+  it("moves an automatic pick off a fallback-only host once an unmarked host connects", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    // A single online host on a local server is labelled as this machine.
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a fallback-only host the user picked explicitly", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
+  });
   it("keeps offline hosts collapsed and reveals them five at a time", async () => {
     mockHosts([
       host("online", 1),
@@ -4527,9 +4563,11 @@ describe("NewChatLandingScreen", () => {
       rows: ["Host: machine-2", "Status: Connected"],
     },
     {
+      // With an online host present, an offline remembered host yields to it, so this
+      // case needs no online host to stay on the remembered one.
       state: "an offline host",
       remembered: "host_2",
-      hosts: [host("online", 1), host("offline", 2)],
+      hosts: [host("offline", 2)],
       info: {},
       rows: ["Host: machine-2", "Status: Disconnected"],
     },

@@ -4075,6 +4075,8 @@ function NewChatLandingContent({
     // dependency: it only matters until the slot is filled, and re-running on
     // its value would fight an explicit in-session selection.
     const lastChoice = readLastHostChoice();
+    // A remembered host that went offline yields to an online host, never to the sandbox.
+    let storedYields = false;
     if (lastChoice === SANDBOX_HOST_CHOICE) {
       // Wait for the server-info probe before acting on a sandbox pick: until
       // it resolves we don't know whether the sandbox is offered, and falling
@@ -4088,11 +4090,15 @@ function NewChatLandingContent({
       }
       // Sandbox no longer offered (e.g. the server dropped it) — fall through.
     } else if (lastChoice) {
-      // Restore offline hosts too; availability gates creation, not selection.
-      // Wait for the list so a remembered host cannot lose to a default.
+      // Restore a remembered host that is still online. One that has gone offline
+      // yields to an online default, so the picker never lands on "unavailable";
+      // with nothing else online it is restored, as before. Wait for the list so a
+      // remembered host cannot lose to a default.
       if (hostsLoading) return;
       const stored = (hosts ?? []).find((h) => h.host_id === lastChoice);
-      if (stored && (!floating || panelAllowsHost(panelHostId, stored))) {
+      storedYields =
+        stored?.status === "offline" && (hosts ?? []).some((h) => h.status === "online");
+      if (stored && !storedYields && (!floating || panelAllowsHost(panelHostId, stored))) {
         autoPickedHostRef.current = null;
         setSelectedHostId(stored.host_id);
         return;
@@ -4100,11 +4106,11 @@ function NewChatLandingContent({
       // A transient host-list gap must not replace the saved VM with the local
       // or sandbox default. Leave the slot empty until it returns or the user picks again.
       // The panel hides that host, so it takes its default.
-      if (!floating) return;
+      if (!floating && stored === undefined) return;
     }
 
     if (info === "loading") return;
-    if (managedSandboxesEnabled) {
+    if (managedSandboxesEnabled && !storedYields) {
       setSandboxSelected(true);
       setSandboxProvider(defaultSandboxProvider());
       return;
@@ -4145,9 +4151,16 @@ function NewChatLandingContent({
     if (autoPicked === null || selectedHostId !== autoPicked || sandboxSelected || floating) return;
     if (workspaceFromConfigRef.current) return;
     const current = (hosts ?? []).find((h) => h.host_id === autoPicked);
-    if (current?.status === "online" && current.on_server_build === true) return;
     const best = defaultOnlineHost((hosts ?? []).filter((h) => h.status === "online"));
-    if (best?.on_server_build !== true || best.host_id === autoPicked) return;
+    // A fallback-only host the automatic pick landed on gives way to any other online host,
+    // as soon as one shows up, even one not yet on the server's build.
+    const leavesFallback =
+      current?.fallback_only === true && best !== undefined && best.fallback_only !== true;
+    if (!leavesFallback) {
+      if (current?.status === "online" && current.on_server_build === true) return;
+      if (best?.on_server_build !== true) return;
+    }
+    if (best === undefined || best.host_id === autoPicked) return;
     autoPickedHostRef.current = best.host_id;
     setSelectedHostId(best.host_id);
     setWorkspace("");

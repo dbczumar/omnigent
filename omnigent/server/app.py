@@ -241,6 +241,7 @@ from omnigent.server.routes.terminal_attach import create_terminal_attach_router
 from omnigent.server.routes.usage import create_usage_router
 from omnigent.server.routes.user_settings import create_user_settings_router
 from omnigent.server.routes.workflow_permissions import stores_workflow_grants
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import (
     TRANSIENT_REJECTION_STATUSES,
     RunnerSessionInitializer,
@@ -7497,6 +7498,8 @@ def create_app(
         # cancel any pending disconnect-grace timer so it can't re-run the
         # disconnect reconciliation on top of it.
         _cancel_disconnect_grace(runner_id)
+        # Nor may the connect watchdog replace the crash report with its own reason.
+        runner_connect_watchdog.disarm(runner_id)
         # Host connection evidence survives tunnel moves between replicas. Older
         # hosts fall back to this replica's observed liveness.
         runner_ran = (
@@ -7525,6 +7528,168 @@ def create_app(
             host_session_recoverer=host_session_recoverer,
             interrupted_at=int(time.time()),
         )
+
+    async def _relaunch_never_connected_once(
+        runner_id: str, conv: "Conversation"
+    ) -> tuple[str, str | None]:
+        """Relaunch a silent runner once on its own host and say what the caller must do.
+
+        Returns ``(outcome, rotated_runner_id)``. ``"relaunched"``: the relaunch was acknowledged
+        and its watchdog is armed. ``"stale"``: the session moved on, stopped, archived, or
+        connected since the expiry, so nothing is failed. ``"fail"``: not relaunchable, so the
+        sessions are failed as first seen. ``"fail_relaunch"``: a relaunch was sent and did not
+        start; only the binding it rotated to (``rotated_runner_id``) is failed.
+
+        The guard is the session's label, not in-memory state, so a restart or another replica
+        reads the same answer.
+
+        :param runner_id: The silent runner's id, e.g. ``"runner_token_abc123..."``.
+        :param conv: The session bound to it, as the expiry found it.
+        """
+        from omnigent.server.routes._sessions.helpers import (
+            _resolve_harness,
+            note_runner_auto_relaunched,
+        )
+        from omnigent.server.routes.sessions import (
+            _intentional_stop_sessions,
+            _launch_runner_on_host,
+            _session_status_cache,
+        )
+        from omnigent.server.runner_connect_watchdog import (
+            RUNNER_AUTO_RELAUNCH_LABEL_KEY,
+            RUNNER_CONNECT_BOUND_S,
+            runner_connect_watchdog,
+        )
+        from omnigent.stores.conversation_store import runner_seen_is_fresh
+
+        if conv.kind == "sub_agent" or conv.host_id is None:
+            return "fail", None
+        # Re-read: a stop, archive, delete or new launch may have landed since the expiry.
+        fresh = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
+        if (
+            fresh is None
+            or fresh.archived
+            or fresh.kind == "sub_agent"
+            or fresh.runner_id != runner_id
+            # A session its own launch already failed stays failed; only a live launch is retried.
+            or _session_status_cache.get(conv.id, fresh.live_status) == "failed"
+            or _intentional_stop_sessions.get(conv.id) == runner_id
+            or runner_exit_reports.was_connected(runner_id)
+            or session_live_state.last_liveness_stamp(runner_id) is not None
+            or runner_seen_is_fresh(fresh.runner_last_seen)
+        ):
+            return "stale", None
+        if fresh.labels.get(RUNNER_AUTO_RELAUNCH_LABEL_KEY) == runner_id:
+            return "fail", None
+        host_conn = host_registry.get(fresh.host_id)
+        host = (
+            await asyncio.to_thread(host_store.get_host, fresh.host_id)
+            if host_store is not None
+            else None
+        )
+        if host_conn is None or (host_store is not None and host is None):
+            return "fail", None
+        harness = await asyncio.to_thread(_resolve_harness, fresh)
+        readiness = host_conn.hello.configured_harnesses
+        if harness and isinstance(readiness, dict) and readiness.get(harness) is False:
+            return "fail", None
+        try:
+            attempt = await _launch_runner_on_host(
+                fresh, conversation_store, host_registry, host_conn
+            )
+            if attempt.error_code in (
+                "session_binding_changed",
+                "session_not_found",
+                "recovery_cancelled",
+            ):
+                # Another flight owns the binding now; it is that flight's to settle.
+                return "stale", None
+            if attempt.error_code is None and attempt.runner_id not in ("", runner_id):
+                # Recorded before the relaunch can expire, so its own expiry sees the guard.
+                await asyncio.to_thread(
+                    conversation_store.set_labels,
+                    fresh.id,
+                    {RUNNER_AUTO_RELAUNCH_LABEL_KEY: attempt.runner_id},
+                )
+            if attempt.error_code is not None or not attempt.acknowledged:
+                # Its watchdog may still be armed (ack timeout); the failure below supersedes it.
+                runner_connect_watchdog.disarm(attempt.runner_id)
+                return "fail_relaunch", attempt.runner_id
+        except Exception:  # Never leave the session connecting past its bound.
+            _logger.warning("Runner relaunch failed for session %s", conv.id, exc_info=True)
+            current = await asyncio.to_thread(conversation_store.get_conversation, conv.id)
+            if current is None or current.runner_id == runner_id:
+                return "fail", None
+            runner_connect_watchdog.disarm(current.runner_id)
+            return "fail_relaunch", current.runner_id
+        await note_runner_auto_relaunched(
+            fresh,
+            conversation_store,
+            host_name=host.name if host is not None else "its host",
+            bound_minutes=int(RUNNER_CONNECT_BOUND_S // 60),
+        )
+        return "relaunched", attempt.runner_id
+
+    async def _on_runner_never_connected(runner_id: str) -> None:
+        """Relaunch a silent runner once, then fail its sessions if it still does not connect.
+
+        The first silence relaunches the runner on the same host with no person involved.
+        A second one, or a host that cannot take the relaunch, fails the session: it shows
+        the failure with the host's name, so the owner knows to restart it or pick another
+        host. A runner seen on any replica, or one that ran, is left alone.
+
+        :param runner_id: The launched runner's id, e.g. ``"runner_token_abc123..."``.
+        """
+        from omnigent.server.routes.sessions import _mark_runner_sessions_offline
+        from omnigent.server.runner_connect_watchdog import RUNNER_CONNECT_BOUND_S
+        from omnigent.server.schemas import ErrorDetail
+        from omnigent.stores.conversation_store import runner_seen_is_fresh
+
+        if runner_exit_reports.was_connected(runner_id):
+            return
+        if session_live_state.last_liveness_stamp(runner_id) is not None:
+            return
+        affected = await asyncio.to_thread(
+            conversation_store.list_conversations_by_runner_id, runner_id
+        )
+        waiting = [conv for conv in affected if not runner_seen_is_fresh(conv.runner_last_seen)]
+        if not waiting:
+            return
+        if len(waiting) == 1:
+            outcome, rotated = await _relaunch_never_connected_once(runner_id, waiting[0])
+            if outcome in ("relaunched", "stale"):
+                return
+            if outcome == "fail_relaunch":
+                # Fail only the binding this relaunch rotated to, and only if it still holds.
+                current = await asyncio.to_thread(
+                    conversation_store.get_conversation, waiting[0].id
+                )
+                if current is None or current.runner_id != rotated:
+                    return
+                waiting = [current]
+        host = (
+            await asyncio.to_thread(host_store.get_host, waiting[0].host_id or "")
+            if host_store is not None
+            else None
+        )
+        host_name = host.name if host is not None else "its host"
+        minutes = int(RUNNER_CONNECT_BOUND_S // 60)
+        await _mark_runner_sessions_offline(
+            waiting,
+            ErrorDetail(
+                code="runner_failed_to_start",
+                message=(
+                    f"The runner on {host_name} didn't start within {minutes} minutes. "
+                    "Restart it, or pick another host."
+                ),
+            ),
+            conversation_store,
+            fail_idle_top_level=True,
+            host_session_recoverer=host_session_recoverer,
+            interrupted_at=int(time.time()),
+        )
+
+    runner_connect_watchdog.configure(_on_runner_never_connected)
 
     def _runner_runs_no_turn(response: httpx.Response) -> bool:
         """Whether a session-init reply says a fresh runtime has no turn running for it.
@@ -7571,6 +7736,7 @@ def create_app(
 
         if tunnel_registry.get(runner_id) is not connection:
             return
+        runner_connect_watchdog.disarm(runner_id)
         # Status edges applied after this point come from work on this connection.
         connect_intake = _next_status_intake()
         _logger.info(

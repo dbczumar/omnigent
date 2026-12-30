@@ -6,6 +6,7 @@ re-reading the same pages made the list take seconds.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -17,9 +18,11 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 from tests._helpers.statements import recorded_statements
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
+    HEADERS,
     IDENTITY_AGENT_ID,
     client_for,  # noqa: F401 -- shared fixture
 )
+from tests.server.test_omni_agent_sessions import _agent_project
 from tests.server.test_omni_failure_watch import _first_stage, _say
 from tests.server.test_omni_hand_off_link import _acknowledge, _boards, _record, _watch
 
@@ -94,3 +97,45 @@ async def test_hand_offs_sharing_a_chat_read_it_once(
     for scope, few, many in zip(scopes, *counts, strict=True):
         # Six more hand-off rows and their four receivers cost a few statements each.
         assert many - few <= 10 * _PER_ROW_STATEMENTS, (scope, few, many)
+
+
+#: Statements a board's own reads can take: its first-stage and worker link batches.
+_PER_BOARD_STATEMENTS = 2
+
+
+async def _boards_with_workers(client: Any, db_uri: str, count: int) -> None:
+    """*count* agent boards, each with an open task its worker session is linked to."""
+    tickets = SqlAlchemyProjectTicketStore(db_uri)
+    conversations = SqlAlchemyConversationStore(db_uri)
+    for i in range(count):
+        board = _agent_project(db_uri, name=f"Agent {uuid.uuid4().hex[:6]}", builtin=None)
+        activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        ticket = tickets.create_ticket(
+            board,
+            title=f"Task {i}",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, board),
+        )
+        worker = conversations.create_conversation(
+            title=f"Worker {i}", agent_id=IDENTITY_AGENT_ID, project_id=board
+        )
+        tickets.link_session(board, ticket.id, worker.id)
+
+
+@pytest.mark.asyncio
+async def test_more_boards_cost_only_their_own_link_reads(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    await _boards(client, db_uri)
+    counts = []
+    for added in (3, 6):
+        await _boards_with_workers(client, db_uri, added)
+        counts.append(_statements(factory, db_uri)[0])
+    few, many = counts
+    # The worker sessions, their access and each board's Lead are read for all boards at once.
+    assert many - few <= 6 * _PER_BOARD_STATEMENTS, (few, many)

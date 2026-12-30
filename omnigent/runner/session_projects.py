@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
@@ -42,6 +43,7 @@ _MAX_LOOKUP_PAGES = 20
 _MOVE_SOURCE_CHECKS = "session_move_source_checks"
 _ORGANIZE_SOURCE_CHECKS = "session_organize_source_checks"
 _ARCHIVE_RUNNER_CHECKS = "session_archive_runner_checks"
+_BARE_ID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
 async def resolve_project_id(
@@ -76,6 +78,20 @@ async def resolve_project_id(
     existing = await find()
     if existing is not None:
         return existing, False
+    if _BARE_ID.fullmatch(trimmed):
+        # Not on the caller's own pages, so it may be an agent's project shared with
+        # them; never create a project named after an id.
+        read = await client.get(f"/v1/projects/{trimmed.replace('-', '').lower()}", timeout=30.0)
+        if read.status_code >= 400 and read.status_code != 404:
+            raise ValueError(f"could not read project {trimmed!r}: {read.text[:200]}")
+        project = read.json() if read.status_code < 400 else None
+        if (
+            isinstance(project, dict)
+            and not _is_deleted_agent(project)
+            and (project.get("shared") is not True or project.get("omni_agent_id"))
+        ):
+            return str(project["id"]), False
+        raise ValueError(f"no project of yours has the id {trimmed!r}; pass the project's name")
     creation_headers = dict(headers or {})
     if move_session_id is not None:
         creation_headers[PROJECT_MOVE_TARGET_HEADER] = move_session_id

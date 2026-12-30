@@ -208,6 +208,19 @@ describe("boot watchdog (index.html)", () => {
     expect(fetchMock.mock.calls.length).toBe(polls);
   });
 
+  it("marks the boot screen as no longer busy once it gives up", async () => {
+    const { fetchMock } = runWatchdog();
+    fetchMock.mockImplementation(async () => ({ status: 503 }));
+
+    appRequestError("/assets/index-abc123.js");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(bootEl().getAttribute("aria-busy")).toBe("true");
+
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(bootEl().querySelector("button")?.textContent).toBe("Reload");
+    expect(bootEl().getAttribute("aria-busy")).toBe("false");
+  });
+
   it("ignores a failed icon link", async () => {
     const { reload, fetchMock } = runWatchdog();
     const link = document.createElement("link");
