@@ -616,6 +616,27 @@ def _summary(comment: dict[str, Any] | None, original: str | None) -> str | None
     return summary
 
 
+#: The lines :func:`update_ticket` writes for an edit with no comment and no move.
+_GENERIC_EDIT_SUMMARY = re.compile(
+    r"^(Updated the ticket|Priority: .+|Linked (a pull request|pull requests))$"
+)
+
+
+def _buries_real_update(current: str, summary: str) -> bool:
+    """Whether *summary* is a generic edit line that would replace a real latest update.
+
+    A label or field edit says nothing about the work, so the update people read stays the
+    newest meaningful one, such as a task's sub-task progress.
+    """
+    current = current.strip()
+    return (
+        bool(_GENERIC_EDIT_SUMMARY.match(summary))
+        and bool(current)
+        and not _GENERIC_EDIT_SUMMARY.match(current)
+        and not current.startswith("Moved to ")
+    )
+
+
 # ── Views ───────────────────────────────────────────────────────────────────
 
 
@@ -1556,6 +1577,8 @@ def update_ticket(
                 summary = "Updated the ticket"
         if summary is None and linked:
             summary = "Linked a pull request" if len(linked) == 1 else "Linked pull requests"
+        if summary is not None and _buries_real_update(ticket.latest_update, summary):
+            summary = None
         return TicketChange(
             title=new_title,
             description=new_description,
