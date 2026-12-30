@@ -669,7 +669,7 @@ export function TaskRow({
             )}
           </span>
           <span
-            className="text-right text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+            className="text-right text-sm whitespace-nowrap text-muted-foreground tabular-nums"
             title={formatWhenFull(moved) || undefined}
             data-testid={`task-row-when-${task.id}`}
           >
@@ -727,7 +727,7 @@ export function TaskRow({
             </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
-                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums @max-[640px]:hidden"
+                className="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums @max-[640px]:hidden"
                 data-testid={`task-row-more-questions-${task.id}`}
               >
                 +{moreQuestions} more
