@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import { authenticatedFetch } from "@/lib/identity";
-import { getFocusedTask, resetTaskFocusForTesting } from "@/store/taskFocus";
+import {
+  getFocusedTask,
+  resetTaskFocusForTesting,
+  useTaskDetailHostedByPanel,
+} from "@/store/taskFocus";
 import { AgentTasksPanel, agentTaskFilters } from "./AgentTasksPanel";
 
 vi.mock("@/lib/identity", () => ({ authenticatedFetch: vi.fn() }));
@@ -118,6 +122,7 @@ function renderPanel(
   conversationId: string | null = "conv_1",
   spend?: object,
   agent: Record<string, unknown> = {},
+  shown = true,
 ) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
@@ -142,20 +147,15 @@ function renderPanel(
         status: 200,
       });
     }
-    const taskChat = /^\/v1\/omni-agents\/([^/]+)\/tasks\/([^/]+)\/chat$/.exec(url);
-    if (taskChat) {
-      const chatId = taskChats[taskChat[2]!];
-      // A task the viewer can't chat about reads as missing.
-      if (chatId === undefined)
+    const thread = /^\/v1\/omni-agents\/([^/]+)\/thread$/.exec(url);
+    if (thread) {
+      const chat = threads[thread[1]!];
+      // An agent the viewer can't chat with reads as missing.
+      if (chat === undefined || chat === "forbidden")
         return new Response(JSON.stringify({ detail: "Not found" }), { status: 404 });
-      return new Response(
-        JSON.stringify({
-          agent_id: taskChat[1],
-          ticket_id: taskChat[2],
-          conversation_id: chatId,
-        }),
-        { status: 200 },
-      );
+      return new Response(JSON.stringify({ agent_id: thread[1], conversation_id: chat }), {
+        status: 200,
+      });
     }
     if (url === "/v1/projects/p-agent/waiting-sessions") {
       const data = agentSessions.map((entry) => entry.row);
@@ -182,11 +182,17 @@ function renderPanel(
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>
-        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} />
+        <AgentTasksPanel projectId="p-agent" conversationId={conversationId} shown={shown} />
+        <DetailHost conversationId={conversationId} />
         <Location />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function DetailHost({ conversationId }: { conversationId: string | null }) {
+  const hosted = useTaskDetailHostedByPanel(conversationId);
+  return <output aria-label="Detail host">{hosted ? "panel" : "dialog"}</output>;
 }
 
 function Location() {
@@ -201,12 +207,13 @@ function Location() {
 
 // The agent's own sessions, each with the prompts its snapshot lists as waiting.
 let agentSessions: { row: Record<string, unknown>; pending: unknown[] }[] = [];
-// The viewer's chat about each task they can chat about, null before its first open.
-let taskChats: Record<string, string | null> = {};
+// The viewer's thread with each agent: its chat id, null before its first message, or
+// "forbidden" when the viewer can't chat with the agent.
+let threads: Record<string, string | null | "forbidden"> = { "p-agent": "conv_1" };
 
 afterEach(() => {
   agentSessions = [];
-  taskChats = {};
+  threads = { "p-agent": "conv_1" };
   fetchMock.mockReset();
   resetTaskFocusForTesting();
 });
@@ -873,7 +880,8 @@ describe("AgentTasksPanel", () => {
     );
   });
 
-  it("opens a task the viewer can't chat about in the panel, staying in the chat", async () => {
+  it("opens a task in the panel beside the chat when the viewer can't chat with the agent", async () => {
+    threads = { "p-agent": "forbidden" };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
@@ -891,8 +899,8 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-work");
   });
 
-  it("opens a task in the viewer's chat about it, with its detail beside it", async () => {
-    taskChats = { "t-work": "conv_task" };
+  it("opens a task in the viewer's thread with the agent, focused on it", async () => {
+    threads = { "p-agent": "conv_task" };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -902,19 +910,16 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")).toBeNull();
   });
 
-  it("starts the viewer's chat about a task on its first open", async () => {
-    taskChats = { "t-work": null };
+  it("starts the viewer's thread with the agent on its first open, focused on the task", async () => {
+    threads = { "p-agent": null };
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
-      expect(screen.getByLabelText("Search")).toHaveTextContent(
-        "?project=Omni&agent=p-agent&task-chat=t-work",
-      ),
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
     );
   });
 
-  it("opens a task's detail in place from its own chat", async () => {
-    taskChats = { "t-work": "conv_1" };
+  it("opens a task's detail in place from the thread itself", async () => {
     renderPanel();
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     expect(await screen.findByTestId("task-detail")).toHaveTextContent("Detail of t-work");
@@ -929,21 +934,19 @@ describe("AgentTasksPanel", () => {
     expect(getFocusedTask("conv_1")?.ticketId).toBe("t-later");
   });
 
-  it("without a chat, starts the viewer's chat about the task on its first open", async () => {
-    taskChats = { "t-work": null };
+  it("without a chat, starts the viewer's thread with the agent on the task's first open", async () => {
+    threads = { "p-agent": null };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
-      expect(screen.getByLabelText("Search")).toHaveTextContent(
-        "?project=Omni&agent=p-agent&task-chat=t-work",
-      ),
+      expect(screen.getByLabelText("Search")).toHaveTextContent("?project=Omni&agent=p-agent"),
     );
     // The board stays internal.
     expect(screen.getByLabelText("Location")).toHaveTextContent(/^\/$/);
   });
 
-  it("without a chat, opens the viewer's existing chat about the task", async () => {
-    taskChats = { "t-work": "conv_omni" };
+  it("without a chat, opens the viewer's existing thread with the agent", async () => {
+    threads = { "p-agent": "conv_omni" };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -953,6 +956,7 @@ describe("AgentTasksPanel", () => {
   });
 
   it("without a chat it can read, opens the task on its board", async () => {
+    threads = { "p-agent": "forbidden" };
     renderPanel(board, null);
     await userEvent.click(await screen.findByTestId("global-task-t-work"));
     await waitFor(() =>
@@ -1070,7 +1074,7 @@ describe("AgentTasksPanel", () => {
   });
 
   it("opens a task another agent owns in the viewer's chat with that agent about it", async () => {
-    taskChats = { "t-handed": "conv_deploys" };
+    threads = { "p-agent": "conv_1", "p-deploys": "conv_deploys" };
     const handed = task({
       id: "t-handed",
       project_id: "p-deploys",
@@ -1164,5 +1168,15 @@ describe("AgentTasksPanel", () => {
     const cell = await screen.findByTestId("task-row-agent-t-handed");
     expect(cell).toHaveAttribute("title", "Builder");
     expect(cell.firstElementChild).not.toBeNull();
+  });
+
+  it("hosts the task detail only while it is on screen", async () => {
+    renderPanel(board, "conv_1", undefined, {}, false);
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("dialog");
+  });
+
+  it("hosts the task detail for its chat while shown", async () => {
+    renderPanel();
+    expect(screen.getByLabelText("Detail host")).toHaveTextContent("panel");
   });
 });
