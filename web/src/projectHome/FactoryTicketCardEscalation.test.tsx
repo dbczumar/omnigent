@@ -161,6 +161,7 @@ const handedOffTicket: Ticket = {
     { key: "omni-via", value: AGENT_NAME },
     { key: "omni-via-thread", value: "thread-1" },
     { key: "omni-via-chat", value: "chat-1" },
+    { key: "cancelled-with", value: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6" },
     { key: "waiting", value: `on ${AGENT_NAME}, which does it` },
   ],
   card_status: {
@@ -174,12 +175,19 @@ const handedOffTicket: Ticket = {
 
 it("hides an agent's bookkeeping labels from its task cards", () => {
   const card = renderCard(handedOffTicket);
-  for (const key of ["omni-task", "omni-via", "omni-via-thread", "omni-via-chat"]) {
+  for (const key of [
+    "omni-task",
+    "omni-via",
+    "omni-via-thread",
+    "omni-via-chat",
+    "cancelled-with",
+    "waiting",
+  ]) {
     expect(card).not.toHaveTextContent(key);
   }
   expect(card).toHaveTextContent("billing");
-  // Statuses are off here, so the wait still shows as its chip.
-  expect(card).toHaveTextContent("which does it");
+  // Statuses are off here, so the card has no wait line; the ticket panel shows the wait.
+  expect(card).not.toHaveTextContent("which does it");
 });
 
 it("names the agent doing a handed-off task on its icon, not the board's assignee", () => {
@@ -220,7 +228,7 @@ it("keeps a handed-off task's own wait once someone is asked or the wait changes
     ask: { reason: "approved", question: null, responders: [] },
   });
   expect(within(asked).queryByText(`Waiting on ${AGENT_NAME}`)).toBeNull();
-  expect(asked).toHaveTextContent("which does it");
+  expect(asked).not.toHaveTextContent("waiting:");
   cleanup();
 
   const rewritten = renderCardWithStatus({
@@ -230,12 +238,55 @@ it("keeps a handed-off task's own wait once someone is asked or the wait changes
     ),
   });
   expect(within(rewritten).queryByText(`Waiting on ${AGENT_NAME}`)).toBeNull();
-  expect(rewritten).toHaveTextContent("on Bob for the logs");
+  expect(within(rewritten).getByTestId("factory-card-status-text")).toHaveTextContent(
+    "Waiting on Bob for the logs",
+  );
+  expect(rewritten).not.toHaveTextContent("waiting:");
 });
 
-it("keeps the waiting chip when the card can't show the wait", () => {
+it("says what a sub-task wait is waiting on in its status line, not as a chip", () => {
+  const card = renderCardWithStatus({
+    ...agentBoardTicket,
+    labels: [...agentBoardTicket.labels, { key: "waiting", value: "on T-55" }],
+    card_status: handedOffTicket.card_status,
+  });
+  expect(within(card).getByTestId("factory-card-status-text")).toHaveTextContent("Waiting on T-55");
+  expect(card).not.toHaveTextContent("waiting:");
+  expect(within(card).getByRole("link", { name: agentBoardTicket.title })).toHaveAttribute(
+    "title",
+    expect.stringContaining("Waiting on T-55"),
+  );
+});
+
+it("says what a wait with no time of its own is waiting on", () => {
+  const card = renderCardWithStatus({
+    ...agentBoardTicket,
+    labels: [...agentBoardTicket.labels, { key: "waiting", value: "until the release ships" }],
+    card_status: {
+      ...handedOffTicket.card_status!,
+      wait: { kind: "until", reason: null, responders: [], raised_at: null, until: null },
+    },
+  });
+  expect(within(card).getByTestId("factory-card-status-text")).toHaveTextContent(
+    "Waiting until the release ships",
+  );
+});
+
+it("reads a wait that doesn't start with a preposition after a colon", () => {
+  const card = renderCardWithStatus({
+    ...agentBoardTicket,
+    labels: [...agentBoardTicket.labels, { key: "waiting", value: "CI rerun" }],
+    card_status: handedOffTicket.card_status,
+  });
+  expect(within(card).getByTestId("factory-card-status-text")).toHaveTextContent(
+    "Waiting: CI rerun",
+  );
+});
+
+it("hides the waiting chip when the card can't show the wait", () => {
   const card = renderCard({ ...handedOffTicket, card_status: null });
-  expect(card).toHaveTextContent("which does it");
+  expect(card).not.toHaveTextContent("which does it");
+  expect(card).not.toHaveTextContent("waiting");
 });
 
 it("sizes a card's avatars up on a phone", () => {
