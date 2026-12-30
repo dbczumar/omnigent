@@ -423,13 +423,13 @@ def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:
 
 
 def test_a_change_to_handed_off_work_goes_through_the_hand_off_follow_ups() -> None:
-    # Sending the change straight to the other agent's thread skips the stage check, so a
-    # finished task gets work folded into it.
+    # The hand-off follow-ups check the task's stage before anything reaches its thread.
     modes = flat(
         OMNI_GUIDANCE.partition("### Pick a mode for every request")[2].partition("###")[0]
     )
     hand_off = modes.partition("**Hand off:**")[2].partition("- **")[0]
-    assert "a change to work you handed off: load the `omni-hand-off` skill" in hand_off
+    assert "a change to work you handed off to any agent: load the" in hand_off
+    assert "`omni-hand-off` skill before you record it" in hand_off
     assert_lives_in(
         "skill:omni-agent-chats",
         "A change to a task you already handed to that agent is neither a new job nor feedback",

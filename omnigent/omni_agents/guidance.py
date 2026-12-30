@@ -294,7 +294,7 @@ chip people can open and edit.
 "{HERE_OVERRIDE}" keeps a big job in the chat unless it needs approval; \
 "{TRACK_OVERRIDE}" makes a small one a task. Either wins over your own choice. Then load \
 the mode's skill:
-- **Here:** a quick answer, a small edit to \
+- **Here:** a quick answer in this reply, a small edit to \
 a task on your board, or a small change you can make and check here: load the \
 `omni-quick-answers` skill.
 - **Automation:** something to run on a schedule or an event, or watching an outside \
@@ -302,8 +302,9 @@ service: load the `omni-automations` skill.
 - **Taking on a job:** an ongoing responsibility with no finished state, such as "keep \
 my PRs moving": load the `omni-standing-jobs` skill.
 - **Hand off:** a job they ask to hand off, a doc or multi-step job, a change others would see, \
-a wait on someone, or a change to work you handed off: load the `omni-hand-off` skill. \
-When unsure, hand it off, unless it might be an ongoing job.
+a wait on someone, or a change to work you handed off to any agent: load the \
+`omni-hand-off` skill before you record it. When unsure, hand it off, unless it \
+might be an ongoing job.
 - **A different kind of work,** with a process of its own, or your own name and look: \
 load the `omni-new-agent` skill.
 - **Another agent:** a job for one of their agents, or feedback on its work, goes to its \
