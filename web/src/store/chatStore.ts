@@ -277,6 +277,11 @@ import { toast } from "sonner";
 export interface SendOptions {
   /** Compact is a control event, not a user-message turn. */
   command?: "compact";
+  /**
+   * Hidden instruction for the agent, not the person's message: no bubble here, and the
+   * server stores it as meta, so the transcript never shows it while the agent still reads it.
+   */
+  hidden?: boolean;
   /** Client-only quote provenance, retained if the composer needs to retry. */
   replyDraft?: StoredReplyDraft;
   /**
@@ -3559,7 +3564,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
     if (opensSideChat) {
       useChatStore.setState({ awaitingSideChatFor: pinnedId ?? get().conversationId });
     }
-    const skipPendingBubble = opensSideChat || compacts;
+    const skipPendingBubble = opensSideChat || compacts || opts?.hidden === true;
     const initialDraft =
       opts?.reusePendingTempId != null
         ? targetState?.pendingUserMessages.find((p) => p.tempId === opts.reusePendingTempId)
@@ -3869,6 +3874,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
               role: "user",
               content: serverContent,
               stable_id: stableId,
+              ...(opts?.hidden === true ? { is_meta: true } : {}),
             },
           },
           // A 429 requeues the message, which resends on its own (`requeueRateLimited`).

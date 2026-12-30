@@ -4120,8 +4120,19 @@ describe("Send to main chat", () => {
         "(session conv_main) with sys_session_message.",
       "agent_side",
       undefined,
-      { pinnedConversationId: childId },
+      { pinnedConversationId: childId, hidden: true },
     );
+  });
+
+  it("shows one plain line in place of the instruction", () => {
+    renderSideChat();
+    expect(screen.queryByTestId("side-chat-sent-to-main")).toBeNull();
+    fireEvent.click(screen.getByTestId("side-chat-send-to-main"));
+    expect(screen.getByTestId("side-chat-sent-to-main")).toHaveTextContent(
+      "Sent a summary to the main chat.",
+    );
+    expect(screen.queryByText(/sys_session_message/)).toBeNull();
+    expect(screen.queryByText(/conv_main/)).toBeNull();
   });
 
   it.each([

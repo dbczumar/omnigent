@@ -657,6 +657,7 @@ export function SideChatPane({
   useEffect(() => {
     if (followTail.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [bubbles.length, activeResponse]);
+  const [summarySent, setSummarySent] = useState(false);
   const followSentMessage = useCallback(() => {
     followTail.current = true;
     bottomRef.current?.scrollIntoView({ block: "end" });
@@ -893,12 +894,15 @@ export function SideChatPane({
           sessionOrchestrationEnabled &&
           sideChatHasAnswer(bubbles) && (
             <SideChatSendToMain
+              sent={summarySent}
               onClick={() => {
                 followSentMessage();
+                setSummarySent(true);
                 void useChatStore
                   .getState()
                   .send(sideChatSendToMainPrompt(sourceChatId), boundAgentId, undefined, {
                     pinnedConversationId: childId,
+                    hidden: true,
                   })
                   .finally(
                     () => void queryClient.invalidateQueries({ queryKey: ["session", childId] }),
