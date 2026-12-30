@@ -637,9 +637,10 @@ def _summary(comment: dict[str, Any] | None, original: str | None) -> str | None
     return summary
 
 
-#: The lines :func:`update_ticket` writes for an edit with no comment and no move.
+#: The lines an edit with no comment and no move writes, in :func:`update_ticket` or a sign-off.
 _GENERIC_EDIT_SUMMARY = re.compile(
-    r"^(Updated the ticket|Priority: \S+|Linked (a pull request|pull requests))$"
+    r"^(Updated the ticket|Priority: \S+|Linked (a pull request|pull requests)"
+    r"|(Gave|Withdrew) \S+ sign-off)$"
 )
 
 
