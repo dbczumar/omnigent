@@ -906,6 +906,22 @@ describe("AgentSettingsPage", () => {
       expect(screen.queryByText("Not set up on this server.")).not.toBeInTheDocument();
     });
 
+    it("keeps an installed app on a server that can no longer make Slack apps", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({
+          state: "installed",
+          handle: "release-helper",
+          team: "Example",
+          available: false,
+        }),
+      );
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      expect(group).toHaveTextContent("release-helper");
+    });
+
     it("says when an install didn't finish", async () => {
       api.getOmniAgent.mockResolvedValue(agent());
       api.getOmniAgentSlackApp.mockResolvedValue(slackApp());

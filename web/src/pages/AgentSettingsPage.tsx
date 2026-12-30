@@ -1184,9 +1184,14 @@ function WorkerHarnessRow({ agent, canManage }: { agent: OmniAgent; canManage: b
           </SelectContent>
         </Select>
       )}
-      <p className="mt-1 text-sm text-muted-foreground" data-testid="agent-settings-harness-helper">
-        New workers on this agent&apos;s board start with it.
-      </p>
+      {data && (
+        <p
+          className="mt-1 text-sm text-muted-foreground"
+          data-testid="agent-settings-harness-helper"
+        >
+          New workers on this agent&apos;s board start with it.
+        </p>
+      )}
       {error && (
         <p className="mt-1 text-sm text-destructive" role="alert">
           {error}
