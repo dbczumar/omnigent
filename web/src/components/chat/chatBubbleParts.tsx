@@ -84,6 +84,7 @@ import {
 } from "@/lib/systemMessage";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { runningAgentStepLine } from "@/lib/agentRunningStep";
 import { splitTurnSettings, type TurnSettings } from "./turnSettings";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
@@ -908,6 +909,8 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
   const rootAgentWorking = useAgentTurnActive();
   const rootConversationId = useChatStore((s) => s.conversationId);
   const threadAgent = useOmniAgentThreadAgent(scopedConversationId ?? rootConversationId);
+  const agentThread = useIsOmniAgentThread(scopedConversationId ?? rootConversationId);
+  const rootRunningStep = useChatStore((s) => runningAgentStepLine(s.blocks));
   const terminalFirst = useTerminalFirst();
   const bgCount = scopedConversationId ? scopedState.backgroundTaskCount : rootBgCount;
   const blockedOn = scopedConversationId ? scopedState.blockedOn : rootBlockedOn;
@@ -980,10 +983,15 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
       });
   if (label === WORKING_LABEL && handoff === "answer") return null;
   const reserveReply = label === WORKING_LABEL && handoff === "awaiting";
+  // An agent's chat folds its work away, so a quiet step still says what it is.
+  const runningStep = scopedConversationId
+    ? runningAgentStepLine(scopedState.blocks)
+    : rootRunningStep;
+  const shownLabel = (label === WORKING_LABEL && agentThread && runningStep) || label;
   return (
     <>
       <span role="status" aria-live="polite" className="sr-only">
-        {label}
+        {shownLabel}
       </span>
       <Message
         from="assistant"
@@ -1019,7 +1027,7 @@ export function WorkingIndicator({ handoff }: { handoff?: ReplyHandoff } = {}) {
               </span>
             ) : (
               <Shimmer className="text-sm" duration={1.5}>
-                {label}
+                {shownLabel}
               </Shimmer>
             )}
           </div>
