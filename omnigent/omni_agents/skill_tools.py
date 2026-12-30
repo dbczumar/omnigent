@@ -42,6 +42,7 @@ from omnigent.omni_agents.skills import (
     skills_index,
     write_skill,
 )
+from omnigent.omni_agents.system_skills import is_system_skill, system_skill, system_skills
 from omnigent.server.auth import LEVEL_EDIT
 
 if TYPE_CHECKING:
@@ -93,7 +94,10 @@ _NAME = {
 _SCHEMAS = [
     {
         "name": LIST_TOOL,
-        "description": "List this agent's skills: each one's name and description.",
+        "description": (
+            "List this agent's skills, each one's name and description, and Omnigent's "
+            "built-in `system_skills`, which can be read but not changed or deleted."
+        ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -218,9 +222,22 @@ class OmniSkillTools:
         if not project_id or not agent_project_active(self._factory, project_id):
             return _error(NOT_AN_AGENT)
         if name == LIST_TOOL:
-            skills = read_skills(self._factory, project_id)
-            return _result({"skills": [skill_view(skill) for skill in skills]})
+            skills = [
+                skill
+                for skill in read_skills(self._factory, project_id)
+                if not is_system_skill(skill.name)
+            ]
+            return _result(
+                {
+                    "skills": [skill_view(skill) for skill in skills],
+                    # Omnigent's own, for every agent; they can be read but not changed.
+                    "system_skills": [skill_view(skill) for skill in system_skills()],
+                }
+            )
         if name == READ_TOOL:
+            builtin = system_skill(arguments.get("name"))
+            if builtin is not None:
+                return _result({**skill_view(builtin, full=True), "read_only": True})
             skill = read_skill(self._factory, project_id, arguments.get("name"))  # type: ignore[arg-type]
             if skill is None:
                 return _error(f"No skill named {arguments.get('name')!r}")

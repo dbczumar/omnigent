@@ -1,19 +1,25 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArchiveIcon,
+  ArrowUpDownIcon,
   ArrowUpToLineIcon,
   ChevronRightIcon,
   LinkIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
-  RotateCcwIcon,
   SlidersHorizontalIcon,
   SmilePlusIcon,
   Trash2Icon,
   UserPlusIcon,
 } from "lucide-react";
-import { toast } from "sonner";
+import {
+  arrayMove,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { AgentHoverCard } from "@/components/omniAgents/AgentHoverCard";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
@@ -22,24 +28,27 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSaveOmniAgentOrder } from "@/hooks/useOmniAgentOrder";
 import { useLocation, useNavigate, useParams, useRebasePath } from "@/lib/routing";
 import { useOmniAgentThreadId } from "@/hooks/useIsOmniAgentThread";
 import { useOmniAgentsWorking } from "@/hooks/useOmniAgentsWorking";
 import { cn } from "@/lib/utils";
 import {
-  DELETED_OMNI_AGENTS_QUERY_KEY,
   NEW_AGENT_CHAT_PATH,
   OMNI_AGENTS_QUERY_KEY,
   canChatWithOmniAgent,
+  agentDestination,
   canEditOmniAgent,
+  ownsOmniAgent,
   getOmniAgentThread,
-  listDeletedOmniAgents,
   listOmniAgents,
   omniAgentSettingsPath,
   promoteOmniAgent,
-  restoreOmniAgent,
   type OmniAgent,
 } from "@/lib/omniAgentsApi";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
@@ -49,6 +58,12 @@ import { AgentShareForm } from "@/projectHome/FactoryShareDialog";
 import { copyLinkWithToast } from "./copyLinkWithToast";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 import { RenameAgentDialog } from "./RenameAgentDialog";
+import { useArchiveAgent } from "./useArchiveAgent";
+import {
+  PROJECT_MOVE_DESTINATIONS,
+  PROJECT_MOVE_MENU_LABELS,
+  type ProjectMoveDestination,
+} from "./projectCommands/ordering";
 import {
   SIDEBAR_ACTIVE_HIGHLIGHT,
   SIDEBAR_HOVER_HIGHLIGHT,
@@ -56,12 +71,14 @@ import {
   SIDEBAR_ROW,
 } from "./sidebarStyles";
 
-/** Where a click on an agent goes: its thread, or a new chat in its project. */
-export function agentDestination(agent: OmniAgent, conversationId: string | null): string {
-  if (conversationId) return `/c/${encodeURIComponent(conversationId)}`;
-  const project = `/?project=${encodeURIComponent(agent.name)}`;
-  // Someone else's agent isn't among the viewer's projects, so name it by id.
-  return agent.shared ? `${project}&agent=${encodeURIComponent(agent.id)}` : project;
+/** The sidebar's drag id for an agent row; the sidebar's DndContext routes these drops. */
+export const agentOrderDragId = (agentId: string) => `agent-order:${agentId}`;
+
+/** What an agent row's drag carries, so the sidebar can hand the drop back here. */
+export interface AgentOrderDragData {
+  type: "agent-order";
+  name: string;
+  dropOn: (overAgentId: string) => void;
 }
 
 function AgentIcon({ agent }: { agent: OmniAgent }) {
@@ -168,22 +185,36 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
     await queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
   };
 
-  const restore = async (agent: OmniAgent) => {
-    try {
-      await restoreOmniAgent(agent.id);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ["projects"] }),
-      queryClient.invalidateQueries({ queryKey: ["conversations"] }),
-    ]);
-  };
+  const { archive } = useArchiveAgent();
+  // Archiving is undoable, like a session's; deleting for good is the owner's alone.
+  const rowActions = (agent: OmniAgent) => ({
+    onArchive: canEditOmniAgent(agent) ? () => void archive(agent) : undefined,
+    onDelete: ownsOmniAgent(agent) ? () => setDeleting(agent) : undefined,
+  });
 
   const tree = nestAgents(agents.filter((agent) => !agent.shared));
   const shared = agents.filter((agent) => agent.shared);
+  // The viewer's top-level agents reorder like projects; Omni stays first.
+  const saveOrder = useSaveOmniAgentOrder();
+  const ordered = tree.map(({ agent }) => agent).filter((agent) => agent.builtin !== "omni");
+  const reorder = (from: number, to: number) => {
+    if (saveOrder.isPending || from < 0 || to < 0 || to >= ordered.length || from === to) return;
+    saveOrder.mutate(arrayMove(ordered, from, to));
+  };
+  const indexOf = (agentId: string) => ordered.findIndex((agent) => agent.id === agentId);
+  const move = (agentId: string, destination: ProjectMoveDestination) => {
+    const from = indexOf(agentId);
+    reorder(
+      from,
+      destination === "top"
+        ? 0
+        : destination === "bottom"
+          ? ordered.length - 1
+          : destination === "up"
+            ? from - 1
+            : from + 1,
+    );
+  };
 
   return (
     <section data-testid="sidebar-agents">
@@ -213,55 +244,89 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       </div>
       {!collapsed && (
         <ul className="flex flex-col">
-          {tree.map(({ agent, children }) => {
-            const isOpen = expanded[agent.id] ?? children.some((c) => c.is_new);
-            return (
-              <li key={agent.id}>
-                <AgentRow
+          <SortableContext
+            items={ordered.map((agent) => agentOrderDragId(agent.id))}
+            strategy={verticalListSortingStrategy}
+          >
+            {tree.map(({ agent, children }) => {
+              const isOpen = expanded[agent.id] ?? children.some((c) => c.is_new);
+              const index = indexOf(agent.id);
+              return (
+                <SortableAgentItem
+                  key={agent.id}
                   agent={agent}
-                  working={agentWorking(agent.id)}
-                  active={agent.id === activeAgentId}
-                  onOpen={() => void open(agent)}
-                  onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
-                  onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
-                  onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
-                  onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
-                  caret={
-                    children.length > 0
-                      ? {
-                          open: isOpen,
-                          toggle: () => setExpanded((e) => ({ ...e, [agent.id]: !isOpen })),
+                  disabled={index < 0 || saveOrder.isPending}
+                  onDropOn={(overAgentId) => reorder(index, indexOf(overAgentId))}
+                >
+                  {(drag) => (
+                    <>
+                      <AgentRow
+                        agent={agent}
+                        drag={drag}
+                        ordering={
+                          index < 0
+                            ? undefined
+                            : {
+                                disabled: saveOrder.isPending,
+                                first: index === 0,
+                                last: index === ordered.length - 1,
+                                move: (destination) => move(agent.id, destination),
+                              }
                         }
-                      : undefined
-                  }
-                />
-                {children.length > 0 && isOpen && (
-                  <ul className="flex flex-col" data-testid={`sidebar-agent-children-${agent.id}`}>
-                    {children.map((child) => (
-                      <li key={child.id}>
-                        <AgentRow
-                          agent={child}
-                          working={agentWorking(child.id)}
-                          nested
-                          active={child.id === activeAgentId}
-                          onOpen={() => {
-                            // Keep the row the viewer just opened in view.
-                            setExpanded((e) => ({ ...e, [agent.id]: true }));
-                            void open(child);
-                          }}
-                          onOpenSettings={() => navigate(omniAgentSettingsPath(child.id))}
-                          onPromote={() => void promote(child)}
-                          onDelete={canEditOmniAgent(child) ? () => setDeleting(child) : undefined}
-                          onShare={canEditOmniAgent(child) ? () => setSharing(child) : undefined}
-                          onRename={canEditOmniAgent(child) ? () => setRenaming(child) : undefined}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
+                        working={agentWorking(agent.id)}
+                        active={agent.id === activeAgentId}
+                        onOpen={() => void open(agent)}
+                        onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
+                        {...rowActions(agent)}
+                        onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
+                        onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
+                        hidesNewAgent={!isOpen && children.some((c) => c.is_new)}
+                        caret={
+                          children.length > 0
+                            ? {
+                                open: isOpen,
+                                toggle: () => setExpanded((e) => ({ ...e, [agent.id]: !isOpen })),
+                              }
+                            : undefined
+                        }
+                      />
+                      {children.length > 0 && isOpen && (
+                        <ul
+                          className="flex flex-col"
+                          data-testid={`sidebar-agent-children-${agent.id}`}
+                        >
+                          {children.map((child) => (
+                            <li key={child.id}>
+                              <AgentRow
+                                agent={child}
+                                working={agentWorking(child.id)}
+                                nested
+                                active={child.id === activeAgentId}
+                                onOpen={() => {
+                                  // Keep the row the viewer just opened in view.
+                                  setExpanded((e) => ({ ...e, [agent.id]: true }));
+                                  void open(child);
+                                }}
+                                onOpenSettings={() => navigate(omniAgentSettingsPath(child.id))}
+                                onPromote={() => void promote(child)}
+                                {...rowActions(child)}
+                                onShare={
+                                  canEditOmniAgent(child) ? () => setSharing(child) : undefined
+                                }
+                                onRename={
+                                  canEditOmniAgent(child) ? () => setRenaming(child) : undefined
+                                }
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
+                  )}
+                </SortableAgentItem>
+              );
+            })}
+          </SortableContext>
           {shared.length > 0 && (
             <li data-testid="sidebar-agents-shared">
               <div className="px-2 pt-2 pb-1 text-xs text-muted-foreground max-md:px-4">
@@ -276,7 +341,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
                       active={agent.id === activeAgentId}
                       onOpen={() => void open(agent)}
                       onOpenSettings={() => navigate(omniAgentSettingsPath(agent.id))}
-                      onDelete={canEditOmniAgent(agent) ? () => setDeleting(agent) : undefined}
+                      {...rowActions(agent)}
                       onShare={canEditOmniAgent(agent) ? () => setSharing(agent) : undefined}
                       onRename={canEditOmniAgent(agent) ? () => setRenaming(agent) : undefined}
                     />
@@ -287,7 +352,6 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           )}
         </ul>
       )}
-      {!collapsed && <RecentlyDeletedAgents onRestore={(agent) => void restore(agent)} />}
       {sharing && <AgentShareForm agent={sharing} onClose={() => setSharing(null)} />}
       {renaming && (
         <RenameAgentDialog
@@ -302,10 +366,11 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
           open
           onOpenChange={(next) => !next && setDeleting(null)}
           onDeleted={() => {
-            const gone = deleting;
-            toast(`Deleted ${gone.name}`, {
-              action: { label: "Undo", onClick: () => void restore(gone) },
-            });
+            // Its page, or a private agent's it made, is gone with it.
+            const active = agents.find((agent) => agent.id === activeAgentId);
+            if (active && (active.id === deleting.id || active.created_by === deleting.id)) {
+              navigate("/");
+            }
           }}
         />
       )}
@@ -313,32 +378,83 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   );
 }
 
+type AgentRowDrag = Pick<ReturnType<typeof useSortable>, "attributes" | "listeners">;
+
+/**
+ * A top-level agent's list item, sortable the way project folders are: a mouse drag or
+ * Space on the row moves it, with the same insertion line; touch keeps scrolling and
+ * uses the row menu's Move.
+ */
+function SortableAgentItem({
+  agent,
+  disabled,
+  onDropOn,
+  children,
+}: {
+  agent: OmniAgent;
+  disabled: boolean;
+  onDropOn: (overAgentId: string) => void;
+  children: (drag: AgentRowDrag | undefined) => ReactNode;
+}) {
+  const data: AgentOrderDragData = { type: "agent-order", name: agent.name, dropOn: onDropOn };
+  const sortable = useSortable({ id: agentOrderDragId(agent.id), data, disabled });
+  const insertion =
+    sortable.isOver && !sortable.isDragging && sortable.activeIndex >= 0
+      ? sortable.activeIndex < sortable.index
+        ? "after"
+        : "before"
+      : undefined;
+  return (
+    <li ref={sortable.setNodeRef} className="relative" data-agent-order-id={agent.id}>
+      {insertion && (
+        <span
+          data-testid="agent-order-insertion"
+          className="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary"
+          style={insertion === "before" ? { top: 0 } : { bottom: 0 }}
+        />
+      )}
+      {children(disabled ? undefined : sortable)}
+    </li>
+  );
+}
+
 function AgentRow({
   agent,
+  drag,
+  ordering,
   working = false,
   nested = false,
   active = false,
   caret,
+  hidesNewAgent = false,
   onOpen,
   onOpenSettings,
   onPromote,
   onShare,
   onRename,
+  onArchive,
   onDelete,
 }: {
   agent: OmniAgent;
+  /** Drag-to-reorder bindings for a top-level agent the viewer owns. */
+  drag?: AgentRowDrag;
+  /** The row menu's Move submenu, for touch and for anyone who prefers a menu. */
+  ordering?: AgentRowOrdering;
   /** A turn is running in one of its sessions, its task workers' included. */
   working?: boolean;
   nested?: boolean;
   /** Whether the open chat is this agent's thread. */
   active?: boolean;
   caret?: { open: boolean; toggle: () => void };
+  /** Its collapsed group holds a new agent, so the row carries the mark instead. */
+  hidesNewAgent?: boolean;
   onOpen: () => void;
   onOpenSettings: () => void;
   onPromote?: () => void;
   onShare?: () => void;
   /** Absent for Omni, which keeps its name, and when the caller can't edit the agent. */
   onRename?: () => void;
+  onArchive?: () => void;
   onDelete?: () => void;
 }) {
   const testId = `sidebar-agent-${agent.builtin ?? agent.id}`;
@@ -351,6 +467,11 @@ function AgentRow({
     <div className="group/agent relative flex items-center">
       <AgentHoverCard agent={agent} testId={`${testId}-entry`}>
         <button
+          {...drag?.attributes}
+          aria-disabled={undefined}
+          // Touch retains scrolling and long-press menus, which include move actions.
+          onMouseDown={(event) => drag?.listeners?.onMouseDown?.(event)}
+          onKeyDown={(event) => drag?.listeners?.onKeyDown?.(event)}
           type="button"
           data-testid={testId}
           aria-current={active ? "page" : undefined}
@@ -378,7 +499,7 @@ function AgentRow({
               <RunningDot />
             </span>
           )}
-          {agent.is_new && (
+          {(agent.is_new || hidesNewAgent) && (
             <span
               data-testid={`${testId}-new`}
               className={cn(
@@ -414,10 +535,12 @@ function AgentRow({
           testId={testId}
           besideCaret={Boolean(caret)}
           onOpenSettings={onOpenSettings}
+          ordering={ordering}
           onChangeIcon={canChangeIcon ? () => setPickingIcon(true) : undefined}
           onPromote={onPromote}
           onShare={onShare}
           onRename={onRename}
+          onArchive={onArchive}
           onDelete={onDelete}
         />
       )}
@@ -473,20 +596,30 @@ function AgentIconPicker({
 }
 
 /** An agent row's "…" menu: the row actions menu, worded for an agent. */
+interface AgentRowOrdering {
+  disabled: boolean;
+  first: boolean;
+  last: boolean;
+  move: (destination: ProjectMoveDestination) => void;
+}
+
 function AgentRowMenu({
   agent,
   testId,
   besideCaret,
+  ordering,
   onOpenSettings,
   onChangeIcon,
   onPromote,
   onShare,
   onRename,
+  onArchive,
   onDelete,
 }: {
   agent: OmniAgent;
   testId: string;
   besideCaret: boolean;
+  ordering?: AgentRowOrdering;
   onOpenSettings: () => void;
   /** Opens the icon palette; absent for Omni and when the caller can't edit the agent. */
   onChangeIcon?: () => void;
@@ -494,6 +627,7 @@ function AgentRowMenu({
   /** Opens the share dialog; absent when the caller can't share the agent. */
   onShare?: () => void;
   onRename?: () => void;
+  onArchive?: () => void;
   onDelete?: () => void;
 }) {
   const link = () => `${window.location.origin}${agentDestination(agent, null)}`;
@@ -563,7 +697,37 @@ function AgentRowMenu({
           <LinkIcon />
           Copy link
         </DropdownMenuItem>
+        {ordering && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-testid={`${testId}-move`}>
+              <ArrowUpDownIcon />
+              Move
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {PROJECT_MOVE_DESTINATIONS.map((destination) => (
+                <DropdownMenuItem
+                  key={destination}
+                  disabled={
+                    ordering.disabled ||
+                    (destination === "up" || destination === "top" ? ordering.first : ordering.last)
+                  }
+                  onSelect={() => ordering.move(destination)}
+                >
+                  {PROJECT_MOVE_MENU_LABELS[destination]}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          data-testid={`${testId}-archive`}
+          disabled={!onArchive}
+          onSelect={onArchive}
+        >
+          <ArchiveIcon />
+          Archive
+        </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
           data-testid={`${testId}-delete`}
@@ -571,72 +735,9 @@ function AgentRowMenu({
           onSelect={onDelete}
         >
           <Trash2Icon />
-          Delete agent
+          Delete
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-/** Deleted agents the viewer can still restore; hidden while there are none. */
-function RecentlyDeletedAgents({ onRestore }: { onRestore: (agent: OmniAgent) => void }) {
-  const [open, setOpen] = useState(false);
-  const { data: deleted = [] } = useQuery({
-    queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
-    queryFn: ({ signal }) => listDeletedOmniAgents(signal),
-    staleTime: 30_000,
-  });
-  if (deleted.length === 0) return null;
-  return (
-    <div data-testid="sidebar-agents-deleted">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        className={cn(
-          SIDEBAR_ROW,
-          SIDEBAR_HOVER_HIGHLIGHT,
-          "flex w-full items-center border-0 text-left text-muted-foreground transition-colors",
-        )}
-      >
-        <Trash2Icon className="ui-icon" />
-        <span className="min-w-0 truncate">Recently deleted</span>
-        <span className="ml-auto shrink-0 text-xs">{deleted.length}</span>
-      </button>
-      {open && (
-        <ul className="flex flex-col">
-          {deleted.map((agent) => (
-            <li
-              key={agent.id}
-              className={cn(SIDEBAR_ROW, "flex items-center pl-7 text-muted-foreground")}
-            >
-              <span className="min-w-0 truncate" title={restoreHint(agent)}>
-                {agent.name}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid={`sidebar-agent-${agent.id}-restore`}
-                className="ml-auto h-6 shrink-0 px-2"
-                onClick={() => onRestore(agent)}
-              >
-                <RotateCcwIcon className="ui-icon" />
-                Restore
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/** "Can be restored until Jan 28", for a deleted agent's row. */
-export function restoreHint(agent: OmniAgent): string {
-  if (!agent.restore_until) return "Can be restored";
-  const until = new Date(agent.restore_until * 1000).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `Can be restored until ${until}`;
 }

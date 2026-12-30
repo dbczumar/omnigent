@@ -40,7 +40,7 @@ afterEach(cleanup);
 it.each([
   ["Question: ", task({ ask: { reason: "question", question: "q", responders: [ME] } })],
   ["Question on “Pick a day”: ", task({})],
-])("a row's question brief %s starts the question with its text", (prefix, base) => {
+])("a row's hover keeps the question brief %s with its text", (prefix, base) => {
   render(
     <MemoryRouter>
       <TaskRow
@@ -50,8 +50,9 @@ it.each([
       />
     </MemoryRouter>,
   );
-  const row = screen.getByTestId("global-task-t-1");
-  expect(row).toHaveTextContent(`${prefix}Which day trip?`);
-  expect(row).not.toHaveTextContent(ME);
-  expect(row).not.toHaveTextContent("you Which");
+  // The latest update is the row's hover: the question's text, without the viewer's address.
+  const hover = screen.getByTestId("global-task-t-1").getAttribute("title") ?? "";
+  expect(hover).toContain(`${prefix}Which day trip?`);
+  expect(hover).not.toContain(ME);
+  expect(hover).not.toContain("you Which");
 });

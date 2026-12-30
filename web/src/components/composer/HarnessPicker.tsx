@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFlyoutBoundary } from "@/hooks/useFlyoutBoundary";
+import { supportsBrowser } from "@/lib/nativeBridge";
 import { cn } from "@/lib/utils";
 import { ComposerConfigSections, type ComposerConfigSection } from "./ComposerConfigSections";
 
@@ -178,7 +179,11 @@ function CyclePreview({ section, hint }: { section: ComposerConfigSection; hint?
     content.current?.querySelector('[aria-checked="true"]')?.scrollIntoView?.({ block: "nearest" });
   }, [selected?.key]);
   return (
-    <div ref={content} data-cycle-preview className="[&_[aria-checked=true]]:bg-muted">
+    <div
+      ref={content}
+      data-cycle-preview
+      className="min-h-0 overflow-y-auto [&_[aria-checked=true]]:bg-muted"
+    >
       <span role="status" className="sr-only">
         {section.header}: {selected?.label}
       </span>
@@ -234,7 +239,10 @@ export function HarnessPicker({
   const previewFocus = useRef<HTMLElement | null>(null);
   const previewActive = useRef(previewOnly);
   previewActive.current = previewOnly;
-  const [setTriggerNode, flyoutBoundary] = useFlyoutBoundary();
+  const [setTriggerNode, paneBoundary] = useFlyoutBoundary();
+  // Only the desktop app's native browser view draws over popups; elsewhere a flyout may
+  // cross into the rail, so it opens right of the menu whenever the window has room.
+  const flyoutBoundary = supportsBrowser() ? paneBoundary : undefined;
   // Programmatic focus can retain :focus-visible during pointer-only interaction.
   const [pointerInteraction, setPointerInteraction] = useState(false);
   const [hasMenuInteraction, setHasMenuInteraction] = useState(false);
@@ -680,7 +688,7 @@ export function HarnessPickerConfigPage({
   children: ReactNode;
 }) {
   return (
-    <div className="animate-in fade-in-0 slide-in-from-right-2 duration-150">
+    <div className="min-h-0 overflow-y-auto animate-in fade-in-0 slide-in-from-right-2 duration-150">
       <DropdownMenuItem
         data-testid={backTestId}
         className="mobile-touch-target items-center font-medium"

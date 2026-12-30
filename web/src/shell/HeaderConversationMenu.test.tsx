@@ -277,6 +277,25 @@ describe("HeaderConversationMenu", () => {
     },
   );
 
+  it("leads with the offered harness menu and opens it once the menu has closed", async () => {
+    const open = vi.fn();
+    renderMenu({
+      agentChat: true,
+      harnessEntry: {
+        sessionId: CONVERSATION.id,
+        label: "Claude Code · Opus 5.5",
+        icon: null,
+        open,
+      },
+    });
+    openMenu();
+    const items = screen.getAllByRole("menuitem");
+    expect(items[0]).toHaveTextContent("Claude Code · Opus 5.5");
+    fireEvent.click(items[0]);
+    await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("keeps an unsupported Fork visible without opening its dialog", () => {
     renderMenu({ forkDisabledReason: "Forking this sandbox session is not supported yet." });
     openMenu();

@@ -9,6 +9,7 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { fileOmniAgentTask } from "@/lib/omniAgentsApi";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { humanizeToolName, splitToolName } from "@/lib/toolTitle";
@@ -52,6 +53,10 @@ export interface GlobalTask {
   /** The ticket's `needs-human` label value, while its ask is open. */
   needs_human: string | null;
   mine: boolean;
+  /** When the task last moved, in epoch seconds; older servers send only `updated_at`. */
+  last_moved_at?: number | null;
+  /** The kind of work, as the agents label it; null until they do. */
+  category?: string | null;
   /** Older servers' flag for a stalled task; a stall is now a recovery ask under Needs you. */
   stuck?: boolean;
   /** Why an older server flagged it, e.g. a hand-off that never reached its agent. */
@@ -302,7 +307,6 @@ export interface RecoveryAsk {
 }
 
 /** Answer a recovery ask; one already answered counts as done, since the first answer runs. */
-/** Answer a recovery ask; someone else may have answered it first. */
 export async function answerRecoveryAsk(
   id: string,
   option: string,
@@ -313,6 +317,7 @@ export async function answerRecoveryAsk(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ option }),
+      retryRateLimited: true,
     },
   );
   if (res.status === 409) return { alreadyAnswered: true };
@@ -398,14 +403,28 @@ export async function listTasks(
 
 export interface NewTask {
   projectId: string;
+  /** The agent whose board the task goes on, when the board is an agent's. */
+  agentId?: string;
   title: string;
   description: string;
   targetDate: string | null;
   priority?: TicketPriority;
 }
 
-/** File a task on a project's board, where the project's lead takes it. */
+/**
+ * File a task on a board. An agent's task goes through the agent, so it's recorded and
+ * started as the agent's own tasks are; a project's task goes on the project's board, where
+ * the project's lead takes it.
+ */
 export function createGlobalTask(task: NewTask): Promise<Ticket> {
+  if (task.agentId) {
+    return fileOmniAgentTask(task.agentId, {
+      title: task.title,
+      description: task.description,
+      targetDate: task.targetDate,
+      priority: task.priority,
+    });
+  }
   const labels: TicketLabel[] = task.targetDate
     ? [{ key: TARGET_DATE_LABEL, value: task.targetDate }]
     : [];

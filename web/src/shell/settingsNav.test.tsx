@@ -240,7 +240,7 @@ describe("settingsSectionTitle", () => {
     ["members", "Members · Admin settings"],
     ["policies", "Policies · Admin settings"],
     ["sharing", "Sharing · Admin settings"],
-    ["archived", "Archived sessions · Settings"],
+    ["archived", "Archived · Settings"],
   ] as const)("titles %s as %s", (section, title) => {
     expect(settingsSectionTitle(section)).toBe(title);
   });

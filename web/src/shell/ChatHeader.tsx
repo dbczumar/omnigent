@@ -88,6 +88,7 @@ import {
   MobileHeaderActionsSlot,
   MobileHeaderControlsSlot,
   HeaderTitleSlot,
+  useHeaderHarnessEntry,
 } from "./MobileHeaderControlsSlot";
 import { MobileAgentTasksButton } from "./agentTasks/MobileAgentTasksButton";
 import { SessionMenuHeader } from "./SessionMenuHeader";
@@ -465,6 +466,9 @@ export function ChatHeader({
   const hasPageTitle = !conversationId && pageTitle !== undefined;
   // A person's thread with an agent: its right panel drops the session tools, so its menu does too.
   const agentChat = agentThreadId !== null && !isChildSession;
+  const offeredHarnessEntry = useHeaderHarnessEntry(conversationId ?? null);
+  // A phone's agent chat keeps its bar for the agent's name: the harness menu opens from ⋯.
+  const harnessEntry = isMobile && agentChat ? offeredHarnessEntry : null;
   const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
@@ -656,6 +660,7 @@ export function ChatHeader({
         agentName={threadAgent?.name ?? null}
         agentSettingsTo={isChildSession ? null : agentSettingsTo}
         renameAgent={renamableAgent}
+        harnessEntry={harnessEntry}
       />
     ) : null;
   // Slack-style "Move to…" shortcut on the breadcrumb's folder tag: click it to
@@ -886,7 +891,13 @@ export function ChatHeader({
           <MobileHeaderControlsSlot
             sessionId={conversationId ?? null}
             // The agent's bar's tighter gaps, so its name keeps the room.
-            className={agentChat ? "max-md:gap-1" : undefined}
+            className={cn(
+              agentChat && "max-md:gap-1",
+              // Still mounted, as the anchor the menu opens from, but takes no room.
+              isMobile &&
+                agentChat &&
+                "relative [&>[data-header-harness]]:invisible [&>[data-header-harness]]:absolute [&>[data-header-harness]]:right-0 [&>[data-header-harness]]:bottom-0 [&>[data-header-harness]]:size-0 [&>[data-header-harness]]:overflow-hidden",
+            )}
           />
         )}
         {/* Other users currently viewing this session (presence).

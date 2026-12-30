@@ -678,13 +678,14 @@ def budget_exhausted_message(model: str | None, fallback_model: str | None) -> s
     """The one line a chat shows when the gateway refused a turn for budget.
 
     :param model: The model that ran out, e.g. ``"claude-opus-5-6"``, if known.
-    :param fallback_model: The model the chat moved to and continues on, if any.
+    :param fallback_model: The model the chat moved to, if any; the person's Retry
+        continues the turn on it.
     """
     subject = _budget_subject(model)
     if fallback_model:
         return (
             f"{subject} is used up, so this chat switched to "
-            f"{_short_model_name(fallback_model)} and is continuing."
+            f"{_short_model_name(fallback_model)}. Retry to keep going on it."
         )
     return f"{subject} is used up. Pick another model to keep going."
 

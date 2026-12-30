@@ -4,6 +4,7 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ChevronLeftIcon,
+  ChevronRightIcon,
   ClockPlusIcon,
   DownloadIcon,
   EllipsisIcon,
@@ -100,6 +101,7 @@ import type { OmniAgent } from "@/lib/omniAgentsApi";
 import { RenameAgentDialog } from "./RenameAgentDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SessionMenuHeader } from "./SessionMenuHeader";
+import type { HeaderHarnessEntry } from "./MobileHeaderControlsSlot";
 
 interface HeaderConversationMenuProps {
   conversation: Conversation;
@@ -138,6 +140,8 @@ interface HeaderConversationMenuProps {
   agentSettingsTo?: string | null;
   /** The agent an agent chat's Rename renames; absent for Omni and a viewer who can't edit it. */
   renameAgent?: OmniAgent | null;
+  /** The session's harness menu, for a phone bar with no room for its own button. */
+  harnessEntry?: HeaderHarnessEntry | null;
 }
 
 export function HeaderConversationMenu({
@@ -160,6 +164,7 @@ export function HeaderConversationMenu({
   agentName = null,
   agentSettingsTo = null,
   renameAgent = null,
+  harnessEntry = null,
 }: HeaderConversationMenuProps) {
   const hasFixedFactoryProject = useFactorySessionProjectFixed();
   const navigate = useNavigate();
@@ -196,6 +201,9 @@ export function HeaderConversationMenu({
   const automationSourceOf = automationDeletedWith(info, conversation);
   const deleteSourceAutomations = useDeleteSourceAutomations();
   const previousConversationId = useRef(conversation.id);
+  // Set when the harness item is picked: the harness menu opens once this one has closed.
+  const harnessPicked = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const isPinned = isSessionPinned(conversation);
   const canPin = !isIndentedSibling(conversation);
   // A Factory role's current session pins on its team, and Stop pauses it instead of Archive.
@@ -378,6 +386,24 @@ export function HeaderConversationMenu({
 
   const mainItems = (
     <>
+      {harnessEntry && (
+        <>
+          <DropdownMenuItem
+            data-testid="header-harness-entry"
+            className={itemClass}
+            onSelect={() => {
+              harnessPicked.current = true;
+            }}
+          >
+            <span className="flex size-3.5 shrink-0 items-center justify-center">
+              {harnessEntry.icon}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{harnessEntry.label}</span>
+            <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
       {canAddAgent && !agentChat && (
         <>
           <DropdownMenuItem
@@ -630,6 +656,7 @@ export function HeaderConversationMenu({
       >
         <DropdownMenuTrigger asChild>
           <MobileHeaderButton
+            ref={triggerRef}
             type="button"
             variant="ghost"
             size={isMobile ? "icon" : "icon-xs"}
@@ -641,6 +668,16 @@ export function HeaderConversationMenu({
           </MobileHeaderButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent
+          onOpenAutoFocus={() => {
+            harnessPicked.current = false;
+          }}
+          onCloseAutoFocus={(event) => {
+            if (!harnessPicked.current) return;
+            harnessPicked.current = false;
+            // Focus going back to ⋯ would land outside the harness menu and close it.
+            event.preventDefault();
+            harnessEntry?.open(triggerRef.current);
+          }}
           align={isMobile ? "end" : "start"}
           collisionPadding={isMobile ? 16 : undefined}
           className={cn(

@@ -64,7 +64,7 @@ it("the project link's accessible name contains its visible text and the project
     </MemoryRouter>,
   );
   const link = screen.getByTestId("task-row-task-project-t-1");
-  expect(link).toHaveTextContent("▦ Project · Open →");
+  expect(link).toHaveTextContent("Project · Open →");
 
   let accessibleName = "";
   screen.getByRole("button", {

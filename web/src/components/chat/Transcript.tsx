@@ -88,6 +88,7 @@ import {
   withUncommittedUserBubbles,
 } from "@/components/chat/chatBubbleParts";
 import { TranscriptPaletteCommands } from "@/components/chat/TranscriptPaletteCommands";
+import { UnansweredTurnNotice } from "@/components/chat/UnansweredTurnNotice";
 import { usePeerSessionMessageDisplay } from "@/lib/peerSessionMessagePreferences";
 import { SCROLL_RESTORE_BUDGET_MS } from "@/shell/useScrollRestore";
 
@@ -500,6 +501,16 @@ function TranscriptImpl({
     () => liveCandidateAssistantIndex(display.streamBubbles),
     [display.streamBubbles],
   );
+  const lastStreamBubble = display.streamBubbles.at(-1);
+  const lastStreamBubbleUserTurn =
+    lastStreamBubble && isUserTurnBubble(lastStreamBubble, hideSessionMessages)
+      ? lastStreamBubble
+      : null;
+  const hasPendingInput =
+    pendingUserMessages.length > 0 ||
+    failedUploads.length > 0 ||
+    failedInputs.length > 0 ||
+    queuedMessages.some((message) => message.conversationId === conversationId);
 
   // Message steps: the registry's chords with quick_pick_palette, which leave Ctrl+Alt+Shift+↑/↓
   // to session steps off macOS; otherwise any Cmd+Alt+↑/↓ (Ctrl+Alt on Windows and Linux).
@@ -643,6 +654,17 @@ function TranscriptImpl({
                 <WorkingIndicatorRow
                   key={display.conversationId ?? "landing"}
                   show={showWorkingIndicator}
+                />
+                <UnansweredTurnNotice
+                  key={display.conversationId ?? "landing"}
+                  conversationId={display.conversationId}
+                  readOnly={readOnly}
+                  sessionStatus={sessionStatus}
+                  lastBubble={lastStreamBubbleUserTurn}
+                  showsWorking={showWorkingIndicator}
+                  hasPendingElicitation={display.pendingElicitations.length > 0}
+                  hasPendingInput={hasPendingInput}
+                  loading={loadingConversation}
                 />
                 {/* Managed-sandbox launch status; only when Working is absent. */}
                 {!showWorkingIndicator && <RunnerStartingIndicator variant="row" />}
