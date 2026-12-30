@@ -434,7 +434,7 @@ function rowHover(
     (task.stuck && task.stuck_reason
       ? task.stuck_reason
       : task.latest_update &&
-        !isBoardBookkeeping(task.latest_update) &&
+        !isBoardBookkeeping(task.latest_update, task.stage.name) &&
         briefForViewer(currentBriefWording(task.latest_update), viewerId, {
           address: task.ask != null,
         }));

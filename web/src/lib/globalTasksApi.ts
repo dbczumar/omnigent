@@ -186,11 +186,18 @@ export function handOffStatus(task: GlobalTask): string | null {
 // The board's own bookkeeping, which the server records as a ticket's latest update. It says
 // nothing about the work, and names stages people never see.
 const BOARD_BOOKKEEPING =
-  /^(Moved to [^,.;:!?]{1,40}|Priority: \S+|Updated the ticket|Linked a pull request|Linked pull requests|(Gave|Withdrew) \S+ sign-off)$/;
+  /^(Priority: \S+|Updated the ticket|Linked a pull request|Linked pull requests|(Gave|Withdrew) \S+ sign-off)$/;
 
-/** Whether a latest update is board bookkeeping rather than news about the work. */
-export function isBoardBookkeeping(update: string): boolean {
-  return BOARD_BOOKKEEPING.test(update.trim());
+/**
+ * Whether a latest update is board bookkeeping rather than news about the work. A move is
+ * bookkeeping only when it names the stage the task is in, so "Moved to Postgres" stays news.
+ */
+export function isBoardBookkeeping(update: string, stageName?: string | null): boolean {
+  const text = update.trim();
+  if (BOARD_BOOKKEEPING.test(text)) return true;
+  if (!stageName) return false;
+  const moved = `Moved to ${stageName.trim()}`;
+  return text === moved || text === `${moved} (stage removed)`;
 }
 
 /** A task's state, read from its sub-tasks' stages and asks; never stored. */
