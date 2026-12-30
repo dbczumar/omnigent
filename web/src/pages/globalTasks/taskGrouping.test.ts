@@ -11,6 +11,8 @@ import {
   NO_CATEGORY,
   NO_PROJECT,
   needsYouItemCount,
+  TASK_SORT_OPTIONS,
+  tasksHeldUp,
 } from "@/pages/globalTasks/taskGrouping";
 
 function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
@@ -86,7 +88,7 @@ describe("taskGrouping", () => {
     ]);
   });
 
-  it("orders by nearest target date, then oldest", () => {
+  it("orders by target date, nearest first, undated last, under the Target date sort", () => {
     const groups = groupTasks(
       [
         task("late", { target_date: "2027-02-01" }),
@@ -95,6 +97,8 @@ describe("taskGrouping", () => {
         task("none-new", { created_at: 50 }),
       ],
       "project",
+      [],
+      "target",
     );
     expect(groups.active[0].tasks.map((t) => t.id)).toEqual([
       "soon",
@@ -102,6 +106,81 @@ describe("taskGrouping", () => {
       "none-old",
       "none-new",
     ]);
+  });
+
+  // Each task's priority, target date, and when it was filed and last moved.
+  const mixed = () => [
+    task("low-new", { priority: "low", created_at: 40, updated_at: 900 }),
+    task("none-recent", { created_at: 10, updated_at: 800 }),
+    task("high-old", { priority: "high", created_at: 30, updated_at: 100 }),
+    task("urgent", { priority: "urgent", created_at: 20, updated_at: 200 }),
+    task("high-recent", {
+      priority: "high",
+      created_at: 50,
+      updated_at: 500,
+      target_date: "2027-02-01",
+    }),
+    task("medium-soon", {
+      priority: "medium",
+      created_at: 60,
+      updated_at: 300,
+      target_date: "2027-01-01",
+    }),
+  ];
+  const order = (groups: ReturnType<typeof groupTasks>) =>
+    groups.active.flatMap((group) => group.tasks.map((t) => t.id));
+
+  it("orders by priority, then the most recently moved, by default and by priority", () => {
+    expect(order(groupTasks(mixed(), "project"))).toEqual([
+      "urgent",
+      "high-recent",
+      "high-old",
+      "medium-soon",
+      "low-new",
+      "none-recent",
+    ]);
+    expect(order(groupTasks(mixed(), "project", [], "default"))).toEqual(
+      order(groupTasks(mixed(), "project")),
+    );
+    expect(order(groupTasks(mixed(), "project", [], "priority"))).toEqual(
+      order(groupTasks(mixed(), "project")),
+    );
+  });
+
+  it.each([
+    ["updated", ["low-new", "none-recent", "high-recent", "medium-soon", "urgent", "high-old"]],
+    ["created", ["medium-soon", "high-recent", "low-new", "high-old", "urgent", "none-recent"]],
+    ["target", ["medium-soon", "high-recent", "urgent", "high-old", "low-new", "none-recent"]],
+  ] as const)("sorts by %s", (sort, expected) => {
+    expect(order(groupTasks(mixed(), "project", [], sort))).toEqual(expected);
+  });
+
+  it("keeps Needs you on top whatever the sort", () => {
+    const tasks = [
+      task("plain", { priority: "urgent", updated_at: 900, created_at: 900 }),
+      task("asked", { needs_you: true, updated_at: 1, created_at: 1 }),
+    ];
+    for (const option of TASK_SORT_OPTIONS) {
+      const groups = groupTasks(tasks, "state", [], option.value);
+      expect(groups.needsYou.map((t) => t.id)).toEqual(["asked"]);
+      expect(order(groups)).toEqual(["plain"]);
+    }
+  });
+
+  it("lists Done most recently finished first, whatever the sort", () => {
+    const done = { state: "done" as const };
+    const tasks = [
+      task("done-first", { ...done, priority: "urgent", updated_at: 100, created_at: 300 }),
+      task("done-last", { ...done, updated_at: 300, created_at: 100 }),
+      task("done-middle", { ...done, priority: "high", updated_at: 200, created_at: 200 }),
+    ];
+    for (const option of TASK_SORT_OPTIONS) {
+      expect(groupTasks(tasks, "state", [], option.value).done.map((t) => t.id)).toEqual([
+        "done-last",
+        "done-middle",
+        "done-first",
+      ]);
+    }
   });
 
   it("counts a handed-off task as to-do until its worker starts", () => {
@@ -235,6 +314,28 @@ describe("taskGrouping", () => {
         "oldest",
         "asked",
       ]);
+    });
+
+    it("asks about an agent's still-down tasks once, on the oldest, with their count", () => {
+      const stillDown: RecoveryAsk = {
+        id: "still_down:p-a",
+        question: "Scout couldn't keep its work running, so 2 tasks stopped.",
+        options: [
+          { id: "retry", label: "Try again" },
+          { id: "cancel", label: "Cancel 2 tasks" },
+        ],
+        ticket_ids: ["newer", "older"],
+        raised_at: 10,
+        cause: { kind: "still_down", agent: "Scout" },
+      };
+      const tasks = [
+        task("newer", { stuck: true, created_at: 20 }),
+        task("older", { stuck: true, created_at: 10 }),
+      ];
+      const groups = groupTasks(tasks, "state", [stillDown]);
+      expect(groups.needsYou.map((t) => t.id)).toEqual(["older"]);
+      expect(tasksHeldUp(groups.needsYou[0], groups.recoveries)).toBe(2);
+      expect(needsYouItemCount(tasks, [stillDown])).toBe(1);
     });
 
     it("leaves a done task out of its ask", () => {

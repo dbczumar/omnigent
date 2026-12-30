@@ -83,6 +83,7 @@ from omnigent.server.feature_flags import (
     harness_install_enabled,
     resolve_feature_flags,
 )
+from omnigent.server.host_placement import HOST_LOAD_STALE_S
 from omnigent.server.host_registry import (
     HarnessLoginState,
     HostConnection,
@@ -854,6 +855,31 @@ class HostListDiskStatusResponse(BaseModel):
     hosts: list[HostDiskStatusResponse] = Field(default_factory=list)
 
 
+def host_load_view(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
+    """A host's latest load report, or ``None`` when it hasn't reported one recently.
+
+    Read-only and advisory: the fields a host didn't send are ``None``, and a host that
+    predates load reporting never has a value at all.
+    """
+    conn = host_registry.get(host_id)
+    if (
+        conn is None
+        or conn.host_load is None
+        or conn.host_load_at is None
+        or time.time() - conn.host_load_at > HOST_LOAD_STALE_S
+    ):
+        return None
+    load = conn.host_load
+    return {
+        "checked_at": conn.host_load_at,
+        "load1": load.load1,
+        "cpu_count": load.cpu_count,
+        "mem_total_bytes": load.mem_total_bytes,
+        "mem_available_bytes": load.mem_available_bytes,
+        "runner_count": load.runner_count,
+    }
+
+
 def _disk_status(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
     conn = host_registry.get(host_id)
     if (
@@ -1103,6 +1129,7 @@ def create_hosts_router(
             conn = host_registry.get(host.host_id)
             item: dict[str, Any] = {
                 "disk_status": _disk_status(host_registry, host.host_id),
+                "load": host_load_view(host_registry, host.host_id),
                 "host_id": host.host_id,
                 "name": host.name,
                 "owner": host.user_id,
@@ -1181,6 +1208,7 @@ def create_hosts_router(
         server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
+            "load": host_load_view(host_registry, host.host_id),
             "host_id": host.host_id,
             "name": host.name,
             "owner": host.user_id,

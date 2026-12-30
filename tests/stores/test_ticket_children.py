@@ -19,6 +19,7 @@ from omnigent.factory.ticket_store import (
     TICKET_EVENT_CAP,
     EventActor,
     SqlAlchemyProjectTicketStore,
+    TicketParentNotFoundError,
     TicketRef,
     TicketStoreError,
 )
@@ -172,6 +173,67 @@ def test_a_back_link_its_parent_no_longer_backs_doesnt_hold_the_child(
     store.place_child(kept, child, position=None, actor=ACTOR)
     assert _children(store, kept) == [child]
     assert _parent(store, child) == kept
+
+
+def test_a_ticket_filed_under_a_parent_is_its_child_in_the_same_write(
+    store: SqlAlchemyProjectTicketStore,
+) -> None:
+    project = _project(store)
+    parent = _ticket(store, project, "Parent")
+
+    created, events, family = store.create_ticket_recording(
+        project, title="Child", description="", stage_id="open", actor=ACTOR, parent=parent
+    )
+
+    child = TicketRef(project, created.id)
+    assert family is not None
+    assert [event.kind for event in events] == ["created"]
+    assert _children(store, parent) == [child]
+    assert _parent(store, child) == parent
+    assert [event.payload["changes"]["children"]["action"] for event in family.parent_events] == [
+        "added"
+    ]
+    assert [event.payload["changes"] for event in family.child_events] == [
+        {"parent": parent.view()}
+    ]
+
+
+def test_a_ticket_without_a_parent_records_no_link(store: SqlAlchemyProjectTicketStore) -> None:
+    project = _project(store)
+
+    created, _events, family = store.create_ticket_recording(
+        project, title="Loose", description="", stage_id="open", actor=ACTOR
+    )
+
+    assert family is None
+    assert _parent(store, TicketRef(project, created.id)) is None
+
+
+def test_a_parent_that_cant_take_the_child_refuses_the_whole_create(
+    db_uri: str, store: SqlAlchemyProjectTicketStore
+) -> None:
+    project = _project(store)
+    gone = TicketRef(project, uuid.uuid4().hex)
+    with pytest.raises(TicketParentNotFoundError):
+        store.create_ticket(
+            project, title="Orphan", description="", stage_id="open", actor=ACTOR, parent=gone
+        )
+
+    parent = _ticket(store, project, "Full")
+    for index in range(CHILDREN_MAX):
+        store.place_child(parent, _ticket(store, project, f"C{index}"), position=None, actor=ACTOR)
+    with pytest.raises(TicketStoreError, match=f"at most {CHILDREN_MAX} children"):
+        store.create_ticket(
+            project, title="Late", description="", stage_id="open", actor=ACTOR, parent=parent
+        )
+
+    with get_or_create_engine(db_uri).connect() as connection:
+        titles = connection.execute(
+            sa.select(SqlProjectTicket.title)
+            .where(SqlProjectTicket.workspace_id == current_workspace_id())
+            .where(SqlProjectTicket.project_id == project)
+        ).scalars()
+        assert {"Orphan", "Late"}.isdisjoint(titles)
 
 
 def test_a_full_activity_log_doesnt_strand_a_link(

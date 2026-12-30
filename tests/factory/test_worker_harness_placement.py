@@ -73,17 +73,6 @@ def test_a_task_skips_a_host_whose_harness_needs_auth(every_host_live: None) -> 
     assert placement[0] == "ready"
 
 
-def test_with_no_harness_known_the_first_live_host_still_takes_the_task(
-    every_host_live: None,
-) -> None:
-    hosts = [_host("first", {"codex-native": "needs-auth"}), _host("second", None)]
-
-    placement = ticket_workers._task_placement(_app(hosts), _factory(), _project(), None)
-
-    assert placement is not None
-    assert placement[0] == "first"
-
-
 def test_no_owned_host_that_can_run_the_harness_leaves_the_task_unplaced(
     every_host_live: None,
 ) -> None:

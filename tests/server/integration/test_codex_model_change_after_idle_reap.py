@@ -987,7 +987,10 @@ def _assert_codex_refusal(
             ]
             assert len(errors) == 1
             assert errors[0]["code"] == "model_change_not_applied"
-            assert _REQUESTED_MODEL in errors[0]["message"]
+            # Plain words for the user; the model id and status stay in the server log.
+            assert errors[0]["message"] == (
+                "The model wasn't switched. It's still running on its previous model."
+            )
     saved = session.store.get_conversation(session.session_id)
     assert saved.model_override == _PREVIOUS_MODEL
     assert saved.reasoning_effort == "high"

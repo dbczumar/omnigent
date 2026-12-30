@@ -54,9 +54,12 @@ export const SCHEDULED_TASKS_KEY = ["scheduled-tasks"] as const;
 /** Query key for the automations other users shared with the caller. */
 export const SHARED_SCHEDULED_TASKS_KEY = ["scheduled-tasks-shared"] as const;
 
+/** Query-key prefix for one task's detail; every task's detail matches it. */
+export const SCHEDULED_TASK_KEY = ["scheduled-task"] as const;
+
 /** Query key for one task's detail. */
 export function scheduledTaskKey(id: string): readonly unknown[] {
-  return ["scheduled-task", id];
+  return [...SCHEDULED_TASK_KEY, id];
 }
 
 /** Query key for one task's run history. */

@@ -167,6 +167,17 @@ describe("getScheduledTask", () => {
     expect([older.overlapMode, current.overlapMode]).toEqual(["allow", "skip"]);
   });
 
+  it("reads a watched source's last check and whether it is checking, defaulting on older servers", async () => {
+    fetchMock.mockResolvedValueOnce(mockResponse(TASK_WIRE));
+    fetchMock.mockResolvedValueOnce(
+      mockResponse({ ...TASK_WIRE, last_checked_at: 1_700_000_500, checking: true }),
+    );
+    const older = await getScheduledTask("st_1");
+    const current = await getScheduledTask("st_1");
+    expect([older.lastCheckedAt, older.checking]).toEqual([null, false]);
+    expect([current.lastCheckedAt, current.checking]).toEqual([1_700_000_500, true]);
+  });
+
   it("GETs /v1/scheduled-tasks/{id} and encodes the id", async () => {
     fetchMock.mockResolvedValueOnce(mockResponse(TASK_WIRE));
     const task = await getScheduledTask("st 1");

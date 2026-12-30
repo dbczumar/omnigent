@@ -2148,6 +2148,8 @@ class HarnessApp:
             status=status_value,
             model=model,
             created_at=int(time.time()),
+            # The turn's end on the runner's clock; the server stamps the reply with it.
+            completed_at=int(time.time()) if status_value == "completed" else None,
             error=None if exception is None else self._build_error_detail(exception),
             usage=usage,
         )

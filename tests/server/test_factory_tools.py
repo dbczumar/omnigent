@@ -519,8 +519,9 @@ async def test_tools_call_the_board_in_process_as_the_session(
         "source_ticket_id",
         "follow_up_for",
         "priority",
+        "parent_ticket_id",
     }
-    assert not {"source_ticket_id", "follow_up_for"}.intersection(
+    assert not {"source_ticket_id", "follow_up_for", "parent_ticket_id"}.intersection(
         create_schema["inputSchema"].get("required", [])
     )
     assert "same-project" in create_schema["description"]

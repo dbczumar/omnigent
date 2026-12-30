@@ -8,9 +8,13 @@ export const TASK_VISIBILITY_NOTICE_EVENT_TYPE = "omni.task.visibility_notice";
 /** The `event_type` of the line saying how a task the chat recorded ended. */
 export const TASK_OUTCOME_EVENT_TYPE = "omni.task.outcome_notice";
 
+/** The `event_type` of the notice that an automation stopped on the model's budget. */
+export const BUDGET_STOP_NOTICE_EVENT_TYPE = "omni.agent.budget_stop_notice";
+
 const NOTICE_EVENT_TYPES: readonly unknown[] = [
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
   TASK_OUTCOME_EVENT_TYPE,
+  BUDGET_STOP_NOTICE_EVENT_TYPE,
 ];
 
 /** A notice's text and, for a task's outcome line, how it ended and which task it names. */
@@ -18,6 +22,8 @@ export interface TaskNoticeFields {
   text: string;
   outcome?: string;
   ticketId?: string;
+  /** The task's full result, in markdown, when the line shows only its first part. */
+  detail?: string;
 }
 
 /** The notice's fields from a persisted or live notice item, or null for any other item. */
@@ -27,7 +33,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
   }
   const resource = item.resource;
   if (!resource || typeof resource !== "object") return null;
-  const { text, outcome } = resource as Record<string, unknown>;
+  const { text, outcome, detail } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
   // Only an outcome line names a task whose later line can settle it.
@@ -36,6 +42,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
     if (item.resource_type === "ticket" && typeof item.resource_id === "string") {
       notice.ticketId = item.resource_id;
     }
+    if (typeof detail === "string" && detail.trim()) notice.detail = detail;
   }
   return notice;
 }

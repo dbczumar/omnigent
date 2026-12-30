@@ -36,6 +36,13 @@ from omnigent.native.native_coding_agents import (
 )
 from omnigent.native.permission_denials import STOPPED_PERMISSION_REQUEST_REASON
 from omnigent.native.policy_allow_cache import ALLOW_CACHE_FIELD, MAX_ALLOW_CACHE_SECONDS
+from omnigent.omni_agents.inline_jobs import (
+    INLINE_JOB_MESSAGE,
+    allow_window,
+    inline_job_verdict,
+    writes_files,
+)
+from omnigent.omni_agents.inline_jobs import REFUSED as INLINE_JOB_REFUSED
 from omnigent.pi_extension_ui import timeout_seconds, to_elicitation_params, to_ui_response
 from omnigent.policies.types import EvaluationContext, PolicyResult
 from omnigent.runner.routing import ROUTING_LABEL_KEYS, RunnerRouter, routing_host_session
@@ -66,6 +73,7 @@ from omnigent.server._elicitation_registry import (
     _ParkedHarnessElicitation,
     _PreResolvedHarnessElicitation,
 )
+from omnigent.server.activity_measures import observe_inline_job_guard
 from omnigent.server.auth import (
     LEVEL_EDIT,
     LEVEL_READ,
@@ -1457,6 +1465,27 @@ def register_hooks_routes(
                 content=json.dumps({"result": "POLICY_ACTION_ALLOW"}),
                 media_type="application/json",
             )
+        if (
+            phase == Phase.TOOL_CALL
+            and isinstance(data, dict)
+            and writes_files(str(data.get("name") or ""), data.get("arguments"))
+        ):
+            verdict = await asyncio.to_thread(
+                inline_job_verdict,
+                conversation_store,
+                session_id,
+                data.get("name"),
+                data.get("arguments"),
+            )
+            if verdict is not None:
+                observe_inline_job_guard(session_id, verdict, str(data.get("name")))
+            if verdict == INLINE_JOB_REFUSED:
+                return Response(
+                    content=json.dumps(
+                        {"result": "POLICY_ACTION_DENY", "reason": INLINE_JOB_MESSAGE}
+                    ),
+                    media_type="application/json",
+                )
         # A native harness calls this hook once per tool call. Keep the
         # synchronous store reads below off the event loop shared by all sessions.
         agent = await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
@@ -1527,14 +1556,21 @@ def register_hooks_routes(
 
         build_needed = await asyncio.to_thread(_classify)
         if build_needed is PolicyBuild.NONE:
-            return Response(
-                content=json.dumps(
-                    _no_policy_allow_body(
-                        _caps, session_id, policy_store, conv.root_conversation_id
-                    )
-                ),
-                media_type="application/json",
+            body = _no_policy_allow_body(
+                _caps, session_id, policy_store, conv.root_conversation_id
             )
+            window = body.get(ALLOW_CACHE_FIELD)
+            if isinstance(window, float):
+                # A reused answer is never checked again, so it must not outlast the
+                # point where a person's turn starts getting its writes refused.
+                window = await asyncio.to_thread(
+                    allow_window, conversation_store, session_id, window
+                )
+                if window > 0:
+                    body[ALLOW_CACHE_FIELD] = window
+                else:
+                    del body[ALLOW_CACHE_FIELD]
+            return Response(content=json.dumps(body), media_type="application/json")
 
         # A deployment's connection factory may fetch credentials over the network.
         # The guards call no LLM, so only the full build needs it.

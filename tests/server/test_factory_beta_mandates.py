@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from omnigent.factory.beta.store import (
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
+from omnigent.server.mcp_identity import mcp_policy_actor
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.factory._beta_helpers import FakeClock
 from tests.server.test_factory_beta import ALICE, BOB
@@ -51,6 +53,31 @@ async def _tool_propose(client: Any, session_id: str, text: str) -> str:
     result = response.json()["result"]
     assert not result.get("isError"), response.text
     return str(result["content"][0]["text"])
+
+
+async def propose_in_process(
+    app: Any,
+    session_id: str,
+    arguments: dict[str, Any],
+    *,
+    token: str = TOKEN,
+    caller: str | None = None,
+) -> dict[str, Any]:
+    """Call ``mandate_propose`` in-process the way an Omni Agent's own mandate edit does.
+
+    The board refuses the tool over MCP, so agents reach it this way: on the session's
+    conversation, with the actor the MCP gateway builds for the session's runner. Returns
+    the tool's result; its ``output`` is the text the tool returns.
+    """
+    conversation = app.state.factory.session_conversation(session_id)
+    assert conversation is not None
+    request = SimpleNamespace(
+        app=app, state=SimpleNamespace(), headers={RUNNER_TUNNEL_TOKEN_HEADER: token}
+    )
+    actor = mcp_policy_actor(request, conversation, caller)
+    return await app.state.factory.call_tool(
+        conversation, "mandate_propose", arguments, actor, request=request
+    )
 
 
 @pytest.mark.asyncio

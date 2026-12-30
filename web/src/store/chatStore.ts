@@ -120,7 +120,7 @@ import { randomUUID } from "@/lib/randomUUID";
 import { provesNotDelivered } from "@/lib/sendRefusal";
 import { awaitReconnectDelay } from "@/lib/reconnectBackoff";
 import { rateLimitWaitMs } from "@/lib/throttleWindow";
-import { describeSendFailure, isServerOutage } from "@/lib/sendFailure";
+import { describeSendFailure, isRunnerReattaching, isServerOutage } from "@/lib/sendFailure";
 import { HOST_HOLD_RECHECK_MS, hostHoldRelease } from "@/lib/hostHeldSends";
 import {
   RATE_LIMITED_WAIT_MAX_MS,
@@ -192,7 +192,11 @@ import {
 // Re-exported below so existing `@/store/chatStore` importers keep working; the
 // pure helpers live in a leaf module so low-level session hooks can gate on temp
 // ids without an import cycle back to the store.
-import { isTempConvId, newTempConversation } from "@/lib/tempConversationId";
+import {
+  isTempConvId,
+  newTempConversation,
+  recordTempConvHydrated,
+} from "@/lib/tempConversationId";
 import { useTerminalActivityStore } from "./terminalActivity";
 import {
   isClosedDuringLaunch,
@@ -625,6 +629,7 @@ export function hydrateLocalConversation(
   // id, so no send is ever keyed under it — the hydrating `send` below enters
   // the chain under the real id directly.
   conversationRegistry.rekey(tempConvId, realId);
+  recordTempConvHydrated(tempConvId, realId);
   rekeyConvRow(tempConvId, realId, text, project);
   if (restoredDraft) {
     setterFor(realId)({ failedSendDraft: { ...restoredDraft, conversationId: realId } });
@@ -3984,7 +3989,7 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       const serverOutage =
         !opts?.external &&
         posting &&
-        isServerOutage(err) &&
+        (isServerOutage(err) || isRunnerReattaching(err)) &&
         holdTarget !== null &&
         !opensSideChat &&
         !compacts &&
@@ -6869,6 +6874,7 @@ function sessionBindingPatch(
     | "sessionModelSeeded"
     | "llmModel"
     | "sessionModelOverride"
+    | "budgetMovedModel"
     | "sandboxActionDismissed"
     | "budgetMovedModel"
   >,
@@ -11245,8 +11251,15 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         sessionModelSeeded: false,
         pendingModelChange: null,
         // A re-report of the spent model (a relaunch) leaves the move pending, as on
-        // the server until a message hands the pane the new model.
+        // the server until a message hands the pane the new model. A switch to any
+        // other model is the person's pick, which the server's request follows.
         ...(event.model === s.budgetMovedModel ? { budgetMovedModel: null } : {}),
+        ...(s.budgetMovedModel !== null &&
+        event.model !== s.budgetMovedModel &&
+        s.llmModel !== null &&
+        event.model !== s.llmModel
+          ? { budgetMovedModel: null, sessionModelOverride: event.model }
+          : {}),
       }));
       return;
     case "error":

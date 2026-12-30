@@ -116,6 +116,7 @@ import { localTimezone } from "@/lib/timezones";
 import { DEFAULT_RUN_HISTORY_DAYS } from "@/lib/runHistory";
 import { groupRunsBySession } from "@/lib/runSessionGroups";
 import {
+  BUDGET_EXHAUSTED_RUN_ERROR,
   describeRunFailure,
   describeSchedule,
   formatNextRunAt,
@@ -974,6 +975,7 @@ function TaskDetailContent({
                 <RunSessionGroup
                   key={`session:${entry.sessionId}`}
                   sessionId={entry.sessionId}
+                  taskName={task.name}
                   runs={entry.runs}
                   readOnly={readOnly}
                 >
@@ -1100,24 +1102,34 @@ function useRunUnread(run: ScheduledTaskRun): boolean {
   );
 }
 
+/** What the server puts before a trigger automation's name to title its session (fire.py). */
+const AUTOMATION_SESSION_TITLE_PREFIX = "[automation job] ";
+
 /**
  * Runs that went into one session, listed under a link to it with its running
  * total, so the total reads as the session's rather than each run's.
  */
 function RunSessionGroup({
   sessionId,
+  taskName,
   runs,
   readOnly,
   children,
 }: {
   sessionId: string;
+  taskName: string;
   runs: readonly ScheduledTaskRun[];
   readOnly: boolean;
   children: ReactNode;
 }) {
   // The session is the owner's, so a viewer has no title for it.
   const { session } = useSession(readOnly ? null : sessionId);
-  const title = session?.title || "Continued session";
+  // A trigger automation's session is named with a marker for the sessions list; on its own
+  // page the automation's current name says it, renamed or not. A title someone gave the
+  // session stays theirs.
+  const title = session?.title?.startsWith(AUTOMATION_SESSION_TITLE_PREFIX)
+    ? taskName
+    : session?.title || "Continued session";
   // Every run in the group reports the same session total.
   const totalCostUsd = runs.find((run) => run.sessionCostUsd != null)?.sessionCostUsd ?? null;
   return (
@@ -1486,7 +1498,9 @@ function RunRow({
  * Sits outside the row's session link, so the task link isn't nested in it.
  */
 function RunAgentOutcome({ run }: { run: ScheduledTaskRun }) {
-  const outcome = run.agentOutcome?.trim() || null;
+  // A budget stop's error line already says why it stopped.
+  const outcome =
+    run.errorCode === BUDGET_EXHAUSTED_RUN_ERROR ? null : run.agentOutcome?.trim() || null;
   const ticket = run.agentTicket ?? null;
   if (!outcome && !ticket) return null;
   return (

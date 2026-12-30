@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  LATEST_UPDATE_MAX_CHARS,
   SLACK_THREAD_LABEL,
   VIA_SLACK_LABEL,
   briefForViewer,
+  latestUpdateMayBeCut,
+  plainBrief,
   questionForViewer,
   slackSource,
   splitAskContext,
@@ -47,6 +50,113 @@ describe("questionForViewer", () => {
       "Run `git log --author=@ada.l@example.com`?",
     );
   });
+
+  it("drops a viewer address that starts a sentence after a sentence end", () => {
+    expect(
+      questionForViewer(
+        "Nothing has been merged or pushed. @ann@example.com Do you approve merging …?",
+        "ann@example.com",
+      ),
+    ).toBe("Nothing has been merged or pushed. Do you approve merging …?");
+    expect(questionForViewer("Nothing pushed. @ada.l@example.com, do you approve?", me)).toBe(
+      "Nothing pushed. Do you approve?",
+    );
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com and @bob@example.com, which?", me),
+    ).toBe("Nothing pushed. You and @bob@example.com, which?");
+  });
+
+  it("drops a viewer address that starts a line", () => {
+    expect(questionForViewer("Pushed the branch.\n@ada.l@example.com Which color?", me)).toBe(
+      "Pushed the branch.\nWhich color?",
+    );
+    expect(questionForViewer("Status\n@ada.l@example.com: which color?", me)).toBe(
+      "Status\nWhich color?",
+    );
+  });
+
+  it("keeps a mid-sentence reference as you", () => {
+    expect(questionForViewer("Pick the color assigned to @ada.l@example.com.", me)).toBe(
+      "Pick the color assigned to you.",
+    );
+    expect(questionForViewer("Pushed. Ask @ada.l@example.com Which color?", me)).toBe(
+      "Pushed. Ask you Which color?",
+    );
+    expect(questionForViewer("Done. @ada.l@example.com.", me)).toBe("Done. You.");
+  });
+
+  it("reads a sentence-start mention before a lowercase verb as its subject", () => {
+    expect(questionForViewer("CI failed. @ada.l@example.com reverted the config.", me)).toBe(
+      "CI failed. You reverted the config.",
+    );
+    expect(questionForViewer("Blocked. @ada.l@example.com, reverted the config?", me)).toBe(
+      "Blocked. Reverted the config?",
+    );
+  });
+
+  it("reads a sentence-start annotation or dash after the mention as its subject", () => {
+    expect(questionForViewer("Review:\n@ada.l@example.com (design)", me)).toBe(
+      "Review:\nYou (design)",
+    );
+    expect(questionForViewer("Blocked.\n@ada.l@example.com — which?", me)).toBe(
+      "Blocked.\nYou — which?",
+    );
+    expect(questionForViewer("@ada.l@example.com (design)", me)).toBe("You (design)");
+  });
+
+  it("keeps a mid-sentence mention before a lowercase word as you", () => {
+    expect(questionForViewer("Pick the one @ada.l@example.com reverted.", me)).toBe(
+      "Pick the one you reverted.",
+    );
+  });
+
+  it("does not start a sentence after an abbreviation's period", () => {
+    expect(questionForViewer("Pick one. e.g. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. e.g. you For the mock?",
+    );
+    expect(questionForViewer("Pick one. @ada.l@example.com For the mock?", me)).toBe(
+      "Pick one. For the mock?",
+    );
+  });
+
+  it("leaves a mention inside backticks as written after a sentence end", () => {
+    expect(questionForViewer("Nothing pushed. `@ada.l@example.com Which?`", me)).toBe(
+      "Nothing pushed. `@ada.l@example.com Which?`",
+    );
+  });
+
+  it("keeps a sentence-start address as its subject when address is false", () => {
+    expect(
+      questionForViewer("Nothing pushed. @ada.l@example.com approved the plan.", me, {
+        address: false,
+      }),
+    ).toBe("Nothing pushed. You approved the plan.");
+  });
+});
+
+describe("questionForViewer in a list", () => {
+  const me = "ada.l@example.com";
+
+  it("reads a mention that starts a list item as the start of a sentence", () => {
+    expect(questionForViewer("Done:\n- @ada.l@example.com reverted it", me)).toBe(
+      "Done:\n- You reverted it",
+    );
+    expect(
+      questionForViewer("- @ada.l@example.com Approve?\n1. @ada.l@example.com, ship?", me),
+    ).toBe("- Approve?\n1. Ship?");
+    expect(questionForViewer("Done:\n- see @ada.l@example.com", me)).toBe("Done:\n- see you");
+    // At the text's start too, a list item reads as text mid-way does.
+    expect(questionForViewer("- @ada.l@example.com reverted it", me)).toBe("- You reverted it");
+    expect(questionForViewer("- @ada.l@example.com Approve?", me)).toBe("- Approve?");
+  });
+
+  it("never leaves a list item empty by dropping its address", () => {
+    expect(questionForViewer("- @ada.l@example.com", me)).toBe("- You");
+    expect(questionForViewer("- @ada.l@example.com,\n- Ship?", me)).toBe("- You,\n- Ship?");
+    expect(questionForViewer("Asks:\n1. @ada.l@example.com:\n2. Ship?", me)).toBe(
+      "Asks:\n1. You:\n2. Ship?",
+    );
+  });
 });
 
 describe("briefForViewer", () => {
@@ -69,12 +179,137 @@ describe("briefForViewer", () => {
     ).toBe("Question on a sub-task on another board: Which?");
   });
 
+  it("reads a status line shown under an open ask as its subject, not an address", () => {
+    expect(briefForViewer("Blocked. @ada.l@example.com reverted the config.", me)).toBe(
+      "Blocked. You reverted the config.",
+    );
+    expect(briefForViewer("Waiting.\n@ada.l@example.com (design) reviewing", me)).toBe(
+      "Waiting.\nYou (design) reviewing",
+    );
+  });
+
   it("reads any other brief as a status line", () => {
     expect(briefForViewer("@ada.l@example.com approved the plan.", me, { address: false })).toBe(
       "You approved the plan.",
     );
     expect(briefForViewer("Question: @bob@example.com Which?", me)).toBe(
       "Question: @bob@example.com Which?",
+    );
+  });
+});
+
+describe("plainBrief", () => {
+  const me = "ada.l@example.com";
+  const fileLink = "/v1/projects/p1/files/f1/content";
+  const cutOff = (brief: string) => plainBrief(brief, { cut: true });
+
+  it("shows a link as its label, an app file's link too", () => {
+    expect(plainBrief(`Wrote the notes. [notes.md](${fileLink})`)).toBe(
+      "Wrote the notes. notes.md",
+    );
+    expect(plainBrief("Read [the guide](https://example.com/guide_(v2)) first.")).toBe(
+      "Read the guide first.",
+    );
+  });
+
+  it("leaves an image out", () => {
+    expect(plainBrief("Charted it ![the chart](chart.png) below.")).toBe("Charted it below.");
+  });
+
+  it("leaves out a linked image, such as a badge, whole or cut off", () => {
+    expect(plainBrief("CI is green [![build](https://ci/badge.svg)](https://ci/run/1) now")).toBe(
+      "CI is green now",
+    );
+    expect(cutOff("CI is green [![build](https://ci/badge.svg)](https://ci/ru")).toBe(
+      "CI is green",
+    );
+    expect(cutOff("CI is green [![build](https://ci/bad")).toBe("CI is green");
+  });
+
+  it("shows a link the length cap cut off, in its label, address or title, as its label", () => {
+    expect(cutOff("Wrote it. [notes.md](/v1/projects/p1/fi")).toBe("Wrote it. notes.md");
+    expect(cutOff("Wrote it. ![chart](/v1/projects/p1/fi")).toBe("Wrote it.");
+    expect(cutOff("Wrote it. [notes.m")).toBe("Wrote it. notes.m");
+    expect(cutOff('Wrote it. [notes.md](/v1/projects/p1/files/f1/content "Ti')).toBe(
+      "Wrote it. notes.md",
+    );
+  });
+
+  it("leaves a link inside code as code, even when the code is cut off", () => {
+    expect(cutOff("Ran `foo[x](bar")).toBe("Ran foo[x](bar");
+    expect(cutOff("Ran `foo[x](bar` then [notes.md](/v1/projects/p1/fi")).toBe(
+      "Ran foo[x](bar then notes.md",
+    );
+    expect(cutOff("Ran:\n\n```sh\nmake [x](y")).toBe("Ran: make [x](y");
+  });
+
+  it("leaves brackets and backticks as written in a brief that wasn't cut", () => {
+    for (const brief of [
+      "Fixed the bug in items[0]",
+      "See [1]",
+      "Status: [WIP]",
+      "Press the ` key",
+      "Wrote it. [notes.md](/v1/projects/p1/fi",
+    ])
+      expect(plainBrief(brief)).toBe(brief);
+    // Even a cut brief keeps whole brackets that open no link.
+    for (const brief of ["Fixed the bug in items[0]", "See [1]", "Status: [WIP]"])
+      expect(cutOff(brief)).toBe(brief);
+  });
+
+  it("knows a latest update the server may have cut by its length in code points", () => {
+    expect(latestUpdateMayBeCut("x".repeat(LATEST_UPDATE_MAX_CHARS - 1))).toBe(false);
+    expect(latestUpdateMayBeCut("x".repeat(LATEST_UPDATE_MAX_CHARS))).toBe(true);
+    expect(latestUpdateMayBeCut("😀".repeat(LATEST_UPDATE_MAX_CHARS - 1))).toBe(false);
+  });
+
+  it("reads a list and its lines as one line", () => {
+    expect(plainBrief(`Wrote the notes. [notes.md](${fileLink})\n- step one\n- step two`)).toBe(
+      "Wrote the notes. notes.md · step one · step two",
+    );
+    expect(plainBrief("Done:\n\n1. Fixed it.\n2. Pushed it.")).toBe("Done: Fixed it. Pushed it.");
+  });
+
+  it("shows code and emphasis as their text, a code block readable", () => {
+    expect(plainBrief("Ran `make test` and it **passed**, _mostly_.")).toBe(
+      "Ran make test and it passed, mostly.",
+    );
+    expect(plainBrief("Ran:\n\n```sh\nmake test\n```")).toBe("Ran: make test");
+  });
+
+  it("keeps a bare URL or path as written", () => {
+    expect(plainBrief("Opened https://example.com/pull/12_a for review.")).toBe(
+      "Opened https://example.com/pull/12_a for review.",
+    );
+    expect(plainBrief("See https://x.com/_foo_/bar and https://x.com/a/__init__.py.")).toBe(
+      "See https://x.com/_foo_/bar and https://x.com/a/__init__.py.",
+    );
+    expect(plainBrief("Edited src/pkg/__init__.py and **src/a/b**, _not/this_.")).toBe(
+      "Edited src/pkg/__init__.py and src/a/b, not/this.",
+    );
+    expect(plainBrief("Moved ~~old/path~~ gone, see <https://x.com/_a_/b>.")).toBe(
+      "Moved old/path gone, see https://x.com/_a_/b.",
+    );
+    expect(plainBrief("| a/b | c |")).toBe("a/b · c");
+    const marks = String.fromCharCode(0xe000) + String.fromCharCode(0xe001);
+    expect(plainBrief(`See${marks}0${marks} https://x.com/a_b_c`)).toBe("See0 https://x.com/a_b_c");
+  });
+
+  it("reads the viewer's mentions as briefForViewer does, code left as written", () => {
+    const brief = (text: string, address = true) =>
+      plainBrief(briefForViewer(text, me, { address }));
+    expect(brief(`Nothing pushed. @ada.l@example.com Approve [the plan](${fileLink})?`)).toBe(
+      "Nothing pushed. Approve the plan?",
+    );
+    expect(brief("Question: @ada.l@example.com which `color`?")).toBe("Question: Which color?");
+    expect(brief("CI failed.\n- @ada.l@example.com reverted it", false)).toBe(
+      "CI failed. You reverted it",
+    );
+    expect(brief("Two asks:\n- @ada.l@example.com Approve it?\n2. @ada.l@example.com, ship?")).toBe(
+      "Two asks: Approve it? Ship?",
+    );
+    expect(brief("Ran `@ada.l@example.com` as the user.", false)).toBe(
+      "Ran @ada.l@example.com as the user.",
     );
   });
 });

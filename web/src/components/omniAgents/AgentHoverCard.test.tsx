@@ -121,6 +121,9 @@ it("names a native harness and a workspace model id the way the composer does, i
   );
   // The line wraps rather than cutting off the effort.
   expect(model.querySelector(".truncate")).toBeNull();
+  // Its icon starts the value, as on the one-line Mode and Host rows, not beside the label.
+  const value = screen.getByText(/Claude Code · Claude Opus 5\.5 · High/);
+  expect(value.firstElementChild?.tagName.toLowerCase()).toBe("svg");
 });
 
 it("names the viewer's own agent without an Owner row", async () => {

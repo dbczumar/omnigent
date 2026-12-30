@@ -36,8 +36,11 @@ export function ComposerWorkspaceStatus({
   branchState,
   creationBranch,
   showWorktree,
+  workspaceName = null,
 }: {
   workspacePath: string | null;
+  /** Shown in place of the folder's name, as an agent's name for its own folder. */
+  workspaceName?: string | null;
   worktreePath: string | null;
   isWorktree: boolean | null;
   branch: string | null;
@@ -55,7 +58,7 @@ export function ComposerWorkspaceStatus({
     <TooltipProvider>
       <WorkspaceStatusItem
         icon={FolderIcon}
-        label={workspacePath ? pathTail(workspacePath) : "No workspace"}
+        label={workspacePath ? (workspaceName ?? pathTail(workspacePath)) : "No workspace"}
         title={workspacePath ? `Working directory: ${workspacePath}` : "No working directory bound"}
         ariaLabel={
           workspacePath ? `Working directory: ${workspacePath}` : "Working directory: Not selected"
@@ -96,7 +99,7 @@ function WorkspaceStatusItem({
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            className="relative inline-flex h-6 min-w-0 max-w-[calc(50%-0.25rem)] items-center gap-1 px-1 text-xs leading-4 font-normal text-muted-foreground"
+            className="relative inline-flex h-6 min-w-0 max-w-[calc(50%-0.25rem)] items-center gap-1 px-1 text-xs leading-4 font-normal text-foreground"
             aria-label={ariaLabel}
             aria-describedby={describedBy}
             data-testid={testId}
