@@ -111,6 +111,7 @@ from omnigent.server.routes._sessions.common import (
 )
 from omnigent.server.routes._sessions.helpers import (
     CWD_PLACED_TOOLS,
+    USER_DECLINED_TOOL_CALL_MESSAGE,
     _allow_all_edits_eligible,
     _allow_auto_mode_eligible,
     _allow_remember_eligible,
@@ -126,6 +127,7 @@ from omnigent.server.routes._sessions.helpers import (
     _publish_policy_denied,
     _resolve_harness,
     _structured_ask_user_question,
+    user_declined_reason,
 )
 from omnigent.server.routes._sessions.orchestration import (
     _hold_native_ask_gate,
@@ -481,17 +483,22 @@ def _native_ask_verdict_response(
     :param result: The ASK result, for the reason and the deciding policy.
     :param engine: The engine that decided it, for Pi's ask-mode ack.
     :param approved: Whether the human accepted.
-    :param decline_reason: The reason for an explicit decline, e.g.
-        ``"Approve running Bash?"`` (``""`` uses a default); ``None`` when
-        the human didn't decline.
+    :param decline_reason: The denial text for an explicit decline, from
+        :func:`user_declined_reason`, used for a tool call only; other phases
+        keep the policy's reason. ``None`` when the human didn't decline.
     :returns: The JSON verdict response.
     """
     body: dict[str, Any]
     if decline_reason is not None:
-        body = {
-            "result": "POLICY_ACTION_DENY",
-            "reason": decline_reason or "Approval was declined.",
-        }
+        # A tool call's reason reaches the model as a hook block, so it must name the
+        # person's decision. A prompt-submit or request Reject is shown to the person, so
+        # it keeps the policy's own reason.
+        reason = (
+            decline_reason or USER_DECLINED_TOOL_CALL_MESSAGE
+            if phase == Phase.TOOL_CALL
+            else result.reason or "Approval was declined."
+        )
+        body = {"result": "POLICY_ACTION_DENY", "reason": reason}
         gate = "declined"
     elif approved:
         body = {"result": "POLICY_ACTION_ALLOW", **_pi_ask_ack(phase, engine)}
@@ -965,6 +972,18 @@ def register_hooks_routes(
             feedback = result.content.get("feedback")
             if isinstance(feedback, str) and feedback.strip():
                 decision["message"] = feedback
+        if (
+            is_claude
+            and behavior == "deny"
+            and result.action == "decline"
+            # A plan rejection's note is the revision to make, and a cancelled question
+            # is not a declined tool call, so neither takes the decision framing.
+            and tool_name not in ("ExitPlanMode", "AskUserQuestion")
+        ):
+            # Claude Code shows this message to the model as the denial's reason. A Reject
+            # is the person's decision, so say so rather than leave a bare deny to read as a
+            # block, and keep any note they typed inside that framing.
+            decision["message"] = user_declined_reason(result.content)
         if not is_claude:
             # These bridges consume the verdict without Claude's input/permission updates.
             return Response(
@@ -1763,7 +1782,7 @@ def register_hooks_routes(
                             engine,
                             approved=verdict is not None and verdict.action == "accept",
                             decline_reason=(
-                                result.reason or ""
+                                user_declined_reason(verdict.content)
                                 if verdict is not None and verdict.action == "decline"
                                 else None
                             ),
@@ -1799,7 +1818,8 @@ def register_hooks_routes(
                                     effects=effects,
                                 )
                             except ElicitationDeclinedError as exc:
-                                approved, decline_reason = False, exc.args[0]
+                                approved = False
+                                decline_reason = user_declined_reason(exc.content)
                                 # Explicit user decline: interrupt the native
                                 # harness BEFORE returning the hook deny so the
                                 # Escape key reaches Claude Code's tmux pane first.
