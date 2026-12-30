@@ -302,6 +302,7 @@ class BoardScan:
         self._scan_tick = 0
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         self._closed_logged_at = -math.inf
+        self._closed_gates: tuple[bool, bool, bool] | None = None
 
     async def _seconds_between_scans(self) -> float | None:
         """The scan interval, read off the event loop: ``None`` is off, a failed read is 60 s."""
@@ -348,11 +349,15 @@ class BoardScan:
                         self._digest_writes(),
                     )
                 )
-                _logger.info(
-                    "Board scan tick skipped: closed (enabled %s, background %s, digests %s)",
-                    *gates,
-                )
+                # A scan that stays closed logs its gates once, not every minute.
+                if gates != self._closed_gates:
+                    self._closed_gates = gates
+                    _logger.info(
+                        "Board scan tick skipped: closed (enabled %s, background %s, digests %s)",
+                        *gates,
+                    )
             return
+        self._closed_gates = None
         seconds = await self._seconds_between_scans()
         # Off: check the setting again after the built-in interval.
         self._next_at = self._monotonic() + (SCAN_SECONDS if seconds is None else seconds)
@@ -365,6 +370,9 @@ class BoardScan:
         self._tick_counts = {"active": 0, "checked": 0, "ended": 0}
         try:
             await self._scan_tick_body(leased, renew, resolve, deadline, tick)
+        except BaseException as error:
+            tick["outcome"] = f"failed: {type(error).__name__}"
+            raise
         finally:
             _logger.info(
                 "Board scan tick %s: %s; %s board keys, %s visited, %s active; "
