@@ -103,6 +103,33 @@ it("shows each of a task's two open questions in its own place, once Reply opens
   expect(order()).toEqual(["answer-t-colours", "answer-t-sign-off"]);
 });
 
+it("keeps the closed row on the same question across refreshes", () => {
+  const view = render(
+    wrap(<TaskRow task={TASK} onOpen={() => undefined} context={{ viewerId: ME }} />),
+  );
+  const line = () => screen.getByTestId("task-row-question-t-1").textContent?.trim();
+  expect(line()).toBe("Which code colours?");
+  // The server lists open sub-task asks in the task's own order; a refresh may still name
+  // the other sub-task in the older single field, or bring a new update. The line never flips.
+  for (const [waitingOn, update] of [
+    [SIGN_OFF, "Asked for the sign-off"],
+    [COLOURS, "Asked about the colours"],
+    [SIGN_OFF, ""],
+  ] as const) {
+    view.rerender(
+      wrap(
+        <TaskRow
+          task={{ ...TASK, waiting_on: waitingOn, latest_update: update }}
+          onOpen={() => undefined}
+          context={{ viewerId: ME }}
+        />,
+      ),
+    );
+    expect(line()).toBe("Which code colours?");
+    expect(screen.getByTestId("task-row-more-questions-t-1")).toHaveTextContent(/^\+1 more$/);
+  }
+});
+
 it("sends a reply to its own question, live, as the other comes and goes", async () => {
   const sent: { url: string; body: string }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
