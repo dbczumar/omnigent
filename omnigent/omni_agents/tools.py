@@ -14,7 +14,11 @@ over the same bridge. Both refuse outside an agent's project.
   creator, is turned on, and lets its creator's board file work on it.
 - ``agent_list``: the person's other agents, each with what it takes on, its owner,
   Managers, and the person's own thread with it, made on first use, so a chat
-  reaches the agent with ``sys_session_message`` under the usual thread rules.
+  reaches the agent with ``sys_session_message`` under the usual thread rules. In the
+  agent's role sessions it lists, without threads, the owner's agents the turn's person
+  holds at Editor or above, and whether this board may file on each.
+- ``omni_agent_use``: lets this board file on one of the owner's existing agents, for its
+  Lead or its back office working a task.
 - ``omni_share_review_done``: records that the owner's chat showed its one-time review
   of a newly shared agent (see :mod:`omnigent.omni_agents.preferences`), so it stops.
 - ``omni_mandate_edit``: changes one section or bullet of the agent's mandate (see
@@ -34,6 +38,7 @@ import logging
 import re
 import weakref
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import (
@@ -492,8 +497,9 @@ class AgentCreate(BaseModel):
         max_length=64,
         description=(
             "A role's id from identity_list, to turn that role into this agent: it starts "
-            "with the role's instructions and a copy of the role's memory, as shared "
-            "memory. The role stays until a person retires it."
+            "with the role's instructions and memory. Entries citing a source everyone "
+            "can see are shared; the rest go to your person's own memory. The role stays "
+            "until a person retires it."
         ),
     )
 
@@ -585,7 +591,7 @@ _USE_SCHEMA = {
         "Pick one of the owner's existing Omni Agents as the specialist for a kind of "
         "work, and let this agent's board file tickets on it with project_ticket_file, "
         "as making it here would. Returns its id, name and `kind`. Needs Manager access "
-        "to both agents; only works in an Omni Agent's sessions."
+        "to both agents; only for this agent's Lead, or its back office working a task."
     ),
     "inputSchema": AgentUse.model_json_schema(),
 }
@@ -604,6 +610,9 @@ TEAM_AGENT_INTAKE = (
     f"When `can_file` is false, call {AGENT_USE_TOOL_NAME} first."
 )
 #: Roles that run the board itself, which never become agents.
+USE_NEEDS_LEAD_OR_BACK_OFFICE = (
+    f"Only this agent's Lead, or its back office working a task, may call {AGENT_USE_TOOL_NAME}"
+)
 BOARD_ROLES_STAY = "That role runs this board, so it stays a role"
 UNKNOWN_AGENT = "Agent not found"
 
@@ -1080,7 +1089,7 @@ class OmniTaskTools:
         if name == AGENT_CREATE_TOOL_NAME:
             return await self._create_agent(conversation, arguments, actor, request)
         if name == AGENT_LIST_TOOL_NAME:
-            return await self._list_agents(conversation, arguments, request)
+            return await self._list_agents(conversation, arguments, request, actor)
         if name == AGENT_USE_TOOL_NAME:
             return await self._use_agent(conversation, arguments, actor, request)
         if name == MANDATE_TOOL_NAME:
@@ -1809,7 +1818,9 @@ class OmniTaskTools:
         if caller.level < LEVEL_MANAGE:
             return _error("Making an agent needs Manager access to this agent")
         try:
-            receipt = await to_thread_joined(self._create_blocking, creator, spec)
+            receipt = await to_thread_joined(
+                self._create_blocking, creator, spec, caller.principal_id
+            )
         except OmnigentError as exc:
             return _error(exc.message)
         from omnigent.server.routes.sessions import announce_projects_changed
@@ -2191,7 +2202,9 @@ class OmniTaskTools:
             "over_limit": view["over_limit"],
         }, previous
 
-    def _create_blocking(self, creator: Project, spec: AgentCreate) -> dict[str, Any]:
+    def _create_blocking(
+        self, creator: Project, spec: AgentCreate, person: str | None = None
+    ) -> dict[str, Any]:
         """Make the agent as the creator's owner, copy its Managers and turn it on."""
         from omnigent.omni_agents.activation import ensure_agent_active
         from omnigent.server.omni_agents import creation_announcement
@@ -2217,7 +2230,7 @@ class OmniTaskTools:
             created_by=creator.id,
         )
         project = agent.project
-        copied = 0
+        copied = (0, 0)
         try:
             for manager in managers:
                 factory.grant_project(project, manager, LEVEL_MANAGE, actor=owner or "")
@@ -2229,7 +2242,7 @@ class OmniTaskTools:
                 changes={"board_readers": [creator.id]},
             )
             if role is not None:
-                copied = _copy_role_memory(factory, creator.id, role.id, project.id)
+                copied = _copy_role_memory(factory, creator.id, role, project.id, person)
         except Exception:
             # A half-made agent would be unreachable by its creator, and a retry
             # would make a second one.
@@ -2252,7 +2265,8 @@ class OmniTaskTools:
             receipt["from_role"] = {
                 "id": api_identity_id(role.id),
                 "name": role.name,
-                "memory_copied": copied,
+                "memory_shared": copied[0],
+                "memory_kept_personal": copied[1],
             }
         return receipt
 
@@ -2285,12 +2299,25 @@ class OmniTaskTools:
             caller = await to_thread_joined(self._board_tools._caller, conversation, actor, owner)
             if agent_block(caller.project.config) is None:
                 return _error(f"{AGENT_USE_TOOL_NAME} only works in an Omni Agent's sessions")
+            if not self._picks_specialists(conversation, caller.project):
+                return _error(USE_NEEDS_LEAD_OR_BACK_OFFICE)
             if caller.level < LEVEL_MANAGE:
                 return _error("Picking a specialist needs Manager access to this agent")
             receipt = await to_thread_joined(self._use_blocking, caller, spec)
         except OmnigentError as exc:
             return _error(exc.message)
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    def _picks_specialists(self, conversation: Conversation, board: Project) -> bool:
+        """Whether *conversation* is this board's live Lead or its back office on a task."""
+        from omnigent.factory.board_reads import back_office_task
+
+        factory = self._factory
+        if factory.session_identity(conversation.id, board.id, conversation=conversation) == (
+            LEAD_IDENTITY_UUID
+        ):
+            return True
+        return back_office_task(factory, board, conversation) is not None
 
     def _use_blocking(self, caller: FactoryCaller, spec: AgentUse) -> dict[str, Any]:
         """Let the caller's board file on the owner's agent *spec.agent_id*, as creation does."""
@@ -2302,17 +2329,16 @@ class OmniTaskTools:
         agent = self._agent_service().get(owner, spec.agent_id)
         if agent is None or agent.id == creator.id or agent.project.user_id != owner:
             raise OmnigentError(UNKNOWN_AGENT, code=ErrorCode.NOT_FOUND)
-        if caller.user_id is not None and caller.user_id != owner:
-            # A Manager here picks only an agent they manage too; a capped turn's lower
-            # level counts, as it does on this agent.
-            level = factory.project_level(agent.project, caller.user_id) or 0
-            if caller.level_cap is not None:
-                level = min(level, caller.level_cap)
-            if level < LEVEL_MANAGE:
-                raise OmnigentError(
-                    f"Picking {agent.project.name} needs Manager access to it",
-                    code=ErrorCode.FORBIDDEN,
-                )
+        # The person behind the turn picks only an agent they manage too; a capped turn's
+        # lower level counts, as it does on this agent.
+        level = factory.project_level(agent.project, caller.principal_id) or 0
+        if caller.level_cap is not None:
+            level = min(level, caller.level_cap)
+        if level < LEVEL_MANAGE:
+            raise OmnigentError(
+                f"Picking {agent.project.name} needs Manager access to it",
+                code=ErrorCode.FORBIDDEN,
+            )
         active = ensure_agent_active(factory, agent.id, owner)
         readers = list(factory_settings(active.config).get("board_readers") or [])
         if creator.id not in readers:
@@ -2329,7 +2355,11 @@ class OmniTaskTools:
         }
 
     async def _list_agents(
-        self, conversation: Conversation, arguments: dict[str, Any], request: Request | None
+        self,
+        conversation: Conversation,
+        arguments: dict[str, Any],
+        request: Request | None,
+        actor: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         try:
             spec = AgentList.model_validate(arguments)
@@ -2338,6 +2368,7 @@ class OmniTaskTools:
         state = request.app.state if request is not None else None
         permissions = getattr(state, "permission_store", None)
         hosts = getattr(state, "host_store", None)
+        owner = getattr(request.state, "factory_credential_owner", None) if request else None
         try:
             listing = await to_thread_joined(
                 self._list_blocking,
@@ -2346,6 +2377,8 @@ class OmniTaskTools:
                 permissions,
                 hosts,
                 name=spec.name,
+                actor=actor,
+                credential_owner=owner,
             )
         except OmnigentError as exc:
             return _error(exc.message)
@@ -2375,6 +2408,8 @@ class OmniTaskTools:
         hosts: Any,
         *,
         name: str | None = None,
+        actor: dict[str, str] | None = None,
+        credential_owner: Any = None,
     ) -> dict[str, Any]:
         from omnigent.server.omni_agents import (
             OmniAgentThreads,
@@ -2386,7 +2421,8 @@ class OmniTaskTools:
         factory = self._factory
         own = agent_project_id(factory, conversation)
         if own is not None and is_team_session(factory, conversation):
-            return self._team_listing(own, agent_id, name)
+            caller = self._board_tools._caller(conversation, actor, credential_owner)
+            return self._team_listing(caller, agent_id, name)
         person = self._person(conversation)
         conversations = factory.conversation_store
         if conversations is None:
@@ -2445,18 +2481,32 @@ class OmniTaskTools:
             )
         return {"object": "list", "data": rows}
 
-    def _team_listing(self, own_id: str, agent_id: str | None, name: str | None) -> dict[str, Any]:
-        """The owner's other agents, for this agent's role sessions, which file tickets.
+    def _team_listing(
+        self, caller: FactoryCaller, agent_id: str | None, name: str | None
+    ) -> dict[str, Any]:
+        """The owner's other agents the caller may give work to, for this agent's role sessions.
 
         A role session has no person's thread to reach, so each row says whether this
-        board may file on the agent instead. Read-only: no board is turned on.
+        board may file on the agent instead. Like a person's chat, it lists only agents
+        the turn's person holds at Editor or above. It reads without the writes the
+        person's listing makes.
         """
         factory = self._factory
-        own = factory.project(own_id, refresh_gate=False)
-        assert own is not None
-        agents = [agent for agent in self._agent_service().list(own.user_id) if agent.id != own_id]
-        agents, _ = _pick_agents(agents, agent_id, name)
-        details = entry_details(factory, agents)
+        own = caller.project
+        principal = caller.principal_id
+
+        def held(agent: OmniAgent) -> bool:
+            level = factory.project_level(agent.project, principal) or 0
+            if caller.level_cap is not None:
+                level = min(level, caller.level_cap)
+            return level_satisfies(level, LEVEL_EDIT)
+
+        agents = [
+            agent
+            for agent in self._agent_service().active(own.user_id)
+            if agent.id != own.id and held(agent)
+        ]
+        agents, _ = _pick_agents(agents, agent_id, name, list_known=False)
         rows = [
             {
                 "id": agent.id,
@@ -2464,9 +2514,7 @@ class OmniTaskTools:
                 "description": agent.description,
                 "intake": _intake(agent, TEAM_AGENT_INTAKE),
                 "access": agent.access,
-                "owner": agent.project.user_id,
-                **details[agent.id],
-                "can_file": own_id
+                "can_file": own.id
                 in (factory_settings(agent.project.config).get("board_readers") or []),
                 "session_id": None,
             }
@@ -2681,9 +2729,12 @@ def _intake(agent: OmniAgent, how: str = AGENT_INTAKE) -> str:
 
 
 def _pick_agents(
-    agents: list[OmniAgent], agent_id: str | None, name: str | None
+    agents: list[OmniAgent], agent_id: str | None, name: str | None, *, list_known: bool = True
 ) -> tuple[list[OmniAgent], str | None]:
-    """*agents* narrowed to *agent_id* or *name*, and the one agent's id when there is one."""
+    """*agents* narrowed to *agent_id* or *name*, and the one agent's id when there is one.
+
+    With *list_known*, a name that matches none lists the names that do.
+    """
     if agent_id is not None:
         agents = [agent for agent in agents if agent.id == agent_id]
         if not agents:
@@ -2692,6 +2743,12 @@ def _pick_agents(
         wanted = _agent_name_key(name)
         named = [agent for agent in agents if _agent_name_key(agent.project.name) == wanted]
         if not named:
+            if not list_known:
+                raise OmnigentError(
+                    f"No agent you can give work to is named {name.strip()!r}; "
+                    "list them without a name",
+                    code=ErrorCode.NOT_FOUND,
+                )
             known = ", ".join(sorted(agent.project.name for agent in agents)) or "none"
             raise OmnigentError(
                 f"No agent is named {name.strip()!r}. Their agents: {known}",
@@ -2707,17 +2764,31 @@ def _pick_agents(
 _ROLE_MEMORY_PAGES = 40
 
 
-def _copy_role_memory(factory: FactoryRuntime, board_id: str, role_id: str, agent_id: str) -> int:
-    """Copy role *role_id*'s memory on *board_id* into agent *agent_id*'s shared memory.
+def _copy_role_memory(
+    factory: FactoryRuntime,
+    board_id: str,
+    role: ProjectIdentity,
+    agent_id: str,
+    person: str | None,
+) -> tuple[int, int]:
+    """Carry role *role*'s memory on *board_id* into agent *agent_id*, by the shared rules.
 
-    The agent does only that role's kind of work, so what the role learned is the whole
-    board's. Checkpoints of its sessions and tickets stay behind: they describe work on
-    the old board.
+    The agent does only that role's kind of work, so what the role learned carries over.
+    An entry citing a source everyone can see is shared, recorded as from *person*, who
+    converted it. An uncited one, or one citing a task on the old board, goes to
+    *person*'s own memory for the agent, or is left behind without one. Checkpoints of
+    its sessions and tickets stay behind: they describe work on the old board.
+    Returns how many entries were shared and how many kept for *person*.
     """
+    from omnigent.factory.beta.agent_memory import (
+        TASK_SOURCE_KINDS,
+        personal_path,
+        save_personal,
+    )
     from omnigent.factory.beta.memory import MemoryList, ProjectMemory
     from omnigent.factory.beta.store import BetaStoreError
 
-    prefix = f"/identities/{api_identity_id(role_id)}"
+    prefix = f"/identities/{api_identity_id(role.id)}"
     source = ProjectMemory(factory.beta, board_id)
     paths: list[str] = []
     token = None
@@ -2730,9 +2801,10 @@ def _copy_role_memory(factory: FactoryRuntime, board_id: str, role_id: str, agen
                 break
     except BetaStoreError:
         # A board without memory has nothing to carry over.
-        return 0
+        return 0, 0
     target = ProjectMemory(factory.beta, agent_id)
-    copied = 0
+    shared = kept = 0
+    today = datetime.now(UTC).date().isoformat()
     for path in paths:
         rest = path.removeprefix(prefix + "/")
         if rest == "working-state" or rest.startswith("tickets/"):
@@ -2740,11 +2812,31 @@ def _copy_role_memory(factory: FactoryRuntime, board_id: str, role_id: str, agen
         entry = source.read(path)
         if entry is None:
             continue
+        cited = entry.get("source") or {}
+        kind, ref = cited.get("kind"), cited.get("ref")
+        if not kind or not ref or kind in TASK_SOURCE_KINDS:
+            if person is None:
+                continue
+            try:
+                save_personal(factory, person, personal_path(agent_id, rest), entry["text"])
+            except Exception:
+                # Their own memory is off, or the entry doesn't fit there: it stays behind.
+                _logger.info("Left role memory %s behind for %s", rest, agent_id, exc_info=True)
+                continue
+            kept += 1
+            continue
+        record = {
+            "kind": kind,
+            "ref": ref,
+            "date": cited.get("date") or today,
+            "by": role.name,
+            "from": person,
+        }
         try:
-            target.write(f"/project/{rest}", entry["text"], entry.get("source"))
+            target.write(f"/project/{rest}", entry["text"], record)
         except BetaStoreError as exc:
             raise OmnigentError(
                 f"Couldn't copy the role's memory: {exc}", code=ErrorCode.INVALID_INPUT
             ) from exc
-        copied += 1
-    return copied
+        shared += 1
+    return shared, kept

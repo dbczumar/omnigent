@@ -135,31 +135,32 @@ def _has_level_cap(source: Conversation) -> bool:
     return "omnigent.turn_level_cap" in (source.labels or {})
 
 
-def _agent_back_office(factory: FactoryRuntime, own: Project, source: Conversation) -> bool:
-    """Whether *source* is the back office of agent board *own*, working one of its tasks.
+def back_office_task(factory: FactoryRuntime, own: Project, source: Conversation) -> str | None:
+    """The task *source* works on, when it is agent board *own*'s back office on one of its tasks.
 
-    It decides who does each task, so it files the work on the agent that does it, as
-    the Lead does. It runs as each task's worker, not as one live session.
+    The back office decides who does each task, so it may file that task's work on the
+    agent that does it. It runs as each task's worker, so only an open worker counts.
     """
     from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY, open_ticket_worker
     from omnigent.omni_agents import agent_block
 
     labels = source.labels or {}
+    ticket_id = labels.get(TICKET_WORKER_LABEL_KEY)
     if (
-        agent_block(own.config) is None
+        not isinstance(ticket_id, str)
+        or agent_block(own.config) is None
         or identity_key(labels.get(PROJECT_IDENTITY_LABEL_KEY)) != BACK_OFFICE_IDENTITY_UUID
         or factory.identities.get_identity(own.id, BACK_OFFICE_IDENTITY_UUID) is None
     ):
-        return False
-    if factory.session_identity(source.id, own.id, conversation=source):
-        return True
-    ticket_id = labels.get(TICKET_WORKER_LABEL_KEY)
-    worker = (
-        open_ticket_worker(factory, own, ticket_id, BACK_OFFICE_IDENTITY_UUID)
-        if isinstance(ticket_id, str)
-        else None
-    )
-    return worker is not None and worker.id == source.id
+        return None
+    worker = open_ticket_worker(factory, own, ticket_id, BACK_OFFICE_IDENTITY_UUID)
+    return ticket_id if worker is not None and worker.id == source.id else None
+
+
+def _same_owner_agent(own: Project, target: Project) -> bool:
+    from omnigent.omni_agents import agent_block
+
+    return agent_block(target.config) is not None and target.user_id == own.user_id
 
 
 def authorize_lead(
@@ -169,9 +170,14 @@ def authorize_lead(
     target_id: str,
     *,
     reading: bool = True,
+    filing: bool = False,
     projects: tuple[Project, Project] | None = None,
 ) -> tuple[Project, Project, str | None]:
-    """Check the live router for reads or the live Lead for filing, with current grants."""
+    """Check the live router for reads or the live Lead for writes, with current grants.
+
+    With *filing*, an agent's back office working one of its tasks may also file, but
+    only on another agent of the same owner.
+    """
     own, target = preflight(factory, source, target_id, projects=projects)
     # Re-read the session: a cached tool conversation may predate a role rollover.
     store = factory.conversation_store
@@ -192,7 +198,12 @@ def authorize_lead(
         source.id,
         "Reading another project's board" if reading else "Filing in another project",
     )
-    if not reading and _agent_back_office(factory, own, current):
+    if filing and back_office_task(factory, own, current) is not None:
+        if not _same_owner_agent(own, target):
+            raise OmnigentError(
+                "An agent's back office may only file on another agent of the same owner",
+                code=ErrorCode.FORBIDDEN,
+            )
         return own, target, user_id
     identity_id = router_identity(factory, own) if reading else LEAD_IDENTITY_UUID
     role = factory.identities.get_identity(own.id, identity_id) if identity_id else None

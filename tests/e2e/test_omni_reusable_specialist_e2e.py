@@ -1,11 +1,11 @@
-"""E2E: two agents each need a code review, and one specialist agent does both.
+"""Scripted-session E2E: two agents each need a code review; one specialist does both.
 
-A real server, no LLM, each session calling the Factory tool gateway the way its tool
-bridge does (as the back-office e2e runs). Omni's back office finds no reviewer, so it
-makes one and files Omni's review there. Docs' back office finds that reviewer, picks it
-so its board may file there, and files Docs' review on it. The reviewer's worker on the
-first review saves what it learned to its board's memory, and its worker on the second
-reads it back.
+Not the real-model check: a real server, no LLM, each session calling the Factory tool
+gateway the way its tool bridge does (as the back-office e2e runs). Omni's back office
+finds no reviewer, so it makes one and files Omni's review there. Docs' back office finds
+that reviewer, picks it so its board may file there, and files Docs' review on it. The
+reviewer's worker on the first review saves what it learned to its board's memory, and
+its worker on the second reads it back.
 
 Run::
 
@@ -55,10 +55,12 @@ def _agent(served: Server, name: str) -> str:
     return agent
 
 
-def _back_office_for(served: Server, agent: str, title: str) -> dict[str, str]:
-    """The back office the server starts on a task the agent's front lead records."""
+def _back_office_for(served: Server, agent: str, title: str) -> tuple[dict[str, str], str]:
+    """The back office the server starts on a task the agent's front lead records, and
+    that task's id."""
     task = _json(_tool(served, _session_in(served, agent), "omni_task_record", title=title))
-    return _bound(served, _worker(served, agent, task["id"], BACK_OFFICE_IDENTITY_UUID))
+    worker = _bound(served, _worker(served, agent, task["id"], BACK_OFFICE_IDENTITY_UUID))
+    return worker, task["id"]
 
 
 def _run_managed(served: Server, agent: str, owner: str | None) -> None:
@@ -90,7 +92,7 @@ def test_one_reviewer_does_two_agents_reviews_and_remembers_between_them(
     docs = _agent(server, "Docs")
 
     # Omni's review: no reviewer yet, so its back office makes one and files the review.
-    office = _back_office_for(server, omni, "Review the deploy fix")
+    office, _task = _back_office_for(server, omni, "Review the deploy fix")
     listed = _json(_tool(server, office, "agent_list"))["data"]
     assert REVIEWER not in {row["name"] for row in listed}
     made = _json(
@@ -133,7 +135,7 @@ def test_one_reviewer_does_two_agents_reviews_and_remembers_between_them(
     )
 
     # Docs' review: its back office reuses the reviewer instead of making its own.
-    office = _back_office_for(server, docs, "Review the docs build change")
+    office, docs_task = _back_office_for(server, docs, "Review the docs build change")
     rows = {row["name"]: row for row in _json(_tool(server, office, "agent_list"))["data"]}
     assert rows[REVIEWER]["id"] == reviewer and rows[REVIEWER]["can_file"] is False
     picked = _json(_tool(server, office, "omni_agent_use", agent_id=reviewer, kind="code-review"))
@@ -141,6 +143,12 @@ def test_one_reviewer_does_two_agents_reviews_and_remembers_between_them(
     second = _json(
         _tool(server, office, "project_ticket_file", project_id=reviewer, title="Review docs")
     )
+
+    # The request names the Docs task it came from, and that task names where it went.
+    request = _json(_tool(server, coordinator, "ticket_get", ticket_id=second["id"]))
+    assert f"Request from project {docs}, task {docs_task}" in request["description"]
+    events = _json(_tool(server, office, "ticket_events", ticket_id=docs_task))
+    assert any(second["id"] in str(event) for event in events["data"])
 
     # The same reviewer takes it, and its worker reads what the first review saved.
     worker = _reviewer_worker(server, coordinator, reviewer, second["id"], role["id"])
