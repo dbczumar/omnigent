@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shlex
@@ -177,6 +178,7 @@ def _all_clis_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     # in the picker map. Treat them as logged in when the test just needs
     # "binary present".
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda _key, **_kw: True)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda _key, **_kw: True)
 
 
 def _no_clis_installed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,6 +392,7 @@ def test_auth_aware_native_harness_needs_auth_when_installed_not_signed_in(
         "omnigent.onboarding.harness_readiness._family_provider_configured", lambda _h: False
     )
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda key, **_kw: False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda key, **_kw: False)
     result = configured_harness_map()
     assert result["claude-native"] == "needs-auth"
 
@@ -462,6 +465,7 @@ def test_claude_ready_via_configured_provider_without_cli_login(
         return False
 
     monkeypatch.setattr(hi, "harness_cli_logged_in", _must_not_probe)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", _must_not_probe)
     assert configured_harness_map()["claude-native"] is True
 
 
@@ -515,6 +519,7 @@ def test_auth_aware_native_harness_launch_gate_stays_binary_only(
     """
     _all_clis_installed(monkeypatch)
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda key, **_kw: False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda key, **_kw: False)
     assert harness_is_configured("claude-native") is True
     assert harness_is_configured("opencode-native") is True
 
@@ -1251,6 +1256,7 @@ def test_configured_harness_map_reports_version_too_low_for_outdated_clis(
     monkeypatch.setattr(hi.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(hi, "harness_cli_installed", lambda _key, **_kw: False)
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda _key, **_kw: True)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda _key, **_kw: True)
     result = configured_harness_map()
     for harness in (
         "claude-native",
@@ -1357,6 +1363,7 @@ def test_claude_ready_via_managed_gateway_without_provider_or_cli_login(
     )
     # The subprocess probe stays broken; readiness must not depend on it.
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda key, **_kw: False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda key, **_kw: False)
     settings = tmp_path / "managed-settings.json"
     settings.write_text(
         json.dumps(
@@ -1390,6 +1397,7 @@ def test_claude_needs_auth_without_gateway_provider_or_login(
         "omnigent.onboarding.harness_readiness._family_provider_configured", lambda _h: False
     )
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda key, **_kw: False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda key, **_kw: False)
     monkeypatch.setattr(ambient, "CLAUDE_CODE_MANAGED_SETTINGS_PATHS", (tmp_path / "absent.json",))
 
     assert configured_harness_map()["claude-native"] == "needs-auth"
@@ -1780,6 +1788,7 @@ def test_claude_native_unresolved_provider_reference_reports_needs_auth(
     """
     _all_clis_installed(monkeypatch)
     monkeypatch.setattr(hi, "harness_cli_logged_in", lambda _key, **_kw: False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda _key, **_kw: False)
     monkeypatch.delenv("MISSING_READINESS_TEST_KEY", raising=False)
     monkeypatch.delenv("OMNIGENT_MISSING_READINESS_TEST_KEY", raising=False)
     (tmp_path / "config.yaml").write_text(
@@ -2089,3 +2098,125 @@ def test_undecodable_tmux_version_reads_as_unavailable(
     assert result["devin-native"] == HARNESS_TMUX_UNAVAILABLE
     assert result["claude-sdk"] is True
     assert result["codex"] == HARNESS_BINARY_MISSING
+
+
+def _claude_signed_in_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: bool | None
+) -> None:
+    """Make Claude present, with no provider or managed gateway, and a given sign-in verdict.
+
+    :param verdict: What the ``claude auth status`` probe reports: ``True``/``False``, or
+        ``None`` when the probe could not run.
+    """
+    from omnigent.onboarding import ambient
+
+    _all_clis_installed(monkeypatch)
+    monkeypatch.setattr(
+        "omnigent.onboarding.harness_readiness._family_provider_configured", lambda _h: False
+    )
+    monkeypatch.setattr(ambient, "CLAUDE_CODE_MANAGED_SETTINGS_PATHS", (tmp_path / "absent.json",))
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", lambda _key, **_kw: verdict)
+
+
+def test_claude_signed_in_host_reports_native_claude_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-in Claude CLI keeps the harness ready for both spellings."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    _claude_signed_in_state(tmp_path, monkeypatch, True)
+    result = configured_harness_map()
+    assert result["claude-native"] is True
+    assert result["native-claude"] is True
+    assert harness_launch_availability("claude-native", result) == (True, None)
+
+
+def test_claude_signed_out_host_reports_needs_auth_and_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-out Claude CLI reports a plain reason and placement treats it as unavailable."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+    result = configured_harness_map()
+    assert result["claude-native"] == "needs-auth"
+    assert harness_launch_availability("native-claude", result) == (False, "needs-auth")
+
+
+def test_claude_sign_in_check_that_cannot_run_fails_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A probe that gave no verdict must not unready a host; the miss is logged."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    _claude_signed_in_state(tmp_path, monkeypatch, None)
+    with caplog.at_level(logging.WARNING, logger="omnigent.onboarding.harness_readiness"):
+        result = configured_harness_map()
+    assert result["claude-native"] is True
+    assert "gave no verdict" in caplog.text
+    assert harness_launch_availability("claude-native", result) == (True, None)
+
+
+def test_other_harness_signed_out_stays_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only Claude's sign-in is required for placement; other harnesses stay eligible."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    assert harness_launch_availability("codex-native", {"codex-native": "needs-auth"}) == (
+        None,
+        "needs-auth",
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "value"),
+    [
+        ("CLAUDE_CODE_OAUTH_TOKEN", "token-value"),
+        ("ANTHROPIC_AUTH_TOKEN", "token-value"),
+        ("ANTHROPIC_API_KEY", "key-value"),
+    ],
+)
+def test_claude_signed_out_cli_ready_with_a_launch_credential_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str, value: str
+) -> None:
+    """A credential env var Claude Code applies at launch counts without the CLI login."""
+    from omnigent.harness_availability import harness_launch_availability
+
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+    monkeypatch.setenv(env, value)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", _must_not_probe_claude)
+    result = configured_harness_map()
+    assert result["claude-native"] is True
+    assert harness_launch_availability("claude-native", result) == (True, None)
+
+
+def test_claude_signed_out_cli_ready_with_user_api_key_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user-level ``apiKeyHelper`` credits Claude without reading the helper's value."""
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(
+        json.dumps({"apiKeyHelper": "/opt/secret-helper --token"}), encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+    monkeypatch.setattr(hi, "harness_cli_sign_in_state", _must_not_probe_claude)
+
+    assert configured_harness_map()["claude-native"] is True
+
+
+def test_claude_user_settings_without_helper_still_needs_auth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User settings with no ``apiKeyHelper`` do not credit a signed-out CLI."""
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(json.dumps({"model": "x"}), encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    _claude_signed_in_state(tmp_path, monkeypatch, False)
+
+    assert configured_harness_map()["claude-native"] == "needs-auth"
+
+
+def _must_not_probe_claude(key: str, **_kw: object) -> bool:
+    raise AssertionError("Claude sign-in probed despite a launch credential")
