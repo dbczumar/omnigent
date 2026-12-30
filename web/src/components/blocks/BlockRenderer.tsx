@@ -549,7 +549,9 @@ function partitionTurn(
     const item = settled[i]!;
     if (isPlumbingItem(item)) continue;
     if (
-      isPendingElicitation(item) ||
+      // A resolved card is the record of what was proposed; folding it into the
+      // steps would hide it behind "Worked for" once the agent moves on.
+      item.kind === "elicitation" ||
       isSlashCommandCard(item) ||
       isInProgressTool(item) ||
       // Conversation-only chats fold messages to other sessions with the work,
@@ -650,10 +652,6 @@ function narrationFolds(items: RenderItem[]): (item: RenderItem, index: number) 
 
 function hasMessagePhase(item: RenderItem): item is Extract<RenderItem, { kind: "text" }> {
   return item.kind === "text" && item.phase !== undefined;
-}
-
-function isPendingElicitation(item: RenderItem): boolean {
-  return item.kind === "elicitation" && item.status === "pending";
 }
 
 /** A slash-command receipt is a durable record of the user's invocation. */

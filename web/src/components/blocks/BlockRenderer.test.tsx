@@ -1674,10 +1674,9 @@ describe("BlockRenderer dispatch", () => {
       response,
     });
 
-    it("folds resolved approval cards inside the trace", () => {
-      // A responded approval is part of the work's history — it folds
-      // in document order with the rest of the trace instead of
-      // dangling between the Worked row and the answer.
+    it("keeps resolved approval cards out of the trace fold", () => {
+      // A resolved card records what was proposed, so it stays visible in
+      // document order instead of hiding inside the "Worked" fold.
       const items: RenderItem[] = [
         { kind: "text", itemId: "m0", text: "Requesting approval.", final: true },
         elicitation("responded", { action: "accept" }),
@@ -1690,13 +1689,10 @@ describe("BlockRenderer dispatch", () => {
         </FileViewerContext.Provider>,
       );
       expect(screen.getByTestId("turn-worked-fold")).toBeDefined();
-      expect(screen.queryByTestId("approval-card")).toBeNull();
-      expect(screen.getByText("All done.")).toBeDefined();
-
-      fireEvent.click(screen.getByText("Worked"));
       const card = screen.getByTestId("approval-card");
       expect(card.getAttribute("data-state")).toBe("responded");
-      expect(screen.getByText("Requesting approval.")).toBeDefined();
+      expect(screen.getByTestId("turn-worked-fold").contains(card)).toBe(false);
+      expect(screen.getByText("All done.")).toBeDefined();
     });
 
     it("keeps a pending elicitation visible outside the fold", () => {

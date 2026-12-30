@@ -1146,6 +1146,36 @@ export function ApprovalCard({
       label = isExitPlanMode ? "Plan approved" : "Approved";
     }
 
+    // A plain approve or reject collapses to one muted line, the way the
+    // transcript's other resolved notes do, so the chat keeps a record of what
+    // was proposed. Questions, plans and Codex commands keep their own bodies.
+    // A card that lists directories keeps its body: the list is what was granted or asked for.
+    const plainVerdict =
+      !isAskUserQuestion &&
+      !isExitPlanMode &&
+      !isCodexCommandApproval &&
+      !hasPermissionDirectories &&
+      (label === "Rejected" || label === "Approved");
+    if (plainVerdict) {
+      const subject = message.replace(/\*\*/g, "").trim();
+      const verdictText = `${label === "Rejected" ? "Declined" : "Approved"}${subject ? `: ${subject}` : ""}`;
+      return (
+        <div
+          data-testid="approval-card"
+          data-state="responded"
+          data-verdict={label === "Rejected" ? "declined" : "approved"}
+          className={cn(
+            "not-prose flex w-full min-w-0 items-center gap-2 py-2 text-sm text-muted-foreground",
+            className,
+          )}
+        >
+          <span className="min-w-0 truncate" title={verdictText}>
+            {verdictText}
+          </span>
+        </div>
+      );
+    }
+
     // The gating message ("Claude wants to call **AskUserQuestion**") is
     // written in pending tense. On a question or plan card the ask has
     // already happened and the user answered it, so echoing it reads as
