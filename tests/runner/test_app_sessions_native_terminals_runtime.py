@@ -4785,6 +4785,9 @@ async def test_codex_discover_thread_and_forward_waits_while_terminal_alive(
         async def is_alive(self) -> bool:
             return True
 
+        def liveness_refused_seconds(self) -> float:
+            return 0.0
+
         async def read(
             self, scrollback: int = 0, *, join_wrapped: bool = False
         ) -> dict[str, object]:
@@ -4924,6 +4927,9 @@ async def test_codex_discover_thread_and_forward_records_a_sign_in_prompt_before
         async def is_alive(self) -> bool:
             return True
 
+        def liveness_refused_seconds(self) -> float:
+            return 0.0
+
         async def read(
             self, scrollback: int = 0, *, join_wrapped: bool = False
         ) -> dict[str, object]:
@@ -4987,6 +4993,9 @@ class _ScriptedCodexPane:
 
     async def is_alive(self) -> bool:
         return True
+
+    def liveness_refused_seconds(self) -> float:
+        return 0.0
 
     async def read(self, scrollback: int = 0, *, join_wrapped: bool = False) -> dict[str, object]:
         del scrollback, join_wrapped

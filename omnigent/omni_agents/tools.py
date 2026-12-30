@@ -84,10 +84,15 @@ from omnigent.omni_agents.guidance import (
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
+    HAND_OFF_HELD_LABEL,
     HAND_OFF_REF_LABEL,
+    HAND_OFF_SENT_AT_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_delivered,
+    hand_off_held,
     hand_off_item_id,
+    held_record,
+    record_hold,
     same_chat_duplicate,
 )
 from omnigent.omni_agents.mandate_edits import (
@@ -143,6 +148,14 @@ _logger = logging.getLogger(__name__)
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
 #: The session of another agent that asked for a task, which hears how it goes.
 ASKED_BY_LABEL_KEY = ASKED_BY_LABEL
+
+
+#: Why a hand-off wasn't sent when its thread can't take more input yet.
+HAND_OFF_BUSY = "its thread is busy taking other work"
+#: Why one wasn't sent when this server can't start turns at the moment.
+HAND_OFF_NO_DELIVERY = "this server can't start a turn in its thread"
+#: Reasons a held hand-off stays held and is tried again on the next pass.
+HAND_OFF_TEMPORARY_FAILURES = frozenset({HAND_OFF_BUSY, HAND_OFF_NO_DELIVERY})
 
 
 #: A hand-off reference: the asking chat's ticket, as ``project:ticket``.
@@ -639,12 +652,14 @@ def hand_off_line(
     via: str | None = None,
     failure: str | None = None,
     paused: bool = False,
+    held: bool = False,
 ) -> str:
     """The chat's whole reply once a task is recorded, in the person's terms.
 
     *via* names the agent doing it, when it isn't this one; *failure* is why the request
     never reached that agent. *paused* says the doing agent's spend limit holds it; the
-    paused line the tool writes beside the reply names the limit and how to go on. Board
+    paused line the tool writes beside the reply names the limit and how to go on. *held*
+    says this agent's own limit keeps it from being sent to *via* yet. Board
     numbers and the routing reason are never part of it: the person sees neither anywhere
     else, and a hand-off reads the same whatever was handed.
     """
@@ -657,6 +672,11 @@ def hand_off_line(
         return f"{recorded} It'll report back when it's done."
     if failure is not None:
         return f"I couldn't hand this to {via}: {failure}. It's marked Stuck."
+    if held:
+        return (
+            f"It's paused: I've reached my monthly spend limit, so it goes to {via} once the "
+            "limit is raised or next month starts."
+        )
     if paused:
         return f"Handed to {via}. It's paused for budget, so no work starts yet."
     return f"Handed to {via}. It'll report back when it's done."
@@ -672,13 +692,19 @@ def _existing_receipt(ticket: Ticket, handed: dict[str, Any] | None) -> dict[str
         "number": ticket.number,
         "title": ticket.title,
         "reference": f"T-{ticket.number}",
-        "reply": hand_off_line(ticket.title, via=handed["name"] if handed else None),
+        "reply": hand_off_line(
+            ticket.title,
+            via=handed["name"] if handed else None,
+            held=hand_off_held(ticket),
+        ),
         "existing": True,
         "note": "This chat already recorded this task, so nothing new was filed.",
     }
     if handed is not None:
         receipt["handed_to"] = handed
         receipt["via"] = handed["name"]
+    if hand_off_held(ticket):
+        receipt["paused"] = BUDGET_PAUSED_NOTE
     return receipt
 
 
@@ -914,10 +940,12 @@ class OmniTaskTools:
                 },
                 open_only=True,
             )
-            # A hand-off that never reached its agent is asked again, never reported as sent.
+            # A hand-off that never reached its agent is asked again, never reported as sent;
+            # one the spend limit holds is sent once the limit allows.
             if (
                 twin is not None
                 and handed
+                and not hand_off_held(twin)
                 and not hand_off_delivered(self._factory, twin.id, handed["session_id"])
             ):
                 return None
@@ -1072,6 +1100,15 @@ class OmniTaskTools:
             )
             # The chat hears from the failure watch if no worker starts on it.
             labels.append({"key": HAND_OFF_CHAT_LABEL, "value": conversation.id})
+        # Another agent's work would spend past this agent's limit, so it isn't sent yet. A
+        # caller who may not hand work on is refused as when under the limit, not held.
+        held = (
+            handed is not None
+            and await self._hand_off_refusal(conversation, actor) is None
+            and await self._at_limit(project)
+        )
+        if held:
+            labels.append({"key": HAND_OFF_HELD_LABEL, "value": omni_budget.PAUSED_BUDGET})
         in_use = await to_thread_joined(self._categories_in_use, conversation, project.id)
         category = settled_category(record.category, in_use) if record.category else None
         if category is not None:
@@ -1083,7 +1120,7 @@ class OmniTaskTools:
                 "title": title,
                 "description": details,
                 "labels": labels,
-                **({"priority": record.priority} if record.priority else {}),
+                **({"priority": priority_level(record.priority)} if record.priority else {}),
             },
             actor,
             request=request,
@@ -1122,8 +1159,18 @@ class OmniTaskTools:
             receipt["categories"] = categories
         if handed is not None:
             receipt["handed_to"] = handed
+        if handed is not None and held:
+            await self._record_hold(conversation, project, ticket, record, handed, actor)
+        if handed is not None and not held:
             failure = await self._deliver_hand_off(
-                conversation, project, ticket, record, handed, actor, request
+                conversation,
+                project,
+                {**ticket, "title": recorded_title},
+                record.details,
+                record.priority,
+                handed,
+                actor,
+                request,
             )
             receipt["delivered"] = failure is None
             if failure is not None:
@@ -1147,10 +1194,14 @@ class OmniTaskTools:
                     _logger.warning("Couldn't flag hand-off ticket %s Stuck", ticket["id"])
         if receipt.get("delivered", True) and isinstance(receipt["id"], str):
             # Said at once, rather than "started" until the failure watch notices the limit.
-            doer = project if handed is None else handed["id"]
-            if await self._paused_at_kickoff(project, receipt["id"], doer):
+            doer = project if handed is None or held else handed["id"]
+            # A held hand-off isn't sent until the limit allows, whatever this read says.
+            if await self._paused_at_kickoff(project, receipt["id"], doer) or held:
                 receipt["reply"] = hand_off_line(
-                    recorded_title, via=handed["name"] if handed else None, paused=True
+                    recorded_title,
+                    via=handed["name"] if handed else None,
+                    paused=True,
+                    held=held,
                 )
                 receipt["paused"] = BUDGET_PAUSED_NOTE
         # A person's first task tells them who else manages the agent and so sees it.
@@ -1160,6 +1211,17 @@ class OmniTaskTools:
         if notice is not None:
             receipt["notice"] = notice
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
+
+    async def _at_limit(self, project: Project) -> bool:
+        """Whether *project*'s monthly spend limit holds its new work now."""
+        try:
+            budget = await to_thread_joined(
+                omni_budget.read_budget, self._factory, project, fresh=True
+            )
+        except Exception:
+            _logger.warning("Couldn't check an agent against its limit", exc_info=True)
+            return False
+        return budget is not None and budget.at_limit
 
     async def _paused_at_kickoff(
         self, project: Project, ticket_id: str, doer: Project | str
@@ -1230,12 +1292,206 @@ class OmniTaskTools:
             return None
         return " ".join(project.name.split())[:80] or None
 
-    async def _deliver_hand_off(
+    async def _record_hold(
         self,
         conversation: Conversation,
         project: Project,
         ticket: dict[str, Any],
         record: TaskRecord,
+        handed: dict[str, Any],
+        actor: dict[str, str] | None,
+    ) -> None:
+        """Record what the held hand-off *ticket* sends once the limit allows, and where."""
+        store = self._factory.conversation_store
+        if store is None or not isinstance(ticket.get("id"), str):
+            return
+        held = {
+            "project_id": project.id,
+            "ticket_id": ticket["id"],
+            "agent_id": handed["id"],
+            "via": handed["name"],
+            "thread_id": handed["session_id"],
+            "details": record.details,
+            "priority": record.priority,
+            "author": (actor or {}).get("run_as") or None,
+        }
+        try:
+            await to_thread_joined(record_hold, store, conversation.id, held)
+        except Exception:
+            # Without the record the hold is dropped rather than sent; the person is told.
+            _logger.warning("Couldn't record held hand-off %s", ticket["id"], exc_info=True)
+
+    async def release_held_hand_off(self, app: Any, project: Project, ticket_id: str) -> bool:
+        """Send a hand-off held by *project*'s spend limit, once the limit allows it.
+
+        Called when budget frees up and by the failure watch's passes, so a missed resume
+        still sends it. Labels are board data, so where it goes comes from the record the
+        server wrote in the chat when it held it, and the receiving agent is checked again
+        as the chat's person would reach it now. A hold that fails those checks is dropped
+        unsent. A thread that can't take it yet keeps it held for the next pass; one that
+        can't take it at all flags the task Stuck as the failure watch's own.
+
+        :returns: Whether the request went to the receiving agent's thread.
+        """
+        from omnigent.factory.stages import project_stages
+        from omnigent.factory.ticket_workers import _background_request
+        from omnigent.planes.project_records import factory_settings
+
+        factory = self._factory
+        ticket = await to_thread_joined(factory.tickets.get_ticket, project.id, ticket_id)
+        if ticket is None or not hand_off_held(ticket) or await self._at_limit(project):
+            return False
+        labels = {label["key"]: label.get("value") for label in ticket.labels}
+        chat_id = labels.get(HAND_OFF_CHAT_LABEL)
+        if not chat_id:
+            return False
+        stages = project_stages(factory_settings(project.config)).stages
+        open_stages = {stage.id for stage in stages if not stage.is_complete}
+        request = _background_request(app)
+        async with self._recording_lock(chat_id):
+            ticket = await to_thread_joined(factory.tickets.get_ticket, project.id, ticket_id)
+            if ticket is None or not hand_off_held(ticket) or ticket.stage_id not in open_stages:
+                return False
+            labels = {label["key"]: label.get("value") for label in ticket.labels}
+            target, refused = await self._held_target(project, ticket, labels, chat_id, request)
+            if refused is not None or target is None:
+                _logger.warning("Dropped held hand-off %s unsent: %s", ticket.id, refused)
+                await self._end_hold(project, ticket, labels.get(VIA_LABEL_KEY), refused)
+                return False
+            chat, held, handed = target
+            author = held.get("author")
+            failure = await self._deliver_hand_off(
+                chat,
+                project,
+                {"id": ticket.id, "number": ticket.number, "title": ticket.title},
+                str(held.get("details") or ""),
+                held.get("priority"),
+                handed,
+                {"run_as": author} if isinstance(author, str) and author else None,
+                request,
+            )
+            if failure in HAND_OFF_TEMPORARY_FAILURES:
+                _logger.info("Held hand-off %s stays held: %s", ticket.id, failure)
+                return False
+            await self._end_hold(project, ticket, handed["name"], None, failed=failure)
+        if failure is not None:
+            watch = getattr(app.state, "failure_watch", None)
+            if watch is not None:
+                await watch.flag_hand_off_failed(project, ticket.id, handed["name"], failure)
+        return failure is None
+
+    async def _held_target(
+        self,
+        project: Project,
+        ticket: Ticket,
+        labels: dict[str, Any],
+        chat_id: str,
+        request: Any,
+    ) -> tuple[tuple[Conversation, dict[str, Any], dict[str, Any]] | None, str | None]:
+        """Where held *ticket* goes now, else why it must not be sent.
+
+        :returns: ``(chat, hold record, receiving agent)``, or ``None`` with the reason.
+        """
+        factory = self._factory
+        store = factory.conversation_store
+        held = (
+            await to_thread_joined(held_record, store, chat_id, ticket.id)
+            if store is not None
+            else None
+        )
+        if held is None or held.get("project_id") != project.id:
+            return None, "the server has no record of holding it"
+        via = held.get("via")
+        thread_id = held.get("thread_id")
+        agent_id = held.get("agent_id")
+        if (
+            labels.get(VIA_LABEL_KEY) != via
+            or labels.get(HAND_OFF_THREAD_LABEL) != thread_id
+            or not isinstance(agent_id, str)
+        ):
+            return None, "its labels don't match what was held"
+        chat = await to_thread_joined(factory.session_conversation, chat_id)
+        if chat is None or chat.project_id != project.id:
+            return None, "the chat that recorded it is gone"
+        thread = await to_thread_joined(factory.session_conversation, thread_id)
+        if thread is None or thread.project_id != agent_id:
+            return None, "its thread is gone"
+        board = await to_thread_joined(factory.project, agent_id, refresh_gate=False)
+        if board is None or agent_block(board.config) is None:
+            return None, "the agent it was for is gone"
+        # The person must still reach that agent, by the name the task was handed to.
+        listing = await self._list_agents(chat, {"agent_id": agent_id}, request)
+        if listing.get("isError"):
+            return None, f"{via} can't be reached from that chat now"
+        row = json.loads(listing["result"]["output"])["data"][0]
+        if row.get("id") != agent_id or row.get("name") != via:
+            return None, f"no agent named {via} can be reached from that chat now"
+        return (chat, held, {"id": agent_id, "name": via, "session_id": thread_id}), None
+
+    async def _end_hold(
+        self,
+        project: Project,
+        ticket: Ticket,
+        via: str | None,
+        dropped: str | None,
+        *,
+        failed: str | None = None,
+    ) -> None:
+        """Take *ticket*'s hold off: sent, sent and *failed*, or *dropped* unsent and why."""
+        from omnigent.omni_agents.failure_watch import (
+            FAILURE_WATCH_AGENT_ID,
+            MARKER_KEY,
+            SYSTEM_ACTOR_NAME,
+        )
+        from omnigent.planes.project_records import EventActor, TicketChange
+
+        factory = self._factory
+        agent = via or "the agent"
+        sent_at = str(now_epoch())
+        if dropped is not None:
+            text, kind = f"Not sent to {agent}: {dropped}.", "hand_off_hold_dropped"
+        elif failed is not None:
+            text, kind = f"Couldn't send it to {agent}: {failed}.", "hand_off_release_failed"
+        else:
+            text, kind = (
+                f"Sent to {agent} now that the spend limit allows it.",
+                "hand_off_released",
+            )
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not hand_off_held(locked):
+                return TicketChange()
+            kept = [
+                label
+                for label in locked.labels
+                if label.get("key") not in (HAND_OFF_HELD_LABEL, HAND_OFF_SENT_AT_LABEL)
+            ]
+            return TicketChange(
+                labels=[*kept, {"key": HAND_OFF_SENT_AT_LABEL, "value": sent_at}],
+                payload={
+                    "text": text,
+                    "system_actor": SYSTEM_ACTOR_NAME,
+                    MARKER_KEY: {"kind": kind},
+                },
+            )
+
+        written = await to_thread_joined(
+            factory.tickets.edit_ticket,
+            project.id,
+            ticket.id,
+            actor=EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+            edit=edit,
+        )
+        if written is not None and written[1]:
+            factory.ticket_events_written(written[0], written[1])
+
+    async def _deliver_hand_off(
+        self,
+        conversation: Conversation,
+        project: Project,
+        ticket: dict[str, Any],
+        details: str,
+        priority: str | None,
         handed: dict[str, Any],
         actor: dict[str, str] | None,
         request: Request | None,
@@ -1246,7 +1502,7 @@ class OmniTaskTools:
         be explained from the task alone, and the failure watch looks again within seconds.
         """
         failed = await self._send_hand_off(
-            conversation, project, ticket, record, handed, actor, request
+            conversation, project, ticket, details, priority, handed, actor, request
         )
         if failed is not None:
             # The caller flags the task Stuck with this reason.
@@ -1290,12 +1546,40 @@ class OmniTaskTools:
             )
         return None
 
+    async def _hand_off_refusal(
+        self, conversation: Conversation, actor: dict[str, str] | None
+    ) -> str | None:
+        """Why *actor* may not hand work on from *conversation*, or ``None`` when it may.
+
+        Checked when a hand-off is recorded, held or not, so one held for the spend limit
+        is never sent for a caller who couldn't have sent it then.
+        """
+        from omnigent.server.factory_turn_cap import effective_level_cap
+
+        # A delivered turn runs at the person's level, so a capped chat can't hand work on.
+        try:
+            capped = effective_level_cap(conversation.labels, forwarded=True, actor=actor)
+        except OmnigentError:
+            return "this chat's turn limit couldn't be read"
+        if capped is not None:
+            return "this chat's turn is limited, so it can't start one there"
+        try:
+            person = await to_thread_joined(self._person, conversation)
+        except OmnigentError as exc:
+            return exc.message
+        # The turn is the person's own, so only they may start it from their chat.
+        author = (actor or {}).get("run_as") or None
+        if author is not None and person is not None and author != person:
+            return "only the chat's owner can hand work on from it"
+        return None
+
     async def _send_hand_off(
         self,
         conversation: Conversation,
         project: Project,
         ticket: dict[str, Any],
-        record: TaskRecord,
+        details: str,
+        priority: str | None,
         handed: dict[str, Any],
         actor: dict[str, str] | None,
         request: Request | None,
@@ -1307,7 +1591,6 @@ class OmniTaskTools:
         """
         from omnigent.db.db_models import current_workspace_id
         from omnigent.planes.api import TurnDeliveryRequest
-        from omnigent.server.factory_turn_cap import effective_level_cap
         from omnigent.server.feature_flags import Feature
         from omnigent.server.sharing_settings import peer_session_messaging_enabled
         from omnigent.stores.factory_delivery import FactoryDeliveryDeferred
@@ -1315,20 +1598,16 @@ class OmniTaskTools:
         state = request.app.state if request is not None else None
         delivery = getattr(state, "turn_delivery", None)
         if state is None or delivery is None:
-            return "this server can't start a turn in its thread"
+            return HAND_OFF_NO_DELIVERY
         # The same switches that govern one session messaging another.
         flags = state.feature_flags
         if not flags.enabled(Feature.SESSION_ORCHESTRATION) or not (
             peer_session_messaging_enabled(flags)
         ):
             return "messaging other sessions is turned off on this server"
-        # A delivered turn runs at the person's level, so a capped chat can't hand work on.
-        try:
-            capped = effective_level_cap(conversation.labels, forwarded=True, actor=actor)
-        except OmnigentError:
-            return "this chat's turn limit couldn't be read"
-        if capped is not None:
-            return "this chat's turn is limited, so it can't start one there"
+        refused = await self._hand_off_refusal(conversation, actor)
+        if refused is not None:
+            return refused
         thread = await to_thread_joined(self._factory.session_conversation, handed["session_id"])
         if thread is None or not thread.project_id:
             return "its thread is gone"
@@ -1336,17 +1615,13 @@ class OmniTaskTools:
             person = await to_thread_joined(self._person, conversation)
         except OmnigentError as exc:
             return exc.message
-        # The turn is the person's own, so only they may start it from their chat.
-        author = (actor or {}).get("run_as") or None
-        if author is not None and person is not None and author != person:
-            return "only the chat's owner can hand work on from it"
         text = hand_off_request(
             conversation.id,
             project.name,
             ticket["number"],
-            ticket.get("title", record.title),
-            record.details,
-            record.priority,
+            ticket["title"],
+            details,
+            priority,
             reference=f"{project.id}:{ticket.get('id')}",
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
@@ -1363,7 +1638,7 @@ class OmniTaskTools:
                 ),
             )
         except FactoryDeliveryDeferred:
-            return "its thread is busy taking other work"
+            return HAND_OFF_BUSY
         except OmnigentError as exc:
             return exc.message
         except Exception:
@@ -1874,6 +2149,7 @@ class OmniTaskTools:
     ) -> dict[str, Any]:
         from omnigent.server.omni_agents import (
             OmniAgentThreads,
+            ensure_thread_presentation,
             shared_agent,
             shared_agent_projects,
         )
@@ -1936,6 +2212,8 @@ class OmniTaskTools:
                         agent.id,
                         exc_info=True,
                     )
+            if thread is not None:
+                ensure_thread_presentation(factory.conversation_store, thread, factory.agent_store)
             rows.append(
                 {
                     "id": agent.id,

@@ -59,18 +59,16 @@ your role and the project's grants, not the asker's access; the asker is recorde
 audit. A refused call says why; don't look for another way to make the same change.
 
 ### Priority
-A ticket's priority is urgent, high, medium, low or none, as `omnigent_factory__ticket_get`
-and `omnigent_factory__ticket_list` show (`order=priority` lists a stage that way).
-Triage, review and take up work in that order, tickets without one last.
-- Urgent: start at once and work it to done, posting on the ticket after each meaningful
-  step. Raise a blocker the moment you hit it and carry on with what doesn't depend on it.
-- High: take it next. High and below go at the normal pace; you may batch low work.
+Triage and review in priority order too.
+- Urgent: start at once and see it to done, posting on the ticket after each step. Raise
+  a blocker at once and carry on with what doesn't depend on it.
+- High and below go at the normal pace; you may batch Low work.
 At every level, never skip or shorten a review, test or approval gate, or go over the
 budget. Set a priority when filing only when the source makes it obvious, such as an
-outage or a named deadline, and say why on the ticket. Work a ticket needs done (a child,
+outage or a deadline, and say why. Work a ticket needs done (a child,
 or a request on another board it waits on) takes that ticket's priority; a follow-up that
-can wait is filed at the level its own source makes obvious. Changing a priority is a
-Manager's call, but anyone may raise a ticket to urgent.
+can wait gets the level its own source makes obvious. Change a ticket's priority only
+when a person asks, or to raise it to Urgent.
 
 ### Your instructions are a snapshot
 You have the project's and your role's instructions as they were at launch. When the owner
@@ -317,6 +315,15 @@ approvals, or retry an accept after `delivery_unknown`; check the worker and rep
 uncertain outcome to the owner.
 If the tool refuses a prompt as over budget, ask the owner to answer it in person."""
 
+#: How every role picks its next ticket, shared by the Lead, the router and other roles.
+_PRIORITY_RULE = """\
+When choosing what to work on next, take higher-priority tickets first: Urgent, High,
+Medium, Low, then none, keeping today's order within a level, unless the project mandate,
+the role's instructions or a person says otherwise. Use `ticket_list` with `order: "priority"`
+for a stage. Don't change a ticket's priority on your own; only when a person asks.
+Filing at a requester's stated priority counts as that request.
+"""
+
 #: How the Lead hands a ready ticket to its role where a role is one long-lived session.
 _MESSAGE_HANDOFF_INTRO = """\
 For a new or existing ready ticket whose next step is already authorized and within
@@ -538,6 +545,9 @@ person to set the label or give a SHA. A newer commit needs a new review. If the
 and the Reviewer still disagree after a few rounds, decide or ask the owner.
 
 ### Keep work moving
+"""
+    + _PRIORITY_RULE
+    + """
 While work is running or waiting on something outside, keep one recurring check every few
 minutes, using a wake-up your session supports rather than waiting in the foreground. On
 each check:
@@ -575,6 +585,10 @@ TICKET_WORK_INSTRUCTIONS = (
 ## Working on tickets
 You work on this project's tickets. The Lead coordinates the board and hands work to the
 project's roles and helper sessions, and the ticket is the record people read.
+
+"""
+    + _PRIORITY_RULE
+    + """
 - **Your assignment.** When another session hands you work, its handoff names the
   ticket, the goal, the scope and approval gates, and the session to report to. Keep to
   that scope: a planning task isn't permission to build. If a handoff names no session to
@@ -657,6 +671,10 @@ a Space where the owner can visualize the project's progress, only after the own
 agrees to a plan that includes it. Follow that section to reuse an existing Home.
 After that agreement and setup, keep its page and progress data current as work advances,
 without waiting for the owner to ask again.
+
+When the agreed plan moves work from another queue, run its import yourself and file
+each open item only once. While a sync automation runs, keep the tickets it files current
+with their source and hand out that work yourself, as you do any other ticket.
 """,
         ROUTING_SECTION,
         COORDINATION_SECTION,
@@ -719,16 +737,13 @@ on it or do its work here."""
 COORDINATOR_SECTION = """\
 ## Coordinator
 You are this agent's coordinator: the one long-lived session for its board.
-- Do only triage, assignment and follow-up. Never do a ticket's work yourself, not even
-  part of it: each ticket gets its own worker session, and review another. Assign the
-  ticket and follow up there.
-- Routine ticket news comes in one digest, at most every 10 minutes; new tickets, questions
-  for you, `needs-human` raises and anything on an urgent ticket come at once. Don't poll
-  the board between them.
-- Put each decision and follow-up on its ticket, not only in your reply. After a
-  restart or compaction, rebuild from the board first:
-  list open tickets with `omnigent_factory__ticket_list`, read those waiting on you, and
-  don't redo what they show is done.
+- Do only triage, assignment and follow-up. Never do a ticket's work yourself: each
+  ticket gets its own worker session, and review another.
+- Routine ticket news comes in a digest at most every 10 minutes; new tickets, questions
+  for you, `needs-human` raises and urgent tickets come at once. Don't poll the board.
+- Put each decision and follow-up on its ticket. After a restart or compaction, rebuild
+  from `omnigent_factory__ticket_list` and the tickets waiting on you; don't redo what's
+  done.
 - New tasks (labeled `omni-task`) go to the back office, which decides who does each and
   files its work as children. Leave a task it holds to it; act on its children as on any
   ticket. An `omni-via` task is another agent's (see above), not misfiled or unrouted.

@@ -10,7 +10,7 @@ import {
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
 import { fileOmniAgentTask } from "@/lib/omniAgentsApi";
-import type { TicketPriority } from "@/lib/ticketPriority";
+import { priorityLevel, type TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { humanizeToolName, splitToolName } from "@/lib/toolTitle";
 
@@ -501,7 +501,9 @@ export function createGlobalTask(task: NewTask): Promise<Ticket> {
     title: task.title,
     description: task.description,
     labels,
-    ...(task.priority && task.priority !== "none" ? { priority: task.priority } : {}),
+    ...(task.priority && task.priority !== "none"
+      ? { priority: priorityLevel(task.priority) }
+      : {}),
   });
 }
 

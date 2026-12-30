@@ -745,7 +745,7 @@
         "type": "object"
       },
       "AutomationFailure": {
-        "description": "Latest sessionless failure, without prompts or raw error details.",
+        "description": "Latest failure without a session, or one its agent reported, without raw details.",
         "properties": {
           "error_code": {
             "anyOf": [
@@ -769,6 +769,17 @@
               }
             ],
             "title": "Finished At"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "run_id": {
             "title": "Run Id",
@@ -9779,6 +9790,10 @@
             "title": "Ticket Activity Push",
             "type": "boolean"
           },
+          "user_directory_available": {
+            "title": "User Directory Available",
+            "type": "boolean"
+          },
           "workflow_sharing": {
             "default": false,
             "title": "Workflow Sharing",
@@ -9797,6 +9812,7 @@
           "needs_setup",
           "databricks_features",
           "managed_sandboxes_enabled",
+          "user_directory_available",
           "sandbox_provider",
           "sandbox_providers",
           "enabled_connections",

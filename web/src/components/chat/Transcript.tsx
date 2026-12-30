@@ -66,6 +66,7 @@ import { useUserMessageNav } from "@/hooks/useUserMessageNav";
 import { useQuickPickPaletteEnabled } from "@/shell/screenCommands/useQuickPickPaletteCommands";
 import { ChatTasksPreview, hasTaskPreview } from "@/shell/ChatTasksPreview";
 import { setChatPaneTasksShown, useChatPaneTasksHost } from "@/shell/chatPaneToolbarHost";
+import { useTranscriptBanners } from "@/shell/extensionSlots";
 import {
   RunnerStartingIndicator,
   McpStartupIndicator,
@@ -623,6 +624,8 @@ function TranscriptImpl({
     showWorkingIndicator,
   ]);
   const hasPinnedBanner = display.hasTasks;
+  // A downstream build's banners (see shell/extensionSlots.tsx). The default adds none.
+  const extensionBanners = useTranscriptBanners({ conversationId });
   const empty = display.bubbles.length === 0 && !showWorkingIndicator && !display.mcpStartupActive;
   const emptyState =
     empty && !sandboxLaunching && !sandboxFailed ? (
@@ -804,6 +807,7 @@ function TranscriptImpl({
         <FloatingBannerStack>
           <StreamBudgetBanner />
           <SandboxActionBanner />
+          {extensionBanners.floating}
         </FloatingBannerStack>
         {/* Left-edge minimap: one tick per turn. Desktop-only. */}
         {!isMobileViewport && (
@@ -1027,7 +1031,7 @@ function rememberTranscriptView(convId: string, snap: TranscriptViewSnapshot): v
 /** Physical "is this scroll element at (or within a hair of) its bottom". */
 const BOTTOM_EPSILON_PX = 8;
 /** Space between virtualized rows, shared by the virtualizer's offsets and the list's layout. */
-const ROW_GAP_PX = 16;
+const ROW_GAP_PX = 24;
 const RESTORE_CANCEL_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 function bubbleIndexForItem(bubbles: readonly Bubble[], itemId: string): number {
   const index = bubbles.findIndex(
@@ -1608,6 +1612,9 @@ export function VirtualBubbleList({
         void c.scrollToBottom("instant");
       };
       pinBottom();
+      // A measurement render before the scroll event can otherwise unmount the latest reply.
+      if (virtualizerRef.current.scrollElement === scrollEl && !prependCommitRef.current)
+        virtualizerRef.current.scrollOffset = scrollEl.scrollTop;
       // Runs after sibling layout effects (notably LatestTurnSpacer) but before
       // the browser's next paint.
       queueMicrotask(() => {

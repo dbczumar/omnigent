@@ -120,8 +120,10 @@ from omnigent.factory.system_actors import BUDGET_AGENT_ID, TASK_PROGRESS_AGENT_
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
     OUTPUT_URL_MAX_CHARS,
+    PULL_REQUEST_OUTPUT,
     linked_pull_requests,
     output_events,
+    pull_request_url,
 )
 from omnigent.factory.ticket_store import (
     EVENT_PAGE_MAX,
@@ -635,8 +637,8 @@ def ticket_view(ticket: Ticket, roles: Roles) -> dict[str, Any]:
         "title": ticket.title,
         "description": ticket.description,
         "stage_id": ticket.stage_id,
+        "priority": ticket.priority,
         "labels": shown_labels(ticket.labels, roles),
-        "priority": priority_name(ticket.priority),
         "related_ids": list(ticket.related_ids),
         "latest_update": ticket.latest_update,
         "requested_by": ticket.requested_by,
@@ -1204,6 +1206,13 @@ def create_ticket(
                     "The external link cannot be stored because it matched the secret scan"
                 )
         linked.append((OUTPUT_EVENT, {"type": "link", "url": url}))
+        try:
+            pull_request_url(url)
+        except OmnigentError:
+            pass
+        else:
+            # A pull request also lists among the ticket's pull requests, as a linked output does.
+            linked.extend(_outputs(caller, [{"type": PULL_REQUEST_OUTPUT, "url": url}]))
     found: list[dict[str, Any]] = []
     title = _scanned(
         caller, "title", _text(title, "title", TITLE_MAX_CHARS), TITLE_MAX_CHARS, found
@@ -1218,7 +1227,7 @@ def create_ticket(
     stored = _scanned_labels(caller, validated_labels, found)
     created: dict[str, Any] = {"title": title, "description": description, "labels": stored}
     if level:
-        created["priority"] = priority_name(level)
+        created["priority"] = level
     if found:
         created["redacted"] = found
     related = _related(None, related_ids)
@@ -1306,6 +1315,7 @@ def create_ticket(
             caller.project.id,
             title=title,
             description=description,
+            priority=level,
             choose_stage=choose,
             check_project=check_project
             if source_id is not None or any(label["key"] in SIGN_OFFS for label in stored)
@@ -1317,7 +1327,6 @@ def create_ticket(
             choose_requester=choose_requester if source_id is not None else None,
             payload=created,
             events=events,
-            priority=level,
             parent=None if parent_id is None else TicketRef(caller.project.id, parent_id),
         )
     # Published as soon as the commit returns, before any read that could still fail.
@@ -1331,6 +1340,7 @@ def create_ticket(
         project_id=caller.project.id,
         user_id=None if caller.source_session_id else caller.user_id,
         session_id=caller.source_session_id,
+        author=caller.author_kind,
         subject_id=ticket.id,
     )
     for event in recorded:
@@ -1345,10 +1355,22 @@ def create_ticket(
             project_id=caller.project.id,
             user_id=None if caller.source_session_id else caller.user_id,
             session_id=caller.source_session_id,
+            author=caller.author_kind,
             subject_id=ticket.id,
             props=properties,
         )
     return _with_ask(factory, current, ticket)
+
+
+def _outcome_change(events: Sequence[TicketEvent]) -> str | None:
+    """The outcome a stage move gave the ticket, ``reopened`` if it left its end stage, or
+    ``None`` if its outcome didn't change, as when it moves between two done stages."""
+    move = next((e.payload for e in events if e.kind == "updated" and "stage" in e.payload), None)
+    if move is None:
+        return None
+    before = move.get("previous_stage", {}).get("outcome")
+    after = move["stage"].get("outcome")
+    return None if after == before else after or "reopened"
 
 
 def update_ticket(
@@ -1427,7 +1449,7 @@ def update_ticket(
     )
     comment = _text(comment, "comment", COMMENT_MAX_CHARS) if comment is not None else None
     posted = _comment(caller, comment, audience or default, final) if comment is not None else None
-    requested = (new_title, new_description, stage_id, related, posted, new_priority)
+    requested = (new_title, new_description, stage_id, new_priority, related, posted)
     if all(value is None for value in requested) and not (added or removed or linked or options):
         return get_ticket(factory, caller, ticket_key)
     reads = _reads(factory, caller, added, removed, ticket_id=ticket_key)
@@ -1511,7 +1533,7 @@ def update_ticket(
             if value is not None and value != previous_value
         }
         if reprioritized:
-            changes["priority"] = priority_name(new_priority or 0)
+            changes["priority"] = {"before": ticket.priority, "after": new_priority}
         payload: dict[str, Any] = {"changes": changes}
         if reprioritized:
             payload["previous_priority"] = priority_name(ticket.priority)
@@ -1594,8 +1616,9 @@ def update_ticket(
             project_id=caller.project.id,
             user_id=None if caller.source_session_id else caller.user_id,
             session_id=caller.source_session_id,
+            author=caller.author_kind,
             subject_id=ticket.id,
-            props={"changes": sorted(changes)},
+            props={"changes": sorted(changes), "outcome": _outcome_change(events)},
         )
     commented = next((event for event in events if event.kind == "comment"), None)
     if commented is not None:
@@ -1604,6 +1627,7 @@ def update_ticket(
             project_id=caller.project.id,
             user_id=None if caller.source_session_id else caller.user_id,
             session_id=caller.source_session_id,
+            author=caller.author_kind,
             subject_id=ticket.id,
             props={"audience": commented.payload["audience"]},
         )
@@ -1613,6 +1637,7 @@ def update_ticket(
             project_id=caller.project.id,
             user_id=None if caller.source_session_id else caller.user_id,
             session_id=caller.source_session_id,
+            author=caller.author_kind,
             subject_id=ticket.id,
             props={"reason": asked.payload["reason"]},
         )
@@ -1735,6 +1760,7 @@ def comment_on_ticket(
         project_id=caller.project.id,
         user_id=None if caller.source_session_id else caller.user_id,
         session_id=caller.source_session_id,
+        author=caller.author_kind,
         subject_id=ticket.id,
         props={"audience": event.payload["audience"]},
     )
@@ -2500,20 +2526,20 @@ def list_tickets(
     caller: FactoryCaller,
     *,
     stage_id: str | None = None,
+    order: Literal["newest", "priority"] = "newest",
     owner: OwnerSelection = None,
     kind: str | None = None,
     after: str | None = None,
     limit: int = 50,
     completed_since: int | None = None,
     needs: str | None = None,
-    order: str = "newest",
 ) -> dict[str, Any]:
     """One page of the project's tickets, newest first, optionally in one stage and
     either finished since *completed_since* or narrowed by owner or kind.
 
-    With *order* ``"priority"``, one stage's tickets in the order work is taken: Urgent,
-    High, Medium, Low, then those without a priority, each newest first. It needs a
-    *stage_id* and takes no other filter.
+    With ``order="priority"``, a stage is required and other filters are refused.
+    Levels 1 through 4 precede 0, newest first within each level. Its cursor cannot
+    resume a newest-first listing, or vice versa.
 
     With *completed_since*, only tickets that finished at or after it (see
     :func:`completed_at`), each with its ``completed_at``, still newest filed first. A
@@ -2534,16 +2560,15 @@ def list_tickets(
     """
     require_level(caller, LEVEL_READ)
     if order not in ("newest", "priority"):
-        raise _invalid("order is newest or priority")
-    if order == "priority":
-        return _by_priority(
-            factory,
-            caller,
-            stage_id,
-            after=after,
-            limit=limit,
-            others=(owner, kind, completed_since, needs),
-        )
+        raise _invalid("Choose newest or priority order")
+    if order == "priority" and (
+        stage_id is None
+        or owner is not None
+        or kind is not None
+        or needs is not None
+        or completed_since is not None
+    ):
+        raise _invalid("priority order requires stage_id and cannot combine with other filters")
     selected = _board_filter(caller, needs)
     if completed_since is not None:
         if selected.active:
@@ -2578,6 +2603,7 @@ def list_tickets(
     with _store_errors():
         query: dict[str, Any] = {
             "stage_id": stage_id,
+            "order": order,
             "owner": owner,
             "kind": kind,
             "stage_ids": stage_ids,
@@ -2596,40 +2622,6 @@ def list_tickets(
     views = [ticket_view(ticket, roles) for ticket in page.items]
     escalation.with_escalations(factory, caller.project, views)
     return {"data": views, "next_cursor": next_cursor}
-
-
-def _by_priority(
-    factory: FactoryRuntime,
-    caller: FactoryCaller,
-    stage_id: str | None,
-    *,
-    after: str | None,
-    limit: int,
-    others: Sequence[object],
-) -> dict[str, Any]:
-    if stage_id is None:
-        raise _invalid("A priority listing reads one stage: give stage_id")
-    if any(value is not None for value in others):
-        raise _invalid("A priority listing takes no other filter")
-    with _store_errors():
-        query: dict[str, Any] = {
-            "stage_id": stage_id,
-            "after": after,
-            "limit": _page(limit),
-            "by_priority": True,
-        }
-        if get_envelope_cipher(domain=FACTORY_ENVELOPE_DOMAIN) is None:
-            page = factory.tickets.list_tickets(caller.project.id, **query)
-            roles = _roles_for(factory, caller.project, [ticket.labels for ticket in page.items])
-        else:
-            page, names = factory.tickets.list_tickets_with_roles(caller.project.id, **query)
-            roles = _view_roles(caller.project, names, [ticket.labels for ticket in page.items])
-    return {
-        "data": _escalated(
-            factory, caller.project, [ticket_view(ticket, roles) for ticket in page.items]
-        ),
-        "next_cursor": page.next_cursor,
-    }
 
 
 def list_events(

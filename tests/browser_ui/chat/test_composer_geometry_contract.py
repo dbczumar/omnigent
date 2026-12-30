@@ -605,7 +605,7 @@ def test_picker_rows_follow_the_row_grid(
         selected_model="opus[1m]",
     )
     chat.update_session(
-        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="high"
+        labels={"omnigent.wrapper": "claude-code-native-ui"}, reasoning_effort="medium"
     )
     _surface(page, chat, surface, viewport)
     if surface == "landing":

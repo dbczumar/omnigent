@@ -34,13 +34,16 @@ from omnigent.db.envelope import EnvelopeCipherUnavailableError, EnvelopeDecodeE
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, Project
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.native.native_coding_agents import native_coding_agent_for_harness
 from omnigent.omni_agents import EARLIER_IDENTITIES_KEY, agent_name
 from omnigent.omni_agents.folders import agent_folder
 from omnigent.omni_agents.launch_defaults import saved_launch_defaults
 from omnigent.omni_agents.slack_app import SLACK_APP_KEY
 from omnigent.planes.project_records import factory_enabled, factory_settings
+from omnigent.planes.session_harness import resolve_session_harness
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 from omnigent.server.routes._auth_helpers import get_session_owner_id
+from omnigent.stores import AgentStore
 from omnigent.stores.conversation_store import ConversationStore
 from omnigent.stores.permission_store import PermissionStore
 from omnigent.stores.project_store import ProjectStore, apply_project_order
@@ -1086,6 +1089,42 @@ class OmniAgentService:
         )
         assert reset is not None
         return reset
+
+
+def ensure_thread_presentation(
+    conversation_store: ConversationStore, thread_id: str, agent_store: AgentStore | None
+) -> None:
+    """Fill in the terminal labels a native-harness thread was started without.
+
+    Omni starts a person's thread on the server, and no web composer stamps the labels
+    the terminal view and its permission-mode chip are gated on. Only absent keys are
+    written, so a wrapper already on the thread is kept; sub-agent and non-native
+    threads are left as they are. Never raises: listing or opening the thread must not
+    fail because its labels could not be read or written.
+    """
+    try:
+        conversation = conversation_store.get_conversation(thread_id)
+        if (
+            conversation is None
+            or conversation.sub_agent_name
+            or conversation.parent_conversation_id
+        ):
+            return
+        harness = resolve_session_harness(conversation, agent_store=agent_store)
+        native = native_coding_agent_for_harness(harness)
+        if native is None:
+            return
+        missing = {
+            key: value
+            for key, value in native.presentation_labels.items()
+            if key not in conversation.labels
+        }
+        if missing:
+            # Conditional on the keys still being absent, so a harness switch that
+            # lands between the read and this write isn't overwritten.
+            conversation_store.set_labels_if_match(thread_id, dict.fromkeys(missing), missing)
+    except Exception:
+        _logger.exception("Could not set the presentation labels on thread %s", thread_id)
 
 
 class OmniAgentThreads:

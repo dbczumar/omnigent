@@ -67,11 +67,11 @@ AUTOMATION_CREATE_TOOL_NAME = "sys_scheduled_task_create"
 HERE_OVERRIDE = "just do it here"
 TRACK_OVERRIDE = "track this"
 
-#: What the chat does with a task the spend limit paused. Doing its work in the chat
-#: would spend past the limit the pause enforces.
+#: What the chat does at the spend limit with a paused task or a job as big as one. Doing
+#: that work in the chat would spend past the limit the pause enforces.
 BUDGET_PAUSED_RULE = (
-    "A task the spend limit paused stays paused, here too: never do its work here or offer "
-    f'to, even if the person says "{HERE_OVERRIDE}".'
+    "At the spend limit, task-sized work waits, paused or new: never do it here or offer to, "
+    f'even if the person says "{HERE_OVERRIDE}". Quick answers are fine.'
 )
 #: What a paused task's receipt and note carry: the rule, plus what to tell the person,
 #: which the always-loaded text leaves to the moment a pause happens.

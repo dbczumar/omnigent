@@ -1,8 +1,9 @@
 """Keep an agent board's workers alive, and never let one fail silently.
 
 Every pass looks at each in-flight ticket on an agent's board: a ticket past its first
-stage, not finished, assigned to a role. It finds the ticket's worker session and sorts
-it into one of four states:
+stage, not finished, assigned to a role. An agent's task stays in its first stage while
+its worker runs, so there a ticket counts once a worker was started on it. It finds the
+ticket's worker session and sorts it into one of four states:
 
 * ok: running or idle, with recent progress on the ticket;
 * prompt: waiting on a permission prompt, which only a person can answer;
@@ -78,6 +79,7 @@ from omnigent.factory.ticket_workers import (
     open_ticket_worker,
     ticket_worker_id,
     ticket_workers_on,
+    worker_still_on,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
@@ -100,7 +102,9 @@ from omnigent.omni_agents.hand_offs import (
     STUCK_VIA_LABEL,
     URGENT_ASK_LABEL,
     hand_off_failure_reason,
+    hand_off_held,
     hand_off_progress,
+    hand_off_sent_at,
     hand_off_stall_reason,
     own_work_quiet_reason,
     own_work_stall_reason,
@@ -754,12 +758,19 @@ class FailureWatch:
             except Exception:
                 # A failed check of the board's roles must not cost the board's tickets.
                 _logger.warning("Failure watch could not check a board's roles", exc_info=True)
-            if not rules.enabled or not in_flight:
+            initial = stages.initial.id
+            # An agent's first stage is where its tasks are worked, not a backlog.
+            scanned = (
+                [initial, *in_flight]
+                if ticket_workers_on(project.config) and initial not in in_flight
+                else in_flight
+            )
+            if not rules.enabled or not scanned:
                 return
             after = None
             for _ in range(_TICKET_PAGES_PER_PROJECT):
                 page = await asyncio.to_thread(
-                    self._factory.tickets.scan_ticket_page, project.id, in_flight, after=after
+                    self._factory.tickets.scan_ticket_page, project.id, scanned, after=after
                 )
                 for ticket in page.items:
                     # A wait that has ended is cleared here, so its worker is checked as usual.
@@ -778,6 +789,11 @@ class FailureWatch:
                             # Read on, only so the flag lifts once its worker is back.
                             and not _restart_flagged(ticket)
                         )
+                    ):
+                        continue
+                    # A first-stage ticket nobody started has no worker to keep up yet.
+                    if ticket.stage_id == initial and not await asyncio.to_thread(
+                        worker_still_on, self._factory, project, ticket.id, role
                     ):
                         continue
                     # A stage that opted out of stall reminders opts out of stall restarts.
@@ -821,8 +837,8 @@ class FailureWatch:
         """
         settings = await asyncio.to_thread(factory_settings, project.config)
         board = project_stages(settings).stages
-        if not stall_rules(project.config, board).enabled:
-            return
+        # A held hand-off is sent here when a resume missed it, stall rules or not.
+        flags_stalls = stall_rules(project.config, board).enabled
         open_stages = [stage.id for stage in board if not stage.is_complete]
         initial = board[0].id
         # Work the agent's spend limit holds back is paused, not stalled.
@@ -836,7 +852,11 @@ class FailureWatch:
             )
             for ticket in page.items:
                 try:
-                    if label_value(ticket, HANDED_OFF_LABEL) is not None:
+                    if (agent := label_value(ticket, HANDED_OFF_LABEL)) and hand_off_held(ticket):
+                        await self._held_hand_off(workspace, project, ticket, agent, open_stages)
+                    elif not flags_stalls:
+                        continue
+                    elif label_value(ticket, HANDED_OFF_LABEL) is not None:
                         await self._hand_off(workspace, project, ticket, open_stages)
                     elif await self._sub_tasks(project, ticket):
                         continue
@@ -855,8 +875,8 @@ class FailureWatch:
     ) -> None:
         agent = label_value(ticket, HANDED_OFF_LABEL) or "The agent"
         thread_id = label_value(ticket, HAND_OFF_THREAD_LABEL)
-        waited = self._clock() - ticket.created_at
-        if thread_id is None:
+        waited = self._clock() - hand_off_sent_at(ticket)
+        if thread_id is None or hand_off_held(ticket):
             return
         if waited < HAND_OFF_RETRY_SECONDS:
             self.note_hand_off(workspace, project.id)
@@ -905,26 +925,7 @@ class FailureWatch:
         )
         if cause is not None:
             # Sending it again meets the same error: say what it is now, not after the wait.
-            await self._start_flag(
-                workspace,
-                project,
-                ticket,
-                started=False,
-                flag_prefix=failed_prefix,
-                reason=hand_off_failure_reason(agent, cause),
-                replaces=(flag_prefix, failed_prefix),
-                applies=applies,
-                started_text=f"{agent} has started it.",
-                marker=("hand_off_started", "hand_off_failed"),
-                notice=(
-                    f"{watch_notice_header('Hand-off failed')}\n"
-                    f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
-                    "{details}\n\nThe chat already shows the person that "
-                    f"{reference} is stuck and why, so don't say it again: ask them in one "
-                    f"line whether to wait until {agent} can run again or have you do it."
-                ),
-                seed="omni-hand-off-failed",
-            )
+            await self._flag_hand_off_failed(workspace, project, ticket, agent, cause, applies)
             return
         # Once flagged Stuck, the person decides whether to send it again. An unreadable
         # thread isn't sent again every few seconds; the regular pass tries it.
@@ -980,6 +981,104 @@ class FailureWatch:
             ),
             seed="omni-hand-off-stalled",
         )
+
+    async def _flag_hand_off_failed(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        agent: str,
+        cause: str,
+        applies: Callable[[Ticket], bool],
+    ) -> None:
+        """Flag hand-off *ticket* Stuck as ours, as *agent* can't take it, and tell its chat."""
+        flag_prefix = hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0]
+        failed_prefix = hand_off_failure_reason(agent, "").rsplit(":", 1)[0]
+        reference = _reference(ticket)
+        await self._start_flag(
+            workspace,
+            project,
+            ticket,
+            started=False,
+            flag_prefix=failed_prefix,
+            reason=hand_off_failure_reason(agent, cause),
+            replaces=(flag_prefix, failed_prefix),
+            applies=applies,
+            started_text=f"{agent} has started it.",
+            marker=("hand_off_started", "hand_off_failed"),
+            notice=(
+                f"{watch_notice_header('Hand-off failed')}\n"
+                f"{agent} couldn't start {reference}: {cause}. It's flagged Stuck.\n\n"
+                "{details}\n\nThe chat already shows the person that "
+                f"{reference} is stuck and why, so don't say it again: ask them in one "
+                f"line whether to wait until {agent} can run again or have you do it."
+            ),
+            seed="omni-hand-off-failed",
+        )
+
+    async def flag_hand_off_failed(
+        self, project: Project, ticket_id: str, agent: str, cause: str
+    ) -> None:
+        """Flag a held hand-off that couldn't be sent once its limit let it go.
+
+        Flagged as this watch's own, so the chat is told and a later start clears it.
+        """
+        from omnigent.db.db_models import current_workspace_id
+
+        try:
+            ticket = await asyncio.to_thread(
+                self._factory.tickets.get_ticket, project.id, ticket_id
+            )
+            if ticket is None:
+                return
+            settings = await asyncio.to_thread(factory_settings, project.config)
+            open_stages = {
+                stage.id for stage in project_stages(settings).stages if not stage.is_complete
+            }
+
+            def applies(locked: Ticket) -> bool:
+                return (
+                    locked.stage_id in open_stages
+                    and label_value(locked, HANDED_OFF_LABEL) is not None
+                    and not hand_off_held(locked)
+                )
+
+            await self._flag_hand_off_failed(
+                current_workspace_id(), project, ticket, agent, cause, applies
+            )
+        except Exception:
+            _logger.warning("Couldn't flag held hand-off %s Stuck", ticket_id, exc_info=True)
+
+    async def _held_hand_off(
+        self,
+        workspace: int,
+        project: Project,
+        ticket: Ticket,
+        agent: str,
+        open_stages: list[str],
+    ) -> None:
+        """Keep a hand-off this agent's limit holds paused, or send it once the limit allows.
+
+        It was never sent, so it can't stall; sending it is what resuming does, and this
+        pass sends one a resume missed.
+        """
+        budget = await asyncio.to_thread(omni_budget.read_budget, self._factory, project)
+        if budget is not None and budget.at_limit:
+            await self._budget_paused(
+                workspace,
+                project,
+                ticket,
+                agent=project,
+                budget=budget,
+                flag_prefix=(
+                    hand_off_stall_reason(agent, 0).rsplit(" after ", 1)[0],
+                    hand_off_failure_reason(agent, "").rsplit(":", 1)[0],
+                ),
+                applies=lambda locked: locked.stage_id in open_stages and hand_off_held(locked),
+            )
+            return
+        if self._budget is not None:
+            await self._budget.release_hand_off(project, ticket.id)
 
     async def _sub_tasks(self, project: Project, ticket: Ticket) -> bool:
         """Flag *ticket* Stuck while a sub-task of it is, and clear that flag once none is.

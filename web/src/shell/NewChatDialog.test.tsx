@@ -1412,6 +1412,19 @@ function mockModelQueries(
   );
 }
 
+async function serveModelCatalogsAndSessionCreate(catalogs: Record<string, unknown[]>) {
+  const actual = await vi.importActual<typeof UseHostsModule>("@/hooks/useHosts");
+  useHostModelOptionsMock.mockImplementation(actual.useHostModelOptions);
+  authenticatedFetchMock.mockImplementation(async (url, init) => {
+    const harness = String(url).match(
+      /^\/v1\/hosts\/host_1\/harnesses\/([^/]+)\/model-options$/,
+    )?.[1];
+    if (harness && catalogs[harness]) return Response.json({ models: catalogs[harness] });
+    if (url === "/v1/sessions" && init?.method === "POST") return Response.json({ id: "conv_new" });
+    return new Response(null, { status: 404 });
+  });
+}
+
 // Shared mock setup for the landing-screen tests: one online host (host_1,
 // auto-selected), two agents (Claude Code default + Codex), inert
 // directory-session / runner-health / filesystem stubs, and a persisted
@@ -5404,19 +5417,29 @@ describe("NewChatLandingScreen", () => {
     }
   });
 
-  it("offers model-specific Codex effort in the adjacent selector and sends the selection", async () => {
-    authenticatedFetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: "conv_new" }),
-    } as unknown as Response);
+  it.each([
+    { title: "High", effort: "high" },
+    { title: "Default", effort: undefined },
+  ])("submits the selected Codex model with $title effort", async ({ effort }) => {
+    await serveModelCatalogsAndSessionCreate({
+      "claude-native": CLAUDE_MODEL_OPTIONS_RESULT.data,
+      "codex-native": CODEX_MODEL_OPTIONS_RESULT.data,
+    });
     renderLanding();
-    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-agent-select"), { button: 0 });
+    fireEvent.pointerDown(await screen.findByTestId("new-chat-landing-agent-select"), {
+      button: 0,
+    });
     clickAgentConfig("a2");
 
-    expect(screen.getByTestId("new-chat-landing-agent-efforts")).toHaveTextContent("Effort");
+    await screen.findByTestId("new-chat-landing-agent-model-databricks-gpt-5-6");
+    expect(screen.getByTestId("new-chat-landing-agent-effort-default")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
     expect(screen.getByTestId("new-chat-landing-agent-effort-low")).toBeTruthy();
     expect(screen.queryByTestId("new-chat-landing-agent-effort-xhigh")).toBeNull();
     fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-high"));
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
     expect(screen.getAllByRole("menu")).toHaveLength(2);
     expect(screen.getByTestId("new-chat-landing-agent-effort-high")).toHaveAttribute(
       "aria-checked",
@@ -5435,9 +5458,15 @@ describe("NewChatLandingScreen", () => {
       "aria-checked",
       "true",
     );
+    if (effort === undefined) {
+      fireEvent.click(screen.getByTestId("new-chat-landing-agent-effort-default"));
+    }
+    expect(
+      screen.getByTestId(`new-chat-landing-agent-effort-${effort ?? "default"}`),
+    ).toHaveAttribute("aria-checked", "true");
     closeMenu();
     const { body } = await submitAndReadBody();
-    expect(body.reasoning_effort).toBe("high");
+    expect(body.reasoning_effort).toBe(effort);
     expect(body.model_override).toBe("databricks-gpt-5-6");
   });
 
@@ -5707,54 +5736,62 @@ describe("NewChatLandingScreen", () => {
       priority: false,
       ...over,
     });
-    const devinWithFusion = {
-      ...SUCCESS_QUERY_STATE,
-      data: [
-        { id: "swe-2", displayName: "SWE-2", isDefault: true },
-        {
-          id: "fusion",
-          displayName: "Fusion",
-          fusion: {
-            default: "fusion-fable-medium-swe2medium",
-            combos: [
-              fusionCombo({ modelUid: "fusion-fable-medium-swe2medium" }),
-              fusionCombo({
-                modelUid: "fusion-fable-medium-swe2high",
-                sidekick: "swe-2-high",
-                sidekickLabel: "SWE-2 High",
-              }),
-            ],
-          },
+    const devinModels = [
+      { id: "swe-2", displayName: "SWE-2", isDefault: true },
+      {
+        id: "fusion",
+        displayName: "Fusion",
+        fusion: {
+          default: "fusion-fable-medium-swe2medium",
+          combos: [
+            fusionCombo({ modelUid: "fusion-fable-medium-swe2medium" }),
+            fusionCombo({
+              modelUid: "fusion-fable-medium-swe2high",
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+            fusionCombo({
+              modelUid: "fusion-fable-high-swe2high",
+              effort: "high",
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+            fusionCombo({
+              modelUid: "fusion-fable-high-fast-swe2high",
+              effort: "high",
+              fast: true,
+              sidekick: "swe-2-high",
+              sidekickLabel: "SWE-2 High",
+            }),
+          ],
         },
-      ],
-    };
+      },
+    ];
     mockAgents([
       testAgent("a3", "devin-native-ui", { display_name: "Devin", harness: "devin-native" }),
     ]);
     mockHosts([{ ...host("online"), configured_harnesses: { "devin-native": true } } as Host]);
-    useHostModelOptionsMock.mockImplementation(
-      (_hostId, harness) =>
-        (harness === "devin-native"
-          ? devinWithFusion
-          : CLAUDE_MODEL_OPTIONS_RESULT) as unknown as ReturnType<typeof useHostModelOptions>,
-    );
-    authenticatedFetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ id: "conv_new" }),
-    } as unknown as Response);
+    await serveModelCatalogsAndSessionCreate({ "devin-native": devinModels });
     renderLanding();
     openAgentModels("a3");
 
     // Selecting Fusion reveals the Lead / Effort / Sidekick sections.
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-model-fusion"));
+    fireEvent.click(await screen.findByTestId("new-chat-landing-agent-model-fusion"));
     expect(screen.getByTestId("new-chat-landing-agent-fusion-leads")).toBeTruthy();
     expect(screen.getByTestId("new-chat-landing-agent-fusion-sidekicks")).toBeTruthy();
     expect(screen.getByTestId("new-chat-landing-agent-fusion-lead-claude-fable-5.1")).toBeTruthy();
 
-    // Switch the sidekick; the composed variant flows to the create body.
-    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-sidekick-swe-2-high"));
+    const highSidekick = screen.getByTestId("new-chat-landing-agent-fusion-sidekick-swe-2-high");
+    fireEvent.click(highSidekick);
+    expect(highSidekick).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("new-chat-landing-agent-fusion-effort-medium")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-effort-high"));
+    fireEvent.click(screen.getByTestId("new-chat-landing-agent-fusion-fast"));
     const { body } = await submitAndReadBody();
-    expect(body.model_override).toBe("fusion-fable-medium-swe2high");
+    expect(body.model_override).toBe("fusion-fable-high-fast-swe2high");
     expect(body.reasoning_effort).toBeUndefined();
   });
 
@@ -7246,6 +7283,17 @@ describe("NewChatLandingScreen", () => {
     expect(screen.getByTestId("connect-lakebox-connect-command")).toHaveTextContent(
       `omni sandbox connect --provider lakebox --sandbox-id <id> --server '${window.location.origin}/api?profile=dev&glob=*'`,
     );
+  });
+
+  it("shows a host-configured connect command as is, in place of `omni host --server`", () => {
+    setOmnigentHostConfig({ connectHostCommand: "mycli omni" });
+    renderLanding();
+    fireEvent.pointerDown(screen.getByTestId("new-chat-landing-host-chip"), { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-connect-host"));
+
+    expect(screen.getByTestId("connect-host-dialog")).toBeTruthy();
+    expect(screen.getByTestId("connect-host-command")).toHaveTextContent(/^mycli omni$/);
+    expect(screen.getByTestId("connect-host-command")).not.toHaveTextContent("omni host --server");
   });
 
   const sshDesktop = { kind: "electron", connectSshHost: vi.fn() };
@@ -8921,6 +8969,16 @@ describe("NewChatLandingScreen", () => {
     expect(contextBar).toContainElement(screen.getByTestId("new-chat-landing-repo-chip"));
     expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
     expect(screen.queryByTestId("new-chat-landing-worktree-chip")).toBeNull();
+  });
+
+  it("defaults to New Sandbox when hosts load before the server info", async () => {
+    const { rerenderWith } = renderLanding("loading");
+    rerenderWith({ managed_sandboxes_enabled: true });
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip").getAttribute("aria-label")).toContain(
+        "New Sandbox",
+      ),
+    );
   });
 
   it("labels the sandbox option with the server's provider name", async () => {
@@ -12344,7 +12402,9 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     expect(composer).toHaveClass("bg-transparent", "border-0");
     expect(composer.querySelector(".omni-glass-surface")).not.toBeNull();
     expect(composer).not.toHaveClass("composer-reference-surface");
-    const heading = screen.getByRole("heading", { name: "Start a new session in" });
+    const heading = screen.getByRole("heading", {
+      name: /^Good (morning|afternoon|evening)\. What should we build\?$/,
+    });
     expect(heading.parentElement).toContainElement(
       screen.getByTestId("new-chat-landing-workspace-chip"),
     );
@@ -12355,7 +12415,6 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
       "shrink-0",
     );
     expect(landing.querySelector(".new-session-home-heading")).toBeNull();
-    expect(screen.queryByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeNull();
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Build your Agent Factory" })).toBeNull();
     expect(landing.querySelector(".home-factory-loading")).toBeNull();
@@ -12375,18 +12434,21 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
 
     window.innerWidth = 390;
     fireEvent.resize(window);
-    expect(screen.getByRole("heading", { name: "Start a new session in" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
     expect(screen.getByTestId("new-chat-landing-input")).toHaveValue(draft);
     expect(screen.queryByRole("tablist", { name: "Project idea categories" })).toBeNull();
     expect(surface).not.toHaveClass("new-session-home-surface");
   });
 
-  it("ends the phone heading at the session when no host gives it a folder", () => {
+  it("keeps the desktop greeting on a phone when no host gives it a folder", () => {
     mockHosts([]);
     renderLanding();
-    // With no host the folder chip is hidden, so nothing would follow "in".
-    expect(screen.getByRole("heading", { name: "Start a new session" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "Start a new session in" })).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\. What should/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /Start a new session/ })).toBeNull();
     expect(screen.queryByTestId("new-chat-landing-workspace-chip")).toBeNull();
   });
 
@@ -16435,13 +16497,18 @@ describe("starter card project mode", () => {
 
   describe("Custom", () => {
     const input = () => screen.getByTestId("new-chat-landing-input");
+    const name = () => screen.getByTestId("home-project-name");
+    const listProjects = (data: Project[] | undefined) =>
+      useProjectsMock.mockReturnValue(
+        data ? { ...SUCCESS_QUERY_STATE, data } : { ...PENDING_QUERY_STATE, data: undefined },
+      );
 
     it("names the project My project and clears a card's prompt", async () => {
       await chooseCard();
       fireEvent.click(screen.getByRole("button", { name: CUSTOM }));
       expect(input()).toHaveValue("");
       expect(input()).toHaveAttribute("placeholder", "Describe what your factory should do…");
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project");
+      expect(name()).toHaveTextContent(/^My project$/);
       expect(screen.getByTestId("home-project-folder")).toHaveTextContent(
         "my-project (new folder)",
       );
@@ -16450,25 +16517,101 @@ describe("starter card project mode", () => {
       expect(screen.getByRole("button", { name: CARD })).not.toHaveTextContent("In the composer");
     });
 
-    it("keeps text the person wrote, an edited card prompt included", async () => {
+    it("keeps text the person wrote with its tags, an edited card prompt included", async () => {
+      useConversationsMock.mockReturnValue({
+        data: {
+          pages: [
+            {
+              data: [
+                { id: "s_alpha", object: "conversation", title: "Alpha planning", labels: {} },
+              ],
+            },
+          ],
+        },
+      });
+      factoryProject.create.mockResolvedValue({
+        project: { id: "proj_1", name: "My project" },
+        factory: true,
+        leadSessionId: "lead_1",
+      });
       const prompt = await chooseCard();
-      fireEvent.change(input(), { target: { value: `${prompt} Start with the billing service.` } });
+      const tagging = `${prompt} @`;
+      fireEvent.change(input(), { target: { value: tagging, selectionStart: tagging.length } });
+      fireEvent.click(screen.getByTestId("session-mention-category-sessions"));
+      fireEvent.click(screen.getByTitle("Tag session Alpha planning"));
+      const edited = `${prompt} @Alpha planning first`;
+      fireEvent.change(input(), { target: { value: edited, selectionStart: edited.length } });
       fireEvent.click(screen.getByRole("button", { name: CUSTOM }));
-      expect(input()).toHaveValue(`${prompt} Start with the billing service.`);
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project");
+      expect(input()).toHaveValue(edited);
+      expect(name()).toHaveTextContent(/^My project$/);
+
+      fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+      await waitFor(() => expect(factoryProject.queueSetup).toHaveBeenCalledTimes(1));
+      expect(factoryProject.queueSetup.mock.calls[0][1].brief).toContain(
+        `${prompt} [Session: "Alpha planning" id=s_alpha subagent=no] first`,
+      );
     });
 
-    it("skips a name a saved project has", async () => {
-      useProjectsMock.mockReturnValue({
-        ...SUCCESS_QUERY_STATE,
-        data: [
-          { id: "proj_a", name: "My project" },
-          { id: "proj_b", name: "My project 2" },
-        ],
-      });
-      renderLanding(FACTORY_IDEAS_INFO);
+    it("skips a name a saved project has, one listed after Custom is chosen included", async () => {
+      listProjects(undefined);
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
       fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
-      expect(screen.getByTestId("home-project-name")).toHaveTextContent("My project 3");
+      expect(name()).toHaveTextContent(/^My project$/);
+      listProjects([
+        { id: "proj_a", name: "My project" },
+        { id: "proj_b", name: "My project 2" },
+      ]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^My project 3$/);
+      expect(screen.getByTestId("home-project-folder")).toHaveTextContent(
+        "my-project-3 (new folder)",
+      );
+    });
+
+    it("keeps a name the person chose when the projects load", async () => {
+      listProjects(undefined);
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+      fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+      fireEvent.click(name());
+      fireEvent.change(screen.getByTestId("home-project-name-input"), {
+        target: { value: "Support desk" },
+      });
+      fireEvent.keyDown(screen.getByTestId("home-project-name-input"), { key: "Enter" });
+      listProjects([{ id: "proj_a", name: "My project" }]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^Support desk$/);
+    });
+
+    it.each(["Enter", "blur"] as const)(
+      "keeps skipping a taken name when the projects load with the name editor open, closed by %s",
+      async (close) => {
+        listProjects(undefined);
+        const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+        fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+        fireEvent.click(name());
+        listProjects([{ id: "proj_a", name: "My project" }]);
+        rerenderWith(FACTORY_IDEAS_INFO);
+        const editor = screen.getByTestId("home-project-name-input");
+        if (close === "Enter") fireEvent.keyDown(editor, { key: "Enter" });
+        else fireEvent.blur(editor);
+        expect(name()).toHaveTextContent(/^My project 2$/);
+      },
+    );
+
+    it("keeps the name a project was saved with while its setup waits for a retry", async () => {
+      const saved = { id: "proj_1", name: "My project" };
+      factoryProject.create.mockRejectedValueOnce(
+        new FactorySetupError(saved, new Error("Server unavailable")),
+      );
+      const { rerenderWith } = renderLanding(FACTORY_IDEAS_INFO);
+      fireEvent.click(await screen.findByRole("button", { name: CUSTOM }));
+      fireEvent.change(input(), { target: { value: "Triage our support inbox." } });
+      fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+      await screen.findByTestId("home-project-retry");
+      // The list now has the saved project itself, which mustn't rename it.
+      listProjects([saved]);
+      rerenderWith(FACTORY_IDEAS_INFO);
+      expect(name()).toHaveTextContent(/^My project$/);
     });
 
     it("creates the project and briefs its Lead with the typed description", async () => {

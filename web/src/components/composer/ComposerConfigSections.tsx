@@ -205,7 +205,13 @@ function ModelCatalogChoices({
   }, [query]);
   const displayed = withHostsForSharedLabels(choices);
   const rows = displayed.filter((choice): choice is ModelChoice => !!choice.modelOption);
-  if (rows.length < MODEL_CATALOG_BROWSE_MIN) return <ConfigChoices choices={displayed} />;
+  if (rows.length < MODEL_CATALOG_BROWSE_MIN) {
+    return (
+      <div ref={listRef} data-model-list="" className="min-h-0 overflow-y-auto overscroll-contain">
+        <ConfigChoices choices={displayed} />
+      </div>
+    );
+  }
   const firstModel = displayed.findIndex((choice) => choice.modelOption);
   const leadingRows = displayed.slice(0, firstModel);
   const trailingRows = displayed.slice(firstModel).filter((choice) => !choice.modelOption);
@@ -232,8 +238,7 @@ function ModelCatalogChoices({
   };
   return (
     <>
-      {/* Pinned over the menu's top padding; rows keep a matching scroll margin. */}
-      <div className="sticky -top-2 z-10 bg-popover py-1">
+      <div className="shrink-0 py-1">
         <Input
           ref={searchRef}
           className="mobile-touch-target"
@@ -247,7 +252,8 @@ function ModelCatalogChoices({
       </div>
       <div
         ref={listRef}
-        className="[&_*]:scroll-mt-10"
+        data-model-list=""
+        className="min-h-0 overflow-y-auto overscroll-contain"
         onKeyDownCapture={(event) => {
           if (event.key !== "ArrowUp" || event.target !== enabledMenuItems(listRef.current)[0])
             return;
@@ -348,9 +354,14 @@ export function ComposerConfigSections({
   return (
     <>
       {sections.map((section, index) => (
-        <div key={section.testId} data-testid={section.testId}>
+        <div
+          key={section.testId}
+          data-testid={section.testId}
+          data-model-section={section === models && browseModels ? "" : undefined}
+          className={section === models && browseModels ? "flex min-h-0 flex-col" : "shrink-0"}
+        >
           {index > 0 && <DropdownMenuSeparator />}
-          <PickerSectionHeader>{section.header}</PickerSectionHeader>
+          <PickerSectionHeader className="shrink-0">{section.header}</PickerSectionHeader>
           {section.leading}
           {section === models && browseModels ? (
             <ModelCatalogChoices testId={section.testId} choices={section.choices} />
