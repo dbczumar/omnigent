@@ -508,8 +508,14 @@ def hand_off_question(
     if level is None:
         return None
     waiting = hand_off_waiting(factory, asking, user_id, {asking["project_id"]: level})
-    board = factory.project(asking["project_id"], refresh_gate=False) if waiting else None
-    return {**waiting, "project_name": board.name} if waiting and board else None
+    if not waiting:
+        return None
+    try:
+        board = factory.project(asking["project_id"], refresh_gate=False)
+    except Exception as exc:  # noqa: BLE001 -- The sub-task write endpoints return this read.
+        _logger.warning("Could not read a hand-off's asking board (%s)", type(exc).__name__)
+        return None
+    return {**waiting, "project_name": board.name} if board else None
 
 
 def _closing_stage(sender_project: Project, receiver_board: Project, stage_id: str) -> str | None:

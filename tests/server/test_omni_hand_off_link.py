@@ -891,6 +891,29 @@ async def test_an_unreadable_receiver_leaves_the_tasks_sub_tasks_readable(
 
 
 @pytest.mark.asyncio
+async def test_an_unreadable_asking_board_leaves_the_tasks_sub_tasks_readable(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id, hand = await _asking_hand_off(client, factory, db_uri)
+    read_project = factory.project
+    waiting = {"project_id": builder_id, "ticket_id": "t", "number": 1, "title": "x"}
+
+    def project(project_id: str, **kwargs: Any) -> Any:
+        if project_id == builder_id:
+            raise RuntimeError("down")
+        return read_project(project_id, **kwargs)
+
+    with (
+        patch("omnigent.omni_agents.hand_off_link.hand_off_waiting", return_value=waiting),
+        patch.object(factory, "project", side_effect=project),
+    ):
+        assert await _hand_off_ask(client, omni_id, hand.sender.id) is None
+
+
+@pytest.mark.asyncio
 async def test_the_receivers_ticket_folds_into_the_handed_off_row_across_boards(
     client_for: Any,  # noqa: F811
     db_uri: str,
