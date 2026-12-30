@@ -645,14 +645,14 @@ describe("AgentTasksPanel", () => {
     ]);
     // The hand-off status leads each row's hover.
     expect((await screen.findByTestId("global-task-t-waiting")).getAttribute("title")).toMatch(
-      /^Handed to Builder · waiting to start/,
+      /^Handed to Builder, not started yet/,
     );
     expect(screen.getByTestId("global-task-t-started").getAttribute("title")).toMatch(
-      /^Handed to Builder · started/,
+      /^Handed to Builder, working on it/,
     );
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
     const stalled = screen.getByTestId("global-task-t-stalled");
-    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
@@ -674,7 +674,7 @@ describe("AgentTasksPanel", () => {
       }),
     ]);
     expect((await screen.findByTestId("global-task-t-acked")).getAttribute("title")).toMatch(
-      /^Handed to Builder · its Build step/,
+      /^Handed to Builder, working on it/,
     );
   });
 

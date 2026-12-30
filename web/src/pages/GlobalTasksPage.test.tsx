@@ -352,13 +352,13 @@ describe("GlobalTasksPage", () => {
       },
     });
     const waiting = await screen.findByTestId("global-task-t-waiting");
-    expect(waiting.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(waiting.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(screen.queryByTestId("task-row-stuck-t-waiting")).toBeNull();
     expect(screen.queryByTestId("task-row-stuck-t-stalled")).toBeNull();
     expect(screen.getByTestId("global-task-t-stalled")).not.toHaveTextContent(/Stuck/);
     // The hand-off is the row's hover; the stuck reason doesn't replace it there.
     const stalled = screen.getByTestId("global-task-t-stalled");
-    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder · waiting to start/);
+    expect(stalled.getAttribute("title")).toMatch(/^Handed to Builder, not started yet/);
     expect(stalled.getAttribute("title")).not.toContain("hasn't started it after 6 min");
   });
 
@@ -465,7 +465,7 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
     // Who it went to is in the row's hover, not a chip.
     expect(screen.getByTestId("global-task-t-stalled").getAttribute("title")).toMatch(
-      /^Handed to Builder · waiting/,
+      /^Handed to Builder, not started/,
     );
     expect(screen.queryByTestId("task-row-subtitle-t-stalled")).toBeNull();
   });

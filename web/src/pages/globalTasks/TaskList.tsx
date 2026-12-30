@@ -13,6 +13,7 @@ import {
   type RecoveryAsk,
   globalTaskKeys,
   handOffStatus,
+  isBoardBookkeeping,
   listTasks,
   PAUSED_BUDGET_LABEL,
   taskAsks,
@@ -433,6 +434,7 @@ function rowHover(
     (task.stuck && task.stuck_reason
       ? task.stuck_reason
       : task.latest_update &&
+        !isBoardBookkeeping(task.latest_update, task.stage.name) &&
         briefForViewer(currentBriefWording(task.latest_update), viewerId, {
           address: task.ask != null,
         }));
@@ -562,7 +564,8 @@ export function TaskRow({
           {working && (
             <span
               role="img"
-              aria-label="Working"
+              aria-label="Working now"
+              title="Working now"
               className="flex shrink-0 items-center"
               data-testid={`task-row-working-${task.id}`}
             >
