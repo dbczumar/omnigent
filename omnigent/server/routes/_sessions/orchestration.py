@@ -1175,6 +1175,15 @@ def settle_held_answer(
     )
 
 
+def held_approval_resume_in_flight(session_id: str) -> bool:
+    """Whether an answered held prompt is still relaunching this session's runner.
+
+    Host recovery skips such a session, so the worker isn't sent a second continuation.
+    """
+    task = _held_approval_resumes.get(session_id)
+    return task is not None and not task.done()
+
+
 def cancel_held_approval_resume(session_id: str) -> None:
     """Stop a resume still launching the runner, so the worker is not restarted after a Stop."""
     task = _held_approval_resumes.pop(session_id, None)
@@ -20861,4 +20870,5 @@ __all__ = [
     "_wake_parent_for_blocked_child",
     "configure_subagent_block_notifier",
     "ensure_runner_connected",
+    "held_approval_resume_in_flight",
 ]
