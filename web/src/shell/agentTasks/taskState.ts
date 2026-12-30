@@ -1,5 +1,9 @@
 import type { FactoryStage, Ticket } from "@/lib/factoryApi";
-import type { GlobalTask, TaskSubtasks as TaskSubtasksData } from "@/lib/globalTasksApi";
+import {
+  isNotStarted,
+  type GlobalTask,
+  type TaskSubtasks as TaskSubtasksData,
+} from "@/lib/globalTasksApi";
 
 /** What a requester sees a task as: never a board stage, which is the agents' own workflow. */
 export type TaskState = "Not started" | "In progress" | "Done" | "Canceled" | "Waiting on you";
@@ -45,8 +49,10 @@ function stageState(
  * the viewer asked?", so only its stage and whether it has started are left to read.
  */
 export function listedTaskState(
-  task: Pick<GlobalTask, "needs_you" | "stage" | "started">,
+  task: Pick<GlobalTask, "needs_you" | "stage" | "started" | "hand_off">,
 ): TaskState {
   if (task.needs_you) return "Waiting on you";
-  return taskState({ ask: null, completed_at: null }, task.stage, null, undefined, task.started);
+  // The row's own test, so a hand-off nobody has picked up reads the same in the detail.
+  const started = isNotStarted(task) ? false : task.started;
+  return taskState({ ask: null, completed_at: null }, task.stage, null, undefined, started);
 }
