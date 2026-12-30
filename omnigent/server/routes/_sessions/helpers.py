@@ -8135,6 +8135,7 @@ async def _note_workspace_recreated_on_host(
         data=ErrorData(
             source="execution",
             code=_WORKSPACE_RECREATED_NOTICE_CODE,
+            title="Workspace was missing, so it started empty",
             message=(
                 f"The session workspace {conv.workspace} no longer existed on the "
                 "host, so it was recreated as an empty directory. Anything it used "
@@ -9016,7 +9017,19 @@ async def _launch_runner_on_host_locked(
                     workspace=conv.workspace,
                 ),
             )
-            await _note_workspace_recreated_on_host(conv, conversation_store)
+            # A first run, or a move onto this host, makes the folder rather than restoring it.
+            # A released runner leaves no id behind, so its tool calls also show it worked there.
+            ran_here = (
+                bool(superseded_runner_id) and not is_move_claim(superseded_runner_id)
+            ) or bool(
+                (
+                    await asyncio.to_thread(
+                        conversation_store.list_items, conv.id, 1, type="function_call"
+                    )
+                ).data
+            )
+            if ran_here:
+                await _note_workspace_recreated_on_host(conv, conversation_store)
         return _HostLaunchAttempt(runner_id=new_runner_id, acknowledged=True)
 
 
