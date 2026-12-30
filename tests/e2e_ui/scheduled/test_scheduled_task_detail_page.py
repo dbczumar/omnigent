@@ -43,6 +43,7 @@ from playwright.sync_api import Page, expect
 
 from omnigent.db.utils import builtin_agent_id
 from omnigent.native.native_coding_agents import CLAUDE_NATIVE_AGENT_NAME
+from omnigent.server.scheduled.fire import _scheduled_session_title
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests._helpers.session import post_session_bundle
@@ -281,3 +282,63 @@ def test_scheduled_task_detail_page_lists_runs_under_their_shared_session(
 
     header.click()
     page.wait_for_url(f"**/c/{continued_id}", timeout=15_000)
+
+
+# Seeds rows with this checkout's stores, whose schema an older server may not have.
+@pytest.mark.min_server_version("0.24.0")
+def test_a_trigger_automations_run_group_is_titled_with_its_name(
+    page: Page,
+    automations_v2_server: str,
+    automations_v2_server_dir: Path,
+) -> None:
+    """A trigger automation's session carries the server's marker; the page shows its name."""
+    base_url = automations_v2_server
+    database_uri = f"sqlite:///{automations_v2_server_dir / 'chat.db'}"
+    session_id, agent_id = _create_owned_session(base_url, "Untitled")
+    name = "New issue watcher"
+    response = httpx.post(
+        f"{base_url}/v1/scheduled-tasks",
+        json={
+            "name": name,
+            "prompt": "This automation watches Linear and starts one Omnigent session "
+            "for each new issue.",
+            "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+            "agent_id": agent_id,
+            "timezone": "UTC",
+            "session_mode": "continue",
+            "session_id": session_id,
+        },
+        timeout=10.0,
+    )
+    response.raise_for_status()
+    task_id = response.json()["id"]
+    # Paused, so no firing can add a run while the page is checked.
+    httpx.patch(
+        f"{base_url}/v1/scheduled-tasks/{task_id}", json={"state": "paused"}, timeout=10.0
+    ).raise_for_status()
+
+    runs = SqlAlchemyScheduledTaskStore(database_uri)
+    task = runs.get(task_id)
+    assert task is not None
+    # The title a firing gives the automation's session.
+    marked = _scheduled_session_title(task)
+    assert marked != name
+    SqlAlchemyConversationStore(database_uri).update_conversation(session_id, title=marked)
+    now = int(time.time())
+    for minutes_ago in (10, 20):
+        fired_at = now - minutes_ago * 60
+        runs.create_run(
+            uuid.uuid4().hex,
+            task_id,
+            "succeeded",
+            fired_at,
+            conversation_id=session_id,
+            fired_at=fired_at,
+            finished_at=fired_at + 1,
+        )
+
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{base_url}/automations/{task_id}")
+    header = page.get_by_test_id("run-session-group-open")
+    expect(header).to_have_text(name, timeout=30_000)
+    expect(page.get_by_role("list", name=f"Runs in {name}")).to_be_visible()

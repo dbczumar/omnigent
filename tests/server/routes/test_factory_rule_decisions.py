@@ -12,9 +12,16 @@ from typing import Any
 import httpx
 import pytest
 
-from omnigent.factory.beta.memory import MemoryList, ProjectMemory, role_memory_guidance
+from omnigent.factory.beta import memory as memory_module
+from omnigent.factory.beta.memory import (
+    SCAN_PAGE,
+    MemoryList,
+    ProjectMemory,
+    role_memory_guidance,
+)
 from omnigent.factory.beta.store import BetaStoreError
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.factory.instructions import one_read_per_pass
 from omnigent.factory.role_guidance import TICKET_WORK_INSTRUCTIONS
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -288,3 +295,58 @@ async def test_an_agent_cannot_remove_a_decision_but_a_person_can(
     )
     assert removed.status_code == 200, removed.text
     assert _decisions(app, db_uri, board) == []
+
+
+async def test_every_session_in_a_pass_gets_the_decisions_even_past_one_memory_page(
+    server: Any, db_uri: str
+) -> None:
+    """Guards that decisions read once per refresh pass still reach each session, and that a
+    project whose memory outgrows the index page still finds them."""
+    client, _provider, app = await server("factory")
+    board = await _project(client, db_uri)
+    _grant(db_uri, board, BOB, LEVEL_MANAGE)
+    first = await _ticket(client, board, "Release notes")
+    second = await _ticket(client, board, "Changelog entry")
+    await _raise_conflict(client, db_uri, board, first)
+    answer = "Leave the footer out for this project. Use the no-footer rule."
+    answered = await client.patch(
+        f"/v1/projects/{board}/tickets/{first}", headers=AS_BOB, json={"comment": answer}
+    )
+    assert answered.status_code == 200, answered.text
+
+    project = SqlAlchemyProjectStore(db_uri).get(board, user_id=ALICE)
+    assert project is not None
+    identity = _identity(db_uri, board)
+
+    def pass_texts() -> list[str]:
+        with one_read_per_pass():
+            return [
+                role_memory_guidance(app.state.factory, project, identity, ticket_id=second) or ""
+                for _ in range(2)
+            ]
+
+    # Counted, not replaced, so the test knows which path found the decision.
+    fallbacks: list[str] = []
+    read_decisions = memory_module._decisions_or_none
+
+    def counted(runtime: Any, project: Any) -> str | None:
+        fallbacks.append(project.id)
+        return read_decisions(runtime, project)
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(memory_module, "_decisions_or_none", counted)
+    try:
+        assert all(answer in text for text in pass_texts())
+        assert fallbacks == []
+
+        # The write limit is lifted only while seeding: it's per second, and months of notes
+        # aren't.
+        memory = ProjectMemory(app.state.factory.beta, board)
+        with pytest.MonkeyPatch.context() as seeding:
+            seeding.setattr(app.state.factory.beta, "_take_write", lambda *_: None)
+            for index in range(SCAN_PAGE + 1):
+                memory.write(f"/project/notes/note-{index}", f"Note {index}.")
+        assert all(answer in text and "memory index" in text for text in pass_texts())
+        assert fallbacks == [board]
+    finally:
+        patch.undo()

@@ -642,13 +642,13 @@ def list_tasks(
 
     *agent_filter* is the agent chat's filter over *project_id*, in place of *show*:
     ``mine`` is the tasks the caller requested; ``projects`` is sub-tasks whose task
-    is on another board the caller can see; ``all`` is every task, for Managers only.
+    is on another board the caller can see; ``all`` is every task the caller can see there:
+    the whole board for its Managers, both of the others for anyone else.
 
     *category* keeps only the listed tasks in that category, matched ignoring case and
     spacing; a milestone's own category doesn't list it.
 
-    :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*,
-        ``FORBIDDEN`` for ``all`` below Manager.
+    :raises OmnigentError: ``INVALID_INPUT`` for *agent_filter* without *project_id*.
     """
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
@@ -661,11 +661,8 @@ def list_tasks(
         for project, level in visible
         if project_id is None or project.id == project_id
     }
-    if agent_filter == "all" and project_id in projects and projects[project_id][1] < LEVEL_MANAGE:
-        # Everyone's requests on the board are its Managers' to see, not its Editors'.
-        raise OmnigentError(
-            "Only Managers can see all of this agent's tasks", code=ErrorCode.FORBIDDEN
-        )
+    # Everyone's requests on the board are its Managers' to see, not its Editors'.
+    sees_everyones = project_id in projects and projects[project_id][1] >= LEVEL_MANAGE
     via: dict[str, str] = {}
     omni_mine = False
     # Another board's one ticket a project lists: the task the project realizes.
@@ -901,11 +898,12 @@ def list_tasks(
         # A question for the caller is theirs under any filter, for Waiting on you.
         if row["needs_you"]:
             return True
+        requested = user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
         if agent_filter == "mine":
-            return user_id is not None and user_id in (ticket.requested_by, ticket.owner_id)
+            return requested
         if agent_filter == "projects":
             return from_my_projects(ticket)
-        return True
+        return sees_everyones or requested or from_my_projects(ticket)
 
     def shown(ticket: Ticket) -> bool:
         row = built[(ticket.project_id, ticket.id)]

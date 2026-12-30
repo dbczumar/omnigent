@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import type { ScheduledTask, ScheduledTaskRun } from "@/lib/scheduledTasksApi";
 import {
+  emptyTriggerFields,
+  encodeTriggerPrompt,
+  type TriggerSource,
+} from "@/components/scheduled/triggerTemplates";
+import {
   agentBoardOfSession,
   checkedAgeLabel,
   isTicketWorkerOf,
@@ -11,6 +16,8 @@ import {
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
+  watchAccessibleName,
+  watchSourceLabel,
   watchSourceOf,
   workerSessionsOf,
 } from "./agentActivity";
@@ -165,5 +172,104 @@ describe("just-filed tasks", () => {
       NOW_MS,
     );
     expect(filed.size).toBe(0);
+  });
+});
+
+/** A watch prompt encoded the way the automation form saves it, with its trigger header. */
+function triggerPrompt(
+  source: TriggerSource,
+  event: string,
+  scope: string,
+  extra: { scopeOperator?: "contains" } = {},
+): string {
+  return encodeTriggerPrompt(
+    {
+      ...emptyTriggerFields(source),
+      source,
+      event,
+      scope,
+      ...extra,
+      instructions: "Summarize.",
+      worker: { placement: "same_host", agentId: null, model: "", effort: "", permissionMode: "" },
+    },
+    { sessionLink: "/c/CONVERSATION_ID" },
+  );
+}
+
+describe("watchSourceLabel", () => {
+  it("names a Gmail watch by its service", () => {
+    expect(watchSourceLabel(task({ name: "Inbound mail", prompt: GMAIL }))).toBe("Gmail");
+  });
+
+  it("names a PagerDuty watch by its service, not its automation name", () => {
+    const prompt = triggerPrompt("pagerduty", "triggered", "Omnigent", {
+      scopeOperator: "contains",
+    });
+    expect(
+      watchSourceLabel(task({ name: "Omnigent PagerDuty on-call investigator", prompt })),
+    ).toBe("PagerDuty");
+  });
+
+  it("names a Slack channel watch by the channel", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general");
+  });
+
+  it("names a Slack watch with no named channel by the service", () => {
+    const direct = triggerPrompt("slack", "dm", "@teammate");
+    expect(watchSourceLabel(task({ name: "Direct messages", prompt: direct }))).toBe("Slack");
+    const byId = triggerPrompt("slack", "posted", "C0123ABCD");
+    expect(watchSourceLabel(task({ name: "By channel ID", prompt: byId }))).toBe("Slack");
+  });
+
+  it("falls back to the automation's name, cut short, for a prompt with no known source", () => {
+    expect(
+      watchSourceLabel(
+        task({ name: "Watch the vendor invoices inbox for overdue payments", prompt: "Plain." }),
+      ),
+    ).toBe("Watch the vendor invoic…");
+    expect(watchSourceLabel(task({ name: "Short", prompt: "Plain." }))).toBe("Short");
+  });
+
+  it("adds the count of the other named Slack channels, and skips channel IDs", () => {
+    const prompt = triggerPrompt("slack", "posted", "#general, #random, C0123ABCD");
+    expect(watchSourceLabel(task({ name: "Team chatter", prompt }))).toBe("#general +1");
+  });
+
+  it("caps a long Slack channel name with the same ellipsis as a fallback name", () => {
+    const prompt = triggerPrompt("slack", "posted", "#release-notification-updates-archive");
+    expect(watchSourceLabel(task({ name: "Release notes", prompt }))).toBe(
+      "#release-notification-u…",
+    );
+    const several = triggerPrompt("slack", "posted", "#release-notification-updates, #random");
+    const label = watchSourceLabel(task({ name: "Release notes", prompt: several }));
+    expect(label).toBe("#release-notificatio… +1");
+    expect(Array.from(label)).toHaveLength(24);
+  });
+
+  it("cuts a fallback name by code points, so an emoji is never split", () => {
+    const name = "🚀".repeat(30);
+    expect(watchSourceLabel(task({ name, prompt: "Plain." }))).toBe(`${"🚀".repeat(23)}…`);
+  });
+});
+
+describe("watchAccessibleName", () => {
+  it("says a running check is checking, whatever its last age", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", true)).toBe("Gmail emails, checking");
+  });
+
+  it("says a check that just finished was checked just now", () => {
+    expect(watchAccessibleName("Gmail emails", "now", false)).toBe(
+      "Gmail emails, checked just now",
+    );
+  });
+
+  it("says how long ago a watch was checked", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", false)).toBe("Gmail emails, checked 4m ago");
+  });
+
+  it("leaves the bare name before the first check, and for an empty age", () => {
+    expect(watchAccessibleName("Gmail emails", null, false)).toBe("Gmail emails");
+    expect(watchAccessibleName("Gmail emails", "", false)).toBe("Gmail emails");
   });
 });

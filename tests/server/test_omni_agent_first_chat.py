@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from omnigent.omni_agents.guidance import (
+    CLAUDE_NATIVE_INTRODUCE_TOOL_NAME,
+    CLAUDE_NATIVE_NEW_AGENT_GUIDANCE,
     INTRODUCE_TOOL_NAME,
     MANDATE_TOOL_NAME,
     NEW_AGENT_GUIDANCE,
+    OmniGuidanceProvider,
 )
 from omnigent.omni_agents.unprompted import FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
@@ -96,6 +100,34 @@ async def test_an_agent_making_an_agent_still_names_it(
         "/v1/omni-agents", headers=HEADERS, json={"created_by": maker["id"]}
     )
     assert refused.status_code == 422, refused.text
+
+
+@pytest.mark.asyncio
+async def test_a_new_claude_native_agent_is_told_the_naming_tools_exact_name(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Told only the bare name, Claude searches first, which never finds a preloaded tool."""
+    client = client_for("factory")
+    created = await client.post("/v1/omni-agents", headers=HEADERS, json={})
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["id"]
+    activated = await client.post(f"/v1/omni-agents/{agent_id}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    thread = _agent_in(db_uri, agent_id)
+    chat = SqlAlchemyConversationStore(db_uri).get_conversation(
+        thread[ORCHESTRATION_SOURCE_HEADER]
+    )
+    assert chat is not None
+
+    provider = OmniGuidanceProvider(client._transport.app.state.factory)
+    native = provider.current_instructions(replace(chat, harness_override="claude-native"))
+    assert native is not None and native.startswith(CLAUDE_NATIVE_NEW_AGENT_GUIDANCE)
+    assert CLAUDE_NATIVE_INTRODUCE_TOOL_NAME in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
+    assert "search" not in native.split("\n- ", 1)[0].replace("without a search", "")
+    # claude-sdk defers the tool, so it keeps the text that allows a search.
+    sdk = provider.current_instructions(replace(chat, harness_override="claude-sdk"))
+    assert sdk is not None and sdk.startswith(NEW_AGENT_GUIDANCE)
 
 
 @pytest.mark.asyncio

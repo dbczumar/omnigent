@@ -17,6 +17,8 @@ import {
   tasksFiledByWatches,
   TRAY_CHIP_LIMIT,
   watchesOfAgent,
+  watchSourceLabel,
+  watchAccessibleName,
   watchSourceOf,
   workerSessionsOf,
 } from "@/shell/agentTasks/agentActivity";
@@ -32,11 +34,31 @@ import { ComposerChipRow } from "./ChatComposer";
 const NO_ROWS: readonly GlobalTask[] = [];
 
 /**
- * Styled like the composer's local-review chips. On a narrow screen chips share the row, each
- * truncating its label down to a readable minimum, so none is pushed off the edge.
+ * Styled like the composer's local-review chips. Task chips share the row and truncate their
+ * titles down to a readable minimum.
  */
 const CHIP_CLASS =
   "flex min-w-[4.5rem] shrink items-center justify-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
+
+/** A source chip is display only. Its label truncates when the row is too narrow for it. */
+const WATCH_CHIP_CLASS =
+  "flex min-w-0 shrink items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
+
+/**
+ * A task button's tap target on a phone: a 44px box centred on the pill's middle, across the
+ * button's width, and at least 44px wide itself. The tray row is 44px tall on a phone too
+ * (TRAY_ROW_CLASS), so the box stays inside the tray and clear of the queued messages, the other
+ * trays and the composer. The -22px margin centres the box whatever the pill's height.
+ */
+const TOUCH_TARGET_CLASS =
+  "max-md:relative max-md:min-w-11 max-md:after:absolute max-md:after:inset-x-0 max-md:after:top-1/2 max-md:after:-mt-[22px] max-md:after:h-11 max-md:after:content-['']";
+
+/**
+ * On a phone the row is a 44px box with its chips centred, so every tap target fits inside it.
+ * Its top margin is cleared, because the composer's -mt-1 would pull the tray into the element
+ * above it.
+ */
+const TRAY_ROW_CLASS = "max-md:min-h-11 max-md:mt-0 max-md:items-center max-md:py-0";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source
@@ -89,34 +111,56 @@ export function AgentActivityTray({
   const shownFiled = filed.slice(0, TRAY_CHIP_LIMIT - shownRunning.length - shownWatches.length);
 
   const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate, conversationId);
+  // Task chips sit on the left and clip at their own edge; source chips sit on the right and
+  // truncate their labels when the row is narrow.
   return (
     <ComposerChipRow
-      className="flex-nowrap justify-end gap-1.5 overflow-hidden whitespace-nowrap"
+      className={cn(
+        "flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap",
+        TRAY_ROW_CLASS,
+      )}
       data-testid="agent-activity-tray"
     >
-      {shownRunning.map((row) => (
-        <TaskChip
-          key={row.id}
-          row={row}
-          running
-          isNew={filedIds.has(row.id) && !opened.has(row.id)}
-          conversationId={conversationId}
-          onOpen={() => openTask(row)}
-        />
-      ))}
-      {shownWatches.map((watch) => (
-        <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />
-      ))}
-      {shownFiled.map((row) => (
-        <TaskChip
-          key={row.id}
-          row={row}
-          running={false}
-          isNew
-          conversationId={conversationId}
-          onOpen={() => openTask(row)}
-        />
-      ))}
+      {/* With a task to show, the tasks keep at least one chip's width, so the source chips shrink
+          before a task is hidden. */}
+      <div
+        className={cn(
+          "flex flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible",
+          shownRunning.length + shownFiled.length > 0 ? "min-w-[4.5rem]" : "min-w-0",
+        )}
+        data-testid="agent-activity-tasks"
+      >
+        {shownRunning.map((row) => (
+          <TaskChip
+            key={row.id}
+            row={row}
+            running
+            isNew={filedIds.has(row.id) && !opened.has(row.id)}
+            conversationId={conversationId}
+            onOpen={() => openTask(row)}
+          />
+        ))}
+        {shownFiled.map((row) => (
+          <TaskChip
+            key={row.id}
+            row={row}
+            running={false}
+            isNew
+            conversationId={conversationId}
+            onOpen={() => openTask(row)}
+          />
+        ))}
+      </div>
+      {shownWatches.length > 0 && (
+        <div
+          className="flex min-w-0 shrink items-center gap-1.5"
+          data-testid="agent-activity-sources"
+        >
+          {shownWatches.map((watch) => (
+            <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />
+          ))}
+        </div>
+      )}
     </ComposerChipRow>
   );
 }
@@ -141,7 +185,11 @@ function TaskChip({
         <HoverCardTrigger asChild>
           <button
             type="button"
-            className="flex min-w-0 cursor-pointer items-center gap-1 hover:text-foreground"
+            data-hit-kind={running ? "running" : "filed"}
+            className={cn(
+              "flex min-w-0 cursor-pointer items-center gap-1 hover:text-foreground",
+              TOUCH_TARGET_CLASS,
+            )}
             onClick={onOpen}
           >
             {running ? (
@@ -295,15 +343,23 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
   const source = watchSourceOf(watch);
   const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
   // A check in progress shows its spinner, and no age until it finishes.
-  const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs);
+  // An empty age, from a timestamp that can't be read, shows nothing, as no age does.
+  const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs) || null;
+  const accessibleName = watchAccessibleName(watch.name, age, watch.checking === true);
   return (
-    <span data-testid="agent-activity-watch" className={CHIP_CLASS}>
+    <span
+      role="img"
+      data-testid="agent-activity-watch"
+      title={watch.name}
+      aria-label={accessibleName}
+      className={WATCH_CHIP_CLASS}
+    >
       {watch.checking ? (
         <RunningDot className="size-3" />
       ) : (
         <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
       )}
-      <span className="min-w-0 truncate">{watch.name}</span>
+      <span className="min-w-0 truncate">{watchSourceLabel(watch)}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
     </span>
   );
