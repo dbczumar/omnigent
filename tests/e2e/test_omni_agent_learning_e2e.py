@@ -40,6 +40,7 @@ import pytest
 
 from dev.repro_env.runtime import write_model_config
 from omnigent.cli_auth import DATABRICKS_EXTRA_HEADERS_ENV_VAR
+from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.share_provider import SqlProjectShareProvider
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
@@ -172,7 +173,12 @@ class _Stack:
         It's labeled and linked before its runner binds, as the launch reads them then.
         """
         session_id = self._create(_ALICE, self.project_id)
-        labels = {PROJECT_IDENTITY_LABEL_KEY: uuid.uuid4().hex, TICKET_WORKER_LABEL_KEY: ticket_id}
+        identities = SqlAlchemyProjectIdentityStore(self.stack.database_uri)
+        role = identities.create_identity(
+            self.project_id, actor_user_id=_ALICE, name=f"Builder {ticket_id[:8]}"
+        )
+        assert identities.set_active_session(self.project_id, role.id, session_id, expected=None)
+        labels = {PROJECT_IDENTITY_LABEL_KEY: role.id, TICKET_WORKER_LABEL_KEY: ticket_id}
         SqlAlchemyConversationStore(self.stack.database_uri).set_labels(session_id, labels)
         linked = self.clients[_ALICE].put(
             f"/v1/projects/{self.project_id}/tickets/{ticket_id}/sessions/{session_id}", json={}
@@ -512,9 +518,15 @@ def test_an_editors_remark_is_saved_to_their_preferences_not_the_mandate(stack: 
     )
     mandate_before = stack.mandate()
     assert mandate_before is not None and "Ship small pull requests." in mandate_before
-    chat = stack.chat(_BOB)
 
-    # Bob's chat can't write the agent's mandate: an Editor's remark isn't a rule for everyone.
+    # Bob's remark arrives in his chat, whose startup text says where an Editor's goes.
+    chat = stack.chat(_BOB)
+    turn = stack.send(_BOB, chat, "Keep my replies to two lines.")
+    assert SORTING_HEADING in turn and "never the mandate" in turn
+    assert remark not in turn
+
+    # As with the taught-preference tests, the model's tool calls take the routes they'd take:
+    # the mandate refuses an Editor, and the remark is saved to Bob's own preferences.
     refused, reason = stack.call_result(
         _BOB,
         chat,
@@ -525,12 +537,12 @@ def test_an_editors_remark_is_saved_to_their_preferences_not_the_mandate(stack: 
     )
     assert refused and "Editor" in reason and "preferences" in reason, reason
     assert stack.mandate() == mandate_before
-
-    # Saved to Bob's own preferences, which his next chat loads.
     stack.call(_BOB, chat, "memory_write", path="preferences", text=remark)
     assert stack.own(_BOB, preferences_path(stack.project_id)) == remark
     assert stack.own(_ALICE, preferences_path(stack.project_id)) != remark
     assert stack.mandate() == mandate_before
+
+    # Bob's next chat loads the remark as his preference.
     turn = stack.send(_BOB, stack.chat(_BOB), "Summarize the release.")
     assert f"{PREFERENCES_HEADING}{_BOB}" in turn and remark in turn
     assert remark not in stack.send(_ALICE, stack.chat(_ALICE), "Summarize the release.")
