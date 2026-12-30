@@ -726,7 +726,12 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
       }
       tooltipTestId="composer-config-gear-tooltip"
       testId="composer-agent-menu"
-      contentClassName="flex flex-col overflow-y-hidden"
+      contentClassName={cn(
+        "flex flex-col overflow-y-hidden",
+        // A phone's menu holds effort, models and harness on one page, so it takes the
+        // room it has rather than 40% of a short screen.
+        isMobile && "max-h-[min(36rem,var(--radix-dropdown-menu-content-available-height))]",
+      )}
     >
       {isMobile && harnessOpen && harnessLockedReason === null ? (
         <HarnessPickerConfigPage
