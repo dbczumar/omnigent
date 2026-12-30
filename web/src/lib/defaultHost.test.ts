@@ -79,6 +79,7 @@ describe("defaultOnlineHost", () => {
   it("never picks a marked offline host, and keeps the server-commit order within unmarked hosts", () => {
     const hosts = [
       { ...host("h_off", "alpha", "offline"), fallback_only: false },
+      { ...host("h_marked_off", "echo", "offline"), fallback_only: true },
       { ...host("h_b", "bravo"), fallback_only: true },
       { ...host("h_c", "charlie"), fallback_only: false, on_server_build: false },
       { ...host("h_d", "delta"), fallback_only: false, on_server_build: true },

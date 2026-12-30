@@ -4328,30 +4328,87 @@ describe("NewChatLandingScreen", () => {
     expect(chip).toHaveAccessibleName("Host: machine-1, Online");
   });
 
-  it("moves a remembered host that went offline to an online host", async () => {
-    localStorage.setItem("omnigent:last-host-choice", "host_2");
-    mockHosts([host("online", 1), host("offline", 2)]);
-    renderLanding();
+  it.each([false, true])(
+    "moves a remembered host that went offline to an online host (managed=%s)",
+    async (managedSandboxesEnabled) => {
+      localStorage.setItem("omnigent:last-host-choice", "host_2");
+      mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
+      renderLanding({ managed_sandboxes_enabled: managedSandboxesEnabled });
 
-    await waitFor(() =>
-      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
-        "Host: machine-1, Online",
-      ),
-    );
-  });
+      const chip = screen.getByTestId("new-chat-landing-host-chip");
+      await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+      // An automatic move is not a user choice, so the remembered pick is kept.
+      expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+
+      fireEvent.pointerDown(chip, { button: 0 });
+      expect(screen.getByTestId("new-chat-landing-host-host_1")).toHaveAttribute(
+        "data-active",
+        "true",
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (1)" }));
+      expect(
+        within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
+      ).toHaveLength(1);
+      expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
+    },
+  );
 
   it("restores a remembered host that is offline when no host is online", async () => {
     localStorage.setItem("omnigent:last-host-choice", "host_2");
-    mockHosts([host("offline", 1), host("offline", 2)]);
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
     renderLanding();
 
-    await waitFor(() =>
-      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
-        "Host: machine-2, Offline",
-      ),
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    expect(screen.getByTestId("new-chat-landing-host-host_2")).toHaveAttribute(
+      "data-active",
+      "true",
     );
+    // The selected host is not repeated in the offline group, and nothing else is listed as selected.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Offline hosts (2)" }));
+    expect(
+      within(screen.getByRole("group", { name: "Offline hosts" })).getAllByRole("menuitem"),
+    ).toHaveLength(2);
+    expect(screen.getAllByTestId("new-chat-landing-host-host_2")).toHaveLength(1);
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
   });
 
+  it("moves an automatic pick off a fallback-only host once an unmarked host connects", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    // A single online host on a local server is labelled as this machine.
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("keeps a fallback-only host the user picked explicitly", async () => {
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
+    renderLanding();
+
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: This machine, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_1"));
+
+    mockHosts([{ ...host("online", 1), fallback_only: true }, host("online", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-1, Online");
+  });
   it("keeps offline hosts collapsed and reveals them five at a time", async () => {
     mockHosts([
       host("online", 1),
@@ -4491,9 +4548,11 @@ describe("NewChatLandingScreen", () => {
       rows: ["Host: machine-2", "Status: Connected"],
     },
     {
+      // With an online host present, an offline remembered host yields to it, so this
+      // case needs no online host to stay on the remembered one.
       state: "an offline host",
       remembered: "host_2",
-      hosts: [host("online", 1), host("offline", 2)],
+      hosts: [host("offline", 2)],
       info: {},
       rows: ["Host: machine-2", "Status: Disconnected"],
     },
