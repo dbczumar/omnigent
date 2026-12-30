@@ -4,8 +4,9 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-#: Chat notice code: a running Claude got only a preview of an instructions update.
-INSTRUCTIONS_PREVIEW_ONLY_CODE = "instructions_update_preview_only"
+#: Chat notice code: a running Claude could not be relaunched on an instructions update too
+#: long for its hook, so the chat is still on its old instructions.
+INSTRUCTIONS_RELAUNCH_FAILED_CODE = "instructions_relaunch_failed"
 
 #: Runner hello capability: the runner saves project-instruction updates for its sessions.
 CAP_PROJECT_INSTRUCTION_REFRESH = "project_instruction_refresh"
@@ -37,16 +38,16 @@ PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE = (
     "Omnigent: this session's guidance changed after it launched. Each section below "
     "replaces the section with the same heading that Omnigent supplied earlier "
     + _PRESERVED_CONTEXT_NOTICE
-    + "A replaced section keeps its place and rank. Follow them from now on. "
-    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+    + "A replaced section keeps its place and rank. A ### section replaces only its own "
+    "subsection. Follow them from now on. " + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
 PROJECT_INSTRUCTIONS_SESSION_START_CHANGED_NOTICE = (
     "Omnigent: this session's project instructions changed after it launched. Each section "
     "below replaces the section with the same heading in the guidance Omnigent supplied at "
     "launch "
     + _PRESERVED_CONTEXT_NOTICE
-    + "A replaced section keeps its place and rank. Follow them from now on. "
-    + _SAVED_OUTPUT_PREVIEW_SUFFIX
+    + "A replaced section keeps its place and rank. A ### section replaces only its own "
+    "subsection. Follow them from now on. " + _SAVED_OUTPUT_PREVIEW_SUFFIX
 )
 PROJECT_INSTRUCTIONS_REST_NOTICE = (
     "Omnigent: more of this session's guidance changed after it launched. The sections "
@@ -76,18 +77,21 @@ PROJECT_IDENTITY_HEADING = "## Project identity: "
 # The rules that bind most go first, so even a saved-output preview carries them.
 _BINDING_HEADINGS = (AGENT_MANDATE_HEADING, PROJECT_MANDATE_HEADING)
 _SECTION_BREAK = re.compile(r"\n\n(?=## )")
+# Subsections of a "##" section, which an edit to one of them resends alone.
+_SUBSECTION_BREAK = re.compile(r"\n\n(?=### )")
 # Wrapped project text, such as a mandate, whose own headings don't start a section. Its
 # tags and markers are defused inside, so the text can't close the block early.
 _WRAPPED_BLOCK = re.compile(r"<([a-z_]+)>\n.*?\n</\1>|<<<([A-Z_]+)\n.*?\n\2>>>", re.DOTALL)
 
 
-def _sections(text: str) -> list[str]:
+def _split_at(pattern: re.Pattern[str], text: str) -> list[str]:
+    """*text* cut before each *pattern* break that is not inside a wrapped block."""
     wrapped = [match.span() for match in _WRAPPED_BLOCK.finditer(text)]
     starts = [
         0,
         *(
             match.end()
-            for match in _SECTION_BREAK.finditer(text)
+            for match in pattern.finditer(text)
             if not any(a < match.start() < b for a, b in wrapped)
         ),
     ]
@@ -95,8 +99,44 @@ def _sections(text: str) -> list[str]:
     return [piece.strip("\n") for piece in pieces if piece.strip()]
 
 
+def _sections(text: str) -> list[str]:
+    """The sections of *text*: each "##" section, with a non-binding one cut at its "###"s.
+
+    A mandate or role stays whole, so its subsections keep the binding rules together.
+    """
+    sections: list[str] = []
+    for section in _split_at(_SECTION_BREAK, text):
+        # Text before any heading is a notice that frames what follows, so its subsections
+        # are still cut off from it.
+        if _is_binding(section) and _heading(section) is not None:
+            sections.append(section)
+        else:
+            sections.extend(_split_at(_SUBSECTION_BREAK, section))
+    return sections
+
+
 def _heading(section: str) -> str | None:
-    return section.split("\n", 1)[0] if section.startswith("## ") else None
+    return section.split("\n", 1)[0] if section.startswith(("## ", "### ")) else None
+
+
+def _section_keys(sections: list[str]) -> list[tuple[str, str] | None]:
+    """Each section's identity: its heading under the "##" section it sits in.
+
+    A "###" title can repeat under two "##" parents, so the parent is part of the key. Text
+    before any heading has no key, and nothing matches it.
+    """
+    parent = ""
+    keys: list[tuple[str, str] | None] = []
+    for section in sections:
+        heading = _heading(section)
+        if heading is None:
+            keys.append(None)
+        elif heading.startswith("## "):
+            parent = heading
+            keys.append(("", heading))
+        else:
+            keys.append((parent, heading))
+    return keys
 
 
 def _binding_first(sections: list[str]) -> list[str]:
@@ -149,12 +189,14 @@ def startup_context_parts(update: str, launch: str) -> tuple[str, str]:
     :param launch: The launch text, or ``""``.
     """
     update_sections = _sections(update)
-    update_headings = {h for h in map(_heading, update_sections) if h}
+    # Only subsections replace a launch copy; a "##" line sent with them adds its heading only.
+    update_keys = {key for key in _section_keys(update_sections) if key and key[0]}
     update_binding = [s for s in update_sections if _is_binding(s)]
+    launch_sections = _sections(launch)
     kept_launch = [
         s
-        for s in _sections(launch)
-        if not (update_binding and _is_binding(s)) and _heading(s) not in update_headings
+        for s, key in zip(launch_sections, _section_keys(launch_sections), strict=True)
+        if not (update_binding and _is_binding(s)) and key not in update_keys
     ]
     whole = "\n\n".join([*update_sections, *kept_launch])
     if len(whole) <= INLINE_UPDATE_BUDGET_CHARS:
@@ -172,20 +214,24 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     a heading used twice, or a change that no section shows.
     """
     current = _sections(text)
-    headings = [_heading(section) for section in current]
-    if None in headings or len(set(headings)) != len(headings):
+    keys = _section_keys(current)
+    if None in keys or len(set(keys)) != len(keys):
         return None
     removed: list[str] = []
     changed: list[str] = []
     for earlier_text in earlier:
         before = _sections(earlier_text or "")
-        before_headings = [_heading(section) for section in before]
-        if None in before_headings and earlier_text:
+        before_keys = _section_keys(before)
+        if None in before_keys and earlier_text:
             return None
-        if len(set(before_headings)) != len(before_headings):
+        if len(set(before_keys)) != len(before_keys):
             return None
         changed += [s for s in current if s not in before and s not in changed]
-        removed += [h for h in before_headings if h and h not in headings and h not in removed]
+        removed += [
+            _heading(section)
+            for section, key in zip(before, before_keys, strict=True)
+            if key is not None and key not in keys and _heading(section) not in removed
+        ]
     if not changed and not removed:
         # Only the order or spacing changed, which no section can say.
         return None
@@ -193,7 +239,25 @@ def _changed_sections(text: str, earlier: Sequence[str | None]) -> tuple[list[st
     if removed:
         gone = ", ".join(f'"{heading}"' for heading in removed)
         tail = f"These sections Omnigent supplied earlier no longer apply: {gone}."
-    return _binding_first([s for s in current if s in changed]), tail
+    return _binding_first(_with_parents(current, keys, changed)), tail
+
+
+def _with_parents(
+    current: list[str], keys: list[tuple[str, str] | None], changed: list[str]
+) -> list[str]:
+    """The changed sections, each subsection led by its "##" heading when that isn't sent.
+
+    A "###" title alone doesn't say which section it belongs to, so the heading goes first.
+    """
+    out: list[str] = []
+    for section, key in zip(current, keys, strict=True):
+        if section not in changed:
+            continue
+        parent_sent = any(_heading(other) == key[0] for other in changed) if key else True
+        if key is not None and key[0] and key[0] not in out and not parent_sent:
+            out.append(key[0])
+        out.append(section)
+    return out
 
 
 def _update_parts(notice: str, sections: list[str], tail: str) -> tuple[str, str]:

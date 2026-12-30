@@ -69,10 +69,10 @@ def test_a_small_session_start_update_stays_one_payload_with_the_launch_rest_dro
     assert "Use short sentences." in binding
 
 
-def test_a_resent_rest_section_replaces_the_launch_copy() -> None:
+def test_a_resent_subsection_replaces_the_launch_copy_in_its_place() -> None:
     update = (
         PROJECT_INSTRUCTIONS_SESSION_START_NOTICE
-        + "## Omni Agent\nYou are Omni.\n"
+        + "## Omni Agent\n\n### How you talk\n"
         + "New guidance. " * 800
         + "\n\n"
         + _small_launch("Sign as Grace.")
@@ -82,7 +82,8 @@ def test_a_resent_rest_section_replaces_the_launch_copy() -> None:
     binding, rest = startup_context_parts(update, launch)
 
     assert "Be brief." not in binding + rest
-    assert rest.count("## Omni Agent") == 1 and "New guidance." in rest
+    assert rest.count("### How you talk") == 1 and "New guidance." in rest
+    assert "You are Omni." in rest
 
 
 def test_a_binding_part_under_the_cap_has_no_saved_line() -> None:

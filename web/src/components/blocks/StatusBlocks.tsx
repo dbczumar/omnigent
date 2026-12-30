@@ -170,6 +170,8 @@ const RETRYABLE_ERROR_CODES = new Set([
   "connection_error",
   // The server moves a session off a model out of budget, so a retry runs on the new one.
   "budget_exhausted",
+  // Claude could not be relaunched on its new instructions; Resume tries that again.
+  "instructions_relaunch_failed",
 ]);
 
 // Failed turns the runner itself survived: the session is healthy, so retry

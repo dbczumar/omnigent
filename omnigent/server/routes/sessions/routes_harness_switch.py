@@ -28,7 +28,7 @@ from omnigent.entities.conversation import NewConversationItem, parse_item_data
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native.native_coding_agents import native_coding_agent_for_agent_name
 from omnigent.native.permission_modes import PERMISSION_LAUNCH_ARGS
-from omnigent.server.auth import LEVEL_MANAGE, LEVEL_OWNER, AuthProvider
+from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_OWNER, AuthProvider
 from omnigent.server.routes._auth_helpers import get_user_id as _get_user_id
 from omnigent.server.routes._auth_helpers import (
     require_access_and_level as _require_access_and_level,
@@ -418,6 +418,54 @@ def register_harness_switch_routes(
             },
         )
         return item_id
+
+    @router.post("/sessions/{session_id}/relaunch-harness")
+    async def relaunch_session_harness(request: Request, session_id: str) -> dict[str, Any]:
+        """
+        Forget the Claude session a running harness resumes, so its next launch starts fresh.
+
+        The same store write a harness switch makes, for the same agent: the next launch
+        rebuilds the transcript from the session's items and so reads the newest launch
+        text, which a resumed Claude would not. The runner tears down its terminal and
+        launches it again. Called by the runner between turns, so the turn that asked
+        is live and is not waited for.
+
+        :raises OmnigentError: 403 unless the caller may edit the session; 404 for an
+            unknown session; 400 unless it runs the Claude Code harness.
+        """
+        user_id = _get_user_id(request, auth_provider)
+        await _require_access_and_level(
+            user_id, session_id, LEVEL_EDIT, permission_store, conversation_store
+        )
+        async with switch_locks.setdefault(session_id, asyncio.Lock()):
+            conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+            if conv is None:
+                raise OmnigentError(f"Session not found: {session_id!r}", code=ErrorCode.NOT_FOUND)
+            agent = (
+                await asyncio.to_thread(agent_store.get, conv.agent_id) if conv.agent_id else None
+            )
+            if agent is None or _restorable_harness(agent) != "claude-native":
+                raise OmnigentError(
+                    "Only a Claude Code session can be relaunched on new instructions.",
+                    code=ErrorCode.INVALID_INPUT,
+                )
+            presentation_labels = await asyncio.to_thread(_presentation_labels_for_agent, agent)
+            await asyncio.to_thread(
+                conversation_store.switch_conversation_harness,
+                session_id,
+                target_agent_id=agent.id,
+                copy_model_settings=True,
+                carry_history_into_native=True,
+                presentation_labels=presentation_labels,
+                restored_settings=RestoredHarnessSettings(
+                    terminal_launch_args=list(conv.terminal_launch_args or []) or None
+                ),
+            )
+        return {
+            "session_id": session_id,
+            "object": "session.harness.relaunched",
+            "relaunched": True,
+        }
 
     @router.post("/sessions/{session_id}/switch-harness")
     async def switch_session_harness(

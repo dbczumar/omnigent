@@ -18,6 +18,7 @@ from omnigent.runtime.project_instructions_notice import (
     compose_project_instructions_update,
     compose_session_start_update,
     deliver_claude_instructions_update,
+    startup_context_parts,
 )
 
 _GUIDANCE = "## Omni Agent\nYou are Omni.\n\n### How you talk\n" + "Be brief. " * 1200
@@ -47,6 +48,45 @@ def test_a_large_update_carries_only_the_changed_section() -> None:
     assert update.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
     assert len(update) <= INLINE_UPDATE_BUDGET_CHARS
     assert "Sign as Grace." in update and "Be brief." not in update and _NOTICE not in update
+
+
+def _twin_notes_guidance(second_notes: str) -> str:
+    """Two "##" sections that each hold a "### Notes" subsection under the same title."""
+    return "\n\n".join(
+        [
+            "## First part\nIntro one.",
+            "### Notes\n" + "Keep it short. " * 400,
+            "## Second part\nIntro two.",
+            "### Notes\n" + second_notes,
+        ]
+    )
+
+
+def test_a_subsection_title_repeated_under_another_parent_is_matched_by_its_parent() -> None:
+    old = _twin_notes_guidance("Keep it short. " * 400)
+    new = _twin_notes_guidance("Expand. " * 1400)
+    assert len(PROJECT_INSTRUCTIONS_UPDATED_NOTICE + new) > INLINE_UPDATE_BUDGET_CHARS
+
+    binding, rest = compose_project_instructions_parts(new, earlier=(old,))
+    update = binding + rest
+
+    assert binding.startswith(PROJECT_INSTRUCTIONS_CHANGED_SECTIONS_NOTICE)
+    assert "Expand." in update and "## Second part\n" in update
+    # The unchanged "### Notes" under the other parent is not resent.
+    assert "Keep it short." not in update and "Intro one." not in update
+
+
+def test_a_launch_subsection_is_replaced_only_under_the_parent_that_resent_it() -> None:
+    launch = _twin_notes_guidance("Keep it short. " * 400)
+    update = "## Second part\nIntro two.\n\n### Notes\nExpand."
+
+    binding, rest = startup_context_parts(update, launch)
+    context = "\n\n".join(part for part in (binding, rest) if part)
+
+    assert "Expand." in context
+    # Only the "### Notes" under the parent that resent it is replaced.
+    assert "## First part\nIntro one.\n\n### Notes\nKeep it short." in context
+    assert "Keep it short." not in context.split("## Second part", 1)[1].split("Expand.")[0]
 
 
 def test_the_mandate_comes_first_and_a_removed_section_is_named() -> None:
