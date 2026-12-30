@@ -19409,6 +19409,30 @@ describe("chatStore — a send across a server outage", () => {
     expect(useChatStore.getState().failedSendDraft).toBeNull();
   });
 
+  it("ends the waiting line when its held send is removed from the queue", async () => {
+    conversationRegistry.acquire("conv_removed");
+    useChatStore.setState({
+      conversationId: "conv_removed",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+    });
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_removed/events") && init?.method === "POST") {
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("removed while held", "agent_xyz");
+    const held = useChatStore.getState().queuedMessages;
+    expect(held).toHaveLength(1);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(true);
+
+    useChatStore.getState().dequeueMessage(held[0]!.queueId);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
+  });
+
   it("fails a held send for an explicit Retry once the outage outlasts its budget", async () => {
     conversationRegistry.acquire("conv_down");
     useChatStore.setState({

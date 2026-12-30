@@ -2941,9 +2941,14 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
   },
 
   dequeueMessage: (queueId) => {
+    const removed = get().queuedMessages.find((m) => m.queueId === queueId);
     setActive((s) => ({
       queuedMessages: s.queuedMessages.filter((m) => m.queueId !== queueId),
     }));
+    // Removing the last held outage send ends the outage's waiting line with it.
+    if (removed?.serverOutage === true) {
+      settleServerOutage(removed.conversationId);
+    }
   },
 
   releaseHostHeldMessages: (conversationId) => {
@@ -5749,6 +5754,7 @@ function scheduleServerOutageRetry(conversationId: string): void {
     if (!held) {
       // Removed or sent since the hold: the next outage starts its own budget.
       serverOutageSince.delete(conversationId);
+      settleServerOutage(conversationId);
       return;
     }
     const since = serverOutageSince.get(conversationId) ?? Date.now();
