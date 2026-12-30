@@ -411,6 +411,12 @@ class _Plan:
 _NO_TAKER: list[_Delivery] = []
 
 
+def _changes_labels(event: TicketEvent | PendingNotification) -> bool:
+    """Whether *event* is an edit that changes the ticket's labels."""
+    changes = (getattr(event, "payload", None) or {}).get("changes")
+    return event.kind == "updated" and isinstance(changes, dict) and "labels" in changes
+
+
 def _finished_stage(event: TicketEvent) -> bool:
     """Whether *event* moved its ticket into a complete stage, which ends waits on it."""
     stage = event.payload.get("stage")
@@ -1826,6 +1832,9 @@ class FactoryNotifications:
                 ticket_labels=ticket.labels if ticket is not None else [],
                 ticket_priority=ticket.priority if ticket is not None else PRIORITY_NONE,
                 mentions_coordinator=mentions,
+                coordinator_id=self._router_id(project, load_roles)
+                if _changes_labels(event)
+                else None,
             )
             if wakes_now(wake):
                 urgent.add(event.id)
@@ -3231,6 +3240,10 @@ class FactoryNotifications:
         roles = load_roles()
         router_id = effective_router(factory_settings(project.config), list(roles))
         return router_id in mentioned_roles(text, {role.id: role.name for role in roles.values()})
+
+    @staticmethod
+    def _router_id(project: Project, load_roles: _HopRoles) -> str | None:
+        return effective_router(factory_settings(project.config), list(load_roles()))
 
     def _roles(self, project: Project) -> dict[str, ProjectIdentity]:
         retired = retired_identities(factory_settings(project.config))
