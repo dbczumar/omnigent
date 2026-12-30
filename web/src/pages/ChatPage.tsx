@@ -5529,6 +5529,8 @@ function ComposerImpl(
             suggested={suggested}
           />
         )}
+        {/* The agent's activity tray sits on the page above the workspace bar, outside the composer card. */}
+        {agentBoardId !== null && <AgentActivityTray boardId={agentBoardId} />}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
         <ComposerGitStatusSource {...composerGitArgs}>
           {(composerGit) =>
@@ -5846,7 +5848,6 @@ function ComposerImpl(
               {attachmentError !== null && (
                 <ComposerFeedbackRow tone="error">{attachmentError}</ComposerFeedbackRow>
               )}
-              {agentBoardId !== null && <AgentActivityTray boardId={agentBoardId} />}
               <ComposerLocalReviewChips comments={localReviewComments} />{" "}
               {/* Inline slash-command feedback: errors and /help output. It closes on
                   Escape, so page-wide Escape shortcuts leave it the key. */}

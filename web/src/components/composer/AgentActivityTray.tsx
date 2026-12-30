@@ -72,7 +72,7 @@ export function AgentActivityTray({ boardId }: { boardId: string }) {
   const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate);
   return (
     <ComposerChipRow
-      className="flex-nowrap gap-1.5 overflow-hidden"
+      className="flex-nowrap justify-end gap-1.5 overflow-hidden whitespace-nowrap"
       data-testid="agent-activity-tray"
     >
       {running.map((row) => (

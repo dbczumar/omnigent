@@ -114,8 +114,17 @@ def test_agent_chat_tray_shows_the_automation_watching_for_it(
     expect(chip).to_be_visible(timeout=60_000)
     # The chip leads with the source's icon, which is an SVG with no text.
     expect(chip.locator("svg").first).to_be_visible()
-    # The tray sits above the composer, and its row stays on one line.
+    # The tray is its own row on the page, above the workspace bar and outside the composer card.
     expect(tray).to_have_class(re.compile(r"flex-nowrap"))
+    expect(tray).to_have_class(re.compile(r"justify-end"))
+    card = page.locator("[data-composer-card]")
+    assert card.locator('[data-testid="agent-activity-tray"]').count() == 0
+    tray_box = tray.bounding_box()
+    bar_box = page.get_by_test_id("composer-workspace-controls").bounding_box()
+    card_box = card.bounding_box()
+    assert tray_box and bar_box and card_box
+    assert tray_box["y"] + tray_box["height"] <= bar_box["y"] + 1, (tray_box, bar_box)
+    assert tray_box["y"] + tray_box["height"] <= card_box["y"] + 1, (tray_box, card_box)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-desktop.png"))
 
@@ -130,8 +139,13 @@ def test_phone_agent_chat_tray_fits_one_line(page: Page, tray_server: str) -> No
     expect(tray.get_by_test_id("agent-activity-watch").filter(has_text=watch_name)).to_be_visible(
         timeout=60_000
     )
+    card = page.locator("[data-composer-card]")
+    assert card.locator('[data-testid="agent-activity-tray"]').count() == 0
     box = tray.bounding_box()
     assert box is not None
+    card_box = card.bounding_box()
+    assert card_box is not None
+    assert box["y"] + box["height"] <= card_box["y"] + 1, (box, card_box)
     # One line: the row is no taller than a chip plus the tray's own padding, so nothing wraps.
     chip_box = tray.get_by_test_id("agent-activity-watch").first.bounding_box()
     assert chip_box is not None
