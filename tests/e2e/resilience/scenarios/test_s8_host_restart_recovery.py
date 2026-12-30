@@ -26,7 +26,7 @@ from tests.e2e.resilience.scenarios import _contract as contract
 # next recovery request, before it relaunches the session.
 _RESUME_S = contract.GRACE_S + 120.0
 # A resume on a host over the overload line is held for up to RECOVERY_LOAD_WAIT_MAX_S,
-# which a loaded CI runner can hit. Only waits that expect a resume use this; the
+# which a loaded CI runner can hit. Waits that expect a relaunch use this; the
 # negative checks keep the shorter window so they don't sit out the whole hold.
 _LOADED_RESUME_S = _RESUME_S + RECOVERY_LOAD_WAIT_MAX_S
 # The continuation the server sends when it resumes a cut turn.
@@ -93,8 +93,9 @@ def _assert_resumed_and_finished(
         driver.round_trip(timeout=contract.RECOVERY_S)
 
 
-# Each restart waits for up to two resumes, each able to take a full load hold.
-@pytest.mark.timeout(1800)
+# Two resumes can each take a full load hold. Stays under the CI shard's cap, so a
+# worst-case run fails here with a traceback, not as a killed job.
+@pytest.mark.timeout(2000)
 @pytest.mark.parametrize("second_restart", [False, True], ids=["once", "again-mid-resume"])
 def test_s8_server_redeploy_then_host_restart_resumes(
     lab_factory: Callable[..., Lab], second_restart: bool
@@ -121,7 +122,7 @@ def test_s8_server_redeploy_then_host_restart_resumes(
         _assert_resumed_and_finished(lab, driver, turn, resumes=2 if second_restart else 1)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 def test_s8_server_redeploy_while_host_down_resumes(lab_factory: Callable[..., Lab]) -> None:
     """The server restarts while the cut host is down; the host returns after reads settle it."""
     lab = lab_factory(recover_interrupted_sessions=True)
@@ -145,7 +146,7 @@ _RESTARTS = pytest.mark.parametrize(
 )
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 @_RESTARTS
 def test_s8_turn_cut_by_host_restart_resumes(
     lab_factory: Callable[..., Lab], whole_service: bool, down_s: float
@@ -161,7 +162,7 @@ def test_s8_turn_cut_by_host_restart_resumes(
     _assert_resumed_and_finished(lab, driver, turn)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 @pytest.mark.parametrize("server_first", [False, True], ids=["host-back-first", "server-first"])
 def test_s8_turn_cut_by_host_restart_resumes_after_server_restart(
     lab_factory: Callable[..., Lab], server_first: bool
@@ -182,7 +183,7 @@ def test_s8_turn_cut_by_host_restart_resumes_after_server_restart(
         _assert_resumed_and_finished(lab, driver, turn)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 def test_s8_turn_after_background_command_cut_by_host_restart_resumes(
     lab_factory: Callable[..., Lab],
 ) -> None:
@@ -197,7 +198,7 @@ def test_s8_turn_after_background_command_cut_by_host_restart_resumes(
     _assert_resumed_and_finished(lab, driver, turn)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 def test_s8_turn_on_relaunched_runner_cut_by_host_restart_resumes(
     lab_factory: Callable[..., Lab],
 ) -> None:
@@ -244,7 +245,7 @@ def test_s8_turn_stopped_before_host_restart_stays_stopped(
     driver.round_trip(timeout=contract.RECOVERY_S)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1200)
 @pytest.mark.parametrize(
     ("whole_service", "with_server"),
     [(False, False), (True, False), (True, True)],
@@ -269,7 +270,9 @@ def test_s8_question_pending_across_host_restart_is_still_asked(
         # Past the window in which a cut runner is settled, so a card that is
         # dropped then has had its chance to vanish.
         time.sleep(contract.GRACE_S + 30.0)
-        pending = contract.eventually(lambda: driver.pending_question(turn), timeout=_RESUME_S)
+        pending = contract.eventually(
+            lambda: driver.pending_question(turn), timeout=_LOADED_RESUME_S
+        )
         snapshot = lab.snapshot(driver.session_id)
         assert pending, (
             f"the question was neither kept nor asked again: status={snapshot.get('status')} "
