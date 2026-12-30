@@ -278,7 +278,7 @@ it("keeps compatible effort when changing a configured generic side chat model",
     </QueryClientProvider>,
   );
   expect(screen.getByRole("button", { name: "Side chat model and effort" })).toHaveTextContent(
-    "Model BHigh",
+    "Model B·High",
   );
   expect(cache.getQueryData(["session", "parent"])).toEqual(parent);
 });
@@ -477,7 +477,7 @@ it("keeps unsent settings per draft across remounts without updating the parent"
     </QueryClientProvider>,
   );
   expect(screen.getByRole("button", { name: "Side chat model and effort" })).toHaveTextContent(
-    "Model AHigh",
+    "Model A·High",
   );
 });
 

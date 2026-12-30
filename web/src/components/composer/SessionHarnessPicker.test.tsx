@@ -648,6 +648,10 @@ it("on a phone, a Harness row below the models opens the host's harnesses", asyn
   expect(screen.queryByTestId("composer-agent-edit")).toBeNull();
   expect(harnessRow).toHaveClass("mobile-touch-target");
   expect(harnessRow).toHaveTextContent("Claude Code");
+  // The phone row shows the harness's icon before its name, as the desktop row does.
+  expect(
+    screen.getByTestId("composer-harness-current").querySelector("[data-harness-icon]"),
+  ).not.toBeNull();
 
   fireEvent.click(harnessRow);
   const page = await screen.findByTestId("composer-harness-menu");
