@@ -252,11 +252,7 @@ def _event_line(event: TicketEvent, limit: int, *, reports_to_requester: bool = 
         parts.append(f"priority: {priority_title(priority) or 'none'}")
     requester = parent_on_another_project(event) if reports_to_requester else None
     if requester is not None:
-        parts.append(
-            f"placed under ticket `{requester['ticket_id']}` on another project's "
-            f"board: send project_lead_report(ticket_id=`{event.ticket_id}`) when this ticket "
-            "moves stage, needs a person, or finishes"
-        )
+        parts.append(f"placed under ticket `{requester['ticket_id']}` on another project's board")
     others = sorted(
         key
         for key in changes
@@ -325,6 +321,25 @@ def _digest_body(
     )
 
 
+def _report_duty(events: list[TicketEvent], reports_to_requester: bool) -> str:
+    """Trusted text after the fence: the report a placement under another project owes.
+
+    It sits outside the fence because the fenced ticket text is data, not instructions.
+    """
+    if not reports_to_requester:
+        return ""
+    ids = dict.fromkeys(
+        event.ticket_id for event in events if parent_on_another_project(event) is not None
+    )
+    if not ids:
+        return ""
+    sends = ", ".join(f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in ids)
+    return (
+        "\n\nThe tickets placed under another project's ticket above report to that project's "
+        f"Lead. Send {sends} when each moves stage, needs a person, or finishes."
+    )
+
+
 # web/src/lib/ticketUpdateMessage.ts reads this digest into chat cards; change both together.
 def ticket_batch_turn(
     events: list[TicketEvent],
@@ -342,10 +357,14 @@ def ticket_batch_turn(
     names = names or {}
     limit = DIGEST_TEXT_MAX_CHARS
     while True:
-        text = _DIGEST_HEADING + fenced_data(
-            "TICKET_EVENT",
-            _DIGEST_SOURCE,
-            _digest_body(events, names, limit, reports_to_requester=reports_to_requester),
+        text = (
+            _DIGEST_HEADING
+            + fenced_data(
+                "TICKET_EVENT",
+                _DIGEST_SOURCE,
+                _digest_body(events, names, limit, reports_to_requester=reports_to_requester),
+            )
+            + _report_duty(events, reports_to_requester)
         )
         if len(text.encode()) <= BATCH_TEXT_MAX_BYTES or limit == 0:
             break

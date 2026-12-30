@@ -678,27 +678,35 @@ async def test_a_ticket_placed_under_another_projects_ticket_tells_the_agents_co
     await board.worker.after_write(placed)
     assert board.sent.to() == [router]
     [turn] = board.sent.turns
-    assert f"placed under ticket `{parent['id']}`" in turn.text
-    assert f"project_lead_report(ticket_id=`{child['id']}`)" in turn.text
+    fence_end = turn.text.index("TICKET_EVENT>>>")
+    # The ticket's text is data inside the fence; the report duty is trusted text after it.
+    assert f"placed under ticket `{parent['id']}`" in turn.text[:fence_end]
+    assert "project_lead_report" not in turn.text[:fence_end]
+    assert turn.text[fence_end:].count(f"project_lead_report(ticket_id=`{child['id']}`)") == 1
 
 
-async def test_a_placement_under_the_same_agent_board_stays_routine(board: _Board) -> None:
+async def test_a_placement_under_the_same_agent_board_is_skipped_as_routine(
+    board: _Board, clock: list[int]
+) -> None:
     project = _agent_board(board)
-    router = board.lead(project)
     front_desk = board.session(project)
-    _, _, placed = await _placed_under(board, project, project, front_desk)
+    _, child, placed = await _placed_under(board, project, project, front_desk)
     await board.worker.after_write(placed)
-    assert router not in board.sent.to()
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
     await board.worker.run_pass()
     assert board.sent.to() == []
+    assert board.states(project, child["id"], kind="updated") == [NOTIFICATION_SKIPPED]
 
 
-async def test_a_placement_on_a_plain_board_stays_routine(board: _Board) -> None:
+async def test_a_placement_on_a_plain_board_is_skipped_as_routine(
+    board: _Board, clock: list[int]
+) -> None:
     project = board.project()
     board.lead(project)
     requester = board.project()
-    _, _, placed = await _placed_under(board, project, requester, board.lead(requester))
+    _, child, placed = await _placed_under(board, project, requester, board.lead(requester))
     await board.worker.after_write(placed)
-    assert board.sent.to() == []
+    clock[0] += notifications.BACKGROUND_DIGEST_SECONDS
     await board.worker.run_pass()
     assert board.sent.to() == []
+    assert board.states(project, child["id"], kind="updated") == [NOTIFICATION_SKIPPED]

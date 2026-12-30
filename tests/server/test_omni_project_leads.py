@@ -174,8 +174,11 @@ async def test_a_project_lead_hands_a_shared_agent_work_and_hears_its_progress(
             if session_id == deploys_lead[ORCHESTRATION_SOURCE_HEADER]
             and "placed under" in turn.text
         ]
-        assert f"placed under ticket `{parent['id']}`" in placement.text
-        assert f"project_lead_report(ticket_id=`{filed['id']}`)" in placement.text
+        # The placement's data is inside the ticket fence; the report duty is trusted text after.
+        fence_end = placement.text.index("TICKET_EVENT>>>")
+        assert f"placed under ticket `{parent['id']}`" in placement.text[:fence_end]
+        assert "project_lead_report" not in placement.text[:fence_end]
+        assert f"project_lead_report(ticket_id=`{filed['id']}`)" in placement.text[fence_end:]
 
         # Deploys' Lead moves its ticket and reports; the report reaches the Release Lead.
         failed, moved = await _call(
