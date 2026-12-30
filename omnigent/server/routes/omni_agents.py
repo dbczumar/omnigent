@@ -136,7 +136,7 @@ class ClaimThreadRequest(BaseModel):
 
 
 class RecoveryAnswerRequest(BaseModel):
-    option: Literal["start", "cancel"]
+    option: Literal["start", "retry", "cancel"]
 
 
 class SlackTagRequest(BaseModel):
@@ -943,8 +943,15 @@ def create_omni_agents_router(
         answered already, or no longer stalled, is a conflict.
         """
         from omnigent.factory.global_tasks import list_tasks
-        from omnigent.factory.recovery_asks import board_of_ask, cancel_stage
+        from omnigent.factory.recovery_asks import (
+            NOT_STARTED_CAUSE,
+            RETRY,
+            STILL_DOWN_ASK_LABEL,
+            board_of_ask,
+            cancel_stage,
+        )
         from omnigent.factory.stages import project_stages
+        from omnigent.factory.sub_tasks import STUCK_LABEL
         from omnigent.factory.ticket_routes import run_write
         from omnigent.factory.tickets import update_ticket
         from omnigent.planes.project_records import factory_settings
@@ -972,7 +979,24 @@ def create_omni_agents_router(
         project, caller, ask = await asyncio.to_thread(read)
         if body.option not in {option["id"] for option in ask["options"]}:
             raise OmnigentError("That answer isn't offered", code=ErrorCode.INVALID_INPUT)
-        if body.option == "start":
+        if body.option == RETRY:
+            workers = getattr(request.app.state, "ticket_workers", None)
+            # Lifting the flag ends the restart cycle, so the failure watch gives the worker
+            # its restarts again; starting it here doesn't wait for the watch's next pass.
+            for ref in ask["retry_ticket_ids"]:
+                await run_write(
+                    background,
+                    request,
+                    caller,
+                    update_ticket,
+                    ref["ticket_id"],
+                    remove_labels=[STUCK_LABEL, STILL_DOWN_ASK_LABEL],
+                    comment="Trying again.",
+                    audience="agents",
+                )
+                if workers is not None:
+                    await workers.reconcile(project.id, ref["ticket_id"])
+        elif body.option == "start":
             workers = getattr(request.app.state, "ticket_workers", None)
             if workers is None:
                 raise OmnigentError(
@@ -984,17 +1008,19 @@ def create_omni_agents_router(
                 await workers.reconcile(project.id, ref["ticket_id"])
         else:
             stage = cancel_stage(project)
+            # Cancel is offered only on a board with a cancelled stage, and the answer was
+            # checked against the question as read just now.
+            assert stage is not None
             first = project_stages(factory_settings(project.config)).initial_stage_id
-            for ref in ask["ticket_ids"]:
+            for ref in ask.get("cancel_ticket_ids", ask["ticket_ids"]):
                 ticket = await asyncio.to_thread(
                     factory.tickets.get_ticket, project.id, ref["ticket_id"]
                 )
-                # The router may have picked it up since the question was read.
-                if ticket is None or ticket.stage_id != first:
+                if ticket is None or ticket.stage_id == stage.id:
                     continue
-                # Cancel is offered only on a board with a cancelled stage, and the answer
-                # was checked against the question as read just now.
-                assert stage is not None
+                # The router may have picked it up since the question was read.
+                if ask["cause"]["kind"] == NOT_STARTED_CAUSE and ticket.stage_id != first:
+                    continue
                 await run_write(
                     background, request, caller, update_ticket, ref["ticket_id"], stage_id=stage.id
                 )

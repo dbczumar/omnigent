@@ -134,6 +134,7 @@ from omnigent.runner.mcp_execution_registry import (
     MCP_OPERATION_ID_PARAM,
     RUNNER_MCP_EXECUTION_DETACHED_CODE,
     RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+    RUNNER_MCP_EXECUTION_NOT_STARTED_DATA,
 )
 from omnigent.runner.routing import RunnerRouter, routing_host_id
 from omnigent.runner.session_init_protocol import build_runner_session_init_payload
@@ -349,6 +350,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
 # Lower-layer helpers (SSE builders, publishers, persistence, runner-forward
 # primitives) live in _sessions.helpers.
 from omnigent.server.routes._sessions.helpers import (
+    _MCP_RUNNER_REATTACH_GRACE_S,
     _PER_PROMPT_ELICITATION_ID_RE,
     MCP_RUNNER_UNREACHABLE_MESSAGE,
     USER_DECLINED_TOOL_CALL_MESSAGE,
@@ -19105,6 +19107,23 @@ async def _handle_mcp_tools_call(
             if role_project is not None:
                 arguments = {**arguments, "project_id": role_project}
 
+    # The approval a retry consumed, put back when the runner is told to resend.
+    consumed_approval: tuple[str, _PendingPolicyAskWrites] | None = None
+
+    def _detached_response(*, may_have_run: bool) -> Response:
+        if consumed_approval is not None:
+            elicitation_key, approved = consumed_approval
+            # Its writes already applied, so the resend must not apply them again.
+            _pending_policy_ask_writes[elicitation_key] = replace(
+                approved, state_updates=None, set_labels=None
+            )
+        return _mcp_error_response(
+            rpc_id,
+            RUNNER_MCP_EXECUTION_DETACHED_CODE,
+            RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
+            data=None if may_have_run else dict(RUNNER_MCP_EXECUTION_NOT_STARTED_DATA),
+        )
+
     if is_retry:
         # ── Retry path: user has responded to the elicitation ────────
         # Verify the opaque requestState.
@@ -19211,6 +19230,7 @@ async def _handle_mcp_tools_call(
         # Recheck after policy evaluation yields: another retry may have consumed it.
         if _pending_policy_ask_writes.pop(elicitation_id_from_state, None) is not pending:
             return _mcp_error_response(rpc_id, -32000, "Elicitation not found or already resolved")
+        consumed_approval = (elicitation_id_from_state, pending)
         # A person may have approved a different target or a more permissive mode.
         # An unrelated policy's approval still needs the locked target check.
         if scheduled_change and (
@@ -19368,10 +19388,19 @@ async def _handle_mcp_tools_call(
         # and env). We call its /mcp/execute endpoint through the same WS
         # tunnel the runner already opened to the Omnigent server at startup.
         lookup_started = time.monotonic()
-        runner_client = await _runner_client_for_mcp(
-            session_id, runner_router, conversation_store=conversation_store, request=request
+        lookup = await _runner_client_for_mcp(
+            session_id,
+            runner_router,
+            conversation_store=conversation_store,
+            request=request,
+            grace_s=_MCP_RUNNER_REATTACH_GRACE_S if operation_id is not None else None,
         )
+        runner_client = lookup.client
         if runner_client is None:
+            if operation_id is not None and lookup.reconnectable:
+                # Nothing ran. The runner holding the operation waits for its tunnel
+                # to return (dropping a half-open one) and resends the same call.
+                return _detached_response(may_have_run=False)
             return _mcp_error_response(rpc_id, -32000, MCP_RUNNER_UNREACHABLE_MESSAGE)
         # Keep the runner's own call timeout ahead of this forward after a reconnect wait.
         forward_timeout_s = max(
@@ -19408,11 +19437,9 @@ async def _handle_mcp_tools_call(
         except ConnectionError as exc:
             _logger.warning("Runner MCP execute detached: %s", exc, exc_info=True)
             if operation_id is not None:
-                return _mcp_error_response(
-                    rpc_id,
-                    RUNNER_MCP_EXECUTION_DETACHED_CODE,
-                    RUNNER_MCP_EXECUTION_DETACHED_MESSAGE,
-                )
+                # The runner may have started it; a resend of the same operation
+                # reattaches to that run instead of starting another.
+                return _detached_response(may_have_run=True)
             return _mcp_error_response(rpc_id, -32000, "Runner MCP execute failed.")
         except Exception as exc:  # noqa: BLE001
             _logger.warning("Runner MCP execute failed: %s", exc, exc_info=True)

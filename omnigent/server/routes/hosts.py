@@ -855,7 +855,7 @@ class HostListDiskStatusResponse(BaseModel):
     hosts: list[HostDiskStatusResponse] = Field(default_factory=list)
 
 
-def _host_load(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
+def host_load_view(host_registry: HostRegistry, host_id: str) -> dict[str, Any] | None:
     """A host's latest load report, or ``None`` when it hasn't reported one recently.
 
     Read-only and advisory: the fields a host didn't send are ``None``, and a host that
@@ -1129,7 +1129,7 @@ def create_hosts_router(
             conn = host_registry.get(host.host_id)
             item: dict[str, Any] = {
                 "disk_status": _disk_status(host_registry, host.host_id),
-                "load": _host_load(host_registry, host.host_id),
+                "load": host_load_view(host_registry, host.host_id),
                 "host_id": host.host_id,
                 "name": host.name,
                 "owner": host.user_id,
@@ -1208,7 +1208,7 @@ def create_hosts_router(
         server_commit = await asyncio.to_thread(running_build_commit)
         result: dict[str, Any] = {
             "disk_status": _disk_status(host_registry, host.host_id),
-            "load": _host_load(host_registry, host.host_id),
+            "load": host_load_view(host_registry, host.host_id),
             "host_id": host.host_id,
             "name": host.name,
             "owner": host.user_id,

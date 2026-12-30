@@ -139,24 +139,32 @@ export function runningTasksOf(rows: readonly GlobalTask[]): GlobalTask[] {
 export interface WorkerRef {
   sessionId: string;
   ticketId: string;
+  /** Whether the list reports that task as running, as the chip reads it. */
+  listedRunning: boolean;
 }
 
 /**
- * The worker sessions a running task can stop: its own sampled sessions and those of its
- * running sub-tasks, each with the task it was listed under. A session appears once.
+ * The sessions linked to a running task and to its running sub-tasks, each with the task it
+ * was listed under, each task's newest link first. A session linked to two of them is listed
+ * under both; the one its worker label names is its task.
  */
 export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
-  const refs = new Map<string, string>();
-  const add = (ticketId: string, sessionIds: readonly string[] | undefined) => {
-    for (const sessionId of sessionIds ?? []) {
-      if (!refs.has(sessionId)) refs.set(sessionId, ticketId);
+  const refs: WorkerRef[] = [];
+  const add = (ticket: GlobalTask, listedRunning: boolean) => {
+    for (const sessionId of ticket.worker_session_ids ?? []) {
+      refs.push({ sessionId, ticketId: ticket.id, listedRunning });
     }
   };
-  add(row.id, row.worker_session_ids);
+  add(row, row.running === true && row.state !== "done");
   for (const sub of row.sub_tasks ?? []) {
-    if (isRunningSubTask(sub)) add(sub.id, sub.worker_session_ids);
+    if (isRunningSubTask(sub)) add(sub, true);
   }
-  return [...refs].map(([sessionId, ticketId]) => ({ sessionId, ticketId }));
+  return refs;
+}
+
+/** The distinct sessions of *refs*, in order. */
+export function workerSessionIds(refs: readonly WorkerRef[]): string[] {
+  return [...new Set(refs.map((ref) => ref.sessionId))];
 }
 
 /**
@@ -166,6 +174,109 @@ export function workerSessionsOf(row: GlobalTask): WorkerRef[] {
  */
 export function isTicketWorkerOf(session: SessionLabels, ticketId: string): boolean {
   return session.labels?.[TICKET_WORKER_LABEL_KEY] === ticketId;
+}
+
+/** A linked session as the hover card reads it. */
+interface WorkerSession extends SessionLabels {
+  status: string;
+  backgroundWorkRunning?: boolean;
+  archived?: boolean;
+  createdAt: number;
+}
+
+/**
+ * Whether a session reads as working: a turn runs or waits on its background agents, or
+ * background work such as a shell outlives an idle turn on a live runner.
+ */
+export function isWorkingSession(session: WorkerSession): boolean {
+  return (
+    session.status === "running" ||
+    session.status === "waiting" ||
+    session.backgroundWorkRunning === true
+  );
+}
+
+/** A session doing a task's running work, and the task it is listed under. */
+interface RunningWorker {
+  ref: WorkerRef;
+  session: WorkerSession;
+}
+
+/**
+ * The sessions doing the running work of the tasks the list reports as running, given each
+ * session as read (absent when it isn't read). An archived session never is.
+ *
+ * A working session is, when any task it's listed under is reported running; it accounts for
+ * every such task. The list can also report a task as running while none of its sessions reads
+ * as working, e.g. when its runner's report is newer than the snapshot. Then, once all of that
+ * task's sessions are read, its newest labelled worker is: an older one was replaced. Pass
+ * `fallback: false` when the list may be stale, so no idle worker is taken.
+ */
+export function runningWorkers(
+  refs: readonly WorkerRef[],
+  sessions: ReadonlyMap<string, WorkerSession | undefined>,
+  { fallback = true }: { fallback?: boolean } = {},
+): RunningWorker[] {
+  const usable = (sessionId: string) => {
+    const session = sessions.get(sessionId);
+    return session && !session.archived ? session : undefined;
+  };
+  const found: RunningWorker[] = [];
+  const accounted = new Set<string>();
+  for (const sessionId of workerSessionIds(refs)) {
+    const session = usable(sessionId);
+    if (!session || !isWorkingSession(session)) continue;
+    const listed = refs.filter((ref) => ref.sessionId === sessionId);
+    const running = listed.filter((ref) => ref.listedRunning);
+    if (running.length === 0) continue;
+    for (const ref of running) accounted.add(ref.ticketId);
+    // Stopped under the task its worker label names, else the first running one it's under.
+    const ref = running.find((item) => isTicketWorkerOf(session, item.ticketId)) ?? running[0];
+    found.push({ ref, session });
+  }
+  if (!fallback) return found;
+  const runningTickets = new Set(
+    refs.filter((ref) => ref.listedRunning).map((ref) => ref.ticketId),
+  );
+  for (const ticketId of runningTickets) {
+    if (accounted.has(ticketId)) continue;
+    // In the task's own link order, newest first.
+    const listed = refs.filter((ref) => ref.ticketId === ticketId);
+    if (listed.some((ref) => sessions.get(ref.sessionId) === undefined)) continue;
+    const newest = listed.find((ref) => {
+      const session = usable(ref.sessionId);
+      return session !== undefined && isTicketWorkerOf(session, ticketId);
+    });
+    const session = newest && usable(newest.sessionId);
+    if (newest && session) found.push({ ref: newest, session });
+  }
+  return found;
+}
+
+/**
+ * When a running task's work started, in ms: the earliest start of the sessions doing the
+ * running work of the task and its running sub-tasks. Null when none is read yet.
+ */
+export function runningWorkStartedAt(
+  refs: readonly WorkerRef[],
+  sessions: ReadonlyMap<string, WorkerSession | undefined>,
+): number | null {
+  const starts = runningWorkers(refs, sessions).map(({ session }) => session.createdAt * 1000);
+  return starts.length ? Math.min(...starts) : null;
+}
+
+/**
+ * The sessions Stop stops: those doing a running task's work that the server labels as the
+ * worker of that task. Stopping a session ends its background work too.
+ */
+export function workersToStop(
+  refs: readonly WorkerRef[],
+  sessions: ReadonlyMap<string, WorkerSession | undefined>,
+  options: { fallback?: boolean } = {},
+): string[] {
+  return runningWorkers(refs, sessions, options).flatMap(({ ref, session }) =>
+    isTicketWorkerOf(session, ref.ticketId) ? [ref.sessionId] : [],
+  );
 }
 
 /**

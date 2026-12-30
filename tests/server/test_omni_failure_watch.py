@@ -304,17 +304,25 @@ async def test_a_killed_worker_is_restarted_and_a_repeatedly_killed_one_shows_st
     for _ in range(MAX_RESTARTS + 3):
         clock[0] += RESTART_COOLDOWN_S + 1
         await watch.check_once()
-    assert len(delivery.sent) == 1 + MAX_RESTARTS
+    # The restarts, then one notice that hands the task to the coordinator.
+    assert len(delivery.sent) == 1 + MAX_RESTARTS + 1
+    assert delivery.sent[-1][0] == lead_session
     stored = tickets.get_ticket(project_id, ticket.id)
     assert stored is not None
     keys = [label["key"] for label in stored.labels]
-    assert keys.count(STUCK_LABEL) == 1 and keys.count("needs-human") == 1
+    assert keys.count(STUCK_LABEL) == 1 and keys.count("needs-human") == 0
     kinds = [
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
-    assert kinds == ["restart", "recovered", *["restart"] * MAX_RESTARTS, "stuck"]
-    stuck = _watch_events(tickets, project_id, ticket.id)[-1]
+    assert kinds == [
+        "restart",
+        "recovered",
+        *["restart"] * MAX_RESTARTS,
+        "stuck",
+        "still_down_told",
+    ]
+    stuck = _watch_events(tickets, project_id, ticket.id)[-2]
     assert stuck.payload["text"] == (
         f"Flagged Stuck: {MAX_RESTARTS} restarts didn't help: its session failed."
     )
@@ -412,7 +420,8 @@ async def test_a_restart_limit_flag_and_its_question_lift_once_the_worker_is_bac
         )
     say(ticket_id, "Looking now.")
     await watch.check_once()
-    assert {label["key"] for label in labels_of(ticket_id)} >= {STUCK_LABEL, "needs-human"}
+    keys = {label["key"] for label in labels_of(ticket_id)}
+    assert STUCK_LABEL in keys and ("needs-human" in keys) is own_question
 
     # The worker makes progress, and a person's reply after it doesn't hold the lift back.
     say(ticket_id, "Picked it back up.", worker)
@@ -430,9 +439,9 @@ async def test_a_restart_limit_flag_and_its_question_lift_once_the_worker_is_bac
     )
     other_labels = {label["key"]: label["value"] for label in labels_of(other_id)}
     assert {key: other_labels.get(key) for key in person_flag} == person_flag
-    assert _watch_events(tickets, project_id, other_id)[-1].payload[MARKER_KEY]["kind"] == (
-        "stuck"
-    )
+    assert [
+        event.payload[MARKER_KEY]["kind"] for event in _watch_events(tickets, project_id, other_id)
+    ][-2:] == ["stuck", "still_down_told"]
 
     # A later failure starts its restarts afresh.
     conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
@@ -570,15 +579,15 @@ async def test_an_urgent_workers_first_failure_asks_a_person_while_it_restarts(
     retried = "Restarting the worker because its session failed. Try 2 of 3."
     assert (retried in lines()) is not urgent
     if urgent:
-        assert STUCK_LABEL in labels() and "needs-human" in labels()
+        # The early ask gives way to a Stuck flag for the coordinator, with no label
+        # question: the Tasks list asks the person about Urgent work in plain words.
+        assert STUCK_LABEL in labels() and "needs-human" not in labels()
         assert URGENT_ASK_LABEL not in labels()
-        stored = tickets.get_ticket(project_id, ticket.id)
-        assert stored is not None
-        assert "still down after 1 restart" in (label_value(stored, "needs-human") or "")
-        # A plain Stuck flag now, which the watch leaves for the person.
+        assert lines()[-1] == "Sent to the coordinator to retry or cancel."
+        assert [target for target, _ in delivery.sent] == [lead_session, lead_session]
         clock[0] += RESTART_COOLDOWN_S + 1
         await watch.check_once()
-        assert len(delivery.sent) == 1
+        assert len(delivery.sent) == 2
 
 
 async def _ticket_with_worker(
@@ -874,7 +883,7 @@ async def test_a_stalled_worker_that_only_runs_again_still_reaches_stuck(
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
-    assert kinds == [*["restart"] * MAX_RESTARTS, "stuck"]
+    assert kinds == [*["restart"] * MAX_RESTARTS, "stuck", "still_down_told"]
 
 
 @pytest.mark.asyncio
@@ -927,7 +936,7 @@ async def test_a_stalled_urgent_worker_that_only_runs_again_still_reaches_stuck(
         for event in _watch_events(tickets, project_id, ticket.id)
     ]
     assert kinds[0] == "urgent_asked"
-    assert kinds[-1] == "stuck"
+    assert kinds[-2:] == ["stuck", "still_down_told"]
 
 
 def _first_stage(db_uri: str, project_id: str) -> str:
@@ -3713,7 +3722,7 @@ async def test_repeated_moves_still_reach_the_restart_limit_and_flag_stuck_once(
         event.payload[MARKER_KEY]["kind"]
         for event in _watch_events(tickets, project_id, ticket_id)
     ]
-    assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck"]
+    assert kinds == ["restart", "moved"] * MAX_RESTARTS + ["stuck", "still_down_told"]
 
 
 OLD_HOST = uuid.uuid4().hex

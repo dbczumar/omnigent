@@ -12,6 +12,7 @@ import {
   NO_PROJECT,
   needsYouItemCount,
   TASK_SORT_OPTIONS,
+  tasksHeldUp,
 } from "@/pages/globalTasks/taskGrouping";
 
 function task(id: string, overrides: Partial<GlobalTask> = {}): GlobalTask {
@@ -313,6 +314,28 @@ describe("taskGrouping", () => {
         "oldest",
         "asked",
       ]);
+    });
+
+    it("asks about an agent's still-down tasks once, on the oldest, with their count", () => {
+      const stillDown: RecoveryAsk = {
+        id: "still_down:p-a",
+        question: "Scout couldn't keep its work running, so 2 tasks stopped.",
+        options: [
+          { id: "retry", label: "Try again" },
+          { id: "cancel", label: "Cancel 2 tasks" },
+        ],
+        ticket_ids: ["newer", "older"],
+        raised_at: 10,
+        cause: { kind: "still_down", agent: "Scout" },
+      };
+      const tasks = [
+        task("newer", { stuck: true, created_at: 20 }),
+        task("older", { stuck: true, created_at: 10 }),
+      ];
+      const groups = groupTasks(tasks, "state", [stillDown]);
+      expect(groups.needsYou.map((t) => t.id)).toEqual(["older"]);
+      expect(tasksHeldUp(groups.needsYou[0], groups.recoveries)).toBe(2);
+      expect(needsYouItemCount(tasks, [stillDown])).toBe(1);
     });
 
     it("leaves a done task out of its ask", () => {
