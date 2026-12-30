@@ -14,11 +14,22 @@ from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConver
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.test_factory_beta import ALICE, BOB
 from tests.server.test_factory_beta import make as beta_make
-from tests.server.test_factory_beta_mandates import _rpc, _tool_propose, _use_fake_clock
+from tests.server.test_factory_beta_mandates import (
+    _tool_propose,
+    _use_fake_clock,
+    propose_in_process,
+)
 
 make = beta_make
 
 pytestmark = pytest.mark.asyncio
+
+
+async def _propose(app: Any, session_id: str, text: str) -> str:
+    """Propose *text* as the agent's own mandate edit does; returns the tool's output."""
+    result = await propose_in_process(app, session_id, {"text": text})
+    assert not result.get("isError"), result
+    return str(result["result"]["output"])
 
 
 def _history_path(project: str) -> str:
@@ -64,7 +75,7 @@ async def test_the_agent_writes_its_mandate_and_a_manager_undoes_it(
         project, actor_user_id=None, changes={"mandate": "Help with releases."}
     )
 
-    output = await _tool_propose(client, session_id, "Help with releases and on-call.")
+    output = await _propose(app, session_id, "Help with releases and on-call.")
     assert "applies now" in output and "data for review" not in output
     # Written at once, with nothing waiting for review, and pushed to live sessions.
     assert _mandate(db_uri, project) == "Help with releases and on-call."
@@ -82,9 +93,7 @@ async def test_the_agent_writes_its_mandate_and_a_manager_undoes_it(
     assert baseline == {**baseline, "text": "Help with releases.", "via": "baseline"}
 
     # Writing the same text again changes nothing and adds no revision.
-    assert "nothing changed" in await _tool_propose(
-        client, session_id, "Help with releases and on-call."
-    )
+    assert "nothing changed" in await _propose(app, session_id, "Help with releases and on-call.")
     assert len((await client.get(_history_path(project))).json()["items"]) == 2
 
     undone = await client.post(
@@ -184,7 +193,7 @@ async def test_an_editor_level_turn_on_an_agents_project_only_proposes(
     SqlAlchemyConversationStore(db_uri).set_labels(
         session_id, {_TURN_LEVEL_CAP_LABEL: str(LEVEL_EDIT)}
     )
-    output = await _tool_propose(client, session_id, "Rewrite everything.")
+    output = await _propose(app, session_id, "Rewrite everything.")
     assert "data for review" in output
     assert _mandate(db_uri, project) == ""
     assert len(app.state.factory.beta.list_docs(project, "mandate_proposal").items) == 1
@@ -199,7 +208,7 @@ async def test_writing_the_same_mandate_pushes_nothing(
     _mark_agent(db_uri, project)
     app.state.factory.settings.update(project, actor_user_id=None, changes={"mandate": "Same."})
     pushed = _refreshes(monkeypatch)
-    assert "nothing changed" in await _tool_propose(client, session_id, "Same.")
+    assert "nothing changed" in await _propose(app, session_id, "Same.")
     assert pushed == []
     assert (await client.get(_history_path(project))).json()["items"] == []
 
@@ -220,7 +229,7 @@ async def test_a_write_racing_the_agents_records_the_text_it_really_replaced(
         return lookup(*args, **kwargs)
 
     monkeypatch.setattr(runtime, "session_identity", racing_lookup)
-    await _tool_propose(client, session_id, "The agent's.")
+    await _propose(app, session_id, "The agent's.")
     newest, replaced = (await client.get(_history_path(project))).json()["items"]
     assert newest["text"] == "The agent's."
     assert (replaced["text"], replaced["via"]) == ("Racing.", "baseline")
@@ -236,19 +245,18 @@ async def test_an_agent_write_from_a_stale_read_is_refused(
     settings = app.state.factory.settings
     settings.update(project, actor_user_id=None, changes={"mandate": "Read."})
 
-    def write(text: str, expected: str) -> Any:
+    async def write(text: str, expected: str) -> dict[str, Any]:
         arguments = {"text": text, "expected_mandate": expected}
-        params = {"name": "mandate_propose", "arguments": arguments}
-        return _rpc(client, session_id, "tools/call", params)
+        return await propose_in_process(app, session_id, arguments)
 
-    accepted = (await write("Read, then edited.", "Read.")).json()["result"]
+    accepted = await write("Read, then edited.", "Read.")
     assert not accepted.get("isError"), accepted
     assert _mandate(db_uri, project) == "Read, then edited."
 
     # A Manager's edit lands after the agent read "Read, then edited.".
     settings.update(project, actor_user_id=None, changes={"mandate": "The Manager's."})
-    refused = (await write("Edited again.", "Read, then edited.")).json()["result"]
-    assert refused["isError"] and "changed since it was read" in refused["content"][0]["text"]
+    refused = await write("Edited again.", "Read, then edited.")
+    assert refused["isError"] and "changed since it was read" in refused["result"]["output"]
     assert _mandate(db_uri, project) == "The Manager's."
     texts = [item["text"] for item in (await client.get(_history_path(project))).json()["items"]]
     assert texts == ["Read, then edited.", "Read."]

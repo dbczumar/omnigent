@@ -7,6 +7,7 @@ import {
   globalTaskKeys,
   listTasks,
 } from "@/lib/globalTasksApi";
+import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import { useNavigate } from "@/lib/routing";
 import { needsYouItemCount } from "@/pages/globalTasks/taskGrouping";
 import { isUrgent } from "@/lib/ticketPriority";
@@ -34,6 +35,7 @@ function useMyTaskList(enabled: boolean): GlobalTaskList | undefined {
       hasActiveUrgent(current.state.data?.data) ? URGENT_REFETCH_MS : NEEDS_YOU_REFETCH_MS,
     enabled,
   });
+  useTaskWorkerUpdates(globalTaskKeys.list("mine", 7), enabled ? query.data?.data : undefined);
   return enabled ? query.data : undefined;
 }
 

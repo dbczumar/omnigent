@@ -35,7 +35,12 @@ from omnigent.factory.identities import router_identity
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags, fenced_data
 from omnigent.factory.stages import project_stages
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
-from omnigent.omni_agents import agent_block
+from omnigent.omni_agents import (
+    AGENT_LIST_FOR_LEAD_TOOL_NAME,
+    LEAD_MESSAGE_TOOL_NAME,
+    LEAD_REPORT_TOOL_NAME,
+    agent_block,
+)
 from omnigent.omni_agents.scope import front_lead_scope
 from omnigent.planes.project_records import LEAD_IDENTITY_UUID, factory_settings
 from omnigent.server.auth import LEVEL_EDIT
@@ -48,9 +53,6 @@ if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime
     from omnigent.server.omni_agents import OmniAgentService
 
-AGENT_LIST_FOR_LEAD_TOOL_NAME = "project_agent_list"
-LEAD_REPORT_TOOL_NAME = "project_lead_report"
-LEAD_MESSAGE_TOOL_NAME = "project_lead_message"
 NOTE_MAX_CHARS = 1000
 MESSAGE_MAX_CHARS = 4000
 #: The automatic-turn kind reports and Omni's messages are delivered as.

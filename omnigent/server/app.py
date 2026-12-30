@@ -226,6 +226,7 @@ from omnigent.server.routes.session_policies import create_session_policies_rout
 from omnigent.server.routes.sessions import (
     CLIENT_SESSION_EVENT_TYPES,
     SessionLiveness,
+    announce_automations_changed,
     announce_hosts_changed,
     announce_projects_changed,
     create_sessions_router,
@@ -291,6 +292,7 @@ from omnigent.stores.project_store.access import (
 )
 from omnigent.stores.scheduled_task_store import ScheduledTaskStore
 from omnigent.stores.scheduled_task_store.dispatch import ScheduledTaskDispatchStore
+from omnigent.stores.scheduled_task_store.sqlalchemy_store import set_automation_change_listener
 from omnigent.stores.space_store import SpaceStore
 from omnigent.stores.user_settings_store import (
     open_user_settings_store,
@@ -4618,6 +4620,8 @@ def create_app(
     )
 
     app.state.scheduled_task_store = scheduled_task_store
+    # Every automation write flushes through the store, so this one listener announces them all.
+    set_automation_change_listener(announce_automations_changed)
     # Read when a run's session launches another, which gets the automation's policies.
     app.state.policy_store = policy_store
     app.state.proactive_provisioner = ProactiveProvisioner()

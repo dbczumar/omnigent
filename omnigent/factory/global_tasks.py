@@ -51,7 +51,8 @@ from omnigent.factory.sub_tasks import (
     sub_task_progress,
     task_ask,
 )
-from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily
+from omnigent.factory.ticket_card_status import TicketWorkers, ticket_workers
+from omnigent.factory.ticket_store import TICKET_PAGE_MAX, Ticket, TicketFamily, TicketRef
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.categories import CATEGORY_LABEL, CATEGORY_MAX_CHARS, category_key
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE
@@ -195,6 +196,11 @@ def _task_row(
         "stuck": not done
         and (stuck_reason is not None or now - ticket.updated_at >= STUCK_AFTER_SECONDS),
         "stuck_reason": None if done else stuck_reason,
+        # A session working the task right now and what it says it's doing; set for an
+        # open task the list read, from the sessions linked to it that the viewer can read.
+        "running": False,
+        "step": None,
+        "worker_session_ids": [],
     }
 
 
@@ -310,6 +316,42 @@ def _staffed_tickets(
     return staffed
 
 
+def _task_workers(
+    factory: FactoryRuntime,
+    projects: dict[str, tuple[Project, int]],
+    tickets: list[Ticket],
+    stages: dict[str, Stages],
+    user_id: str | None,
+) -> dict[tuple[str, str], TicketWorkers]:
+    """The workers of each open task, read as the board's cards read theirs: per board, a
+    fixed number of batched reads for each page of its tickets."""
+    store = factory.conversation_store
+    if store is None:
+        return {}
+    access = FactoryAccess(
+        auth_provider=None, conversation_store=store, permission_store=factory.permission_store
+    )
+    by_project: dict[str, list[str]] = {}
+    for ticket in tickets:
+        if not _stage_view(stages[ticket.project_id], ticket.stage_id)["is_complete"]:
+            by_project.setdefault(ticket.project_id, []).append(ticket.id)
+    found: dict[tuple[str, str], TicketWorkers] = {}
+    for project_id, ticket_ids in by_project.items():
+        project, level = projects[project_id]
+        caller = FactoryCaller(user_id, project, level)
+        try:
+            for start in range(0, len(ticket_ids), TICKET_PAGE_MAX):
+                links = factory.tickets.card_session_ids(
+                    project_id, ticket_ids[start : start + TICKET_PAGE_MAX]
+                )
+                for ticket_id, workers in ticket_workers(caller, access, links).items():
+                    found[(project_id, ticket_id)] = workers
+        except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+            # A board whose sessions can't be read shows its tasks as not running.
+            _logger.warning("Could not read task workers (%s)", type(exc).__name__)
+    return found
+
+
 def _with_progress(
     row: dict[str, Any],
     progress: TaskProgress | None,
@@ -418,6 +460,44 @@ def _sub_task_rows(
     return rows
 
 
+def _receiver_sub_task(
+    receiver: Ticket,
+    waiting: dict[str, Any] | None,
+    visible: dict[str, Project],
+    built: dict[tuple[str, str], dict[str, Any]],
+    levels: dict[str, int],
+    user_id: str | None,
+    now: int,
+    settings: dict[str, dict[str, Any]],
+    stages: dict[str, Stages],
+    roles: dict[str, Roles],
+) -> list[dict[str, Any]]:
+    """A hand-off's receiving ticket as its row's one sub-task, from the ticket already read.
+
+    Its question is the one the row's waiting entry already read, only when that asks on the
+    receiver itself and the viewer answers it.
+    """
+    ref = TicketRef(receiver.project_id, receiver.id)
+    sub_task = SubTask(
+        ref=ref,
+        ticket=receiver,
+        stage=None,
+        first_stage=False,
+        ask=None,
+        editable=False,
+        project=visible.get(receiver.project_id),
+    )
+    rows = _sub_task_rows([sub_task], built, levels, user_id, now, settings, stages, roles)
+    if (
+        rows
+        and (ref.project_id, ref.ticket_id) not in built
+        and waiting is not None
+        and (waiting["project_id"], waiting["ticket_id"]) == (ref.project_id, ref.ticket_id)
+    ):
+        rows[0].update(ask=copy.deepcopy(waiting["ask"]), needs_you=True, mine=True)
+    return rows
+
+
 def _builtin(block: dict[str, Any] | None) -> str | None:
     builtin = block.get("builtin") if block is not None else None
     return builtin if isinstance(builtin, str) and builtin else None
@@ -434,7 +514,7 @@ def _icon(project: Project, block: dict[str, Any] | None) -> str | None:
 def _receiving_agent(
     factory: FactoryRuntime, ticket: Ticket, hand_off: dict[str, Any], receiver: Ticket | None
 ) -> dict[str, str | None]:
-    """The avatar of the agent a task was handed to, so a row can show who has it."""
+    """The agent a task was handed to, so its row can show who has it and open its chat."""
     from omnigent.omni_agents import agent_name
     from omnigent.omni_agents.hand_offs import hand_off_delivered
 
@@ -447,7 +527,7 @@ def _receiving_agent(
     board = factory.project(board_id, refresh_gate=False) if board_id else None
     block = agent_block(board.config) if board is not None else None
     if board is None or block is None:
-        return {"agent_icon": None, "agent_builtin": None}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
     # The thread label is writable from the board: the request the server sent there proves
     # it, and before that its board is only taken when it's the agent the row names.
     trusted = (
@@ -456,8 +536,12 @@ def _receiving_agent(
         or hand_off_delivered(factory, ticket.id, thread_id)
     )
     if not trusted:
-        return {"agent_icon": None, "agent_builtin": None}
-    return {"agent_icon": _icon(board, block), "agent_builtin": _builtin(block)}
+        return {"agent_id": None, "agent_icon": None, "agent_builtin": None}
+    return {
+        "agent_id": board.id,
+        "agent_icon": _icon(board, block),
+        "agent_builtin": _builtin(block),
+    }
 
 
 def _agent_entry(project: Project, level: int, block: dict[str, Any]) -> dict[str, Any]:
@@ -668,6 +752,9 @@ def list_tasks(
         },
     )
     receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
+    receivers: dict[tuple[str, str], Ticket] = {}
+    # The viewer-answerable question down each hand-off, as its waiting entry shows it.
+    hand_off_waits: dict[tuple[str, str], dict[str, Any]] = {}
     asked_down_hand_off: set[tuple[str, str]] = set()
     for ticket in tickets:
         project, level = projects[ticket.project_id]
@@ -694,6 +781,7 @@ def list_tasks(
         if receiver is not None:
             # Re-sent or re-recorded hand-offs of one request link to one receiving ticket.
             receiver_of[(ticket.project_id, ticket.id)] = (receiver.project_id, receiver.id)
+            receivers[(ticket.project_id, ticket.id)] = receiver
         if hand_off is not None:
             hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver))
         row["hand_off"] = hand_off
@@ -718,6 +806,7 @@ def list_tasks(
             else None
         )
         if waiting is not None:
+            hand_off_waits[(ticket.project_id, ticket.id)] = waiting
             # The agent it was handed to asks the person, so their own task waits on them.
             if not row["needs_you"]:
                 # Not the row's own state: repeats of one request still show as one row.
@@ -853,8 +942,36 @@ def list_tasks(
     if category is not None:
         wanted = category_key(category)
         rows = [row for row in rows if category_key(row["category"] or "") == wanted]
+    # Only for the rows shown: the worker reads cost a few queries per board.
+    listed_keys = {(row["project_id"], row["id"]) for row in rows}
+    for key in list(listed_keys):
+        listed_keys.update(
+            (sub_task.project.id, sub_task.ticket.id)
+            for sub_task in sub_tasks.get(key, [])
+            if sub_task.ticket is not None and sub_task.project is not None
+        )
+        target = receiver_of.get(key)
+        if target is not None and target in folded:
+            listed_keys.add(target)
+    workers_of = _task_workers(
+        factory,
+        projects,
+        [ticket for ticket in tickets if (ticket.project_id, ticket.id) in listed_keys],
+        stages,
+        user_id,
+    )
+    for key, workers in workers_of.items():
+        built[key]["running"] = workers.running
+        built[key]["step"] = workers.step
+        built[key]["worker_session_ids"] = workers.session_ids
     # After every row is final, so a sub-task reads as it would listed on its own.
     attached: set[tuple[str, str]] = set()
+    # A receiver already shown as a sub-task of its own parent is never shown twice.
+    listed_sub_task_refs = {
+        (entry.ref.project_id, entry.ref.ticket_id)
+        for row in rows
+        for entry in sub_tasks.get((row["project_id"], row["id"]), [])
+    }
     for row in rows:
         row["sub_tasks"] = _sub_task_rows(
             sub_tasks.get((row["project_id"], row["id"]), []),
@@ -873,6 +990,29 @@ def list_tasks(
                 key: value for key, value in built[target].items() if key != "sub_tasks"
             }
             row["sub_tasks"].append(copy.deepcopy(receiver_row))
+        elif (
+            target is not None
+            and target not in attached
+            and target not in emitted
+            and target not in children
+            and target not in listed_sub_task_refs
+            and not row["sub_tasks"]
+        ):
+            # The receiving agent's ticket is the work the hand-off waits on, so a row with no
+            # sub-tasks of its own shows it as its one, even when it isn't the viewer's to list.
+            attached.add(target)
+            row["sub_tasks"] = _receiver_sub_task(
+                receivers[(row["project_id"], row["id"])],
+                hand_off_waits.get((row["project_id"], row["id"])),
+                visible_by_id,
+                built,
+                levels,
+                user_id,
+                now,
+                settings,
+                stages,
+                roles,
+            )
     listed = [
         (project, level)
         for project, level in projects.values()

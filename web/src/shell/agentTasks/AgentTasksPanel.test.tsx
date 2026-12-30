@@ -1119,7 +1119,7 @@ describe("AgentTasksPanel", () => {
     expect(screen.queryByTestId("agent-spend-coordination")).not.toBeInTheDocument();
   });
 
-  it("leaves the agent's own name off its rows, naming any other agent", async () => {
+  it("names the agent on its own rows as well as any other agent's", async () => {
     renderPanel([
       task({
         id: "t-own",
@@ -1146,7 +1146,7 @@ describe("AgentTasksPanel", () => {
     const other = screen.getByTestId("global-task-t-other");
     expect(other.getAttribute("title")).toMatch(/^Waiting on the build\./);
     expect(screen.getByTestId("task-row-agent-t-other")).toHaveAttribute("title", "Deploys");
-    expect(screen.getByTestId("task-row-agent-t-own")).not.toHaveAttribute("title");
+    expect(screen.getByTestId("task-row-agent-t-own")).toHaveAttribute("title", "Omni");
   });
 
   it("shows the agent its own task was handed to in the agent cell", async () => {

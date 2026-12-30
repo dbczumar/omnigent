@@ -40,6 +40,30 @@ describe("openGlobalTask", () => {
     expect(takeNextAgentThreadFocus("agent-1", Date.now())).toBeNull();
   });
 
+  it("opens the chat of the agent a task was handed to, the one its row names", async () => {
+    vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "conv_2" } as never);
+    const navigate = vi.fn();
+    const handed = {
+      ...TASK,
+      agent: "Agent board",
+      hand_off: { agent: "Tester", agent_id: "agent-2", since: 0, started: true, stalled: false },
+    } as GlobalTask;
+    await openGlobalTask(handed, navigate);
+    expect(vi.mocked(getOmniAgentThread)).toHaveBeenCalledWith("agent-2");
+    expect(navigate).toHaveBeenCalledWith("/c/conv_2");
+  });
+
+  it("opens a handed-off task on its board when the receiving agent's id isn't known", async () => {
+    const navigate = vi.fn();
+    const handed = {
+      ...TASK,
+      hand_off: { agent: "Tester", since: 0, started: null, stalled: false },
+    } as GlobalTask;
+    await openGlobalTask(handed, navigate);
+    expect(getOmniAgentThread).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(`/projects/p-board/T-${TASK.number}`);
+  });
+
   it("focuses the existing thread directly", async () => {
     vi.mocked(getOmniAgentThread).mockResolvedValue({ conversation_id: "conv_1" } as never);
     const navigate = vi.fn();

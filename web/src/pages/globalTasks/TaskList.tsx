@@ -7,6 +7,7 @@ import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
+import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
   approvalWait,
   askKey,
@@ -25,6 +26,7 @@ import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
+import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import {
   type GroupBy,
@@ -48,12 +50,15 @@ const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {
-  return useQuery({
-    queryKey: globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" }),
+  const queryKey = globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" });
+  const query = useQuery({
+    queryKey,
     queryFn: ({ signal }) => listTasks(scope as TaskListScope, signal),
     enabled: scope != null,
     refetchInterval: TASK_LIST_REFETCH_MS,
   });
+  useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  return query;
 }
 
 /** Per-row additions a host passes in, so every list renders the same row. */
@@ -63,8 +68,6 @@ export interface TaskRowContext {
   requesterOf?: (task: GlobalTask) => string | null;
   /** More about the task for the row's hover, such as an agent's task cost. */
   extraOf?: (task: GlobalTask) => string | null;
-  /** The agent whose list this is: its rows leave the agent cell empty. */
-  listAgentId?: string | null;
   /** Whether a worker on the task has a turn running; the list reads it for its rows. */
   workingOf?: (task: GlobalTask) => boolean;
   /** The question a stalled task is answered through; the list reads it for its rows. */
@@ -525,14 +528,7 @@ export function TaskRow({
   /** How many levels down a sub-task row is; each indents it, the right columns stay put. */
   depth?: number;
 }) {
-  const {
-    viewerId = null,
-    requesterOf,
-    extraOf,
-    listAgentId = null,
-    workingOf,
-    recoveryOf,
-  } = context;
+  const { viewerId = null, requesterOf, extraOf, workingOf, recoveryOf } = context;
   // A stall waits on the requester: its question, and its answers, are the row's.
   const recovery = task.state === "done" ? null : (recoveryOf?.(task) ?? null);
   // Each question is answered on the ticket that asks it: the task, or one of its sub-tasks.
@@ -555,13 +551,7 @@ export function TaskRow({
   const recoveryChanged = useChangedWhileOpen(recovery?.question ?? null, replyOpen);
   const overdue = isOverdue(task);
   const state = rowState(task, needsYou);
-  // The list's own agent isn't repeated; its cell stays empty.
-  const onListAgent =
-    listAgentId != null &&
-    (task.agent_id ? task.agent_id === listAgentId : task.project_id === listAgentId);
-  // A task the list's agent handed on shows who has it now.
-  const handedTo = onListAgent ? (task.hand_off ?? null) : null;
-  const agentName = handedTo ? handedTo.agent : onListAgent ? null : (task.agent ?? null);
+  const agent = currentAgentOf(task);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
@@ -657,19 +647,15 @@ export function TaskRow({
           <span
             // On a narrow list's second line an empty cell takes no room.
             className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
-            title={agentName ?? undefined}
+            title={agent.name ?? undefined}
             data-testid={`task-row-agent-${task.id}`}
           >
-            {agentName && (
-              <AgentMark
-                icon={handedTo ? handedTo.agent_icon : task.agent_icon}
-                builtin={handedTo ? handedTo.agent_builtin : task.agent_builtin}
-                className="size-[15px]"
-              />
+            {agent.name && (
+              <AgentMark icon={agent.icon} builtin={agent.builtin} className="size-[15px]" />
             )}
           </span>
           <span
-            className="text-right text-sm whitespace-nowrap text-foreground-tertiary tabular-nums"
+            className="text-right text-sm whitespace-nowrap text-muted-foreground tabular-nums"
             title={formatWhenFull(moved) || undefined}
             data-testid={`task-row-when-${task.id}`}
           >
@@ -727,7 +713,7 @@ export function TaskRow({
             </div>
             {moreQuestions > 0 && !replyOpen && (
               <span
-                className="shrink-0 text-sm whitespace-nowrap text-foreground-tertiary tabular-nums @max-[640px]:hidden"
+                className="shrink-0 text-sm whitespace-nowrap text-muted-foreground tabular-nums @max-[640px]:hidden"
                 data-testid={`task-row-more-questions-${task.id}`}
               >
                 +{moreQuestions} more
