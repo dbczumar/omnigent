@@ -20,6 +20,7 @@ import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
 import { AgentTransfer, showsAgentTransfer } from "@/pages/AgentTransfer";
 import { SettingsGroup } from "@/components/SettingsGroup";
+import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -40,6 +41,7 @@ import {
   WRAPPER_LABEL_KEY,
 } from "@/lib/nativeCodingAgents";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/routing";
+import { MANDATE_PREVIEW_CLASS } from "@/projectHome/mandateText";
 import {
   agentDestination,
   OMNI_AGENTS_QUERY_KEY,
@@ -459,12 +461,23 @@ function AgentSettings({ agent }: { agent: OmniAgent }) {
           </p>
         ) : instructionsMode === "mandate" ? (
           <div className="flex flex-col items-start gap-3">
-            <p
-              className="max-h-64 w-full overflow-auto text-ui whitespace-pre-wrap"
+            <div
+              className="max-h-64 w-full overflow-auto break-words text-ui"
               data-testid="agent-settings-mandate"
             >
-              {mandate || <span className="text-muted-foreground">No instructions yet.</span>}
-            </p>
+              {mandate.trim() ? (
+                <FilePathAwareMessageResponse
+                  mode="static"
+                  breaks
+                  literalHtml
+                  className={MANDATE_PREVIEW_CLASS}
+                >
+                  {mandate}
+                </FilePathAwareMessageResponse>
+              ) : (
+                <span className="text-muted-foreground">No instructions yet.</span>
+              )}
+            </div>
             {canEdit && (
               <Button size="sm" variant="outline" onClick={() => setDialog("mandate")}>
                 Edit instructions
