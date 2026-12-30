@@ -143,6 +143,22 @@ async def test_tasks_list_narrows_to_one_board(server: Any, db_uri: str) -> None
 
 
 @pytest.mark.asyncio
+async def test_tasks_list_times_its_steps(server: Any, db_uri: str) -> None:  # noqa: F811
+    """Which step of the list is slow depends on the deployed data, so the response says."""
+    client, _provider, _app = await server("factory")
+    project = await _project(client, db_uri)
+    await _file(client, project, "Fix the export", AS_ALICE)
+
+    listed = await client.get("/v1/factory/tasks", headers=AS_ALICE)
+    assert listed.status_code == 200, listed.text
+    steps = dict(
+        entry.strip().split(";dur=") for entry in listed.headers["server-timing"].split(",")
+    )
+    assert {"projects", "tickets", "rows", "workers"} <= steps.keys(), steps
+    assert all(value.isdigit() for value in steps.values()), steps
+
+
+@pytest.mark.asyncio
 async def test_tasks_list_carries_each_tickets_priority(server: Any, db_uri: str) -> None:  # noqa: F811
     """The Tasks lists sort and mark by priority, so each row names its level."""
     client, _provider, _app = await server("factory")

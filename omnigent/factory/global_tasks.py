@@ -18,10 +18,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import time
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 
 from omnigent.db.utils import now_epoch
 from omnigent.entities import Project
@@ -660,6 +661,29 @@ def _visible_entry(visible: list[tuple[Project, int]], ticket: Ticket) -> tuple[
     return next(entry for entry in visible if entry[0].id == ticket.project_id)
 
 
+class ListPhases:
+    """Seconds each step of one Tasks list took, for its response's Server-Timing header.
+
+    The list's cost depends on the boards' data and the database's distance, so only the
+    deployed app shows which step is slow.
+    """
+
+    def __init__(self) -> None:
+        self.seconds: dict[str, float] = {}
+        self._since = time.perf_counter()
+
+    def mark(self, name: str) -> None:
+        """Add the time since the previous mark to *name*'s total."""
+        now = time.perf_counter()
+        self.seconds[name] = self.seconds.get(name, 0.0) + now - self._since
+        self._since = now
+
+    def header(self) -> str:
+        return ", ".join(
+            f"{name};dur={seconds * 1000:.0f}" for name, seconds in self.seconds.items()
+        )
+
+
 #: The agent chat's task filters, for one agent's board.
 AgentTaskFilter = Literal["mine", "projects", "all"]
 
@@ -673,6 +697,7 @@ def list_tasks(
     project_id: str | None = None,
     agent_filter: AgentTaskFilter | None = None,
     category: str | None = None,
+    phases: ListPhases | None = None,
 ) -> dict[str, Any]:
     """The caller's Tasks list: one ticket read across all their projects.
 
@@ -698,9 +723,11 @@ def list_tasks(
     """
     if agent_filter is not None and project_id is None:
         raise OmnigentError("A task filter needs a project", code=ErrorCode.INVALID_INPUT)
+    phases = phases or ListPhases()
     reads = _ListReads(factory)
     factory = cast(FactoryRuntime, reads)
     visible = factory.task_projects(user_id)
+    phases.mark("projects")
     if project_id is not None and all(project.id != project_id for project, _level in visible):
         # A board shared past the first shared page is still the one the caller asked for.
         visible.extend(factory.visible_projects(user_id, [project_id]).values())
@@ -749,6 +776,7 @@ def list_tasks(
         limit=TASKS_READ_MAX,
     )
     truncated = len(recent) >= TASKS_READ_MAX
+    phases.mark("tickets")
     if linked is not None:
         recent = sorted([*recent, linked], key=lambda entry: -entry[0].updated_at)
     tickets = [ticket for ticket, _family in recent]
@@ -776,10 +804,13 @@ def list_tasks(
     for project_id, ticket_ids in asked.items():
         for ticket_id, event in factory.tickets.card_asks(project_id, ticket_ids).items():
             asks[(project_id, ticket_id)] = event
+    phases.mark("asks")
     staffed = _staffed_tickets(factory, tickets, stages)
+    phases.mark("staffed")
     progress, sub_tasks, children = _task_progress(
         factory, projects, tickets, families, settings, asks
     )
+    phases.mark("progress")
     levels = {project.id: level for project, level in visible}
     visible_by_id = {project.id: project for project, _level in visible}
     agents_by_name: dict[str, list[Project]] = {}
@@ -825,6 +856,7 @@ def list_tasks(
             if agent_block(projects[ticket.project_id][0].config) is not None
         },
     )
+    phases.mark("approvals")
     receiver_of: dict[tuple[str, str], tuple[str, str]] = {}
     receivers: dict[tuple[str, str], Ticket] = {}
     # The viewer-answerable question down each hand-off, as its waiting entry shows it.
@@ -845,8 +877,10 @@ def list_tasks(
             (ticket.project_id, ticket.id) in staffed,
         )
         row["via"] = via.get(ticket.project_id)
+        phases.mark("rows")
         receiver = None if row["state"] == "done" else linked_receiver(factory, ticket)
         asking = asking_of(factory, receiver) if receiver is not None else None
+        phases.mark("receivers")
         # A finished task's hand-off is history: no progress or stall to read, only who did it,
         # so its row keeps naming that agent.
         hand_off = (
@@ -873,6 +907,7 @@ def list_tasks(
             row["stuck_reason"] = hand_off_stall_reason(
                 hand_off["agent"], now - hand_off_sent_at(ticket)
             )
+        phases.mark("hand_offs")
         row["task_project"] = _task_project(ticket, visible_by_id)
         _with_progress(
             row,
@@ -886,6 +921,7 @@ def list_tasks(
             if hand_off is not None and hand_off["asking"] is not None
             else None
         )
+        phases.mark("waits")
         if waiting is not None:
             hand_off_waits[(ticket.project_id, ticket.id)] = waiting
             # The agent it was handed to asks the person, so their own task waits on them.
@@ -918,6 +954,7 @@ def list_tasks(
             budget=budgets.get(ticket.project_id),
         )
         built[(ticket.project_id, ticket.id)] = row
+    phases.mark("rows")
     # A sub-task that's the viewer's makes its task theirs too.
     for key in children:
         parent = families[key].parent
@@ -945,7 +982,9 @@ def list_tasks(
         parent = families[key].parent
         assert parent is not None
         parents[key] = (parent.project_id, parent.ticket_id)
+    phases.mark("rows")
     recovery_asks = not_started_asks(factory, projects, built, children, user_id, parents=parents)
+    phases.mark("recovery_asks")
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -1040,12 +1079,14 @@ def list_tasks(
         target = receiver_of.get(key)
         if target is not None and target in folded:
             listed_keys.add(target)
+    phases.mark("rows")
     workers_of = _task_workers(
         factory,
         [ticket for ticket in tickets if (ticket.project_id, ticket.id) in listed_keys],
         stages,
         user_id,
     )
+    phases.mark("workers")
     for key, workers in workers_of.items():
         built[key]["running"] = workers.running
         built[key]["step"] = workers.step
@@ -1099,6 +1140,7 @@ def list_tasks(
                 stages,
                 roles,
             )
+    phases.mark("sub_tasks")
     listed = [
         (project, level)
         for project, level in projects.values()
@@ -1134,6 +1176,7 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
     @router.get("/factory/tasks")
     async def get_tasks(
         request: Request,
+        response: Response,
         show: Literal["mine", "all"] = "mine",
         done_days: int = Query(default=7, ge=0, le=365),
         project: str | None = Query(default=None, min_length=1, max_length=64),
@@ -1143,7 +1186,8 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
         """Tickets across every Factory project the caller can see, for the Tasks page."""
         user_id = require_user(request, access.auth_provider)
         factory = available_factory(request)
-        return await asyncio.to_thread(
+        phases = ListPhases()
+        listed = await asyncio.to_thread(
             list_tasks,
             factory,
             user_id,
@@ -1152,6 +1196,9 @@ def create_global_tasks_router(access: FactoryAccess) -> APIRouter:
             project_id=project,
             agent_filter=task_filter,
             category=category,
+            phases=phases,
         )
+        response.headers["Server-Timing"] = phases.header()
+        return listed
 
     return router
