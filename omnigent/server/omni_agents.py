@@ -25,6 +25,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import logging
+import threading
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
@@ -79,6 +80,11 @@ ICON_CHOSEN_KEY = "icon_chosen"
 #: Block key holding when the New agent composer started this agent ahead of its first
 #: message, so Claude is up by send; cleared once it's sent or discarded unused.
 WARM_KEY = "warm_at"
+#: Block key set when the server named a new agent from its first message, until the agent's
+#: own first turn introduces it, which then seeds only its instructions.
+NAMED_AT_SEND_KEY = "named_at_send"
+#: Orders a new agent's naming at send against its own introduction, so only the first names it.
+_naming_lock = threading.Lock()
 _NEW_AGENT_NAME_ATTEMPTS = 20
 DESCRIPTION_MAX_CHARS = 500
 INSTRUCTIONS_MAX_CHARS = 16_000
@@ -172,6 +178,8 @@ class OmniAgent:
     unnamed: bool = False
     #: When the composer started it ahead of its first message; ``None`` once sent.
     warm_at: int | None = None
+    #: Named by the server from its first message, and its own first turn hasn't run yet.
+    named_at_send: bool = False
     #: The caller's access: ``"owner"``, or what the agent's shares give them.
     access: str = "owner"
     #: The optional monthly spend limit, in micro-dollars; ``None`` means no limit.
@@ -205,6 +213,11 @@ class OmniAgent:
     @property
     def shared(self) -> bool:
         return self.access != "owner"
+
+    @property
+    def awaiting_introduction(self) -> bool:
+        """Its own first turn hasn't introduced it yet, so that turn seeds its instructions."""
+        return self.unnamed or self.named_at_send
 
     @property
     def name(self) -> str:
@@ -258,6 +271,7 @@ class OmniAgent:
             opened=block.get("opened") is True,
             unnamed=block.get(UNNAMED_KEY) is True,
             warm_at=warm_at if type(warm_at := block.get(WARM_KEY)) is int else None,
+            named_at_send=block.get(NAMED_AT_SEND_KEY) is True,
             monthly_limit_micros=limit if type(limit) is int and limit > 0 else None,
             deleted=deleted if isinstance(deleted := block.get("deleted"), dict) else None,
             transfer=_pending_transfer(block.get(TRANSFER_KEY)),
@@ -694,17 +708,65 @@ class OmniAgentService:
         """Set the name, icon and description an agent chose for itself, as *user_id*.
 
         Its first naming also ends its "New agent" placeholder, keeping a name or icon its
-        person picked before the first message.
+        person picked before the first message. An agent named at send keeps that name,
+        icon and description through this first introduction.
         """
         _check_icon(icon)
-        current = self.get(user_id, agent_id)
-        if current is None:
-            return None
+        with _naming_lock:
+            current = self.get(user_id, agent_id)
+            if current is None:
+                return None
+            if current.named_at_send and not current.unnamed:
+                # Named from its first message already, and that name is final.
+                return self._set_flags(user_id, current, **{NAMED_AT_SEND_KEY: None})
+            return self._name(user_id, current, name=name, icon=icon, description=description)
+
+    def name_at_send(
+        self,
+        user_id: str | None,
+        agent_id: str,
+        *,
+        name: str,
+        icon: str,
+        description: str,
+    ) -> OmniAgent | None:
+        """Name a new agent from its first message, unless it has introduced itself already.
+
+        The name is final: the agent's own first turn then seeds only its instructions.
+        Returns ``None`` when there was nothing to name.
+        """
+        _check_icon(icon)
+        with _naming_lock:
+            current = self.get(user_id, agent_id)
+            if current is None or not current.unnamed or current.builtin is not None:
+                return None
+            # Flagged in the same write that ends the placeholder, so no turn sees it named
+            # without the flag that keeps its introduction from renaming it.
+            return self._name(
+                user_id,
+                current,
+                name=name,
+                icon=icon,
+                description=description,
+                extra_flags={NAMED_AT_SEND_KEY: True},
+            )
+
+    def _name(
+        self,
+        user_id: str | None,
+        current: OmniAgent,
+        *,
+        name: str,
+        icon: str,
+        description: str,
+        extra_flags: dict[str, Any] | None = None,
+    ) -> OmniAgent | None:
+        """End *current*'s placeholder, keeping a name or icon its person picked."""
         block = agent_block(current.project) or {}
         keep_name = current.unnamed and block.get(NAME_CHOSEN_KEY) is True
         keep_icon = current.unnamed and block.get(ICON_CHOSEN_KEY) is True
         agent = self.update(
-            user_id, agent_id, name=None if keep_name else name, description=description
+            user_id, current.id, name=None if keep_name else name, description=description
         )
         if agent is None:
             return None
@@ -713,6 +775,7 @@ class OmniAgentService:
             NAME_CHOSEN_KEY: None,
             ICON_CHOSEN_KEY: None,
             WARM_KEY: None,
+            **(extra_flags or {}),
         }
         if not keep_icon:
             flags["icon"] = icon
