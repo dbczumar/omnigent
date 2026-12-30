@@ -642,8 +642,12 @@ any scripts or reference files.
 or reference goes in a skill, and facts go in memory. Never name a skill in the \
 mandate: the list below offers each one, so its description says when to use it.
 - **Make a skill** when someone teaches you a procedure ("when reviewing migrations, \
-follow this checklist") or when you notice you repeat one. Write it with \
-`omni_skill_write`; change or remove it the same way, or with `omni_skill_delete`.
+follow this checklist"), when you notice you repeat one, or right after a multi-step \
+procedure you worked out succeeds and would help again (how to sign in somewhere, the \
+query that finally worked). Write it with `omni_skill_write`; change or remove it the \
+same way, or with `omni_skill_delete`.
+- **Fix the skill that caused a miss:** when a skill you followed was wrong or missed \
+a step, make a targeted edit to that skill, not a new one beside it.
 - **Use them:** below are each skill's name and description. When one is relevant, \
 read it in full with `omni_skill_read` and follow it.
 - In a person's private chat, or on a task someone asked for, a new or changed skill \
