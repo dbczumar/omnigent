@@ -126,9 +126,14 @@ vi.mock("@/hooks/useSession", async (importOriginal) => ({
     .sessionQueryOptions,
   useSession: () => ({ session: sourceSnapshot.current, isLoading: false, error: null }),
 }));
+// The caller's automations, whose agents the Agent picker lists first; none unless a test adds some.
+const recentAutomations = vi.hoisted(() => ({
+  current: [] as { omniAgentId: string; createdAt: number; updatedAt: number }[],
+}));
 vi.mock("@/hooks/useScheduledTasks", () => ({
   useCreateScheduledTask: vi.fn(),
   useUpdateScheduledTask: vi.fn(),
+  useScheduledTasks: () => ({ data: recentAutomations.current }),
 }));
 // The Workflow field lists the user's saved workflows; none unless a test adds some.
 const savedWorkflowsList = vi.hoisted(() => ({
@@ -384,12 +389,20 @@ const AGENTS: AvailableAgent[] = [
 const mutateAsync = vi.fn();
 const updateMutateAsync = vi.fn();
 
+/** Today at `hour`:`minute`, local time. */
+function atToday(hour: number, minute: number): Date {
+  const now = new Date();
+  now.setHours(hour, minute, 0, 0);
+  return now;
+}
+
 beforeEach(() => {
   automationAgents.current = [];
+  recentAutomations.current = [];
   policyRegistry.current = [ASK_GUARD];
   policyRegistry.failed = false;
-  // A new draft starts at a random minute; 0 keeps the 9:00 default these tests assume.
-  vi.spyOn(Math, "random").mockReturnValue(0);
+  // A new draft starts at the next whole hour; 8:17 today keeps the 9:00 these tests assume.
+  vi.useFakeTimers({ toFake: ["Date"], now: atToday(8, 17) });
   gitWorkspace.available = true;
   gitWorkspace.checking = false;
   gitWorkspace.path = "/home/me/repo";
@@ -2511,14 +2524,14 @@ describe("CreateScheduledTaskDialog submit", () => {
   });
 
   it("typing a non-quarter-hour time flows into the submitted RRULE", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.setSystemTime(atToday(14, 42));
     render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} />, {
-      info: { features: { automations_v2: true, automation_random_minute: true } },
+      info: { features: { automations_v2: true } },
     });
     fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "T" } });
     fireEvent.change(screen.getByTestId("task-prompt-input"), { target: { value: "P" } });
     const time = screen.getByLabelText("Time", { exact: true });
-    expect(time).toHaveValue("09:30 AM");
+    expect(time).toHaveValue("03:00 PM");
     await userEvent.click(time);
     expect(time).toHaveFocus();
     expect(screen.getByTestId("schedule-time-picker")).toBeVisible();
@@ -8056,11 +8069,11 @@ describe("creating an automation from a session", () => {
   });
 
   it("saves the session as the source, allows empty instructions, and runs where the session ran", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.setSystemTime(atToday(14, 42));
     const onCreated = vi.fn();
     renderFromSession({
       onCreated,
-      info: { features: { automations_v2: true, automation_random_minute: true } },
+      info: { features: { automations_v2: true } },
     });
 
     expect(screen.getByTestId("create-scheduled-task-submit")).toBeEnabled();
@@ -8071,8 +8084,8 @@ describe("creating an automation from a session", () => {
       prompt: "",
       hostId: "host_1",
       workspace: "/home/me/repo",
-      // A new draft starts at its drawn minute.
-      rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30",
+      // A new draft starts at the next whole hour.
+      rrule: "FREQ=DAILY;BYHOUR=15;BYMINUTE=0",
     });
     expect(input).not.toHaveProperty("sessionMode");
     expect(input).not.toHaveProperty("executionTarget");
@@ -9824,25 +9837,20 @@ describe("CreateScheduledTaskDialog overlap mode", () => {
   });
 });
 
-describe("a new automation's random minute", () => {
+describe("a new automation's start time", () => {
   const AUTOMATION_INFO = {
     scheduled_task_session_modes: true,
     scheduled_task_subhour: true,
     automation_trigger_poll_minutes: 30,
-    features: { automations_v2: true, session_orchestration: true, automation_random_minute: true },
+    features: { automations_v2: true, session_orchestration: true },
   } satisfies Partial<ServerInfo>;
-  const withRandomMinute = (enabled: boolean) => ({
-    ...AUTOMATION_INFO,
-    features: { ...AUTOMATION_INFO.features, automation_random_minute: enabled },
-  });
   const timeField = () => screen.getByLabelText("Time", { exact: true });
 
   function renderCreate(
     props: Partial<React.ComponentProps<typeof CreateScheduledTaskDialog>> = {},
-    info: Partial<ServerInfo> = AUTOMATION_INFO,
   ) {
     const view = render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} {...props} />, {
-      info,
+      info: AUTOMATION_INFO,
     });
     fireEvent.change(screen.getByLabelText("Automation title"), { target: { value: "Review" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), {
@@ -9867,72 +9875,61 @@ describe("a new automation's random minute", () => {
   }
 
   it.each([
-    { enabled: true, random: 0, shown: "09:00 AM", minute: 0 },
-    { enabled: true, random: 0.5, shown: "09:30 AM", minute: 30 },
-    { enabled: true, random: 0.999, shown: "09:59 AM", minute: 59 },
-    { enabled: false, random: 0.5, shown: "09:00 AM", minute: 0 },
+    { now: [8, 17], shown: "09:00 AM", summary: "9:00 AM", hour: 9 },
+    { now: [14, 42], shown: "03:00 PM", summary: "3:00 PM", hour: 15 },
+    { now: [14, 0], shown: "03:00 PM", summary: "3:00 PM", hour: 15 },
+    { now: [23, 40], shown: "12:00 AM", summary: "12:00 AM", hour: 0 },
   ])(
-    "starts at $shown when automation_random_minute is $enabled and Math.random() returns $random",
-    async ({ enabled, random, shown, minute }) => {
-      vi.spyOn(Math, "random").mockReturnValue(random);
-      renderCreate({}, withRandomMinute(enabled));
+    "starts at the top of the next hour ($shown at $now)",
+    async ({ now: [hour, minute], shown, summary, hour: savedHour }) => {
+      vi.setSystemTime(atToday(hour, minute));
+      renderCreate();
       expect(timeField()).toHaveValue(shown);
       expect(screen.getByTestId("task-schedule-trigger")).toHaveTextContent(
-        `Every day at 9:${String(minute).padStart(2, "0")} AM`,
+        `Every day at ${summary}`,
       );
-      expect(await submittedRule()).toBe(`FREQ=DAILY;BYHOUR=9;BYMINUTE=${minute}`);
+      expect(await submittedRule()).toBe(`FREQ=DAILY;BYHOUR=${savedHour};BYMINUTE=0`);
     },
   );
 
-  it("keeps the draft's minute through re-renders and frequency changes", async () => {
-    // A second draw would show :54.
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValue(0.9);
+  it("keeps the draft's time through re-renders, the clock and frequency changes", async () => {
+    vi.setSystemTime(atToday(14, 42));
     const { rerender } = renderCreate();
-    expect(timeField()).toHaveValue("09:30 AM");
+    expect(timeField()).toHaveValue("03:00 PM");
+    vi.setSystemTime(atToday(16, 5));
     rerender(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} />);
-    expect(timeField()).toHaveValue("09:30 AM");
+    expect(timeField()).toHaveValue("03:00 PM");
     selectSchedulePreset("Every hour");
-    expect(screen.getByLabelText("Minute of the hour")).toHaveValue(30);
+    expect(screen.getByLabelText("Minute of the hour")).toHaveValue(0);
     selectSchedulePreset("Every weekday");
-    expect(timeField()).toHaveValue("09:30 AM");
-    expect(await submittedRule()).toBe("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=30");
+    expect(timeField()).toHaveValue("03:00 PM");
+    expect(await submittedRule()).toBe("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=15;BYMINUTE=0");
   });
 
-  it("picks a new minute for each new draft", () => {
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValue(0.25);
+  it("picks the hour again for each new draft", () => {
+    vi.setSystemTime(atToday(8, 17));
     const { rerender } = renderCreate();
-    expect(timeField()).toHaveValue("09:30 AM");
+    expect(timeField()).toHaveValue("09:00 AM");
     rerender(<CreateScheduledTaskDialog open={false} onOpenChange={vi.fn()} />);
+    vi.setSystemTime(atToday(14, 42));
     rerender(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} />);
-    expect(timeField()).toHaveValue("09:15 AM");
+    expect(timeField()).toHaveValue("03:00 PM");
   });
 
-  it.each([
-    { enabled: true, shown: "09:30 AM" },
-    { enabled: false, shown: "09:00 AM" },
-  ])(
-    "keeps the draft's minute when a trigger draft switches to Schedule (feature on: $enabled)",
-    async ({ enabled, shown }) => {
-      vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValue(0.9);
-      const dialog = (on: boolean) => (
-        <CapabilitiesProvider info={{ ...SERVER_INFO_OFFLINE_FALLBACK, ...withRandomMinute(on) }}>
-          <CreateScheduledTaskDialog open onOpenChange={vi.fn()} initialTrigger="slack" />
-        </CapabilitiesProvider>
-      );
-      const { rerender } = render(dialog(enabled));
-      // The draft's first settled /v1/info decides; a later answer doesn't draw again.
-      rerender(dialog(!enabled));
-      rerender(dialog(enabled));
-      await chooseTriggerType("Schedule");
-      expect(timeField()).toHaveValue(shown);
-      await chooseTriggerType("Slack");
-      await chooseTriggerType("Schedule");
-      expect(timeField()).toHaveValue(shown);
-    },
-  );
+  it("keeps the draft's time when a trigger draft switches to Schedule", async () => {
+    vi.setSystemTime(atToday(14, 42));
+    render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} initialTrigger="slack" />, {
+      info: AUTOMATION_INFO,
+    });
+    vi.setSystemTime(atToday(16, 5));
+    await chooseTriggerType("Schedule");
+    expect(timeField()).toHaveValue("03:00 PM");
+    await chooseTriggerType("Slack");
+    await chooseTriggerType("Schedule");
+    expect(timeField()).toHaveValue("03:00 PM");
+  });
 
   it("keeps the polling interval when a schedule draft switches back to Slack", async () => {
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValue(0.9);
     render(<CreateScheduledTaskDialog open onOpenChange={vi.fn()} initialTrigger="slack" />, {
       info: AUTOMATION_INFO,
     });
@@ -9948,43 +9945,24 @@ describe("a new automation's random minute", () => {
 
   it.each([
     {
-      enabled: true,
-      preset: "Every day",
-      field: "Time",
-      value: "9:00 AM",
-      rule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
-    },
-    {
-      enabled: true,
-      preset: "Every hour",
-      field: "Minute of the hour",
-      value: "5",
-      rule: "FREQ=HOURLY;BYMINUTE=5",
-    },
-    {
-      enabled: false,
       preset: "Every day",
       field: "Time",
       value: "5:07 PM",
       rule: "FREQ=DAILY;BYHOUR=17;BYMINUTE=7",
     },
     {
-      enabled: false,
       preset: "Every hour",
       field: "Minute of the hour",
       value: "5",
       rule: "FREQ=HOURLY;BYMINUTE=5",
     },
-  ])(
-    "saves the $field the user enters ($value) with automation_random_minute $enabled",
-    async ({ enabled, preset, field, value, rule }) => {
-      vi.spyOn(Math, "random").mockReturnValue(0.5);
-      renderCreate({}, withRandomMinute(enabled));
-      selectSchedulePreset(preset);
-      fireEvent.change(screen.getByLabelText(field, { exact: true }), { target: { value } });
-      expect(await submittedRule()).toBe(rule);
-    },
-  );
+  ])("saves the $field the user enters ($value)", async ({ preset, field, value, rule }) => {
+    vi.setSystemTime(atToday(14, 42));
+    renderCreate();
+    selectSchedulePreset(preset);
+    fireEvent.change(screen.getByLabelText(field, { exact: true }), { target: { value } });
+    expect(await submittedRule()).toBe(rule);
+  });
 
   it.each([
     {
@@ -10000,9 +9978,9 @@ describe("a new automation's random minute", () => {
       rule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
     },
   ])(
-    "keeps the minute of a schedule the new automation opens with ($initialSchedule)",
+    "keeps the time of a schedule the new automation opens with ($initialSchedule)",
     async ({ initialSchedule, replaceWith, shown, rule }) => {
-      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      vi.setSystemTime(atToday(14, 42));
       renderCreate({ initialSchedule });
       if (replaceWith !== null) selectSchedulePreset(replaceWith);
       expect(timeField()).toHaveValue(shown);
@@ -10011,29 +9989,26 @@ describe("a new automation's random minute", () => {
   );
 
   it.each([
-    { enabled: true, rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", shown: "08:00 AM" },
-    { enabled: false, rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=17", shown: "08:17 AM" },
-  ])(
-    "leaves an automation's saved schedule as it is ($rrule, automation_random_minute $enabled)",
-    async ({ enabled, rrule, shown }) => {
-      vi.spyOn(Math, "random").mockReturnValue(0.5);
-      render(
-        <CreateScheduledTaskDialog
-          open
-          onOpenChange={vi.fn()}
-          editingTask={scheduledTask({ rrule })}
-        />,
-        { info: withRandomMinute(enabled) },
-      );
-      openAutomationSection("Schedule");
-      expect(timeField()).toHaveValue(shown);
-      fireEvent.change(screen.getByLabelText("Automation title"), { target: { value: "Renamed" } });
-      expect(await submittedRule(updateMutateAsync)).toBe(rrule);
-    },
-  );
+    { rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=0", shown: "08:00 AM" },
+    { rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=17", shown: "08:17 AM" },
+  ])("leaves an automation's saved schedule as it is ($rrule)", async ({ rrule, shown }) => {
+    vi.setSystemTime(atToday(14, 42));
+    render(
+      <CreateScheduledTaskDialog
+        open
+        onOpenChange={vi.fn()}
+        editingTask={scheduledTask({ rrule })}
+      />,
+      { info: AUTOMATION_INFO },
+    );
+    openAutomationSection("Schedule");
+    expect(timeField()).toHaveValue(shown);
+    fireEvent.change(screen.getByLabelText("Automation title"), { target: { value: "Renamed" } });
+    expect(await submittedRule(updateMutateAsync)).toBe(rrule);
+  });
 
   it("replaces a saved schedule the form can't show from 9:00", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    vi.setSystemTime(atToday(14, 42));
     render(
       <CreateScheduledTaskDialog
         open
@@ -10048,35 +10023,25 @@ describe("a new automation's random minute", () => {
   });
 
   it.each([
-    { pending: "loading" as const, focused: false, typed: null, time: [9, 30] },
-    { pending: SERVER_INFO_OFFLINE_FALLBACK, focused: false, typed: null, time: [9, 30] },
-    { pending: "loading" as const, focused: true, typed: null, time: [9, 30] },
-    { pending: "loading" as const, focused: true, typed: "7:45 am", time: [7, 45] },
-    { pending: "loading" as const, focused: true, typed: "9:00 AM", time: [9, 0] },
+    { typed: null, time: [15, 0], shown: "03:00 PM" },
+    { typed: "7:45 am", time: [7, 45], shown: "07:45 AM" },
   ])(
-    "picks the minute once /v1/info settles, keeping a time typed before (focused: $focused, typed: $typed)",
-    async ({ pending, focused, typed, time: [hour, minute] }) => {
-      vi.spyOn(Math, "random").mockReturnValue(0.5);
+    "starts at the next hour while /v1/info loads, keeping a time typed then ($typed)",
+    async ({ typed, time: [hour, minute], shown }) => {
+      vi.setSystemTime(atToday(14, 42));
       const dialog = (info: ServerInfo | "loading") => (
         <CapabilitiesProvider info={info}>
           <CreateScheduledTaskDialog open onOpenChange={vi.fn()} />
         </CapabilitiesProvider>
       );
-      const { rerender } = render(dialog(pending));
+      const { rerender } = render(dialog("loading"));
       openAutomationSection("Schedule");
-      expect(timeField()).toHaveValue("09:00 AM");
-      if (focused) act(() => timeField().focus());
+      expect(timeField()).toHaveValue("03:00 PM");
       if (typed !== null) fireEvent.change(timeField(), { target: { value: typed } });
       rerender(dialog({ ...SERVER_INFO_OFFLINE_FALLBACK, ...AUTOMATION_INFO }));
       openAutomationSection("Schedule");
-      const clock = `${hour}:${String(minute).padStart(2, "0")}`;
-      // Typed text stays as typed until blur; an untouched field already shows the drawn minute.
-      expect(timeField()).toHaveValue(typed ?? `${clock.padStart(5, "0")} AM`);
-      expect(screen.getByTestId("task-schedule-trigger")).toHaveTextContent(
-        `Every day at ${clock} AM`,
-      );
       fireEvent.blur(timeField());
-      expect(timeField()).toHaveValue(`${clock.padStart(5, "0")} AM`);
+      expect(timeField()).toHaveValue(shown);
       fireEvent.change(screen.getByLabelText("Automation title"), { target: { value: "Review" } });
       fireEvent.change(screen.getByRole("textbox", { name: "Instructions" }), {
         target: { value: "Review pull requests" },
@@ -10089,6 +10054,20 @@ describe("a new automation's random minute", () => {
 describe("aimed at an agent", () => {
   const OMNI = { id: "proj_omni", name: "Omni", builtin: "omni" };
   const REVIEWER = { id: "proj_reviewer", name: "Reviewer", builtin: null };
+  /** Omni and `count - 1` of the viewer's own agents, "Worker 01" on. */
+  const manyAgents = (count: number) => [
+    OMNI,
+    ...Array.from({ length: count - 1 }, (_, index) => {
+      const n = String(index + 1).padStart(2, "0");
+      return { id: `proj_w${n}`, name: `Worker ${n}`, builtin: null, owner: "me@example.com" };
+    }),
+  ];
+  const openAgentPicker = () =>
+    fireEvent.keyDown(screen.getByTestId("task-omni-agent-trigger"), { key: "Enter" });
+  const shownAgentIds = () =>
+    within(screen.getByTestId("task-omni-agent-menu"))
+      .queryAllByRole("menuitemradio")
+      .map((row) => row.getAttribute("data-testid")?.replace("task-omni-agent-option-", ""));
 
   it("offers Omni by default in place of the host, harness and permission pickers", () => {
     automationAgents.current = [OMNI, REVIEWER];
@@ -10117,7 +10096,7 @@ describe("aimed at an agent", () => {
     renderDialog();
     fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "Nightly" } });
     fireEvent.change(screen.getByTestId("task-prompt-input"), { target: { value: "Do it" } });
-    fireEvent.click(screen.getByTestId("task-omni-agent-trigger"));
+    openAgentPicker();
     fireEvent.click(await screen.findByTestId("task-omni-agent-option-proj_reviewer"));
     expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Reviewer");
 
@@ -10143,7 +10122,7 @@ describe("aimed at an agent", () => {
       },
     ];
     renderDialog();
-    fireEvent.click(screen.getByTestId("task-omni-agent-trigger"));
+    openAgentPicker();
     expect(await screen.findByTestId("task-omni-agent-entry-proj_reviewer")).toHaveTextContent(
       /^Alice Smith · Managers: you, Carol Wu$/,
     );
@@ -10151,6 +10130,107 @@ describe("aimed at an agent", () => {
     expect(screen.queryByTestId("task-omni-agent-entry-proj_omni")).toBeNull();
     // The trigger keeps just the picked agent's name.
     expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent(/^Agent\s*Omni$/);
+  });
+
+  it("lists up to eight agents without a search field", async () => {
+    automationAgents.current = manyAgents(8);
+    renderDialog();
+    openAgentPicker();
+    expect(await screen.findByTestId("task-omni-agent-option-proj_w07")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
+    expect(shownAgentIds()).toHaveLength(8);
+  });
+
+  it("searches a list of more than eight agents by name", async () => {
+    automationAgents.current = [...manyAgents(9), REVIEWER];
+    renderDialog();
+    openAgentPicker();
+    const search = await screen.findByRole("textbox", { name: "Search agents" });
+    expect(shownAgentIds()).toHaveLength(10);
+    fireEvent.change(search, { target: { value: "REV" } });
+    expect(shownAgentIds()).toEqual(["proj_reviewer"]);
+    fireEvent.change(search, { target: { value: "worker 0" } });
+    expect(shownAgentIds()).toEqual(
+      manyAgents(9)
+        .slice(1)
+        .map((agent) => agent.id),
+    );
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(shownAgentIds()).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent("No matching agents");
+    // Enter picks the first match.
+    fireEvent.change(search, { target: { value: "worker 05" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Worker 05");
+  });
+
+  it("lists the agents of the latest automations first, and still starts on Omni", async () => {
+    automationAgents.current = manyAgents(5);
+    recentAutomations.current = [
+      { omniAgentId: "proj_w03", createdAt: 100, updatedAt: 200 },
+      { omniAgentId: "proj_w01", createdAt: 300, updatedAt: 300 },
+      { omniAgentId: "proj_w03", createdAt: 150, updatedAt: 150 },
+      { omniAgentId: "proj_gone", createdAt: 900, updatedAt: 900 },
+    ];
+    renderDialog();
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent(/^Agent\s*Omni$/);
+    openAgentPicker();
+    await screen.findByTestId("task-omni-agent-menu");
+    expect(shownAgentIds()).toEqual(["proj_w01", "proj_w03", "proj_omni", "proj_w02", "proj_w04"]);
+  });
+
+  it("names an owner only on another person's agent", async () => {
+    vi.spyOn(identity, "getCurrentUserId").mockReturnValue("me@example.com");
+    automationAgents.current = [
+      ...manyAgents(3),
+      { ...REVIEWER, owner: "alice.smith@example.com" },
+      {
+        id: "proj_mine",
+        name: "Mine",
+        builtin: null,
+        owner: "me@example.com",
+        managers: ["carol.wu@example.com"],
+      },
+    ];
+    renderDialog();
+    openAgentPicker();
+    await screen.findByTestId("task-omni-agent-menu");
+    expect(screen.queryByTestId("task-omni-agent-entry-proj_w01")).toBeNull();
+    expect(screen.queryByTestId("task-omni-agent-entry-proj_w02")).toBeNull();
+    expect(screen.getByTestId("task-omni-agent-entry-proj_reviewer")).toHaveTextContent(
+      /^Alice Smith$/,
+    );
+    expect(screen.getByTestId("task-omni-agent-entry-proj_mine")).toHaveTextContent(
+      /^Managers: Carol Wu$/,
+    );
+    expect(screen.getByTestId("task-omni-agent-menu")).not.toHaveTextContent(/\bYou\b/);
+  });
+
+  it("saves the automation for a row picked from the end of a long list", async () => {
+    automationAgents.current = manyAgents(24);
+    renderDialog();
+    fireEvent.change(screen.getByTestId("task-name-input"), { target: { value: "Nightly" } });
+    fireEvent.change(screen.getByTestId("task-prompt-input"), { target: { value: "Do it" } });
+    openAgentPicker();
+    fireEvent.click(await screen.findByTestId("task-omni-agent-option-proj_w23"));
+    expect(screen.queryByTestId("task-omni-agent-menu")).toBeNull();
+    expect(screen.getByTestId("task-omni-agent-trigger")).toHaveTextContent("Worker 23");
+    const submit = screen.getByTestId("create-scheduled-task-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    expect(mutateAsync.mock.calls[0][0]).toMatchObject({ omniAgentId: "proj_w23" });
+  });
+
+  it("closes the agent list on Escape and keeps the dialog open", async () => {
+    const onOpenChange = vi.fn();
+    automationAgents.current = manyAgents(10);
+    renderDialog(onOpenChange);
+    openAgentPicker();
+    const search = await screen.findByRole("textbox", { name: "Search agents" });
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("task-omni-agent-menu")).toBeNull());
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it("keeps today's pickers when the server has no agents", () => {
