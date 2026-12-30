@@ -603,8 +603,11 @@ _SCALE_UP_SCHEMA = {
     "description": (
         "Make a task on this agent's board that has grown into a project: its own page, "
         "board and lead, owned by this agent's owner, with the task's outcome as its "
-        "mandate. The task keeps its sub-tasks and links to the project. One way only, "
-        "and calling it again returns the same project. Returns project_id, project_name "
+        "mandate. Only for a large effort over weeks that needs its own plan, team and "
+        "page; never because the person wants more agents, speed or parallel work on it, "
+        "which its workers split into sub-tasks on this board. The task keeps its "
+        "sub-tasks and links to the project. One way only, and calling it again returns "
+        "the same project. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
         "already was a project. Never try to undo it or remove the task's `project` "
         "label. Needs Manager access; only works in an Omni Agent's sessions."

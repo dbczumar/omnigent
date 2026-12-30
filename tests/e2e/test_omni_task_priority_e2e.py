@@ -14,6 +14,7 @@ import json
 from typing import Any
 
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+from omnigent.factory.priority import PRIORITY_URGENT
 from tests.e2e.test_omni_agent_back_office_e2e import _bound, _worker
 from tests.e2e.test_omni_agent_mandate_history_e2e import (
     Server,
@@ -60,7 +61,7 @@ def test_urgent_in_the_chat_files_an_urgent_task_and_its_work_stays_urgent(
         )
     )
     task = receipt["id"]
-    assert _ticket(server, agent, task)["priority"] == "urgent"
+    assert _ticket(server, agent, task)["priority"] == PRIORITY_URGENT
 
     # The back office starts on it, and files the work at the task's priority.
     office = _bound(server, _worker(server, agent, task, BACK_OFFICE_IDENTITY_UUID))
@@ -84,5 +85,5 @@ def test_urgent_in_the_chat_files_an_urgent_task_and_its_work_stays_urgent(
         )
     )
     _tool(server, office, "ticket_child_place", ticket_id=task, child_ticket_id=child["id"])
-    assert _ticket(server, agent, child["id"])["priority"] == "urgent"
+    assert _ticket(server, agent, child["id"])["priority"] == PRIORITY_URGENT
     assert _worker(server, agent, child["id"], role["id"])
