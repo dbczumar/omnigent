@@ -49,7 +49,8 @@ it("shows a waiting task's question alone, leaving its context to the task", () 
   );
   const question = screen.getByTestId("task-row-question-t-1");
   expect(question).toHaveTextContent(/^Which day trip\?$/);
-  expect(question.className).toContain("text-foreground/80");
+  // It's why the row needs you, so it reads like the title rather than muted.
+  expect(question).toHaveClass("text-ui", "text-foreground");
   // The context stays out of the row's text and its hover alike.
   const row = screen.getByTestId("global-task-t-1");
   expect(row).not.toHaveTextContent("Waiting: the final plan");

@@ -506,7 +506,8 @@ export function TaskRow({
       data-open={replyOpen || undefined}
       className={cn(
         "flex min-w-0 cursor-pointer flex-col gap-[3px] border-b border-border-weak py-[9px] pr-2.5 transition-colors duration-700 hover:bg-muted",
-        replyOpen && "bg-muted/50",
+        // The slow fade is for a lit row's highlight; opening shades the row at once.
+        replyOpen && "bg-muted duration-150",
         lit && "bg-amber-100/70 dark:bg-amber-900/30",
       )}
       style={{ paddingLeft: ROW_INDENT_PX + depth * SUBTASK_INDENT_PX }}
@@ -613,8 +614,11 @@ export function TaskRow({
         >
           <span
             className={cn(
-              "min-w-0 text-sm text-foreground/80",
-              replyOpen ? "break-words" : "truncate @max-[640px]:whitespace-normal",
+              // The question is why the row needs you, so it reads like the title.
+              "min-w-0 text-ui text-foreground",
+              replyOpen
+                ? "break-words whitespace-normal"
+                : "truncate @max-[640px]:whitespace-normal",
             )}
             title={question}
             data-testid={`task-row-question-${task.id}`}
@@ -624,8 +628,9 @@ export function TaskRow({
           <Button
             size="xs"
             className={cn(
-              "mobile-touch-target ml-auto shrink-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
-              replyOpen && "ring-2 ring-primary/30",
+              "mobile-hit-area ml-auto shrink-0 @max-[640px]:ml-0 bg-primary text-primary-foreground hover:bg-primary/90",
+              // Pressed for as long as the reply is open.
+              replyOpen && "translate-y-px bg-primary/85 ring-2 ring-primary/30",
             )}
             aria-expanded={replyOpen}
             componentId="global-tasks.reply-open"
