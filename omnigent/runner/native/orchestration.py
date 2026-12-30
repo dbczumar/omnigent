@@ -11857,6 +11857,11 @@ async def _auto_create_claude_terminal(
                         str(catalog_default.get("model") or catalog_default.get("id") or "")
                         or None
                     )
+    # A tier alias launches as the id its picker row resolved to: the runner's env
+    # lacks the host pins, so the stored row is the only record of them.
+    from omnigent.harnesses.claude_native.main import runner_claude_tier_launch_model
+
+    launch_model = runner_claude_tier_launch_model(launch_model, claude_config)
     # Claude Code sizes the context window client-side from the model id and caps
     # a bare custom gateway id at 200K; the [1m] marker opts a 1M-capable
     # Opus/Sonnet launch into its real 1M window.

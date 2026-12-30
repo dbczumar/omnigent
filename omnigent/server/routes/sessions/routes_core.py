@@ -38,6 +38,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketState
 
+from omnigent._wrapper_labels import WRAPPER_LABEL_KEY
 from omnigent.codex_approval_modes import (
     CODEX_NATIVE_PERMISSION_VALUES,
 )
@@ -4127,6 +4128,33 @@ def register_core_routes(
                 return access, conv, agent, _side_chat_allowed_sync(user_id, conv)
 
         access, conv, agent, side_chat_ok = await asyncio.to_thread(_read_inputs)
+        from omnigent.server.omni_agents import THREAD_LABEL_KEY, ensure_thread_presentation
+
+        if THREAD_LABEL_KEY in conv.labels and WRAPPER_LABEL_KEY not in conv.labels:
+            # An Omni Agent thread made before its harness labels were stamped. Fill them
+            # in before the snapshot is built, so this first load already shows the
+            # permission-mode chip.
+            def _fill_presentation() -> Conversation | None:
+                wrote = ensure_thread_presentation(
+                    conversation_store,
+                    session_id,
+                    agent_store,
+                    conversation=conv,
+                    agent=agent,
+                    agent_cache=agent_cache,
+                )
+                if not wrote:
+                    return None
+                try:
+                    return conversation_store.get_conversation(session_id)
+                except Exception:
+                    # The labels are saved; the next load shows them.
+                    _logger.exception("Could not re-read session %s", session_id)
+                    return None
+
+            refreshed = await asyncio.to_thread(_fill_presentation)
+            if refreshed is not None:
+                conv = refreshed
         snapshot = await _get_session_snapshot(
             conversation_store,
             session_id,

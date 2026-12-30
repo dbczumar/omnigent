@@ -2048,6 +2048,10 @@ class SqlHost(OmnigentBase):
         host has never reported it (older host build) — unknown, not
         "nothing configured". Surfaced via ``GET /v1/hosts`` so the web
         agent picker can warn about unconfigured harnesses.
+    :param build_commit: Full commit the host's code was built from, from its
+        last ``host.hello`` frame, e.g. ``"06936ea9..."``. Rewritten on every
+        connect, so ``NULL`` (an older host, or none reported) is never a value
+        left over from an earlier connect.
     """
 
     __tablename__ = "hosts"
@@ -2080,6 +2084,7 @@ class SqlHost(OmnigentBase):
     deleted_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Opaque; never SQL-filtered — stored compressed (CompressedText).
     configured_harnesses: Mapped[str | None] = mapped_column(CompressedText, nullable=True)
+    build_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
