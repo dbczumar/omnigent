@@ -116,3 +116,13 @@ def test_omni_leaves_a_requester_only_step_to_the_person() -> None:
     assert REQUESTER_STEPS_GUIDANCE not in OMNI_GUIDANCE.format(
         name="Omni", purpose=DEFAULT_AGENT_PURPOSE
     )
+
+
+def test_a_step_the_request_asked_for_is_not_asked_again() -> None:
+    role = ROLE_OMNI_GUIDANCE.format(name="Authoring PRs", purpose=DEFAULT_AGENT_PURPOSE)
+    # "Merge it into main locally" in the request is the decision; the worker merges.
+    assert '"merge it into main locally", is already decided' in role
+    assert "do it without asking again" in role
+    # Sign-off stays for steps beyond the request or that leave the machine.
+    assert "outside the request or one that leaves the machine" in role
+    assert "(a push, a pull request, anything sent)" in role
