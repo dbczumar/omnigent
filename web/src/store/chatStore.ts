@@ -62,6 +62,7 @@ import { userInputElicitationKey } from "@/lib/askUserQuestion";
 import { type ApprovalSendFailure, approvalSendFailureReason } from "@/lib/approvalSendFailure";
 import { clearAskUserQuestionDraft } from "@/lib/askUserQuestionDrafts";
 import {
+  hasPendingOwnElicitation,
   itemIdsShownBy,
   LIVE_ITEM_PREFIX,
   orderedTranscriptItemIds,
@@ -3140,7 +3141,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       sideChatSettingsPending(s.conversationId) ||
       s.boundAgentId === null ||
       s.sessionStatus === "running" ||
-      holdsInitialDraft(s)
+      holdsInitialDraft(s) ||
+      // The session's own open card parks its turn; the queue goes once it's answered.
+      hasPendingOwnElicitation(s.blocks, s.conversationId)
     ) {
       return;
     }
@@ -3215,6 +3218,8 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       // The sidebar can still say idle while a compact control starts.
       const local = setterForState(conversationId);
       if (local !== null && holdsInitialDraft(local)) continue;
+      // The sidebar can say idle while the session's own card parks its turn.
+      if (local !== null && hasPendingOwnElicitation(local.blocks, conversationId)) continue;
       if (
         local?.sessionHarness === "codex-native" ||
         local?.sessionHarness === "claude-sdk" ||

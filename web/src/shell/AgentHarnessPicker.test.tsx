@@ -170,6 +170,8 @@ describe("AgentHarnessPicker inline harness list", () => {
     expect(list).not.toBeNull();
     expect(list).not.toContainElement(create);
     expect(list?.closest('[role="menu"]')).toContainElement(create);
+    // Ruled off from the list, like the picker's sections.
+    expect(create.previousElementSibling).toHaveAttribute("role", "separator");
   });
 
   it("lets a parent control visibility while reporting close requests", async () => {
