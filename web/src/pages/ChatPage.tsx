@@ -5488,6 +5488,14 @@ function ComposerImpl(
           bottom corners when the surface below is at least as wide,
           otherwise page background shows and the tray floats detached. */}
       <div className={cn("mx-auto", COMPOSER_COLUMN_WIDTH)}>
+        {/* On desktop the activity row sits at the top of the stack. The queued and design
+            strips tuck onto whatever follows them, and a transparent row between them would leave
+            their flat bottom edge floating over the chips. A phone hides the bar, and the row's
+            page-background pseudo would paint over a tray placed beneath it, so there the row
+            stays under the trays. */}
+        {!isMobile && agentBoardId !== null && (
+          <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
+        )}
         {/* Design tool requests still on their way to this session. */}
         <DesignOutboxStrip conversationId={conversationId} widthClassName="mx-3 w-auto" />
         {/* Queued messages — peeks above the workspace bar like the
@@ -5531,8 +5539,7 @@ function ComposerImpl(
             suggested={suggested}
           />
         )}
-        {/* The agent's activity tray sits on the page above the workspace bar, outside the composer card. */}
-        {agentBoardId !== null && (
+        {isMobile && agentBoardId !== null && (
           <AgentActivityTray boardId={agentBoardId} conversationId={composerSessionId ?? null} />
         )}
         {/* Mounted on mobile too, where the bar is hidden, so the session's PR reads don't depend on layout. */}
