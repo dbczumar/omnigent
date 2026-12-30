@@ -308,8 +308,8 @@ export function askKey(asked: Pick<GlobalTask, "project_id" | "id">): string {
   return `${asked.project_id}:${asked.id}`;
 }
 
-/** What a task waiting for its agent's monthly limit to free up shows. */
-export const PAUSED_BUDGET_LABEL = "Paused · budget";
+/** Why a task waits for its agent's monthly limit to free up, in its row's hover. */
+export const PAUSED_BUDGET_REASON = "Paused: its agent reached its monthly spend limit";
 
 export interface GlobalTaskProject {
   id: string;

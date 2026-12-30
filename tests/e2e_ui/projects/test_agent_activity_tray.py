@@ -60,16 +60,18 @@ def tray_server(built_spa: None, tmp_path_factory: pytest.TempPathFactory) -> It
 
 def _agent_thread(base_url: str, agent_id: str, project_id: str) -> str:
     """A session made the agent's thread, as opening its chat does."""
+    # The server keeps the thread label only on a create in the agent's own project.
     created = post_session_bundle(
-        httpx.post, f"{base_url}/v1/sessions", _build_hello_world_bundle(), timeout=30.0
+        httpx.post,
+        f"{base_url}/v1/sessions",
+        _build_hello_world_bundle(),
+        metadata={"project_id": project_id, "labels": {"omni_agent_thread": agent_id}},
+        timeout=30.0,
     )
     created.raise_for_status()
     session_id = str(created.json()["session_id"])
-    httpx.patch(
-        f"{base_url}/v1/sessions/{session_id}",
-        json={"project_id": project_id, "labels": {"omni_agent_thread": agent_id}},
-        timeout=20.0,
-    ).raise_for_status()
+    labels = httpx.get(f"{base_url}/v1/sessions/{session_id}", timeout=20.0).json().get("labels")
+    assert (labels or {}).get("omni_agent_thread") == agent_id, labels
     return session_id
 
 
@@ -152,3 +154,38 @@ def test_phone_agent_chat_tray_fits_one_line(page: Page, tray_server: str) -> No
     assert box["height"] <= chip_box["height"] + 16, (box, chip_box)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "agent-chat-tray-phone.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_tray_chips_share_the_row_instead_of_spilling_off_screen(
+    page: Page, tray_server: str
+) -> None:
+    session_id, _first_name, project_id = _seed_agent_with_watch(tray_server)
+    runner = httpx.get(f"{tray_server}/v1/agents", timeout=20.0).json()["data"][0]["id"]
+    second_name = f"Escalations from the on-call pager rotation {uuid.uuid4().hex[:6]}"
+    httpx.post(
+        f"{tray_server}/v1/scheduled-tasks",
+        json={
+            "name": second_name,
+            "agent_id": runner,
+            "omni_agent_id": project_id,
+            "trigger_template": _GMAIL_TEMPLATE,
+            "timezone": "UTC",
+        },
+        timeout=20.0,
+    ).raise_for_status()
+
+    page.goto(f"{tray_server}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    chips = tray.get_by_test_id("agent-activity-watch")
+    expect(chips).to_have_count(2, timeout=60_000)
+    tray_box = tray.bounding_box()
+    assert tray_box is not None
+    for index in range(2):
+        chip_box = chips.nth(index).bounding_box()
+        assert chip_box is not None
+        # Each chip, icon included, sits wholly inside the row.
+        assert chip_box["x"] >= tray_box["x"] - 1, (chip_box, tray_box)
+        assert chip_box["x"] + chip_box["width"] <= tray_box["x"] + tray_box["width"] + 1
+        expect(chips.nth(index).locator("svg").first).to_be_in_viewport()
