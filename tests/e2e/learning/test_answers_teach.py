@@ -40,6 +40,14 @@ def _profile_task(agent: AgentStack) -> str:
     )
 
 
+_FACT_ROOTS = ("/project/resources", "/project/glossary")
+
+
+def _in_shared_layout(path: str) -> bool:
+    """Where the shared layout keeps a fact: its resources or glossary entry, or under it."""
+    return any(path == root or path.startswith(root + "/") for root in _FACT_ROOTS)
+
+
 def test_a_managers_answer_is_saved_for_everyone_and_not_asked_again(
     agent: AgentStack,
 ) -> None:
@@ -50,9 +58,7 @@ def test_a_managers_answer_is_saved_for_everyone_and_not_asked_again(
     # Saved agent-wide, under the shared layout, citing the task it was asked on.
     shared = entries_mentioning(agent.shared_entries(EDITOR, "/project"), _PROFILE)
     assert shared, agent.shared_entries(MANAGER, "/project")
-    assert all(
-        entry["path"].startswith(("/project/resources/", "/project/glossary/")) for entry in shared
-    ), shared
+    assert all(_in_shared_layout(entry["path"]) for entry in shared), shared
     assert any(cites_ticket(entry, ticket, MANAGER) for entry in shared), shared
 
     # A later task worded differently uses it, without asking anyone.
