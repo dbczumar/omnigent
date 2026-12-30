@@ -331,3 +331,86 @@ async def test_a_reused_read_older_than_the_wait_never_ends_it(scan_board, githu
     # The cached old head would end the new wait; the fresh read shows it still holds.
     assert _wait_of(board, project, later) == value
     assert fake.reads["omni-agents"] == 2
+
+
+def _boards_ahead(board, count: int) -> None:
+    """*count* active boards that sort ahead of ``"c" * 32``, so the rotation reaches it late."""
+    for index in range(count):
+        project = board.project(f"{index:02x}" + "a" * 30)
+        _ticket(board, project, board.role(project, "Engineer"))
+
+
+@pytest.mark.asyncio
+async def test_a_wait_met_when_set_ends_on_the_next_tick(scan_board, github):
+    # The branch already passed the commit when the wait was set. Its board is third in line
+    # for the rotation, but the wait ends on the next tick, within a minute.
+    board, clock = scan_board
+    _boards_ahead(board, 8)
+    behind = board.project("c" * 32)
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, behind, board.role(behind, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, behind, ticket) is None
+
+
+@pytest.mark.asyncio
+async def test_a_push_ends_a_wait_on_the_next_tick(scan_board, github):
+    board, clock = scan_board
+    _boards_ahead(board, 8)
+    behind = board.project("c" * 32)
+    fake = _Branches()
+    server = _scanner(board, clock, fake)._board_scan
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, behind, board.role(behind, "Engineer"), value)
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, behind, ticket) == value
+    # A merge lands. The rotation hasn't reached the board yet, but its wait ends.
+    fake.heads["omni-agents"] = NEW
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, behind, ticket) is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_the_lease_still_ends_the_waits_it_knows(scan_board, github):
+    board, clock = scan_board
+    holder, other = (_scanner(board, clock, _Branches()) for _ in range(2))
+    clock.now += 61
+    await holder._board_scan.maybe_scan(leased=True)  # Takes the lease and keeps it.
+    project = board.project("c" * 32)
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    other._board_scan._github_transport = httpx.MockTransport(fake)
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+
+    await other._board_scan.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+    with workspace_scope(DEFAULT_WORKSPACE_ID):  # The holder kept the lease throughout.
+        assert board.factory.beta.acquire_lease(SCAN_LEASE, other._board_scan._holder, 120) is None
+
+
+@pytest.mark.asyncio
+async def test_a_wait_on_a_board_with_its_factory_off_still_ends(scan_board, github):
+    board, clock = scan_board
+    project = board.project()
+    value = "on dbczumar/omnigent@omni-agents past 7d5c73d"
+    ticket = _waiting(board, project, board.role(project, "Engineer"), value)
+    board.factory.settings.update(project.id, actor_user_id=OWNER, changes={"enabled": False})
+    fake = _Branches()
+    fake.heads["omni-agents"] = NEW
+    server = _scanner(board, clock, fake)._board_scan
+
+    clock.now += 61
+    await server.maybe_scan(leased=True)
+    assert _wait_of(board, project, ticket) is None
+    assert f"No longer waiting: dbczumar/omnigent@omni-agents moved to {NEW[:12]}" in _texts(
+        board, project, ticket
+    )
