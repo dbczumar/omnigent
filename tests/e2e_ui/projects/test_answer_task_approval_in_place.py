@@ -104,6 +104,13 @@ def _answer_from_the_row(page: Page, base_url: str, button: str, shot: str) -> s
                 "el => parseFloat(getComputedStyle(el, '::before').height)"
             )
             assert hit >= 44, f"{name}'s hit area is {hit}px on a phone"
+        # Centered hit areas: a tap between the rows must land on exactly one button.
+        reply_box = row.get_by_role("button", name="Reply", exact=True).bounding_box()
+        answer_box = answer.bounding_box()
+        assert reply_box and answer_box
+        gap = answer_box["y"] - (reply_box["y"] + reply_box["height"])
+        reach = (44 - reply_box["height"]) / 2 + (44 - answer_box["height"]) / 2
+        assert gap >= reach, f"Reply's and {button}'s hit areas overlap by {reach - gap:.0f}px"
     if shots := os.environ.get(_SCREENSHOT_DIR_ENV):
         page.screenshot(path=str(Path(shots) / shot))
 

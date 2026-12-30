@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -26,7 +27,7 @@ from omnigent.runner import create_runner_app
 from omnigent.runner.transports.ws_tunnel.frames import HelloFrame, encode_frame
 from omnigent.runtime import get_artifact_store
 from omnigent.runtime.agent_cache import AgentCache
-from omnigent.server import session_live_state
+from omnigent.server import session_live_state, shutdown_state
 from omnigent.server.app import create_app
 from omnigent.server.bundles import bundle_location
 from omnigent.server.feature_flags import Feature
@@ -559,3 +560,57 @@ async def test_a_turn_host_recovery_is_resuming_is_not_failed(
         for record in caplog.records
         if getattr(record, "event_name", None) == "session_turn_failed"
     ]
+
+
+@pytest.mark.parametrize(
+    ("start_offset_s", "expected_code"),
+    [(3600.0, "server_restarted"), (-3600.0, "runner_disconnected")],
+    ids=["app_restarted_after_turn_start", "turn_started_after_app_start"],
+)
+async def test_a_turn_cut_by_an_app_restart_is_named_as_one(
+    budget_app: FastAPI,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    start_offset_s: float,
+    expected_code: str,
+) -> None:
+    # The turn's prompt is stamped now; the app's start time is set relative to it, so
+    # the restart is either after the prompt (its turn was cut off) or before it (not).
+    prompt_at = time.time()
+    root = _running_root(budget_app)
+    monkeypatch.setattr(
+        shutdown_state, "SERVER_STARTED_AT", prompt_at + start_offset_s, raising=False
+    )
+    async with _reconnect(budget_app, caplog, fake_init=True, turn_running=False):
+        pass
+    # The reconnect's settle clears the saved error, so read the failure as it was published.
+    published = [
+        record.args[2]
+        for record in caplog.records
+        if record.getMessage().startswith(f"session turn failed for {root.id} ")
+    ]
+    assert published == [expected_code]
+
+
+async def test_a_turn_this_process_saw_start_is_a_runner_drop_after_a_restart(
+    budget_app: FastAPI,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A turn the restarted server re-adopts is one it saw start, so a later host drop
+    # is still a host drop, even though its prompt predates this process.
+    prompt_at = time.time()
+    root = _running_root(budget_app)
+    monkeypatch.setattr(shutdown_state, "SERVER_STARTED_AT", prompt_at + 3600.0, raising=False)
+    orchestration._session_last_running_intake[root.id] = _next_status_intake()
+    try:
+        async with _reconnect(budget_app, caplog, fake_init=True, turn_running=False):
+            pass
+    finally:
+        orchestration._session_last_running_intake.pop(root.id, None)
+    published = [
+        record.args[2]
+        for record in caplog.records
+        if record.getMessage().startswith(f"session turn failed for {root.id} ")
+    ]
+    assert published == ["runner_disconnected"]

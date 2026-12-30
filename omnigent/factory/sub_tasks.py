@@ -444,6 +444,17 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
     derived, sub_tasks = task_progress(
         factory, caller.project, ticket, lambda project_id: level_on(project_id) is not None
     )
+    if not any(sub_task.ticket is not None and not sub_task.hidden for sub_task in sub_tasks):
+        # As on the Tasks list: with no sub-task the viewer can see, the hand-off's is shown.
+        sub_tasks = [
+            *sub_tasks,
+            *_receiver_sub_task(
+                factory,
+                caller.project,
+                ticket,
+                lambda project_id: level_on(project_id) is not None,
+            ),
+        ]
     for sub_task in sub_tasks:
         if sub_task.project is not None:
             level_on(sub_task.project.id)
@@ -455,6 +466,34 @@ def task_sub_tasks(factory: FactoryRuntime, caller: FactoryCaller, task_id: str)
         "data": [_sub_task_view(sub_task, caller.user_id, readable) for sub_task in sub_tasks],
         "hand_off_ask": _hand_off_ask(factory, caller, ticket, level_on),
     }
+
+
+def _receiver_sub_task(
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    readable: Callable[[str], bool],
+) -> list[SubTask]:
+    """The ticket the task's hand-off links to as its one sub-task, as the Tasks list shows
+    it on a task with none of its own. It isn't the task's child, so it can't be changed here."""
+    stage = project_stages(factory_settings(project.config)).get(ticket.stage_id)
+    if stage is not None and stage.is_complete:
+        return []
+    # Imported here: the hand-off link reads this module's asks.
+    from omnigent.omni_agents.hand_off_link import linked_receiver
+
+    try:
+        receiver = linked_receiver(factory, ticket)
+        if receiver is None or not readable(receiver.project_id):
+            # Unlike a child, it isn't the task's to show: only the viewer's own reach shows it.
+            return []
+        family = TicketFamily(None, [TicketRef(receiver.project_id, receiver.id)])
+        read = read_sub_tasks(factory, project, {ticket.id: family}, readable)[ticket.id]
+    except Exception as exc:  # noqa: BLE001 -- Wrappers can carry private cipher diagnostics.
+        # The panel's own sub-tasks and hand-off question still read without it.
+        _logger.warning("Could not read a hand-off's receiving ticket (%s)", type(exc).__name__)
+        return []
+    return [replace(sub_task, editable=False) for sub_task in read]
 
 
 def _hand_off_ask(

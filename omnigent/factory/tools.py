@@ -522,7 +522,7 @@ async def _name_the_stage(call: _Call, arguments: BaseModel, error: OmnigentErro
             if key is not None
             else None
         )
-    except Exception:  # noqa: BLE001 — a failed read leaves the refusal as it was
+    except Exception:
         _logger.warning("Couldn't read a ticket's stage after a refused move", exc_info=True)
         return
     if ticket is None or ticket.stage_id == values.get("stage_id"):

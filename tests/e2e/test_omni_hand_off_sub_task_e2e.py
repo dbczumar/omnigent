@@ -4,7 +4,7 @@ Starts a real ``omnigent server`` subprocess with Factory on and header auth, th
 over HTTP. Omni's chat hands Deploys a task and Deploys files it by the delivered reference.
 Bob manages Omni's board and reads Deploys' board without owning either, so Deploys' task is
 never a row of his own; his list shows it under the hand-off's row, with its number and stage,
-and follows its stage as Deploys moves it.
+and follows its stage as Deploys moves it. The task's panel reads the same sub-task.
 """
 
 from __future__ import annotations
@@ -42,6 +42,16 @@ async def _bobs_row(client: httpx.AsyncClient, omni_id: str, ticket_id: str) -> 
     return next(row for row in await _bobs_rows(client, omni_id) if row["id"] == ticket_id)
 
 
+async def _bobs_panel(
+    client: httpx.AsyncClient, omni_id: str, ticket_id: str
+) -> list[dict[str, Any]]:
+    read = await client.get(
+        f"/v1/projects/{omni_id}/tickets/{ticket_id}/sub-tasks", headers=AS_BOB
+    )
+    assert read.status_code == 200, read.text
+    return read.json()["data"]
+
+
 async def test_a_linked_hand_off_lists_the_agents_task_as_its_sub_task(
     factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
 ) -> None:
@@ -68,6 +78,7 @@ async def test_a_linked_hand_off_lists_the_agents_task_as_its_sub_task(
     row = await _bobs_row(client, omni_id, sender["id"])
     assert row["hand_off"] is not None, row
     assert row["sub_tasks"] == [], row
+    assert await _bobs_panel(client, omni_id, sender["id"]) == []
 
     shares.grant(projects.get(deploys, user_id=ALICE), BOB, LEVEL_READ, actor=ALICE)
     rows = await _bobs_rows(client, omni_id)
@@ -77,6 +88,9 @@ async def test_a_linked_hand_off_lists_the_agents_task_as_its_sub_task(
     assert sub["id"] == filed["id"] and sub["project_id"] == deploys, sub
     assert row["hand_off"]["their_task"] == f"T-{sub['number']}", row["hand_off"]
     first_stage = sub["stage"]["id"]
+    (panel,) = await _bobs_panel(client, omni_id, sender["id"])
+    assert (panel["project_id"], panel["ticket_id"]) == (deploys, filed["id"]), panel
+    assert panel["number"] == sub["number"] and panel["editable"] is False, panel
 
     office = _session(db_uri, deploys, ALICE, role=True)
     failed, moved = await _call(
@@ -90,3 +104,5 @@ async def test_a_linked_hand_off_lists_the_agents_task_as_its_sub_task(
     assert first_stage != "in_progress"
     assert row["sub_tasks"][0]["stage"]["id"] == "in_progress", row["sub_tasks"]
     assert row["sub_tasks"][0]["number"] == sub["number"]
+    (panel,) = await _bobs_panel(client, omni_id, sender["id"])
+    assert panel["status"] == "in_progress", panel

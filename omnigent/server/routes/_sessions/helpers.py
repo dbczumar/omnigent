@@ -6950,7 +6950,7 @@ def _truncate_error_message_label(message: str) -> str:
 # Failures that stop a turn because its host or runner went away, not because the
 # task failed; the Inbox asks the user to resume these.
 RUN_INTERRUPTION_ERROR_CODES = frozenset(
-    {"runner_disconnected", "runner_interrupted", "session_recovery_failed"}
+    {"runner_disconnected", "runner_interrupted", "server_restarted", "session_recovery_failed"}
 )
 
 
