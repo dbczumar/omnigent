@@ -1711,6 +1711,17 @@ class ConversationStore(ABC):
         """
         ...
 
+    def get_items(
+        self, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], ConversationItem]:
+        """Fetch many persisted items by (conversation id, item id); absent ones are left out.
+
+        :param refs: Pairs such as ``[("conv_abc123", "item_1")]``.
+        :returns: Each found item under its pair.
+        """
+        found = {ref: self.get_item(*ref) for ref in dict.fromkeys(refs)}
+        return {ref: item for ref, item in found.items() if item is not None}
+
     def factory_delivery_saved(
         self, conversation_id: str, item_id: str, *, candidate: NewConversationItem | None = None
     ) -> bool:
