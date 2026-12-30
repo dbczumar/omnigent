@@ -765,7 +765,7 @@ def list_tasks(
             roles,
         )
         target = receiver_of.get((row["project_id"], row["id"]))
-        if target in folded and target not in attached:
+        if target is not None and target in folded and target not in attached:
             attached.add(target)
             receiver_row = {
                 key: value for key, value in built[target].items() if key != "sub_tasks"
