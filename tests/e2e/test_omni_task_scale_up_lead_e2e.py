@@ -1,0 +1,232 @@
+"""E2E: a task that scales up into a project starts the project's Lead with the task's context.
+
+A real ``omnigent`` server with Factory on and a real host daemon. An Omni Agent on that
+host records a task with sub-tasks and a comment, then scales it up with the person's
+ask. The new project's Lead must start on its own within a minute, and its first turn
+must carry the ask, the comment and the sub-tasks as work already under way. A later ask
+about the task must reach the same Lead.
+
+No model runs a turn, so no LLM credentials are needed.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+
+from omnigent.runner.identity import (
+    ORCHESTRATION_SOURCE_HEADER,
+    RUNNER_TUNNEL_TOKEN_HEADER,
+    token_bound_runner_id,
+)
+from omnigent.server.auth import LEVEL_OWNER, RESERVED_USER_LOCAL
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
+from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
+from tests._helpers.host import isolated_host
+from tests._helpers.live_server import isolated_local_server
+
+pytestmark = pytest.mark.timeout(300)
+
+_TITLE = "Migrate every service to the new build system"
+_SUB_TASKS = ["Pilot on the billing service", "Roll out to the rest"]
+
+
+@dataclass(frozen=True)
+class _Env:
+    url: str
+    db_uri: str
+    host_id: str
+    workspace: Path
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Env]:
+    root = tmp_path_factory.mktemp("omni_task_scale_up_lead_e2e")
+    workspace = root / "workspace"
+    workspace.mkdir()
+    agent_yaml = root / "agent.yaml"
+    agent_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "name": "omni-task-scale-up-lead-e2e",
+                "prompt": "You are a terse assistant.",
+                "executor": {"harness": "openai-agents", "model": "gpt-5.4"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with (
+        isolated_local_server(
+            root / "server",
+            extra_args=["--agent", str(agent_yaml)],
+            env={"OMNIGENT_FEATURES": "factory"},
+        ) as url,
+        httpx.Client(base_url=url, trust_env=False, timeout=60.0) as client,
+        isolated_host(root / "host", url) as host,
+    ):
+        host.wait_online(client, timeout=45.0, poll_interval=0.2, require_readiness=False)
+        yield _Env(
+            url=url,
+            db_uri=f"sqlite:///{root / 'server' / 'chat.db'}",
+            host_id=host.host_id,
+            workspace=workspace,
+        )
+
+
+def _chat(db_uri: str, project_id: str, agent_id: str) -> dict[str, str]:
+    """The agent's chat, stored as a runner-bound session is: its session id and runner token."""
+    conversations = SqlAlchemyConversationStore(db_uri)
+    session = conversations.create_conversation(
+        title="Chat", agent_id=agent_id, project_id=project_id
+    )
+    permissions = SqlAlchemyPermissionStore(db_uri)
+    permissions.ensure_user(RESERVED_USER_LOCAL)
+    permissions.grant(RESERVED_USER_LOCAL, session.id, LEVEL_OWNER)
+    token = f"runner-{uuid.uuid4().hex}"
+    conversations.set_runner_id(session.id, token_bound_runner_id(token))
+    return {ORCHESTRATION_SOURCE_HEADER: session.id, RUNNER_TUNNEL_TOKEN_HEADER: token}
+
+
+async def _call(
+    client: httpx.AsyncClient, chat: dict[str, str], tool: str, /, **arguments: Any
+) -> tuple[bool, Any]:
+    """Call *tool* from the agent's chat, as its runner does: whether it failed, and its output."""
+    response = await client.post(
+        "/v1/factory/mcp",
+        headers={
+            "X-Omnigent-Session-Id": chat[ORCHESTRATION_SOURCE_HEADER],
+            RUNNER_TUNNEL_TOKEN_HEADER: chat[RUNNER_TUNNEL_TOKEN_HEADER],
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+    )
+    assert response.status_code == 200 and "result" in response.json(), response.text
+    result = response.json()["result"]
+    text = result["content"][0]["text"]
+    return (True, text) if result.get("isError") else (False, json.loads(text))
+
+
+def _ok(response: httpx.Response) -> Any:
+    assert response.status_code in (200, 201), (response.request.url, response.text)
+    return response.json()
+
+
+def _turn_texts(client: httpx.Client, db_uri: str, session_id: str) -> list[str]:
+    """Every turn sent to *session_id*: those it ran and those held for its runner."""
+    items = _ok(client.get(f"/v1/sessions/{session_id}/items", params={"limit": 200}))
+    texts = [json.dumps(item) for item in items.get("data", [])]
+    held, _ = SqlAlchemyConversationStore(db_uri).list_pending_inputs_page(session_id)
+    return texts + [item.data.model_dump_json() for item in held]
+
+
+def _lead_turn(client: httpx.Client, db_uri: str, project_id: str, needle: str) -> tuple[str, str]:
+    """The project's session whose turns mention *needle*, and that turn, within a minute."""
+    deadline = time.monotonic() + 60.0
+    while True:
+        sessions = _ok(client.get("/v1/sessions", params={"project_id": project_id, "limit": 50}))
+        for session in sessions["data"]:
+            if session.get("project_id") != project_id:
+                continue
+            for text in _turn_texts(client, db_uri, session["id"]):
+                if needle in text:
+                    return session["id"], text
+        assert time.monotonic() < deadline, f"no Lead turn mentioning {needle!r} in a minute"
+        time.sleep(0.5)
+
+
+async def test_a_scaled_up_task_starts_its_lead_with_the_task_and_later_asks(env: _Env) -> None:
+    """Guards that the new project's Lead starts at once with the context, and gets follow-ups."""
+    with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
+        agent = _ok(client.post("/v1/omni-agents", json={"name": "Build desk"}))
+        board = _ok(client.post(f"/v1/omni-agents/{agent['id']}/activate"))["id"]
+        agents = _ok(client.get("/v1/agents"))
+        agent_id = next(
+            row["id"] for row in agents["data"] if row["name"] == "omni-task-scale-up-lead-e2e"
+        )
+        # The agent runs this agent on the host, so the project it scales up into does too.
+        project = _ok(client.get(f"/v1/projects/{board}"))
+        config = {
+            **project["config"],
+            "host_id": env.host_id,
+            "workspace": str(env.workspace),
+            "agent_id": agent_id,
+        }
+        _ok(client.patch(f"/v1/projects/{board}", json={"config": config}))
+
+    chat = _chat(env.db_uri, board, agent_id)
+    async with httpx.AsyncClient(base_url=env.url, trust_env=False, timeout=60.0) as rpc:
+        failed, task = await _call(rpc, chat, "omni_task_record", title=_TITLE)
+        assert not failed, task
+        for position, title in enumerate(_SUB_TASKS):
+            failed, child = await _call(
+                rpc, chat, "ticket_create", title=title, related_ids=[task["id"]]
+            )
+            assert not failed, child
+            failed, placed = await _call(
+                rpc,
+                chat,
+                "ticket_child_place",
+                ticket_id=task["id"],
+                child_ticket_id=child["id"],
+                position=position,
+            )
+            assert not failed, placed
+        failed, commented = await _call(
+            rpc, chat, "ticket_comment", ticket_id=task["id"], text="Billing goes first."
+        )
+        assert not failed, commented
+
+        failed, scaled = await _call(
+            rpc,
+            chat,
+            "omni_task_scale_up",
+            task_id=task["id"],
+            handoff="A months-long migration across four teams, done by March.",
+        )
+        assert not failed, scaled
+        assert scaled["made"] is True and scaled["lead_briefed"] is True, scaled
+        project_id = scaled["project_id"]
+
+        with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
+            # The Lead starts on its own, and its first turn carries the ask, the comment
+            # and the sub-tasks as work already under way.
+            lead, brief = _lead_turn(client, env.db_uri, project_id, "done by March")
+            assert _TITLE in brief
+            assert "Billing goes first." in brief
+            assert all(title in brief for title in _SUB_TASKS)
+            assert "Don't file copies" in brief
+            # The project's list shows the task with its sub-tasks: the same tickets.
+            listed = _ok(
+                client.get("/v1/factory/tasks", params={"show": "all", "project": project_id})
+            )
+            row = next(row for row in listed["data"] if row["id"] == task["id"])
+            assert row["progress"]["total"] == len(_SUB_TASKS)
+
+        # A later ask about the task goes to the same Lead.
+        failed, again = await _call(
+            rpc,
+            chat,
+            "omni_task_scale_up",
+            task_id=task["id"],
+            handoff="Move the CI images over too.",
+        )
+        assert not failed, again
+        assert again["made"] is False and again["lead_briefed"] is True, again
+
+    with httpx.Client(base_url=env.url, trust_env=False, timeout=60.0) as client:
+        followed, turn = _lead_turn(client, env.db_uri, project_id, "CI images over too")
+    assert followed == lead
+    assert "new ask" in turn

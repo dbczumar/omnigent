@@ -596,6 +596,14 @@ class TaskScaleUp(BaseModel):
         max_length=64,
         description="The id of the task on this agent's board, as its ticket has it.",
     )
+    handoff: str | None = Field(
+        default=None,
+        max_length=4000,
+        description=(
+            "For the project's lead, in plain words: what the person asked for and what "
+            "they've already told you about it, such as answers to your questions."
+        ),
+    )
 
 
 _SCALE_UP_SCHEMA = {
@@ -606,8 +614,10 @@ _SCALE_UP_SCHEMA = {
         "mandate. Only for a large effort over weeks that needs its own plan, team and "
         "page; never because the person wants more agents, speed or parallel work on it, "
         "which its workers split into sub-tasks on this board. The task keeps its "
-        "sub-tasks and links to the project. One way only, and calling it again returns "
-        "the same project. Returns project_id, project_name "
+        "sub-tasks and links to the project, and the project's lead starts with them and "
+        "`handoff`. One way only. Calling it again returns the same project and passes a "
+        "new `handoff` to its lead: that's how a later ask about the task reaches the "
+        "lead. Returns project_id, project_name "
         "and `announcement`: the one line to tell the person, or null when the task "
         "already was a project. Never try to undo it or remove the task's `project` "
         "label. Needs Manager access; only works in an Omni Agent's sessions."
@@ -1730,7 +1740,11 @@ class OmniTaskTools:
         actor: dict[str, str] | None,
         request: Request | None,
     ) -> dict[str, Any]:
-        from omnigent.omni_agents.task_projects import scale_up, scale_up_view
+        from omnigent.omni_agents.task_projects import (
+            brief_project_lead,
+            scale_up,
+            scale_up_view,
+        )
 
         try:
             spec = TaskScaleUp.model_validate(arguments)
@@ -1748,7 +1762,17 @@ class OmniTaskTools:
             from omnigent.server.routes.sessions import announce_projects_changed
 
             announce_projects_changed(project.user_id)
-        return {"result": {"output": json.dumps(scale_up_view(project, made))}, "isError": False}
+        view = scale_up_view(project, made)
+        if request is not None:
+            try:
+                view["lead_briefed"] = await brief_project_lead(
+                    request.app, self._factory, project, handoff=spec.handoff, made=made
+                )
+            except Exception:
+                # The project stands, and calling again briefs its lead.
+                _logger.warning("Couldn't brief the lead of %s", project.id, exc_info=True)
+                view["lead_briefed"] = False
+        return {"result": {"output": json.dumps(view)}, "isError": False}
 
     async def _link_hand_off(
         self,

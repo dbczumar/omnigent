@@ -1,7 +1,7 @@
 """A task on an agent's board that grows becomes a project, one way only.
 
 A task is an outcome. Most are realized compactly, through a few sub-tasks; one that
-grows (many sub-tasks, other people or agents, a long horizon) is realized through a
+grows into a large effort over weeks, with its own plan and team, is realized through a
 project instead: its own page, board and lead. :func:`scale_up` makes that project for
 the agent's owner and links the two ways:
 
@@ -12,6 +12,8 @@ the agent's owner and links the two ways:
 
 The task stays on the agent's board, and its sub-tasks stay its ordered children.
 Children may sit on any board, so the project's lead files new ones on its own.
+:func:`brief_project_lead` starts that lead with the task's context, and later asks
+about the task go to it the same way.
 
 Scaling back down isn't offered: :func:`check_label_edit` refuses removing or changing
 the label, so the project never quietly drops out of the person's Projects. Sharing a
@@ -20,6 +22,7 @@ task scales it up first, because Factory shares a whole board, not one ticket.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import uuid
@@ -33,6 +36,8 @@ from omnigent.server.auth import LEVEL_MANAGE
 from omnigent.stores.project_store import FACTORY_CONFIG_KEY
 
 if TYPE_CHECKING:
+    from fastapi import FastAPI
+
     from omnigent.entities import Project
     from omnigent.factory.access import FactoryCaller
     from omnigent.factory.runtime import FactoryRuntime
@@ -60,6 +65,11 @@ _SCALING_GUARD = threading.Lock()
 #: Project config keys that belong to the agent, never copied to the project.
 _AGENT_ONLY_KEYS = frozenset({OMNI_AGENT_CONFIG_KEY, FACTORY_CONFIG_KEY})
 _NAME_MAX_CHARS = 120
+#: How much of the person's hand-off and the task's recent comments the lead's brief carries.
+_HANDOFF_MAX_CHARS = 4000
+_COMMENTS_MAX_CHARS = 4000
+_BRIEF_COMMENTS = 10
+_BRIEF_SUB_TASKS = 30
 
 
 def linked_task(project: Project) -> tuple[str, str] | None:
@@ -304,3 +314,126 @@ def scale_up_view(project: Project, made: bool) -> dict[str, Any]:
         # Already a project: nothing to announce again.
         "announcement": SCALE_UP_LINE if made else None,
     }
+
+
+def _sub_task_lines(factory: FactoryRuntime, board: Project, task: Ticket) -> list[str]:
+    from omnigent.factory.stages import project_stages
+    from omnigent.planes.project_records import factory_settings
+
+    family = factory.tickets.get_family(board.id, task.id)
+    stages = project_stages(factory_settings(board.config))
+    lines = []
+    for ref in (family.children if family is not None else [])[:_BRIEF_SUB_TASKS]:
+        child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
+        if child is None:
+            continue
+        stage = stages.get(child.stage_id) if ref.project_id == board.id else None
+        where = f" ({stage.name})" if stage is not None else ""
+        lines.append(f"- T-{child.number}: {child.title}{where}")
+    return lines
+
+
+def _recent_comments(factory: FactoryRuntime, board: Project, task: Ticket) -> str:
+    events = factory.tickets.list_events(
+        board.id, task.id, limit=_BRIEF_COMMENTS * 3, newest_first=True
+    ).items
+    texts = [
+        str(event.payload.get("text") or "").strip()
+        for event in events
+        if event.kind == "comment" and event.actor.user_id is not None
+    ]
+    picked = [text for text in texts if text][:_BRIEF_COMMENTS]
+    return "\n\n".join(reversed(picked))
+
+
+def project_lead_brief(
+    factory: FactoryRuntime,
+    board: Project,
+    task: Ticket,
+    *,
+    handoff: str | None,
+    made: bool,
+) -> str:
+    """The turn that tells a task project's lead what it's for and what's already under way.
+
+    Blocking. The person's words and comments are fenced as untrusted text.
+    """
+    from omnigent.factory.instructions import fenced_data
+
+    if made:
+        lines = [
+            f"You're this project's Lead, started because {board.name}'s task "
+            f'T-{task.number}, "{task.title}", grew into a project. Its outcome is the '
+            "project's mandate. Start now: plan the work, keep this board true and give "
+            "it to the right roles.",
+        ]
+    else:
+        lines = [
+            f"There's a new ask about {board.name}'s task T-{task.number}, "
+            f'"{task.title}", which this project realizes. Act on it as this project\'s Lead.',
+        ]
+    if handoff and handoff.strip():
+        lines += [
+            "",
+            "What the person asked, and what they've already told the agent:",
+            fenced_data(
+                "HANDOFF", "Passed on by the agent", handoff.strip(), max_chars=_HANDOFF_MAX_CHARS
+            ),
+        ]
+    if made:
+        comments = _recent_comments(factory, board, task)
+        if comments:
+            lines += [
+                "",
+                "The task's recent comments, oldest first:",
+                fenced_data(
+                    "COMMENTS", "Comments on the task", comments, max_chars=_COMMENTS_MAX_CHARS
+                ),
+            ]
+        sub_tasks = _sub_task_lines(factory, board, task)
+        if sub_tasks:
+            lines += [
+                "",
+                f"Work already under way: the task's sub-tasks, which {board.name}'s workers "
+                "carry out and this project's list shows under the task. Don't file copies "
+                "of them; file only new work on your own board.",
+                *sub_tasks,
+            ]
+    return "\n".join(lines)
+
+
+async def brief_project_lead(
+    app: FastAPI,
+    factory: FactoryRuntime,
+    project: Project,
+    *,
+    handoff: str | None,
+    made: bool,
+) -> bool:
+    """Start the task project's lead if it isn't running, and give it the task's context.
+
+    A just-made project gets the full brief; an existing one gets only the new ask, and
+    nothing when there's none. Returns whether a brief was sent.
+    """
+    from omnigent.inner._subprocess_lifecycle import to_thread_joined
+
+    if not made and not (handoff and handoff.strip()):
+        return False
+    workers = getattr(app.state, "ticket_workers", None)
+    link = linked_task(project)
+    if workers is None or link is None:
+        return False
+    board = await to_thread_joined(factory.project, link[0], refresh_gate=False)
+    task = (
+        await to_thread_joined(factory.tickets.get_ticket, link[0], link[1])
+        if board is not None
+        else None
+    )
+    if board is None or task is None:
+        return False
+    text = await to_thread_joined(
+        project_lead_brief, factory, board, task, handoff=handoff, made=made
+    )
+    key = hashlib.sha256(f"task-project:{project.id}:{text}".encode()).hexdigest()[:24]
+    await workers.keep_coordinator(project, brief=(text, f"task-project-{key}"))
+    return True
