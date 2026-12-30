@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import time
 import uuid
 from collections import Counter
@@ -1564,6 +1566,36 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
             await second._board_scan.maybe_scan(leased=True)
     assert repeated == []
     assert len(_reminders(board, project, ticket)) == 1
+
+
+@pytest.mark.asyncio
+async def test_each_scan_tick_logs_how_far_it_got(scan_board, caplog):
+    # A scan that never reaches a board on a deployment must say why in its logs.
+    board, clock = scan_board
+    project = board.project()
+    _ticket(board, project, board.role(project, "Engineer"))
+    first = board.worker
+    second = _worker(board, clock)
+    await _flush_usage(board)
+    clock.now += 1801
+    with caplog.at_level(logging.INFO, logger="omnigent.factory.board_scan"):
+        await first._board_scan.maybe_scan(leased=True)
+        await second._board_scan.maybe_scan(leased=True)
+        first._board_scan._next_at = 0
+        first._board_scan._enabled = lambda: False
+        await first._board_scan.maybe_scan(leased=True)
+        # Still closed a minute later: the same gates aren't logged again.
+        first._board_scan._closed_logged_at = -math.inf
+        await first._board_scan.maybe_scan(leased=True)
+    ticks = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Board scan tick")
+    ]
+    assert ticks[0].startswith("Board scan tick 1: scanned; 1 board keys, 1 visited, 1 active;")
+    assert ticks[1].startswith(
+        f"Board scan tick 1: lease held by {first._board_scan._holder} until "
+    )
+    assert ticks[2].startswith("Board scan tick skipped: closed (enabled False,")
+    assert len(ticks) == 3
 
 
 @pytest.mark.asyncio
