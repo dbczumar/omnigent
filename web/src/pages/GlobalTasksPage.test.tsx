@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expectSharedPageHeader } from "@/test/pageHeader";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { toast, Toaster } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -157,16 +157,27 @@ function DetailShown({ conversationId }: { conversationId: string }) {
   return <output data-testid="detail-shown">{String(useTaskDetailShown(conversationId))}</output>;
 }
 
+function GoBack() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Back
+    </button>
+  );
+}
+
 function renderPage({
   list = listing,
   omniThread = "c-omni",
   omniAgents,
   sidebarProjects,
+  withBack = false,
 }: {
   list?: GlobalTaskList | (() => GlobalTaskList);
   omniThread?: string | null | "forbidden";
   omniAgents?: Partial<OmniAgent>[];
   sidebarProjects?: ProjectSummary[];
+  withBack?: boolean;
 } = {}) {
   fetchMock.mockImplementation(async (path, init) => {
     const url = String(path);
@@ -191,7 +202,14 @@ function renderPage({
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter initialEntries={["/inbox"]}>
-        <GlobalTasksPage />
+        {withBack ? (
+          <Routes>
+            <Route path="/inbox" element={<GlobalTasksPage />} />
+            <Route path="*" element={<GoBack />} />
+          </Routes>
+        ) : (
+          <GlobalTasksPage />
+        )}
         <Location />
         <DetailShown conversationId="c-omni" />
         <Toaster />
@@ -214,6 +232,35 @@ afterEach(() => {
 });
 
 describe("GlobalTasksPage", () => {
+  it("comes back from a task with Done still unfolded and the opened row in view", async () => {
+    const user = userEvent.setup();
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-testid") ?? "");
+    };
+    try {
+      renderPage({ withBack: true });
+      await user.click(
+        within(await screen.findByTestId("global-tasks-done")).getByTestId(
+          "task-group-toggle-done",
+        ),
+      );
+      await user.click(await screen.findByText("Old cleanup"));
+      await user.click(await screen.findByRole("button", { name: "Back" }));
+      expect(await screen.findByText("Old cleanup")).toBeTruthy();
+      await waitFor(() => expect(scrolled).toContain("global-task-t-done"));
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("starts a new visit with Done folded", async () => {
+    renderPage();
+    await screen.findByTestId("global-tasks-done");
+    expect(screen.queryByText("Old cleanup")).toBeNull();
+  });
+
   it("renders the shared page header with its New task button", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");

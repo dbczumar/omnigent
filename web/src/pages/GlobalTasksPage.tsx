@@ -14,13 +14,14 @@ import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
 import { useViewerId } from "@/hooks/useViewerId";
-import { useNavigate } from "@/lib/routing";
+import { useLocation, useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
 import { type CreatedTask, NewTaskDialog } from "@/pages/globalTasks/NewTaskDialog";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
+import { rememberTasksReturn, tasksReturnFor } from "@/pages/globalTasks/tasksReturnState";
 import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
@@ -38,8 +39,11 @@ import {
 export function GlobalTasksPage() {
   useDocumentTitle("Tasks");
   const navigate = useNavigate();
+  const { key: entryKey } = useLocation();
+  // Back from a task returns to this entry: unfold Done as it was and bring the opened row back.
+  const [returnTo] = useState(() => tasksReturnFor(entryKey));
   const [show, setShow] = useState<TaskShow>("mine");
-  const [doneOpen, setDoneOpen] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(returnTo?.doneOpen ?? false);
   const [groupBy, setGroupBy] = useState<GroupBy>("state");
   const [sort, setSort] = useTaskSort();
   const [filters, setFilters] = useState<TaskFilters>(EMPTY_TASK_FILTERS);
@@ -89,7 +93,20 @@ export function GlobalTasksPage() {
     return () => window.clearTimeout(timer);
   }, [fresh, freshListed]);
 
-  const open = (task: GlobalTask) => void openGlobalTask(task, navigate);
+  const returnedTo = useRef(false);
+  const openedListed = returnTo != null && filtered.some((task) => task.id === returnTo.openedId);
+  useEffect(() => {
+    if (!returnTo || !openedListed || returnedTo.current) return;
+    returnedTo.current = true;
+    document
+      .querySelector(`[data-testid="global-task-${CSS.escape(returnTo.openedId)}"]`)
+      ?.scrollIntoView?.({ block: "center" });
+  }, [returnTo, openedListed]);
+
+  const open = (task: GlobalTask) => {
+    rememberTasksReturn(entryKey, { doneOpen, openedId: task.id });
+    void openGlobalTask(task, navigate);
+  };
 
   const created = (task: CreatedTask) => {
     setFresh(task);
