@@ -32,6 +32,7 @@ import { ConversationScrollLockContext } from "@/components/ai-elements/conversa
 import { formatDuration } from "@/lib/relativeTime";
 import type { RenderItem } from "@/lib/renderItems";
 import { outboundSessionMessage } from "@/lib/sessionMessageOrigin";
+import { isPlumbingToolName } from "@/lib/toolTitle";
 import type { SessionStatus } from "@/lib/types";
 import type { ActiveResponse } from "@/store/types";
 import { cn } from "@/lib/utils";
@@ -437,8 +438,12 @@ function renderSequence(
       // Consume contiguous run of tool / native_tool items.
       const runStart = i;
       while (i < items.length && isToolItem(items[i]!)) i += 1;
-      const run = items.slice(runStart, i);
+      const run = items.slice(runStart, i).filter((tool) => !isPlumbingItem(tool));
       i -= 1; // outer loop will i += 1
+      if (run.length === 0) {
+        previousRenderedItemWasText = false;
+        continue;
+      }
 
       // Only the run at `streamingRunStart` (when set) keeps a visible
       // tail. Earlier runs, and any run followed by assistant
@@ -542,6 +547,7 @@ function partitionTurn(
   const built: TurnSegment[] = [];
   for (let i = 0; i < end; i += 1) {
     const item = settled[i]!;
+    if (isPlumbingItem(item)) continue;
     if (
       isPendingElicitation(item) ||
       isSlashCommandCard(item) ||
@@ -903,6 +909,11 @@ function isPersistentToolCard(item: RenderItem): boolean {
 
 function isToolItem(item: RenderItem): boolean {
   return item.kind === "tool" || item.kind === "native_tool";
+}
+
+/** A tool lookup or skill load: hidden from the steps and left out of their count. */
+function isPlumbingItem(item: RenderItem): boolean {
+  return item.kind === "tool" && isPlumbingToolName(item.execution.name);
 }
 
 /**

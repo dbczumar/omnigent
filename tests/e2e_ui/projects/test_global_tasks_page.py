@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from omnigent.factory.asks import ASK_EVENT, QUESTION, Ask
 from omnigent.factory.ticket_store import EventActor, SqlAlchemyProjectTicketStore, TicketChange
@@ -96,8 +96,11 @@ def test_tasks_page_lists_both_boards_and_answers_an_ask_in_place(
     needs_you = page.get_by_test_id("global-tasks-needs-you")
     expect(needs_you.get_by_text("Pick the export format")).to_be_visible(timeout=60_000)
     expect(needs_you.get_by_text(question)).to_be_visible()
-    in_progress = page.get_by_test_id("global-tasks-group-in-progress")
-    expect(in_progress.get_by_text("Draft the launch post")).to_be_visible()
+    # Nobody has picked it up yet, so it waits under To do with the board's To do icon.
+    to_do = page.get_by_test_id("global-tasks-group-to-do")
+    unpicked = to_do.locator('[data-testid^="global-task-"]', has_text="Draft the launch post")
+    expect(unpicked).to_be_visible()
+    expect(unpicked.get_by_role("img", name="To do", exact=True)).to_be_visible()
     # The nav's Tasks row counts what needs you, not the old Inbox's sources.
     tasks_badge = page.get_by_test_id("inbox-button").get_by_label("1 thing needs you")
     expect(tasks_badge).to_have_text("1")
@@ -259,3 +262,51 @@ def test_phone_an_asks_row_shows_its_question_without_the_context(
 ) -> None:
     ticket_id = _ask_with_context(page, board_server)
     _expect_question_without_context(page, ticket_id, "tasks-page-phone-ask-question.png")
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_a_long_token_wraps_and_reply_and_send_take_a_full_tap(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    board = _board(base_url, f"sha-{uuid.uuid4().hex[:6]}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check the fix landed"})
+    me = str(asked["requested_by"])
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    ask = Ask(QUESTION, (me,), f"Has {sha} reached the app, and should I recheck it?")
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "recheck"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    page.goto(f"{base_url}/inbox")
+    question = page.get_by_test_id(f"task-row-question-{asked['id']}")
+    expect(question).to_contain_text(sha, timeout=60_000)
+    width = page.viewport_size["width"] if page.viewport_size else 390
+
+    def inside_screen(locator: Locator) -> None:
+        box = locator.bounding_box()
+        assert box is not None
+        assert box["x"] + box["width"] <= width, box
+        # Clipped text keeps the box on screen, so also check nothing overflows it.
+        assert locator.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+    # The SHA wraps instead of running the question past the screen's edge.
+    inside_screen(question)
+    reply = page.get_by_test_id(f"task-row-reply-{asked['id']}")
+    reply_box = reply.bounding_box()
+    assert reply_box is not None and reply_box["height"] >= 44, reply_box
+    reply.click()
+    inside_screen(question)
+    send = page.get_by_test_id(f"global-task-{asked['id']}").get_by_role(
+        "button", name="Send", exact=True
+    )
+    send_box = send.bounding_box()
+    assert send_box is not None and send_box["height"] >= 44, send_box
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-page-phone-long-token.png"), full_page=True)
