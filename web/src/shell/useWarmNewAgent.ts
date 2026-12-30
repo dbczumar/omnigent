@@ -66,6 +66,8 @@ async function startWarm(launch: WarmLaunch, onAgent: (agentId: string) => void)
   onAgent(agent.id);
   const response = await authenticatedFetch("/v1/sessions", {
     method: "POST",
+    // A 429 never reached the server, so the shared helper may resend it.
+    retryRateLimited: true,
     headers: {
       "Content-Type": "application/json",
       ...backgroundSessionTitlesRequestHeaders(),
