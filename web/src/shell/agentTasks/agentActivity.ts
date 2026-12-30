@@ -19,11 +19,6 @@ import {
 export const TICKET_WORKER_LABEL_KEY = "omnigent.factory_ticket_worker";
 /** How long a task an automation filed stays "just filed" in the tray. */
 export const JUST_FILED_MS = 24 * 60 * 60 * 1000;
-/**
- * Chips the tray shows at once, running ones first, then watches, then just-filed tasks. The
- * rest wait for the overflow ticket; this keeps one row from growing without bound.
- */
-export const TRAY_CHIP_LIMIT = 4;
 
 /** A session as the tray reads it: which board it belongs to and its labels. */
 interface SessionLabels {

@@ -1,6 +1,6 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, CircleIcon, EyeIcon, ExternalLinkIcon, SquareIcon } from "lucide-react";
-import type { ComponentType } from "react";
+import { type ComponentType, useRef } from "react";
 import { toast } from "sonner";
 import { RunningDot } from "@/components/RunningDot";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,6 @@ import {
   runningTasksOf,
   startedAgoLabel,
   tasksFiledByWatches,
-  TRAY_CHIP_LIMIT,
   watchesOfAgent,
   watchSourceLabel,
   watchAccessibleName,
@@ -29,6 +28,17 @@ import { useNavigate } from "@/lib/routing";
 import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { useOpenedTaskIds } from "@/store/taskOpened";
 import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { SelectionBarSizers, SizerText } from "@/components/selectionBar/SelectionBarSizers";
+import { useIsMobileViewport } from "@/hooks/useIsMobileViewport";
+import { newestStartedFirst, useActivityTrayFit } from "@/shell/agentTasks/activityTrayFit";
 import { ComposerChipRow } from "./ChatComposer";
 
 const NO_ROWS: readonly GlobalTask[] = [];
@@ -93,7 +103,7 @@ export function AgentActivityTray({
   );
   const opened = useOpenedTaskIds();
 
-  const running = runningTasksOf(rows);
+  const running = newestStartedFirst(runningTasksOf(rows));
   const runningIds = new Set(running.map((row) => row.id));
   // A filed task leaves the tray once the person opens it; a done one isn't activity any more.
   const filed = rows.filter(
@@ -105,18 +115,60 @@ export function AgentActivityTray({
   );
   if (running.length === 0 && watches.length === 0 && filed.length === 0) return null;
 
-  // Running chips win the room, then watches, then just-filed tasks.
-  const shownRunning = running.slice(0, TRAY_CHIP_LIMIT);
-  const shownWatches = watches.slice(0, TRAY_CHIP_LIMIT - shownRunning.length);
-  const shownFiled = filed.slice(0, TRAY_CHIP_LIMIT - shownRunning.length - shownWatches.length);
+  const tasks: TrayTask[] = [
+    ...running.map((row) => ({
+      row,
+      running: true,
+      isNew: filedIds.has(row.id) && !opened.has(row.id),
+    })),
+    ...filed.map((row) => ({ row, running: false, isNew: true })),
+  ];
+  return (
+    <AgentActivityRow
+      tasks={tasks}
+      watches={watches}
+      nowMs={nowMs}
+      conversationId={conversationId}
+      onOpen={(row) => void openGlobalTask(row, navigate, conversationId)}
+    />
+  );
+}
 
-  const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate, conversationId);
-  // Task chips sit on the left and clip at their own edge; source chips sit on the right and
-  // truncate their labels when the row is narrow.
+/** A task chip the tray may show: running ones newest-started first, then just-filed ones. */
+interface TrayTask {
+  row: GlobalTask;
+  running: boolean;
+  /** Filed by a watch and not opened in this browser yet. */
+  isNew: boolean;
+}
+
+/**
+ * The tray's one row. Task chips sit on the left and source chips on the right; when they don't
+ * all fit, the sources merge into "Watching N" and the tasks that don't fit go into "+N more".
+ */
+function AgentActivityRow({
+  tasks,
+  watches,
+  nowMs,
+  conversationId,
+  onOpen,
+}: {
+  tasks: readonly TrayTask[];
+  watches: readonly ScheduledTask[];
+  nowMs: number;
+  conversationId: string | null;
+  onOpen: (row: GlobalTask) => void;
+}) {
+  const navigate = useNavigate();
+  const rowRef = useRef<HTMLDivElement>(null);
+  const fit = useActivityTrayFit(rowRef, tasks.length, useIsMobileViewport());
+  const shownTasks = fit.tasksMerged ? [] : tasks.slice(0, fit.shownTasks);
+  const hiddenTasks = fit.tasksMerged ? [] : tasks.slice(fit.shownTasks);
   return (
     <ComposerChipRow
+      ref={rowRef}
       className={cn(
-        "flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap",
+        "relative flex-nowrap justify-between gap-1.5 overflow-x-clip overflow-y-visible whitespace-nowrap",
         TRAY_ROW_CLASS,
       )}
       data-testid="agent-activity-tray"
@@ -126,41 +178,42 @@ export function AgentActivityTray({
       <div
         className={cn(
           "flex flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible",
-          shownRunning.length + shownFiled.length > 0 ? "min-w-[4.5rem]" : "min-w-0",
+          tasks.length > 0 ? "min-w-[4.5rem]" : "min-w-0",
         )}
         data-testid="agent-activity-tasks"
       >
-        {shownRunning.map((row) => (
+        {shownTasks.map(({ row, running, isNew }) => (
           <TaskChip
             key={row.id}
             row={row}
-            running
-            isNew={filedIds.has(row.id) && !opened.has(row.id)}
+            running={running}
+            isNew={isNew}
             conversationId={conversationId}
-            onOpen={() => openTask(row)}
+            onOpen={() => onOpen(row)}
           />
         ))}
-        {shownFiled.map((row) => (
-          <TaskChip
-            key={row.id}
-            row={row}
-            running={false}
-            isNew
-            conversationId={conversationId}
-            onOpen={() => openTask(row)}
+        {(fit.tasksMerged || hiddenTasks.length > 0) && (
+          <WorkingOnMenu
+            tasks={tasks}
+            hidden={fit.tasksMerged ? tasks : hiddenTasks}
+            merged={fit.tasksMerged}
+            onOpen={onOpen}
           />
-        ))}
+        )}
       </div>
-      {shownWatches.length > 0 && (
+      {watches.length > 0 && (
         <div
           className="flex min-w-0 shrink items-center gap-1.5"
           data-testid="agent-activity-sources"
         >
-          {shownWatches.map((watch) => (
-            <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />
-          ))}
+          {fit.sourcesMerged ? (
+            <WatchingMenu watches={watches} nowMs={nowMs} navigate={navigate} />
+          ) : (
+            watches.map((watch) => <WatchChip key={watch.id} watch={watch} nowMs={nowMs} />)
+          )}
         </div>
       )}
+      <TraySizers tasks={tasks} watches={watches} nowMs={nowMs} />
     </ComposerChipRow>
   );
 }
@@ -200,13 +253,7 @@ function TaskChip({
             <span className="truncate">{row.title}</span>
           </button>
         </HoverCardTrigger>
-        {isNew && (
-          <span
-            data-testid="agent-activity-new"
-            title="Filed by an automation, not opened yet"
-            className="size-1.5 shrink-0 rounded-full bg-primary"
-          />
-        )}
+        {isNew && <NewTaskDot />}
       </span>
       <HoverCardContent
         className="max-h-64 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto break-words"
@@ -362,5 +409,254 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
       <span className="min-w-0 truncate">{watchSourceLabel(watch)}</span>
       {age !== null && <span className="shrink-0 text-xs text-muted-foreground/80">{age}</span>}
     </span>
+  );
+}
+
+/** The dot on a task an automation filed that the person hasn't opened yet. */
+function NewTaskDot({ title = "Filed by an automation, not opened yet" }: { title?: string }) {
+  return (
+    <span
+      data-testid="agent-activity-new"
+      title={title}
+      className="size-1.5 shrink-0 rounded-full bg-primary"
+    />
+  );
+}
+
+/** A merged chip: the chip style, the whole chip one button that opens its menu. */
+const MERGED_CHIP_CLASS = cn(
+  "flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground hover:text-foreground",
+  TOUCH_TARGET_CLASS,
+);
+
+/** "3 running", or "2 new" for a tray of just-filed tasks. */
+function tasksCountLabel(tasks: readonly TrayTask[]): string {
+  const running = tasks.filter((task) => task.running).length;
+  return running > 0 ? `${running} running` : `${tasks.length} new`;
+}
+
+/** A merged task chip's accessible name, e.g. "5 more running tasks, including new ones". */
+function tasksAccessibleName(lead: string, tasks: readonly TrayTask[]): string {
+  const kind = tasks.every((task) => task.running) ? "running tasks" : "tasks";
+  const news = tasks.some((task) => task.isNew) ? ", including new ones" : "";
+  return `${lead} ${kind}${news}`;
+}
+
+/**
+ * The tasks that don't fit: "+N more" after the task chips, or on a phone "N running" in place of
+ * them. Its menu lists every task in the tray with its step, and opens one as its chip does.
+ */
+function WorkingOnMenu({
+  tasks,
+  hidden,
+  merged,
+  onOpen,
+}: {
+  tasks: readonly TrayTask[];
+  hidden: readonly TrayTask[];
+  merged: boolean;
+  onOpen: (row: GlobalTask) => void;
+}) {
+  const isMobile = useIsMobileViewport();
+  const running = tasks.filter((task) => task.running);
+  const filed = tasks.filter((task) => !task.running);
+  const label = merged ? tasksCountLabel(tasks) : `+${hidden.length} more`;
+  const accessibleName = tasksAccessibleName(
+    merged ? String(tasks.length) : `${hidden.length} more`,
+    hidden,
+  );
+  const item = ({ row, running: isRunning, isNew }: TrayTask) => (
+    <DropdownMenuItem
+      key={row.id}
+      data-testid="agent-activity-menu-task"
+      className="mobile-touch-target"
+      onSelect={() => onOpen(row)}
+    >
+      {isRunning ? (
+        <RunningDot className="size-3" />
+      ) : (
+        <CircleIcon className="size-3 shrink-0" aria-hidden />
+      )}
+      <span className="min-w-0 max-w-56 truncate">{row.title}</span>
+      {isNew && <NewTaskDot />}
+      {isRunning && (
+        <span className="ml-auto min-w-0 max-w-48 truncate pl-4 text-xs text-muted-foreground">
+          {row.step ?? "Running"}
+        </span>
+      )}
+    </DropdownMenuItem>
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-hit-kind={merged ? "tasks" : "more"}
+          data-testid={merged ? "agent-activity-running-count" : "agent-activity-more"}
+          aria-label={accessibleName}
+          className={MERGED_CHIP_CLASS}
+        >
+          {running.length > 0 ? (
+            <RunningDot className="size-3" />
+          ) : (
+            <CircleIcon className="size-3 shrink-0" aria-hidden />
+          )}
+          {label}
+          {hidden.some((task) => task.isNew) && (
+            <NewTaskDot title="Hides a task an automation filed, not opened yet" />
+          )}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        data-testid="agent-activity-working-menu"
+        className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}
+      >
+        {running.length > 0 && <DropdownMenuLabel>Working on {running.length}</DropdownMenuLabel>}
+        {running.map(item)}
+        {filed.length > 0 && (
+          <>
+            {running.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuLabel>Just filed</DropdownMenuLabel>
+            {filed.map(item)}
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/**
+ * The sources merged into "Watching N": the spinner while any is being checked, else an eye. Its
+ * menu lists each source with when it was last checked, and links to Automations.
+ */
+function WatchingMenu({
+  watches,
+  nowMs,
+  navigate,
+}: {
+  watches: readonly ScheduledTask[];
+  nowMs: number;
+  navigate: (to: string) => void;
+}) {
+  const isMobile = useIsMobileViewport();
+  const checking = watches.some((watch) => watch.checking);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-hit-kind="watching"
+          data-testid="agent-activity-watching"
+          aria-label={`Watching ${watches.length} sources${checking ? ", checking" : ""}`}
+          className={MERGED_CHIP_CLASS}
+        >
+          {checking ? (
+            <RunningDot className="size-3" />
+          ) : (
+            <EyeIcon className="size-3 shrink-0" aria-hidden />
+          )}
+          Watching {watches.length}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        data-testid="agent-activity-watching-menu"
+        className={cn(isMobile && "max-w-[calc(100vw-2rem)]")}
+      >
+        <DropdownMenuLabel>Watching {watches.length}</DropdownMenuLabel>
+        {watches.map((watch) => {
+          const source = watchSourceOf(watch);
+          const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
+          return (
+            <DropdownMenuItem
+              key={watch.id}
+              data-testid="agent-activity-menu-source"
+              title={watch.name}
+              className="mobile-touch-target"
+              onSelect={() => navigate(`/automations/${encodeURIComponent(watch.id)}`)}
+            >
+              {watch.checking ? (
+                <RunningDot className="size-3" />
+              ) : (
+                <Icon className={cn("size-3 shrink-0", source?.iconClassName)} aria-hidden />
+              )}
+              <span className="min-w-0 max-w-56 truncate">{watchSourceLabel(watch)}</span>
+              <span className="ml-auto shrink-0 pl-4 text-xs text-muted-foreground">
+                {lastCheckedLabel(watch, nowMs)}
+              </span>
+            </DropdownMenuItem>
+          );
+        })}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="mobile-touch-target" onSelect={() => navigate("/automations")}>
+          Manage in Automations
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** "Checking now", "2 min ago", or "Not checked yet". */
+function lastCheckedLabel(watch: ScheduledTask, nowMs: number): string {
+  if (watch.checking) return "Checking now";
+  if (watch.lastCheckedAt == null) return "Not checked yet";
+  return startedAgoLabel(watch.lastCheckedAt * 1000, nowMs);
+}
+
+/**
+ * Copies of every chip the row may show, at their natural widths, for the fit to measure:
+ * each task chip, each source chip, "Watching N", and "+N more" at its widest count with the dot.
+ */
+function TraySizers({
+  tasks,
+  watches,
+  nowMs,
+}: {
+  tasks: readonly TrayTask[];
+  watches: readonly ScheduledTask[];
+  nowMs: number;
+}) {
+  return (
+    <SelectionBarSizers>
+      {tasks.map(({ row, isNew }) => (
+        <span key={`task-${row.id}`} data-tray-size="task" className={CHIP_CLASS}>
+          <span className="flex min-w-0 items-center gap-1">
+            <span className="size-3 shrink-0" />
+            <span className="truncate">
+              <SizerText text={row.title} />
+            </span>
+          </span>
+          {isNew && <span className="size-1.5 shrink-0" />}
+        </span>
+      ))}
+      {watches.map((watch) => {
+        const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs) || null;
+        return (
+          <span key={`source-${watch.id}`} data-tray-size="source" className={WATCH_CHIP_CLASS}>
+            <span className="size-3 shrink-0" />
+            <span className="min-w-0 truncate">
+              <SizerText text={watchSourceLabel(watch)} />
+            </span>
+            {age !== null && (
+              <span className="shrink-0 text-xs">
+                <SizerText text={age} />
+              </span>
+            )}
+          </span>
+        );
+      })}
+      <span data-tray-size="watching" className={MERGED_CHIP_CLASS}>
+        <span className="size-3 shrink-0" />
+        <SizerText text={`Watching ${watches.length}`} />
+      </span>
+      <span data-tray-size="more" className={MERGED_CHIP_CLASS}>
+        <span className="size-3 shrink-0" />
+        <SizerText text={`+${tasks.length} more`} />
+        <span className="size-1.5 shrink-0" />
+      </span>
+    </SelectionBarSizers>
   );
 }
