@@ -60,9 +60,31 @@ from omnigent.server import github_pr_status
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 
 _logger = logging.getLogger(__name__)
+
+
+def _saved_rotation(state: Mapping[str, Any]) -> tuple[int, str] | None:
+    """The board key the saved rotation stopped after; a missing or unreadable one starts over."""
+    after = state.get("after")
+    if (
+        isinstance(after, list)
+        and len(after) == 2
+        and isinstance(after[0], int)
+        and not isinstance(after[0], bool)
+        and isinstance(after[1], str)
+        and after[1]
+    ):
+        return after[0], after[1]
+    return None
+
+
 SCAN_SECONDS = 60
 REMINDERS_PER_PASS = 10
 SCAN_LEASE = "factory-board-stall-scan"
+#: Active boards one tick scans in full.
+ACTIVE_BOARDS_PER_TICK = 4
+#: Board keys one tick reads. A board whose factory is off costs a few reads but doesn't
+#: take an active board's slot, so the rotation reaches boards behind many.
+BOARD_KEYS_PER_TICK = 24
 SYSTEM_ACTOR = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:board-stall-scanner").hex
 #: The most linked pull requests whose state one tick reads per project.
 MERGE_CHECKS_PER_TICK = 10
@@ -281,6 +303,8 @@ class BoardScan:
         runtime.backlog.enabled = self._open
         self._monotonic = monotonic
         self._holder = uuid.uuid4().hex
+        #: The saved rotation this server last read or wrote; unset, so its first lease adopts it.
+        self._rotation_seen: tuple[Any, Any] | None = None
         self._next_at = 0.0
         self._project_after: tuple[int, str] | None = None
         self._cycles: dict[tuple[int, str], tuple[str | None, str, set[str]]] = {}
@@ -408,6 +432,8 @@ class BoardScan:
         tick: dict[str, Any],
     ) -> None:
         """One scan tick, recording in *tick* how far it got."""
+        rotation_saved = False
+        saved_after: tuple[int, str] | None = None
         try:
             if self._owned_projects is not None:
                 if resolve is None:
@@ -428,6 +454,16 @@ class BoardScan:
                             refused=refused,
                         )
                     )
+                if saved is not None:
+                    # The rotation rides in the lease, so a handoff resumes where it stopped.
+                    # This server's own cursor is never behind what it last saw saved, even when
+                    # its save failed, so it adopts only a rotation another server wrote since.
+                    saved_after = _saved_rotation(saved)
+                    seen = (saved.get("after"), saved.get("by"))
+                    if seen != self._rotation_seen:
+                        self._project_after = saved_after
+                        self._rotation_seen = seen
+                    rotation_saved = True
                 if saved is None:
                     until = refused.get("lease_until")
                     expiry = (
@@ -446,45 +482,12 @@ class BoardScan:
             if not await asyncio.to_thread(self._open):
                 tick["outcome"] = "closed"
                 return
-            keys = await asyncio.to_thread(
-                self._runtime.tickets.scan_project_keys, self._project_after
-            )
-            tick["keys"] = len(keys)
-            candidates = keys[:4]
-            owned = None
-            if resolve is not None:
-                if not await asyncio.to_thread(self._open):
-                    return
-                owned = (await resolve([project_id for _, project_id in candidates])).owned
-            budget = _ReminderBudget()
-            for workspace, project_id in candidates:
-                if not budget.remaining:
-                    tick["outcome"] = "stopped: reminder budget spent"
-                    return
-                if not await asyncio.to_thread(self._open):
-                    tick["outcome"] = "stopped: closed"
-                    return
-                if self._monotonic() >= deadline:
-                    tick["outcome"] = "stopped: out of time"
-                    return
-                self._project_after = (workspace, project_id)
-                if owned is not None and project_id not in owned:
-                    continue
-                tick["visited"] += 1
-                try:
-                    with background_scope(workspace):
-                        await self._project(workspace, project_id, deadline, budget)
-                except Exception as exc:
-                    # Session lookup failures may contain private hook data.
-                    _logger.warning(
-                        "Board stall scan deferred project %s (%s)",
-                        project_id,
-                        type(exc).__name__,
-                        exc_info=self._delivery is None,
-                        extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
-                    )
-            if len(keys) <= 4:
-                self._project_after = None
+            try:
+                await self._scan_boards(resolve, deadline, tick)
+            finally:
+                # A tick that didn't move the rotation has nothing to save.
+                if rotation_saved and self._project_after != saved_after:
+                    await self._save_rotation()
         except (SQLAlchemyError, ValueError, EnvelopeCipherUnavailableError):
             tick["outcome"] = "unavailable"
             _logger.warning(
@@ -492,6 +495,70 @@ class BoardScan:
                 exc_info=True,
                 extra=debug_event("factory_stall_scan_unavailable"),
             )
+
+    async def _save_rotation(self) -> None:
+        """Save the rotation with the lease's renewal, only while this server still holds it.
+
+        A lease lost mid-tick keeps the new holder's rotation rather than rolling it back.
+        """
+        after = self._project_after
+        state = {"after": [after[0], after[1]] if after is not None else None, "by": self._holder}
+        try:
+            with workspace_scope(DEFAULT_WORKSPACE_ID):
+                await asyncio.to_thread(
+                    self._runtime.beta.checkpoint_lease, SCAN_LEASE, self._holder, 120, state=state
+                )
+            self._rotation_seen = (state["after"], state["by"])
+        except Exception:
+            _logger.warning("Board scan could not save its rotation", exc_info=True)
+
+    async def _scan_boards(
+        self, resolve: ResolveProjects | None, deadline: float, tick: dict[str, Any]
+    ) -> None:
+        """Scan up to four active boards from the rotation, recording in *tick* how far it got."""
+        keys = await asyncio.to_thread(
+            self._runtime.tickets.scan_project_keys,
+            self._project_after,
+            BOARD_KEYS_PER_TICK + 1,
+        )
+        tick["keys"] = len(keys)
+        candidates = keys[:BOARD_KEYS_PER_TICK]
+        owned = None
+        if resolve is not None:
+            if not await asyncio.to_thread(self._open):
+                return
+            owned = (await resolve([project_id for _, project_id in candidates])).owned
+        budget = _ReminderBudget()
+        for workspace, project_id in candidates:
+            if not budget.remaining:
+                tick["outcome"] = "stopped: reminder budget spent"
+                return
+            if not await asyncio.to_thread(self._open):
+                tick["outcome"] = "stopped: closed"
+                return
+            if self._monotonic() >= deadline:
+                tick["outcome"] = "stopped: out of time"
+                return
+            if self._tick_counts["active"] >= ACTIVE_BOARDS_PER_TICK:
+                return
+            self._project_after = (workspace, project_id)
+            if owned is not None and project_id not in owned:
+                continue
+            tick["visited"] += 1
+            try:
+                with background_scope(workspace):
+                    await self._project(workspace, project_id, deadline, budget)
+            except Exception as exc:
+                # Session lookup failures may contain private hook data.
+                _logger.warning(
+                    "Board stall scan deferred project %s (%s)",
+                    project_id,
+                    type(exc).__name__,
+                    exc_info=self._delivery is None,
+                    extra=debug_event("factory_stall_scan_deferred", project_id=project_id),
+                )
+        if len(keys) <= BOARD_KEYS_PER_TICK:
+            self._project_after = None
 
     async def _project(
         self, workspace: int, project_id: str, deadline: float, budget: _ReminderBudget
