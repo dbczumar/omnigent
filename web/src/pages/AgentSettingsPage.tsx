@@ -2,12 +2,17 @@
 // description, access, instructions), so both read and write the same data.
 import { useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon, LaptopIcon, MonitorCloudIcon } from "lucide-react";
 import { PageScroll } from "@/components/PageScroll";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { AgentIconPalette } from "@/components/omniAgents/AgentIconPalette";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { HostStatusDot } from "@/components/composer/ComposerControls";
+import { resolveHostBadge } from "@/components/HostBadge";
+import { useAgentLaunchDefaults } from "@/hooks/useAgentLaunchDefaults";
 import { useAgentModelChoices } from "@/hooks/useAgentModelChoices";
+import { useSessionHostOnline } from "@/hooks/RunnerHealthProvider";
+import { useSession } from "@/hooks/useSession";
 import { useHosts, type Host } from "@/hooks/useHosts";
 import { useViewerId } from "@/hooks/useViewerId";
 import { AgentAutomations } from "@/pages/AgentAutomations";
@@ -23,7 +28,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { normalizeEffortLabel } from "@/lib/composerModelLabel";
+import { formatStatusModelLabel, normalizeEffortLabel } from "@/lib/composerModelLabel";
 import { factoryKeys, updateMandate } from "@/lib/factoryApi";
 import { SANDBOX_HOST_CHOICE } from "@/lib/hostPreferences";
 import { nativeCodingAgentForHarness } from "@/lib/nativeCodingAgents";
@@ -832,17 +837,67 @@ function SlackSettings({ agentId }: { agentId: string }) {
 /** Select value for "Default": the server's pick, which is the strongest model at Medium. */
 const DEFAULT_CHOICE = "__default__";
 
-/** Where the agent's host is named, as the Factory defaults name it. */
-function hostLabel(agent: OmniAgent, hosts: Host[] | undefined): string {
-  if (agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed")) {
-    return "Sandbox";
-  }
-  if (!agent.host_id) return "Not set";
-  // A Manager's own hosts don't include the owner's, so that host reads by role.
-  return hosts?.find((host) => host.host_id === agent.host_id)?.name ?? "The owner's host";
+/** The agent's chat as its header shows it: the thread's session, peeked so nothing turns on. */
+function useAgentChatHost(agent: OmniAgent): { sessionId: string | null; hostId: string | null } {
+  const { data: thread } = useQuery({
+    // The hover card's key and loader, so both share one request.
+    queryKey: [...OMNI_AGENTS_QUERY_KEY, "thread-peek", agent.id],
+    queryFn: () => getOmniAgentThread(agent.id, { peek: true }),
+    staleTime: 30_000,
+  });
+  const sessionId = thread?.conversation_id ?? null;
+  const { session } = useSession(sessionId);
+  return { sessionId, hostId: session?.hostId ?? null };
 }
 
-/** The host the agent runs on, and the model and effort its new chats and workers start on. */
+/**
+ * The host the agent's chat runs on, as the chat header's host badge shows it: the
+ * same dot and icon, so online and offline read alike. Without a chat, the board's
+ * saved host; "Not set" only for an agent that has never had one.
+ */
+function AgentHostValue({
+  agent,
+  chatSessionId,
+  chatHostId,
+  hosts,
+}: {
+  agent: OmniAgent;
+  chatSessionId: string | null;
+  chatHostId: string | null;
+  hosts: Host[] | undefined;
+}) {
+  const hostId = chatHostId ?? (agent.host_id === SANDBOX_HOST_CHOICE ? null : agent.host_id);
+  const host = hostId ? hosts?.find((h) => h.host_id === hostId) : undefined;
+  const liveOnline = useSessionHostOnline(chatHostId ? (chatSessionId ?? undefined) : undefined);
+  // As the badge does: the live signal when observed, else the host record's status.
+  const online =
+    liveOnline === undefined ? (host ? host.status === "online" : undefined) : liveOnline;
+  const badge = resolveHostBadge({ hostId, host, online });
+  if (!badge) {
+    const sandbox =
+      agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
+    return <span data-testid="agent-settings-host">{sandbox ? "Sandbox" : "Not set"}</span>;
+  }
+  const Icon = host?.sandbox_provider ? MonitorCloudIcon : LaptopIcon;
+  // A Manager's own hosts don't include the owner's, so that host reads by role.
+  const label = host ? badge.label : "The owner's host";
+  return (
+    <span data-testid="agent-settings-host" className="flex min-w-0 items-center gap-1.5">
+      <span className="flex items-center text-muted-foreground">
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          <HostStatusDot status={badge.status} testId="agent-settings-host-status" />
+        </span>
+        <Icon className="size-4 shrink-0" data-testid="agent-settings-host-icon" />
+      </span>
+      <span className="truncate">{label}</span>
+      <span className="sr-only">
+        , {badge.status === "unknown" ? "status unknown" : badge.status}
+      </span>
+    </span>
+  );
+}
+
+/** The model and effort the agent's new chats and workers start on, and the host it runs on. */
 function ModelSettings({
   agent,
   canEdit,
@@ -854,32 +909,46 @@ function ModelSettings({
   saving: boolean;
   onSave: (patch: { model?: string | null; effort?: string | null }) => Promise<boolean>;
 }) {
-  const hosts = useHosts({ enabled: canEdit });
-  // Live model lists come from the agent's own host, when this viewer can reach it.
-  const catalogHostId =
-    canEdit && agent.host_id
-      ? ((hosts.data ?? []).find(
-          (host) => host.host_id === agent.host_id && host.status === "online",
-        )?.host_id ?? null)
+  const chat = useAgentChatHost(agent);
+  const hosts = useHosts({ includeSandbox: true, enabled: canEdit || chat.hostId !== null });
+  const onlineHost = (hostId: string | null | undefined) =>
+    hostId
+      ? ((hosts.data ?? []).find((host) => host.host_id === hostId && host.status === "online")
+          ?.host_id ?? null)
       : null;
+  // Live model lists and the resolved defaults come from where a new chat starts:
+  // the board's saved host, else the chat's, when this viewer can reach it.
+  const catalogHostId = onlineHost(agent.host_id) ?? onlineHost(chat.hostId);
   const harness = agent.worker_harness ?? DEFAULT_WORKER_HARNESS;
   const choices = useAgentModelChoices({ name: agent.name, harness }, catalogHostId, {
     poll: false,
   });
+  // What "Default" resolves to, as the composer chip shows it for a new chat.
+  const { data: resolved } = useAgentLaunchDefaults(catalogHostId, harness, agent.project_id);
   const model = agent.model ?? null;
   const effort = agent.effort ?? null;
   // A saved model or level the lists don't offer still shows, so nothing is lost silently.
   const modelMissing = model !== null && !choices.modelOptions.some((m) => m.id === model);
   const effortOptions = choices.knownEffortLevels(model) ?? ALL_EFFORTS;
   const effortMissing = effort !== null && !effortOptions.some((e) => e.value === effort);
+  const resolvedModel = resolved?.model
+    ? (choices.modelOptions.find((m) => m.id === resolved.model)?.label ??
+      formatStatusModelLabel(resolved.model, choices.hostModelOptions))
+    : null;
+  const resolvedEffort = resolved?.effort ? normalizeEffortLabel(resolved.effort) : null;
+  const defaultModelLabel = resolvedModel ? `Default · ${resolvedModel}` : "Default";
+  const defaultEffortLabel = resolvedEffort ? `Default · ${resolvedEffort}` : "Default";
   const modelLabel =
-    model === null ? "Default" : (choices.modelOptions.find((m) => m.id === model)?.label ?? model);
+    model === null
+      ? defaultModelLabel
+      : (choices.modelOptions.find((m) => m.id === model)?.label ?? model);
+  const managed =
+    agent.host_id === SANDBOX_HOST_CHOICE || (!agent.host_id && agent.host_type === "managed");
+  // Workers follow the board's saved host; with none, or another one, they can land elsewhere.
+  const workersElsewhere = chat.hostId !== null && !managed && agent.host_id !== chat.hostId;
 
   return (
     <SettingsGroup title="Model" testId="agent-settings-model">
-      <Row label="Host">
-        <span data-testid="agent-settings-host">{hostLabel(agent, hosts.data)}</span>
-      </Row>
       <Row label="Default model">
         {!canEdit ? (
           <span data-testid="agent-settings-model-value">{modelLabel}</span>
@@ -902,7 +971,7 @@ function ModelSettings({
               data-testid="agent-settings-model-trigger"
               className="w-64"
             >
-              <SelectValue placeholder="Default" />
+              <SelectValue placeholder="Default">{modelLabel}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
@@ -919,7 +988,7 @@ function ModelSettings({
       <Row label="Default effort">
         {!canEdit ? (
           <span data-testid="agent-settings-effort-value">
-            {effort === null ? "Default" : normalizeEffortLabel(effort)}
+            {effort === null ? defaultEffortLabel : normalizeEffortLabel(effort)}
           </span>
         ) : (
           <Select
@@ -937,7 +1006,9 @@ function ModelSettings({
               data-testid="agent-settings-effort-trigger"
               className="w-64"
             >
-              <SelectValue placeholder="Default" />
+              <SelectValue placeholder="Default">
+                {effort === null ? defaultEffortLabel : normalizeEffortLabel(effort)}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={DEFAULT_CHOICE}>Default</SelectItem>
@@ -953,9 +1024,17 @@ function ModelSettings({
           </Select>
         )}
       </Row>
-      <p className="mt-2 text-sm text-muted-foreground">
-        Default picks the strongest model the host offers, at Medium effort. Running chats keep
-        theirs.
+      <Row label="Host">
+        <AgentHostValue
+          agent={agent}
+          chatSessionId={chat.sessionId}
+          chatHostId={chat.hostId}
+          hosts={hosts.data}
+        />
+      </Row>
+      <p className="mt-2 text-sm text-muted-foreground" data-testid="agent-settings-model-helper">
+        Running chats keep their model.
+        {workersElsewhere && " Workers use any online host."}
       </p>
     </SettingsGroup>
   );

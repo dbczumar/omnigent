@@ -37,6 +37,8 @@ const api = vi.hoisted(() => ({
   updateOmniAgentSkill: vi.fn(),
   deleteOmniAgentSkill: vi.fn(),
   viewerId: vi.fn<() => string | null>(),
+  useSession: vi.fn(),
+  useAgentLaunchDefaults: vi.fn(),
 }));
 
 vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
@@ -72,6 +74,12 @@ vi.mock("@/projectHome/useFactoryProject", () => ({
 vi.mock("@/hooks/useHosts", async (importOriginal) => ({
   ...(await importOriginal<typeof HostsApi>()),
   useHosts: api.useHosts,
+}));
+// The agent's chat, whose host the Model group shows; set per test.
+vi.mock("@/hooks/useSession", () => ({ useSession: api.useSession }));
+// What the server resolves "Default" to; its fetch has its own suite.
+vi.mock("@/hooks/useAgentLaunchDefaults", () => ({
+  useAgentLaunchDefaults: api.useAgentLaunchDefaults,
 }));
 // The real dialogs have their own suites; here only that the page opens them matters.
 vi.mock("@/projectHome/FactoryMandateDialog", () => ({
@@ -183,6 +191,9 @@ beforeEach(() => {
   api.getOmniAgentSlackApp.mockResolvedValue(slackApp({ can_add: false }));
   api.listOmniAgentSkills.mockResolvedValue([]);
   api.useHosts.mockReturnValue({ data: [], isPending: false });
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "a1", conversation_id: null });
+  api.useSession.mockReturnValue({ session: null, isLoading: false, error: null });
+  api.useAgentLaunchDefaults.mockReturnValue({ data: undefined, pending: false });
 });
 
 describe("AgentSettingsPage", () => {
@@ -901,7 +912,7 @@ describe("AgentSettingsPage model", () => {
     status: "online",
   };
 
-  it("shows the agent's host and the default model and effort a Manager can change", async () => {
+  it("shows the default model and effort a Manager can change, then the host", async () => {
     api.getOmniAgent.mockResolvedValue(
       agent({ model: "sonnet", effort: "low", host_id: "h-studio" }),
     );
@@ -915,6 +926,92 @@ describe("AgentSettingsPage model", () => {
     );
     expect(within(group).getByRole("combobox", { name: "Default effort" })).toHaveTextContent(
       "Low",
+    );
+    // The editable rows come first.
+    const labels = Array.from(group.querySelectorAll(".w-32")).map((label) => label.textContent);
+    expect(labels).toEqual(["Default model", "Default effort", "Host"]);
+    expect(within(group).getByTestId("agent-settings-model-helper")).toHaveTextContent(
+      /^Running chats keep their model\.$/,
+    );
+  });
+
+  it("shows what Default resolves to, the same pick a new chat starts on", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ host_id: "h-studio" }));
+    api.useHosts.mockReturnValue({ data: [studio], isPending: false });
+    api.useAgentLaunchDefaults.mockReturnValue({
+      data: { model: "opus", effort: "medium" },
+      pending: false,
+    });
+    renderPage();
+
+    const modelTrigger = await screen.findByRole("combobox", { name: "Default model" });
+    expect(modelTrigger).toHaveTextContent("Default · Opus");
+    expect(screen.getByRole("combobox", { name: "Default effort" })).toHaveTextContent(
+      "Default · Medium",
+    );
+    expect(api.useAgentLaunchDefaults).toHaveBeenCalledWith("h-studio", "claude-native", "a1");
+    // The choice itself is still plain Default.
+    fireEvent.click(modelTrigger);
+    expect(screen.getByRole("option", { name: "Default" })).toBeInTheDocument();
+  });
+
+  it("shows Default bare when the host can't resolve it", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    const modelTrigger = await screen.findByRole("combobox", { name: "Default model" });
+    expect(modelTrigger).toHaveTextContent(/^Default$/);
+    expect(screen.getByRole("combobox", { name: "Default effort" })).toHaveTextContent(/^Default$/);
+  });
+
+  it("shows the host the agent's chat runs on, with the header badge's dot and icon", async () => {
+    // The board saves no host, yet its chat and runs have been on one all along.
+    api.getOmniAgent.mockResolvedValue(agent({ host_id: null }));
+    api.getOmniAgentThread.mockResolvedValue({ agent_id: "a1", conversation_id: "conv1" });
+    api.useSession.mockImplementation((id: string | null) => ({
+      session: id === "conv1" ? { id: "conv1", hostId: "h-studio" } : null,
+      isLoading: false,
+      error: null,
+    }));
+    api.useHosts.mockReturnValue({ data: [studio], isPending: false });
+    renderPage();
+
+    const host = await screen.findByTestId("agent-settings-host");
+    await waitFor(() => expect(host).toHaveTextContent("Studio Mac"));
+    expect(host).not.toHaveTextContent("Not set");
+    expect(within(host).getByTestId("agent-settings-host-status")).toHaveAttribute(
+      "data-status",
+      "online",
+    );
+    expect(within(host).getByTestId("agent-settings-host-icon")).toBeInTheDocument();
+    expect(api.getOmniAgentThread).toHaveBeenCalledWith("a1", { peek: true });
+    // Its workers aren't tied to that host, so the helper says where they run.
+    expect(screen.getByTestId("agent-settings-model-helper")).toHaveTextContent(
+      "Running chats keep their model. Workers use any online host.",
+    );
+  });
+
+  it("reads an offline chat host as offline", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ host_id: "h-studio" }));
+    api.getOmniAgentThread.mockResolvedValue({ agent_id: "a1", conversation_id: "conv1" });
+    api.useSession.mockReturnValue({
+      session: { id: "conv1", hostId: "h-studio" },
+      isLoading: false,
+      error: null,
+    });
+    api.useHosts.mockReturnValue({ data: [{ ...studio, status: "offline" }], isPending: false });
+    renderPage();
+
+    const host = await screen.findByTestId("agent-settings-host");
+    await waitFor(() =>
+      expect(within(host).getByTestId("agent-settings-host-status")).toHaveAttribute(
+        "data-status",
+        "offline",
+      ),
+    );
+    // Chat and workers share the board's host, so there's no second one to mention.
+    expect(screen.getByTestId("agent-settings-model-helper")).toHaveTextContent(
+      /^Running chats keep their model\.$/,
     );
   });
 
@@ -979,7 +1076,9 @@ describe("AgentSettingsPage model", () => {
 
     api.getOmniAgent.mockResolvedValue(agent({ host_id: null }));
     renderPage();
-    expect(await screen.findByTestId("agent-settings-host")).toHaveTextContent("Not set");
+    const host = await screen.findByTestId("agent-settings-host");
+    expect(host).toHaveTextContent("Not set");
+    expect(within(host).queryByTestId("agent-settings-host-status")).not.toBeInTheDocument();
   });
 
   it("shows an Editor the model, effort and host read-only", async () => {
