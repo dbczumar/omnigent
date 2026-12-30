@@ -633,7 +633,7 @@ class FactoryRuntime:
         #: Called with a person; ``None`` when memory is off for them.
         self.personal_memory: Callable[[str], MemoryStore | None] = lambda _person: None
         self._working_state_provider: (
-            Callable[[Project, ProjectIdentity, str | None], RoleMemoryGuidance] | None
+            Callable[[Project, ProjectIdentity | None, str | None], RoleMemoryGuidance] | None
         ) = None
         self._cost_callbacks: list[_SessionCallback[SessionCostDelta]] = []
         self._turn_callbacks: list[_SessionCallback[SessionTurnEnd]] = []
@@ -829,7 +829,8 @@ class FactoryRuntime:
         return self._sessions
 
     def register_working_state_guidance(
-        self, provider: Callable[[Project, ProjectIdentity, str | None], RoleMemoryGuidance]
+        self,
+        provider: Callable[[Project, ProjectIdentity | None, str | None], RoleMemoryGuidance],
     ) -> Callable[[], None]:
         """Register beta's role-memory reader without importing it at the call site."""
         with self._lock:
@@ -853,10 +854,12 @@ class FactoryRuntime:
         return "\n\n".join(block for block in parts if block) or None
 
     def role_memory_guidance(
-        self, project: Project, identity: ProjectIdentity, ticket_id: str | None = None
+        self, project: Project, identity: ProjectIdentity | None, ticket_id: str | None = None
     ) -> RoleMemoryGuidance:
         """Read the checkpoint and index together after the caller checked the project gate.
 
+        :param identity: The role, or ``None`` for a session without one, which gets only
+            the index.
         :param ticket_id: The ticket whose worker reads the checkpoint, or ``None`` for the role's.
         """
         with self._lock:
@@ -873,7 +876,7 @@ class FactoryRuntime:
         except Exception as error:  # noqa: BLE001 - Optional state must not suppress startup text.
             _logger.warning(
                 "Couldn't read Factory working state for role %s in project %s (%s)",
-                identity.id,
+                identity.id if identity is not None else None,
                 project.id,
                 type(error).__name__,
             )
