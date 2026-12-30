@@ -64,26 +64,23 @@ export function TicketRowDot({ status }: { status: SubtaskStatus | null }) {
   );
 }
 
-/** The row's reference and title, which open it; *unavailable* says why it can't open. */
+/** The row's reference and title, which open it. */
 export function TicketRowTitle({
   reference,
   title,
   onOpen,
   struck = false,
-  unavailable,
 }: {
   reference: string | null;
   title: string;
   onOpen: (() => void) | null;
   struck?: boolean;
-  unavailable?: string;
 }) {
   return (
     <button
       type="button"
       disabled={!onOpen}
       onClick={onOpen ?? undefined}
-      title={onOpen ? undefined : unavailable}
       className={cn(
         "min-w-0 flex-1 break-words text-left underline-offset-2 enabled:hover:underline disabled:cursor-default md:truncate",
         struck && "text-muted-foreground line-through",

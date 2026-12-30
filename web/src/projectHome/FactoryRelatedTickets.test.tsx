@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type * as FactoryApi from "@/lib/factoryApi";
 import type { FactoryStage, RelatedTicket } from "@/lib/factoryApi";
-import { FactoryRelatedTickets, type RelatedTicketRef } from "./FactoryRelatedTickets";
+import { FactoryRelatedTickets } from "./FactoryRelatedTickets";
 
 const listRelatedTickets = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/factoryApi", async (importOriginal) => ({
@@ -36,10 +36,7 @@ const STAGES = [
   { id: "done", name: "Done", is_complete: true, outcome: "done" },
 ] as FactoryStage[];
 
-function renderRelated(
-  tickets: RelatedTicket[],
-  canOpen: (ticket: RelatedTicketRef) => boolean = () => true,
-) {
+function renderRelated(tickets: RelatedTicket[]) {
   listRelatedTickets.mockResolvedValue({ data: tickets, next_cursor: null });
   const onOpen = vi.fn();
   render(
@@ -51,7 +48,6 @@ function renderRelated(
           relatedIds={tickets.map((ticket) => ticket.id)}
           stages={STAGES}
           onOpen={onOpen}
-          canOpen={canOpen}
         />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -95,19 +91,6 @@ it("opens a related ticket in the panel, on this board or another, as a sub-task
     [{ project_id: "board", ticket_id: "here", number: 4, title: "Same board" }],
     [{ project_id: "other board", ticket_id: "away", number: 9, title: "Elsewhere" }],
   ]);
-});
-
-it("says on hover why a related ticket can't be opened, and doesn't open it", async () => {
-  const onOpen = renderRelated(
-    [related({ id: "away", project_id: "other board", number: null, title: "Unnumbered" })],
-    () => false,
-  );
-
-  const row = await screen.findByRole("button", { name: "Unnumbered" });
-  expect(row).toBeDisabled();
-  expect(row).toHaveAttribute("title", expect.stringMatching(/another board/));
-  fireEvent.click(row);
-  expect(onOpen).not.toHaveBeenCalled();
 });
 
 it("strikes out a canceled related ticket like a dropped sub-task", async () => {

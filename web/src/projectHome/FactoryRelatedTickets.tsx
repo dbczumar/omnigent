@@ -30,7 +30,6 @@ export function FactoryRelatedTickets({
   relatedIds,
   stages,
   onOpen,
-  canOpen,
 }: {
   projectId: string;
   ticketId: string;
@@ -39,8 +38,6 @@ export function FactoryRelatedTickets({
   stages: readonly FactoryStage[];
   /** Opens a related ticket the way the panel opens a sub-task, with Back. */
   onOpen: (ticket: RelatedTicketRef) => void;
-  /** Whether *onOpen* has somewhere to take this ticket. */
-  canOpen: (ticket: RelatedTicketRef) => boolean;
 }) {
   const related = useInfiniteQuery({
     // Keyed by the ids, so linking or unlinking one reads the list again.
@@ -79,9 +76,8 @@ export function FactoryRelatedTickets({
                 <TicketRowTitle
                   reference={ticket.number ? `T-${ticket.number}` : null}
                   title={ticket.title}
-                  onOpen={canOpen(ref) ? () => onOpen(ref) : null}
+                  onOpen={() => onOpen(ref)}
                   struck={status === "dropped"}
-                  unavailable="This ticket is on another board and has no number to open it by."
                 />
                 <span aria-hidden="true" className="hidden max-md:block max-md:basis-full" />
                 <TicketRowStatusText testId={`related-ticket-status-${ticket.id}`}>

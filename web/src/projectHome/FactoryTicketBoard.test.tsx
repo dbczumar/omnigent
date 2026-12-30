@@ -2967,6 +2967,13 @@ describe("Factory project navigation", () => {
         "page",
       ),
     );
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: /T-418.*Related synthetic ticket/ }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent(`ticket=${NEW_TICKET_ID}`),
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent("tab=rules");
   });
 
   it("keeps the chat draft across Board, Config and history navigation", async () => {
