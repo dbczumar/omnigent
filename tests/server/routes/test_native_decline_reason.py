@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from omnigent.errors import ElicitationDeclinedError
 from omnigent.policies.types import PolicyAction, PolicyResult
 from omnigent.server.routes._sessions.helpers import (
@@ -74,6 +76,34 @@ def test_native_hook_decline_without_text_falls_back_to_the_user_decision_text()
     )
 
     assert _body(response)["reason"] == USER_DECLINED_TOOL_CALL_MESSAGE
+
+
+@pytest.mark.parametrize("phase", [Phase.REQUEST, Phase.LLM_REQUEST])
+def test_declined_prompt_gate_keeps_the_policy_reason(phase: Phase) -> None:
+    # A prompt-submit Reject is shown to the person, not read as a tool block, so it
+    # keeps the policy's own reason.
+    response = _native_ask_verdict_response(
+        phase,
+        _ask_result(),
+        _engine(),  # type: ignore[arg-type]
+        approved=False,
+        decline_reason=user_declined_reason(None),
+    )
+
+    assert _body(response) == {"result": "POLICY_ACTION_DENY", "reason": POLICY_ASK_TEXT}
+
+
+@pytest.mark.parametrize("phase", [Phase.REQUEST, Phase.LLM_REQUEST])
+def test_declined_prompt_gate_without_a_reason_keeps_the_old_default(phase: Phase) -> None:
+    response = _native_ask_verdict_response(
+        phase,
+        PolicyResult(action=PolicyAction.ASK, reason=None),
+        _engine(),  # type: ignore[arg-type]
+        approved=False,
+        decline_reason=user_declined_reason(None),
+    )
+
+    assert _body(response) == {"result": "POLICY_ACTION_DENY", "reason": "Approval was declined."}
 
 
 def test_ask_that_is_not_declined_keeps_the_policy_reason() -> None:

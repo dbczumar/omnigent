@@ -484,18 +484,21 @@ def _native_ask_verdict_response(
     :param engine: The engine that decided it, for Pi's ask-mode ack.
     :param approved: Whether the human accepted.
     :param decline_reason: The denial text for an explicit decline, from
-        :func:`user_declined_reason`; ``""`` falls back to the plain
-        user-declined text. ``None`` when the human didn't decline.
+        :func:`user_declined_reason`, used for a tool call only; other phases
+        keep the policy's reason. ``None`` when the human didn't decline.
     :returns: The JSON verdict response.
     """
     body: dict[str, Any]
     if decline_reason is not None:
-        # The harness shows this reason to the model as a hook block, so it must
-        # name the person's decision rather than the policy's ask text.
-        body = {
-            "result": "POLICY_ACTION_DENY",
-            "reason": decline_reason or USER_DECLINED_TOOL_CALL_MESSAGE,
-        }
+        # A tool call's reason reaches the model as a hook block, so it must name the
+        # person's decision. A prompt-submit or request Reject is shown to the person, so
+        # it keeps the policy's own reason.
+        reason = (
+            decline_reason or USER_DECLINED_TOOL_CALL_MESSAGE
+            if phase == Phase.TOOL_CALL
+            else result.reason or "Approval was declined."
+        )
+        body = {"result": "POLICY_ACTION_DENY", "reason": reason}
         gate = "declined"
     elif approved:
         body = {"result": "POLICY_ACTION_ALLOW", **_pi_ask_ack(phase, engine)}
@@ -973,7 +976,9 @@ def register_hooks_routes(
             is_claude
             and behavior == "deny"
             and result.action == "decline"
-            and tool_name != "ExitPlanMode"
+            # A plan rejection's note is the revision to make, and a cancelled question
+            # is not a declined tool call, so neither takes the decision framing.
+            and tool_name not in ("ExitPlanMode", "AskUserQuestion")
         ):
             # Claude Code shows this message to the model as the denial's reason. A Reject
             # is the person's decision, so say so rather than leave a bare deny to read as a
