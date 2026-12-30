@@ -332,6 +332,7 @@ describe("AgentActivityTray", () => {
     const watch = screen.getByTestId("agent-activity-watch");
     expect(within(watch).getByTestId("running-dot")).toBeInTheDocument();
     expect(within(watch).queryByText("4m")).toBeNull();
+    expect(screen.getByRole("img", { name: "Gmail emails, checking" })).toBe(watch);
   });
 
   it("leaves out watches of other agents and automations that aren't triggers", () => {

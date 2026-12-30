@@ -92,6 +92,17 @@ export function watchSourceLabel(task: ScheduledTask): string {
   return triggerServiceName(source.source);
 }
 
+/**
+ * A watch chip's accessible name: its full name, then what it is doing. A running check reads
+ * "checking", a check that just finished reads "checked just now", and otherwise the name says
+ * how long ago it was checked. A missing or empty age leaves the bare name.
+ */
+export function watchAccessibleName(name: string, age: string | null, checking: boolean): string {
+  if (checking) return `${name}, checking`;
+  if (!age) return name;
+  return age === "now" ? `${name}, checked just now` : `${name}, checked ${age} ago`;
+}
+
 /** The short age a watch was last checked, e.g. "2m", or null before its first check. */
 export function checkedAgeLabel(lastCheckedAt: number | null | undefined, nowMs: number) {
   if (lastCheckedAt == null) return null;

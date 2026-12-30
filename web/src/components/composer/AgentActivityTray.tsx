@@ -18,6 +18,7 @@ import {
   TRAY_CHIP_LIMIT,
   watchesOfAgent,
   watchSourceLabel,
+  watchAccessibleName,
   watchSourceOf,
   workerSessionsOf,
 } from "@/shell/agentTasks/agentActivity";
@@ -44,16 +45,20 @@ const WATCH_CHIP_CLASS =
   "flex min-w-0 shrink items-center gap-1 whitespace-nowrap rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground";
 
 /**
- * On a phone, a task button's tap target is 44px tall, centred on the pill, and spans the
- * button's width. The tray row is 44px tall on a phone too (see TRAY_ROW_CLASS), so the target
- * sits inside the tray's own box and never over a neighbouring tray, the queued messages, or the
- * composer. The button is 44px wide at least, so the target is square enough to tap. The -22px margin centres the 44px box on the pill's middle, whatever the pill's height.
+ * A task button's tap target on a phone: a 44px box centred on the pill's middle, across the
+ * button's width, and at least 44px wide itself. The tray row is 44px tall on a phone too
+ * (TRAY_ROW_CLASS), so the box stays inside the tray and clear of the queued messages, the other
+ * trays and the composer. The -22px margin centres the box whatever the pill's height.
  */
 const TOUCH_TARGET_CLASS =
   "max-md:relative max-md:min-w-11 max-md:after:absolute max-md:after:inset-x-0 max-md:after:top-1/2 max-md:after:-mt-[22px] max-md:after:h-11 max-md:after:content-['']";
 
-/** On a phone the row is a 44px box with its chips centred, so every tap target fits inside it. */
-const TRAY_ROW_CLASS = "max-md:min-h-11 max-md:items-center max-md:py-0";
+/**
+ * On a phone the row is a 44px box with its chips centred, so every tap target fits inside it.
+ * Its top margin is cleared, because the composer's -mt-1 would pull the tray into the element
+ * above it.
+ */
+const TRAY_ROW_CLASS = "max-md:min-h-11 max-md:mt-0 max-md:items-center max-md:py-0";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source
@@ -106,7 +111,8 @@ export function AgentActivityTray({
   const shownFiled = filed.slice(0, TRAY_CHIP_LIMIT - shownRunning.length - shownWatches.length);
 
   const openTask = (row: GlobalTask) => void openGlobalTask(row, navigate, conversationId);
-  // Task chips sit on the left and clip at their own edge; source chips stay whole on the right.
+  // Task chips sit on the left and clip at their own edge; source chips sit on the right and
+  // truncate their labels when the row is narrow.
   return (
     <ComposerChipRow
       className={cn(
@@ -115,9 +121,13 @@ export function AgentActivityTray({
       )}
       data-testid="agent-activity-tray"
     >
-      {/* The tasks keep at least one chip's width, so the source chips shrink before a task is hidden. */}
+      {/* With a task to show, the tasks keep at least one chip's width, so the source chips shrink
+          before a task is hidden. */}
       <div
-        className="flex min-w-[4.5rem] flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible"
+        className={cn(
+          "flex flex-1 items-center gap-1.5 overflow-x-clip overflow-y-visible",
+          shownRunning.length + shownFiled.length > 0 ? "min-w-[4.5rem]" : "min-w-0",
+        )}
         data-testid="agent-activity-tasks"
       >
         {shownRunning.map((row) => (
@@ -333,9 +343,9 @@ function WatchChip({ watch, nowMs }: { watch: ScheduledTask; nowMs: number }) {
   const source = watchSourceOf(watch);
   const Icon: ComponentType<{ className?: string }> = source?.icon ?? EyeIcon;
   // A check in progress shows its spinner, and no age until it finishes.
-  const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs);
-  // The visible label and age are part of the name, so a screen reader hears the same chip.
-  const accessibleName = age === null ? watch.name : `${watch.name}, checked ${age} ago`;
+  // An empty age, from a timestamp that can't be read, shows nothing, as no age does.
+  const age = watch.checking ? null : checkedAgeLabel(watch.lastCheckedAt, nowMs) || null;
+  const accessibleName = watchAccessibleName(watch.name, age, watch.checking === true);
   return (
     <span
       role="img"

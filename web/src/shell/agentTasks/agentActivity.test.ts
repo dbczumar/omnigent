@@ -16,6 +16,7 @@ import {
   startedAgoLabel,
   tasksFiledByWatches,
   watchesOfAgent,
+  watchAccessibleName,
   watchSourceLabel,
   watchSourceOf,
   workerSessionsOf,
@@ -249,5 +250,26 @@ describe("watchSourceLabel", () => {
   it("cuts a fallback name by code points, so an emoji is never split", () => {
     const name = "🚀".repeat(30);
     expect(watchSourceLabel(task({ name, prompt: "Plain." }))).toBe(`${"🚀".repeat(23)}…`);
+  });
+});
+
+describe("watchAccessibleName", () => {
+  it("says a running check is checking, whatever its last age", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", true)).toBe("Gmail emails, checking");
+  });
+
+  it("says a check that just finished was checked just now", () => {
+    expect(watchAccessibleName("Gmail emails", "now", false)).toBe(
+      "Gmail emails, checked just now",
+    );
+  });
+
+  it("says how long ago a watch was checked", () => {
+    expect(watchAccessibleName("Gmail emails", "4m", false)).toBe("Gmail emails, checked 4m ago");
+  });
+
+  it("leaves the bare name before the first check, and for an empty age", () => {
+    expect(watchAccessibleName("Gmail emails", null, false)).toBe("Gmail emails");
+    expect(watchAccessibleName("Gmail emails", "", false)).toBe("Gmail emails");
   });
 });

@@ -325,12 +325,42 @@ def _check_composer_clearance(page: Page, readout: list[dict[str, object]]) -> N
     assert lowest <= limit + 0.5, (lowest, limit)
 
 
+def _check_tray_top_clear(page: Page) -> None:
+    """The tray starts at or below the bottom of the element rendered just above it.
+
+    A negative top margin would pull the tray into that element, where its tap targets could take
+    taps meant for the element above.
+    """
+    gap = page.get_by_test_id("agent-activity-tray").evaluate(
+        """(el) => {
+          // Climb only while the element has no previous sibling and stay inside the composer
+          // form, so the comparison is against what renders just above it in the composer stack.
+          const form = el.closest('.chat-composer-form');
+          let node = el;
+          while (
+            node.previousElementSibling === null &&
+            node.parentElement !== null &&
+            node.parentElement !== form
+          ) {
+            node = node.parentElement;
+          }
+          const above = node.previousElementSibling;
+          const top = el.getBoundingClientRect().top;
+          if (above !== null) return top - above.getBoundingClientRect().bottom;
+          return top - node.parentElement.getBoundingClientRect().top;
+        }"""
+    )
+    print(f"tray_top_gap={gap:.1f}")
+    assert gap >= -0.5, gap
+
+
 def _check_touch_targets(page: Page) -> None:
     """Every task chip's tap target is at least 44px tall and 44px visible, and lies in the tray.
 
     The target must not cross the tray's top or bottom edge, so it never reaches the queued
     messages, the other trays or the composer. No two targets overlap.
     """
+    _check_tray_top_clear(page)
     readout = _write_readout(page)
     targets = readout["targets"]
     assert targets, "no tap targets in the tray"
@@ -366,9 +396,12 @@ def _label_fits(chip_locator, label: str) -> bool:
     )
 
 
-# The accessible name of a watch chip: its full name, plus the age once it has been checked.
+# The accessible name of a watch chip: its full name, then what it is doing: checking, checked
+# just now, or checked some time ago. Before its first check, the name alone.
 def _watch_name(watch_name: str) -> re.Pattern[str]:
-    return re.compile(rf"^{re.escape(watch_name)}(, checked .+ ago)?$")
+    return re.compile(
+        rf"^{re.escape(watch_name)}(, checking|, checked just now|, checked .+ ago)?$"
+    )
 
 
 @_DESKTOP
