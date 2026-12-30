@@ -96,6 +96,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   runner_error: "Something went wrong setting up the turn on the host.",
   runner_disconnected:
     "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
+  server_restarted:
+    "The app restarted for an update, so this turn stopped. Resume to pick it up.",
   session_recovery_failed: "Automatic resume failed. Please send a new message to continue.",
   runner_unavailable: "The session's runner isn't connected to the server.",
   connection_error:
@@ -162,6 +164,7 @@ const RETRYABLE_ERROR_CODES = new Set([
   "host_process_limit",
   "terminal_launch_failed",
   "runner_disconnected",
+  "server_restarted",
   "runner_failed_to_start",
   "runner_process_crash",
   "runner_unavailable",

@@ -22,7 +22,7 @@ export const TURN_STOP_REASONS: Record<TurnStopCause, { reason: string; short: s
 };
 
 /** Failures that cut a turn off mid-work: the chat offers to reconnect and continue. */
-export const TURN_CUT_OFF_ERROR_CODES = new Set(["runner_disconnected"]);
+export const TURN_CUT_OFF_ERROR_CODES = new Set(["runner_disconnected", "server_restarted"]);
 
 /** How soon after a turn's last work a restart must come to be blamed for stopping it. */
 const RESTART_CUTOFF_WINDOW_S = 10 * 60;
@@ -66,6 +66,8 @@ export function turnStopCause({
     const restartGapS = Math.floor(serverStartedAtS) - lastActivityS;
     if (restartGapS > 0 && restartGapS <= RESTART_CUTOFF_WINDOW_S) return "app_restarted";
   }
+  // The server named its own restart, so the cause is the app, not the computer.
+  if (errorCode === "server_restarted") return "app_restarted";
   if (errorCode && TURN_CUT_OFF_ERROR_CODES.has(errorCode)) return "host_offline";
   return "no_reply";
 }

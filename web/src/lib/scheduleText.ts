@@ -308,6 +308,10 @@ const RUN_FAILURES: Readonly<Record<string, RunFailure>> = {
     stage: "Host",
     reason: "The host restarted during the run, so the agent stopped partway.",
   },
+  server_restarted: {
+    stage: "App",
+    reason: "The app restarted for an update, so the agent stopped partway.",
+  },
   retry_superseded: {
     stage: "Retry",
     reason: "The automation's next run came due before this retry started.",
@@ -350,6 +354,7 @@ export function describeRunFailure(
 const HOST_DROP_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
   "runner_disconnected",
   "runner_interrupted",
+  "server_restarted",
 ]);
 
 /** Whether a run's `errorCode` means its host dropped mid-run, so running it again is the next step. */

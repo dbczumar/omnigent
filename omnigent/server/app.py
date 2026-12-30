@@ -730,7 +730,7 @@ def _match_run_requester(
 
 
 # Clients compare a stalled turn's last work against this to tell a restart cut it off.
-_SERVER_STARTED_AT = time.time()
+_SERVER_STARTED_AT = shutdown_state.SERVER_STARTED_AT
 
 
 def _server_version() -> str:
@@ -7467,6 +7467,7 @@ def create_app(
             _host_recovery_owns_turn,
             _publish_turn_lost_with_runner,
             _record_turn_lost_with_runner,
+            latest_user_turn_started_at,
         )
         from omnigent.server.routes.sessions import (
             _ensure_runner_relay,
@@ -7771,9 +7772,23 @@ def create_app(
                                 owner = await asyncio.to_thread(
                                     conversation_store.get_conversation, conv.id
                                 )
+                        # Read before the publish: the publish itself must not await.
+                        turn_started_at = (
+                            await asyncio.to_thread(
+                                latest_user_turn_started_at, conversation_store, conv.id
+                            )
+                            if owner is not None
+                            and owner.runner_id == runner_id
+                            and owner.host_id == conv.host_id
+                            else None
+                        )
                         # No await from here to the publish.
                         failure = (
-                            _publish_turn_lost_with_runner(conv.id, status_intake=connect_intake)
+                            _publish_turn_lost_with_runner(
+                                conv.id,
+                                status_intake=connect_intake,
+                                turn_started_at=turn_started_at,
+                            )
                             if owner is not None
                             and owner.runner_id == runner_id
                             and owner.host_id == conv.host_id

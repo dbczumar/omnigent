@@ -11515,7 +11515,11 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
         if (event.status !== "failed" || statusError?.code === "session_recovery_failed") {
           const current = patch.blocks ?? s.blocks;
           const reachable = current.filter(
-            (b) => !(b.type === "error" && b.code === "runner_disconnected"),
+            (b) =>
+              !(
+                b.type === "error" &&
+                (b.code === "runner_disconnected" || b.code === "server_restarted")
+              ),
           );
           if (reachable.length !== current.length) patch.blocks = reachable;
         }

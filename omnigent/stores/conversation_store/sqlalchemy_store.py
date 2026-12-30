@@ -5453,7 +5453,11 @@ class SqlAlchemyConversationStore(ConversationStore):
                     SqlConversationLabel.key == "omnigent.last_task_error_code",
                 )
             ).one_or_none()
-        if row is None or row.value not in {"runner_disconnected", "runner_interrupted"}:
+        if row is None or row.value not in {
+            "runner_disconnected",
+            "runner_interrupted",
+            "server_restarted",
+        }:
             return None
         return row.updated_at
 

@@ -110,7 +110,7 @@ def _record_interruption(
         or (
             conv.live_status == "failed"
             and conv.labels.get("omnigent.last_task_error_code")
-            not in {"runner_disconnected", "runner_interrupted"}
+            not in {"runner_disconnected", "runner_interrupted", "server_restarted"}
         )
     ):
         return
