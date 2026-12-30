@@ -1435,7 +1435,7 @@ def create_hosts_router(
             # As before, an unreachable listing leaves the chat on its saved model.
             _logger.debug("chat-defaults: model options unavailable", exc_info=True)
             rows = []
-        if cli_states_configured_default(canonical, rows):
+        if cli_states_configured_default(rows):
             return {"model": None, "effort": None}
 
         async def listed(_launch_harness: str) -> list[Any]:

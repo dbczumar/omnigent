@@ -1777,8 +1777,9 @@ async def claude_model_catalog(
 
     configured_pin = claude_config.model if claude_config is not None else None
     default_model = configured_pin or probe.default_model
-    # A default the user set, rather than the one Claude Code picks itself.
-    configured = bool(configured_pin) or (
+    # A default the user set, rather than Claude Code's own or one Omnigent picked.
+    managed = _managed_claude_model_config()
+    configured = (managed is not None and bool(managed.model)) or (
         _user_configured_claude_model(_claude_model_probe_invocation(claude_config)[2]) is not None
     )
     default_marker: dict[str, object] = {"isDefault": True}

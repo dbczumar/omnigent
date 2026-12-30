@@ -533,25 +533,23 @@ def _lists(rows: list[Any], model: str) -> bool:
     )
 
 
-def cli_states_configured_default(harness: str, rows: Iterable[Any]) -> bool:
-    """Whether *harness*'s CLI runs a default the user configured, per the host's rows.
+def cli_states_configured_default(rows: Iterable[Any]) -> bool:
+    """Whether the host's CLI runs a default the user configured, per its catalog rows.
 
-    A row the catalog flags with ``CONFIGURED_DEFAULT_KEY`` names it. Codex marks no
-    default only for a configured model the visible rows don't list (a hidden pin), so
-    Codex rows with none marked mean one too.
-
-    :param harness: E.g. ``"codex-native"``.
-    :param rows: The host's model-options rows for *harness*.
+    :param rows: The host's model-options rows for one harness.
     """
-    from omnigent.models.model_catalog_store import CONFIGURED_DEFAULT_KEY
+    from omnigent.models.model_catalog_store import (
+        CONFIGURED_DEFAULT_KEY,
+        CONFIGURED_HIDDEN_DEFAULT_KEY,
+    )
 
-    rows = [row for row in rows if isinstance(row, Mapping)]
-    if any(row.get(CONFIGURED_DEFAULT_KEY) is True for row in rows):
-        return True
-    return (
-        harness.startswith("codex")
-        and bool(rows)
-        and not any(row.get("isDefault") is True for row in rows)
+    return any(
+        isinstance(row, Mapping)
+        and (
+            row.get(CONFIGURED_DEFAULT_KEY) is True
+            or isinstance(row.get(CONFIGURED_HIDDEN_DEFAULT_KEY), str)
+        )
+        for row in rows
     )
 
 

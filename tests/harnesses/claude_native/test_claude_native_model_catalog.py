@@ -459,20 +459,12 @@ async def test_catalog_uses_cli_managed_picker_for_every_launch_config(
     config = (
         claude_native.ClaudeNativeUcodeConfig(env={}, model="gateway-opus") if configured else None
     )
-    # A launch pin is the user's default, so the row says so.
-    flag = {model_catalog_store.CONFIGURED_DEFAULT_KEY: True} if configured else {}
     assert await claude_native.claude_model_catalog(config) == [
-        {
-            "id": "gateway-opus",
-            "model": "gateway-opus",
-            "displayName": "Opus",
-            "isDefault": True,
-            **flag,
-        }
+        {"id": "gateway-opus", "model": "gateway-opus", "displayName": "Opus", "isDefault": True}
     ]
 
 
-@pytest.mark.parametrize("pin", [None, "settings", "settings-env", "env"])
+@pytest.mark.parametrize("pin", [None, "settings", "settings-env", "env", "managed"])
 async def test_catalog_flags_a_default_the_users_settings_pin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pin: str | None
 ) -> None:
@@ -486,6 +478,14 @@ async def test_catalog_flags_a_default_the_users_settings_pin(
         (config_dir / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_MODEL": "opus"}}))
     elif pin == "env":
         monkeypatch.setenv("ANTHROPIC_MODEL", "opus")
+    elif pin == "managed":
+        managed = tmp_path / "managed-settings.json"
+        managed.write_text(
+            json.dumps(
+                {"env": {"ANTHROPIC_MODEL": "opus", "ANTHROPIC_DEFAULT_OPUS_MODEL": "opus"}}
+            )
+        )
+        monkeypatch.setattr(claude_native, "_managed_settings_paths", lambda: (managed,))
     _stub_picker(
         monkeypatch,
         [{"value": "opus", "resolvedModel": "claude-opus-5", "displayName": "Opus 5"}],
