@@ -2789,12 +2789,15 @@ async def _agent_folder(deps: FireDeps, task: ScheduledTask) -> str | None:
                 deps.project_store.get, task.project_id, user_id=owner
             )
         if project is None:
+            # An agent someone shared, while the owner may still manage it, as filing checks.
+            factory = getattr(deps.app_state, "factory", None)
             project = await asyncio.to_thread(
-                omni_agent_automations.read_agent_project,
-                getattr(deps.app_state, "factory", None),
-                task.project_id,
-                owner=owner,
+                omni_agent_automations.read_agent_project, factory, task.project_id, owner=owner
             )
+            if project is not None and not await asyncio.to_thread(
+                omni_agent_automations.can_manage_agent, factory, project, owner
+            ):
+                return None
     except Exception:
         _logger.exception("scheduled fire: task %s could not read its agent's folder", task.id)
         return None

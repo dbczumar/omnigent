@@ -572,3 +572,23 @@ async def test_a_chat_continuing_itself_makes_an_automation_of_its_agent(
     assert response.status_code == 200, response.text
     task = response.json()
     assert (task["omni_agent_id"], task["host_id"]) == (agent_id, host_id)
+
+
+async def test_a_non_manager_continuing_a_shared_agents_chat_still_sets_its_reminder(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only Managers aim automations at an agent; anyone it's shared with keeps their reminder."""
+    from omnigent.omni_agents import automations
+
+    client = _client(client_for, db_uri)
+    _agent, _host, chat = await _agents_chat(client, db_uri)
+    # Stands in for an agent shared below Manager: building a second user's verified chat
+    # in a shared agent takes a whole sharing setup this route doesn't otherwise need.
+    monkeypatch.setattr(automations, "can_manage_agent", lambda *_args: False)
+    body = _weekday(session_mode="continue", session_id=chat[ORCHESTRATION_SOURCE_HEADER])
+    response = await client.post("/v1/scheduled-tasks", json=body, headers=chat)
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert (task["omni_agent_id"], task["session_id"]) == (None, body["session_id"])

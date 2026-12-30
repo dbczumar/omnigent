@@ -2805,19 +2805,16 @@ def create_scheduled_tasks_router(
                 code=ErrorCode.INVALID_INPUT,
             )
         update: dict[str, Any] = {"agent_id": source.agent_id}
-        # A Factory role names its own project already; it needs no agent lookup.
-        names_own_project = body.project_id is not None and (
-            body.project_id == source.project_id
-            and not (source.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY)
+        # A Factory role names its own project and continues its own session already;
+        # neither needs an agent lookup.
+        is_role = bool((source.labels or {}).get(PROJECT_IDENTITY_LABEL_KEY))
+        names_own_project = (
+            body.project_id is not None and body.project_id == source.project_id and not is_role
         )
-        agent_project = (
-            omni_agent_automations.read_agent_project(
-                getattr(request.app.state, "factory", None),
-                source.project_id,
-                owner=_project_owner(owner),
-            )
-            if source.project_id is not None
+        aims = (
+            source.project_id is not None
             and body.omni_agent_id in (None, source.project_id)
+            and not (continues_source and is_role)
             and (
                 body.project_id is None
                 or names_own_project
@@ -2826,8 +2823,29 @@ def create_scheduled_tasks_router(
                     and _is_default_automation_project(body.project_id, owner)
                 )
             )
-            else None
         )
+        factory = getattr(request.app.state, "factory", None)
+        agent_project = None
+        if aims:
+            try:
+                agent_project = omni_agent_automations.read_agent_project(
+                    factory, source.project_id, owner=_project_owner(owner)
+                )
+            except Exception:
+                if not (continues_source or names_own_project):
+                    raise
+                # These creates went through without the lookup before; keep them working.
+                _logger.exception("scheduled task create: agent project read failed")
+        if (
+            agent_project is not None
+            and continues_source
+            and not omni_agent_automations.can_manage_agent(
+                factory, agent_project, _project_owner(owner)
+            )
+        ):
+            # Someone chatting with an agent shared with them may still set a reminder in
+            # that chat; only the agent's Managers aim automations at it.
+            agent_project = None
         if agent_project is not None:
             # model_copy skips the validator that mirrors omni_agent_id into project_id.
             update["omni_agent_id"] = update["project_id"] = agent_project.id
