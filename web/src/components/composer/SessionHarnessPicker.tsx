@@ -267,6 +267,9 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   // different model. A new chat's first send swaps its temp id for the real one;
   // that is still the same chat.
   const labelChatId = originalConvId(conversationId);
+  // Native sessions name their harness differently before and after the snapshot
+  // ("claude-native" vs "claude"); the resolved agent's harness reads the same.
+  const labelHarness = iconAgent.harness;
   const lastLabelRef = useRef<{
     chat: string | null;
     host: string | null;
@@ -275,11 +278,23 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
     label: string;
     summary: string | null;
   } | null>(null);
+  // A model the user picked (Default included) or a routing toggle is a deliberate
+  // change, so an unknown model after it must not read as the old one.
+  const pickedModelChoice = `${requestedModel ?? ""}\u0000${routingOn}`;
+  const lastChoiceRef = useRef<{ chat: string | null; choice: string } | null>(null);
+  if (
+    lastChoiceRef.current !== null &&
+    lastChoiceRef.current.chat === labelChatId &&
+    lastChoiceRef.current.choice !== pickedModelChoice
+  ) {
+    lastLabelRef.current = null;
+  }
+  lastChoiceRef.current = { chat: labelChatId, choice: pickedModelChoice };
   if (!routingOn && !modelLabelLoading && !modelLabelUnavailable && modelLabel) {
     lastLabelRef.current = {
       chat: labelChatId,
       host: modelLabelHostId ?? null,
-      harness: sessionHarness,
+      harness: labelHarness,
       model: effectiveModel,
       label: resolvedLabel ?? "",
       summary: modelSummary,
@@ -289,7 +304,7 @@ export const SessionHarnessPicker = memo(function SessionHarnessPicker({
   const keptLabel =
     lastLabel !== null &&
     lastLabel.chat === labelChatId &&
-    lastLabel.harness === sessionHarness &&
+    lastLabel.harness === labelHarness &&
     (lastLabel.host === null || modelLabelHostId == null || lastLabel.host === modelLabelHostId) &&
     (effectiveModel === null || lastLabel.model === effectiveModel)
       ? lastLabel

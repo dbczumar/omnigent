@@ -1404,3 +1404,28 @@ it("names the current model in the menu instead of loading while its label reloa
     expect(models).not.toHaveTextContent("Loading model…");
   });
 });
+
+it.each([
+  ["picking Default", [{ sessionModelOverride: null, llmModel: null }]],
+  [
+    "turning routing on and off",
+    [
+      { costControlModeOverride: "on" as const, sessionModelOverride: null, llmModel: null },
+      { costControlModeOverride: "off" as const },
+    ],
+  ],
+])("does not name the pinned model after %s", async (_, changes) => {
+  await withDrivenLabel((labelHook) => {
+    useChatStore.setState({
+      conversationId: "active",
+      sessionModelOverride: "claude-opus-5-5",
+      llmModel: "claude-opus-5-5",
+      sessionReasoningEffort: "medium",
+    });
+    renderDesktopPicker({ costRoutingEligible: true });
+    expect(screen.getByTestId("composer-config-gear")).toHaveTextContent("Opus 5.5");
+    labelHook.mockReturnValue({ label: null, loading: false, unavailable: false });
+    for (const change of changes) act(() => useChatStore.setState(change));
+    expect(screen.getByTestId("composer-config-gear")).not.toHaveTextContent("Opus 5.5");
+  });
+});
