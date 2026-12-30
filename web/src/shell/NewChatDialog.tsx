@@ -381,6 +381,7 @@ import { cn } from "@/lib/utils";
 import { useOmnigentAnalytics } from "@/lib/analytics";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import {
+  isNamedAgentOnNativeHarness,
   isNativeCodingAgent,
   nativeAgentHasCapability,
   nativeAgentHasModelSettings,
@@ -558,6 +559,7 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 
 /** Start's reason while the draft is empty, which needs no note below the composer. */
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
+export const SLOW_START_REASON_MS = 10_000;
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -1671,10 +1673,20 @@ export function AgentHarnessPicker({
   const triggerSecondaryText = triggerSdk
     ? compactModelTriggerLabel(triggerSdk.value)
     : visibleEffortText;
+  // An agent on a harness would otherwise read as the bare harness (its glyph
+  // plus the model), so name the agent ahead of the model.
+  const selectedIsAgent =
+    !autoHarnessActive &&
+    (agentEntries.some((agent) => agent.id === effectiveAgentId) ||
+      isNamedAgentOnNativeHarness(selectedEntry) ||
+      (pendingAgent != null && effectiveAgentId === pendingAgentId));
+  const triggerAgentText =
+    selectedIsAgent && hasAgents && triggerText !== agentLabel ? agentLabel : undefined;
   const previewOnly = loading && !interactiveWhileLoading;
   const cachedPreview = previewOnly ? readNewChatPickerCache(cacheKey) : null;
   const visibleCachedPreview =
     selectedUnavailable || modelCatalogUnavailable ? null : cachedPreview;
+  const visibleAgentText = visibleCachedPreview ? visibleCachedPreview.agentName : triggerAgentText;
   const resolvedPreview = useMemo<NewChatPickerPreview | null>(
     () =>
       selectedEntry &&
@@ -1685,6 +1697,7 @@ export function AgentHarnessPicker({
         ? {
             agent: { name: selectedEntry.name, harness: selectedEntry.harness },
             label: triggerAccessibleName,
+            agentName: triggerAgentText,
             model: triggerText,
             effort: triggerSecondaryText,
             smartRouting: autoHarnessActive,
@@ -1696,6 +1709,7 @@ export function AgentHarnessPicker({
       selectedUnavailable,
       modelCatalogAvailability,
       triggerAccessibleName,
+      triggerAgentText,
       triggerText,
       triggerSecondaryText,
       autoHarnessActive,
@@ -2078,6 +2092,7 @@ export function AgentHarnessPicker({
         disabled: triggerDisabled,
         "aria-busy": loading || undefined,
         label: disabledLabel ?? visibleCachedPreview?.label ?? triggerAccessibleName,
+        agent: disabledLabel === undefined ? visibleAgentText : undefined,
         model: disabledLabel ?? visibleCachedPreview?.model ?? triggerText,
         effort:
           disabledLabel === undefined
@@ -7188,7 +7203,18 @@ function NewChatLandingContent({
         };
       }
     }
-    if (selectedAgent == null || creating) return { field: "other", message: null };
+    if (creating) return { field: "other", message: null };
+    if (selectedAgent == null) {
+      return {
+        field: "other",
+        message:
+          agentsLoading || agentsArePlaceholder
+            ? "Loading agents…"
+            : agentsError
+              ? "Agents could not be loaded. Check your connection and try again."
+              : "Choose an agent to start.",
+      };
+    }
     return null;
   })();
   const canSubmit = submitBlocker === null;
@@ -7205,15 +7231,41 @@ function NewChatLandingContent({
       ? null
       : (homeProject.error?.message ?? projectProfileIssue ?? projectLeadIssue),
   ];
-  const submitReasonNotice =
+  // A load usually clears on its own, so it stays in the tooltip, but one that doesn't
+  // would leave Start disabled with nothing said.
+  // Sign-in and connecting wait on the user, so reloading would only interrupt them.
+  const loadingReason =
     submitDisabledReason !== null &&
     !creating &&
-    submitBlocker?.field !== "sandboxRepo" &&
-    submitDisabledReason !== EMPTY_DRAFT_REASON &&
-    !submitDisabledReason.endsWith("…") &&
-    !reasonsShownNearby.includes(submitDisabledReason)
+    !mcpAuthorizing &&
+    !connectingThisMachine &&
+    submitDisabledReason.endsWith("…")
       ? submitDisabledReason
       : null;
+  const [slowLoadingReason, setSlowLoadingReason] = useState<string | null>(null);
+  useEffect(() => {
+    if (loadingReason === null) return;
+    const timer = window.setTimeout(
+      () => setSlowLoadingReason(loadingReason),
+      SLOW_START_REASON_MS,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      setSlowLoadingReason(null);
+    };
+  }, [loadingReason]);
+  const submitReasonNotice =
+    loadingReason !== null
+      ? slowLoadingReason === loadingReason
+        ? `${loadingReason.slice(0, -1)}. This is taking longer than usual; reload the page if Start stays off.`
+        : null
+      : submitDisabledReason !== null &&
+          !creating &&
+          submitBlocker?.field !== "sandboxRepo" &&
+          submitDisabledReason !== EMPTY_DRAFT_REASON &&
+          !reasonsShownNearby.includes(submitDisabledReason)
+        ? submitDisabledReason
+        : null;
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7323,12 +7375,26 @@ function NewChatLandingContent({
       : configuredAgentUnavailable
         ? "Agent unavailable"
         : "Select agent";
-  // Rows for the trigger's hover tooltip: the pick itself plus its model /
-  // effort / connection summary — the same union the session composer's pill
-  // tooltip shows. Rows only render for native-harness picks (a Model/Effort
-  // detail exists), where the agent label names the harness.
+  // Tooltip rows, as in the session composer's pill: the pick, the harness a
+  // named agent runs on, then model/effort/connection (native-harness picks only).
+  const selectedAgentHarnessName =
+    !smartRoutingHarnessSelected &&
+    selectedAgent != null &&
+    (agentEntries.some((agent) => agent.id === selectedAgent.id) ||
+      isNamedAgentOnNativeHarness(selectedAgent))
+      ? nativeCodingAgentForAvailableAgent(selectedAgent)?.displayName
+      : undefined;
   const harnessTriggerTooltipRows = [
-    { label: selectedAgentHasAdvancedSettings ? "Agent" : "Harness", value: agentLabel },
+    {
+      label:
+        selectedAgentHasAdvancedSettings || selectedAgentHarnessName !== undefined
+          ? "Agent"
+          : "Harness",
+      value: agentLabel,
+    },
+    ...(selectedAgentHarnessName === undefined
+      ? []
+      : [{ label: "Harness", value: selectedAgentHarnessName }]),
     ...harnessTriggerDetails,
     ...configSummary.filter((detail) => detail.label === "Connection"),
   ];
@@ -7832,6 +7898,7 @@ function NewChatLandingContent({
       void homeProject.submit(homeProjectRequest());
       return;
     }
+    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     if (createAttemptRef.current !== null) return;
     const createAttempt = Symbol();
     createAttemptRef.current = createAttempt;
@@ -7840,7 +7907,6 @@ function NewChatLandingContent({
     // after the user has navigated elsewhere while this component is still
     // mounted in the outgoing transition tree.
     const createLocation = window.location.href;
-    if (siblingSourceId && (!siblingSource || info === "loading" || !info.sibling_sessions)) return;
     const returnToCanvas = searchParams.has(CANVAS_QUERY_PARAM) && isFeatureEnabled(info, "canvas");
     let createdCanvasId = selectedProject ? (configProjectId ?? MAIN_CANVAS_ID) : MAIN_CANVAS_ID;
     const sessionLocation = (sessionId: string) =>
