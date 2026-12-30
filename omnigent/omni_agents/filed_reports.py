@@ -34,7 +34,7 @@ _logger = logging.getLogger(__name__)
 FILED_REPORT_ACTOR_NAME = "filed-request"
 #: The payload key carrying the report's two tickets.
 FILED_REPORT_KEY = "filed_result"
-#: Events read from the finished ticket for its pull requests.
+#: The newest output events read from the finished ticket for its pull requests.
 _OUTPUT_EVENTS = 100
 #: The longest result a report carries; the rest stays on the specialist's ticket.
 _RESULT_CHARS = 4000
@@ -87,12 +87,13 @@ def _may_report(factory: FactoryRuntime, project: Project, requester: Project) -
 
 def _pull_requests(factory: FactoryRuntime, project: Project, ticket: Ticket) -> list[str]:
     """The pull requests listed on *ticket*, oldest first, each once."""
-    events = factory.tickets.list_events(project.id, ticket.id, limit=_OUTPUT_EVENTS).items
+    events = factory.tickets.list_events_of_kind(
+        project.id, ticket.id, "output", limit=_OUTPUT_EVENTS
+    ).items
     urls = [
         str(event.payload["url"])
-        for event in events
-        if event.kind == "output"
-        and event.payload.get("type") == "pull_request"
+        for event in reversed(events)
+        if event.payload.get("type") == "pull_request"
         and isinstance(event.payload.get("url"), str)
     ]
     return list(dict.fromkeys(urls))
