@@ -195,15 +195,42 @@ describe("UnansweredTurnNotice", () => {
     expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
   });
 
-  it("holds back a message that appears while the session is idle, until its grace runs out", () => {
+  it("holds back a message sent while idle until its turn ends and the grace runs out", () => {
+    const sent = userBubble({ itemId: "msg_2" });
     const { rerender } = renderNotice({ lastBubble: null });
-    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
     rerender(
       <UnansweredTurnNotice
         conversationId="conv_1"
         readOnly={false}
         sessionStatus="idle"
-        lastBubble={userBubble({ itemId: "msg_2" })}
+        lastBubble={sent}
+        showsWorking={false}
+        hasPendingElicitation={false}
+        hasPendingInput={false}
+        loading={false}
+      />,
+    );
+    // The runner hasn't reported running yet; the reply is still to come.
+    act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS * 3));
+    expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
+    rerender(
+      <UnansweredTurnNotice
+        conversationId="conv_1"
+        readOnly={false}
+        sessionStatus="running"
+        lastBubble={sent}
+        showsWorking={false}
+        hasPendingElicitation={false}
+        hasPendingInput={false}
+        loading={false}
+      />,
+    );
+    rerender(
+      <UnansweredTurnNotice
+        conversationId="conv_1"
+        readOnly={false}
+        sessionStatus="idle"
+        lastBubble={sent}
         showsWorking={false}
         hasPendingElicitation={false}
         hasPendingInput={false}
@@ -212,6 +239,35 @@ describe("UnansweredTurnNotice", () => {
     );
     expect(screen.queryByTestId("turn-stopped-notice")).toBeNull();
     act(() => vi.advanceTimersByTime(LATE_REPLY_GRACE_MS));
+    expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
+  });
+
+  it("shows at once when the transcript finishes loading on an unanswered message", () => {
+    const { rerender } = renderNotice({ lastBubble: null, loading: true });
+    rerender(
+      <UnansweredTurnNotice
+        conversationId="conv_1"
+        readOnly={false}
+        sessionStatus="idle"
+        lastBubble={userBubble()}
+        showsWorking={false}
+        hasPendingElicitation={false}
+        hasPendingInput={false}
+        loading={true}
+      />,
+    );
+    rerender(
+      <UnansweredTurnNotice
+        conversationId="conv_1"
+        readOnly={false}
+        sessionStatus="idle"
+        lastBubble={userBubble()}
+        showsWorking={false}
+        hasPendingElicitation={false}
+        hasPendingInput={false}
+        loading={false}
+      />,
+    );
     expect(screen.getByTestId("turn-stopped-notice")).toBeTruthy();
   });
 

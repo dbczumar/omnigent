@@ -77,6 +77,9 @@ def test_a_turn_that_ends_with_no_output_says_so_and_continues(
         {"status": "running", "response_id": response_id},
     )
     _post_user_message(base_url, session_id, response_id, "Switch to plan mode and continue.")
+    # The page was open before the message, so seeing it proves the live stream is followed.
+    expect(page.get_by_text("Switch to plan mode and continue.")).to_be_visible(timeout=15_000)
+    expect(page.get_by_test_id("turn-stopped-notice")).to_have_count(0)
     _post(
         base_url,
         session_id,

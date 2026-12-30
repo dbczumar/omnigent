@@ -93,21 +93,25 @@ export function UnansweredTurnNotice({
 }) {
   const agentName = useOmniAgentName(conversationId);
   const lastUserId = isCommittedUserTurn(lastBubble) ? lastBubble.itemId : null;
-  // This tab's own record of the turn's end, or of the last message appearing. A native
-  // harness reports the end before its forwarder posts the reply, so it is held back.
+  // This tab's own record of the turn's end. A native harness reports the end before its
+  // forwarder posts the reply, so the notice is held back for a grace after it. A message
+  // that appears live waits for the turn's end, since a send doesn't flip the status to
+  // running at once. A chat opened already idle, or still loading, is the baseline.
   // Set during render so the notice never shows for a frame before the grace starts.
   const [seen, setSeen] = useState(() => ({
     status: sessionStatus,
     userId: lastUserId,
     endedAt: null as number | null,
+    awaitingEnd: false,
   }));
   if (seen.status !== sessionStatus || seen.userId !== lastUserId) {
     const ended = sessionStatus === "idle" && seen.status !== "idle";
-    const appeared = lastUserId !== null && lastUserId !== seen.userId;
+    const appeared = !loading && lastUserId !== null && lastUserId !== seen.userId;
     setSeen({
       status: sessionStatus,
       userId: lastUserId,
-      endedAt: ended || appeared ? Date.now() : seen.endedAt,
+      endedAt: ended ? Date.now() : seen.endedAt,
+      awaitingEnd: ended ? false : appeared || seen.awaitingEnd,
     });
   }
   const graceOver = useGraceOver(seen.endedAt);
@@ -120,7 +124,7 @@ export function UnansweredTurnNotice({
       hasPendingElicitation,
       hasPendingInput,
       loading,
-      graceOver,
+      graceOver: graceOver && !seen.awaitingEnd,
     });
   if (!shown || !isCommittedUserTurn(lastBubble) || conversationId === null) return null;
   return (
