@@ -1854,19 +1854,23 @@ it("offers only the person's moves in the State select: finish as Done or Cancel
     within(finished)
       .getAllByRole("option")
       .map((option) => option.textContent),
-  ).toEqual(["Canceled", "Reopen"]);
+  ).toEqual(["Reopen"]);
   await userEvent.click(within(finished).getByRole("option", { name: "Reopen" }));
   await waitFor(() =>
     expect(server.stageWrites).toEqual([{ stage_id: "shipped" }, { stage_id: "in_progress" }]),
   );
 });
 
-it("cancels from the State select as its requester does, telling the workers to stop", async () => {
+it("cancels from the State select through the same confirm as its header, telling the workers to stop", async () => {
   server.permissionLevel = LEVEL_EDIT;
   server.ticket = { ...server.ticket, ask: null, requested_by: VIEWER };
   mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={() => undefined} />);
   await userEvent.click(await screen.findByRole("combobox", { name: "State" }));
   await userEvent.click(await screen.findByRole("option", { name: "Canceled" }));
+  // Choosing Canceled asks first, as the header's Cancel does, and writes nothing yet.
+  const dialog = await screen.findByRole("dialog", { name: "Cancel this task?" });
+  expect(server.stageWrites).toEqual([]);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
   await waitFor(() =>
     expect(server.stageWrites).toEqual([
       { stage_id: "dropped", comment: "Canceled by its requester." },
