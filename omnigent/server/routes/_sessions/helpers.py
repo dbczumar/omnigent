@@ -353,6 +353,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     set_server_runner_router,
     user_session_stream,
 )
+from omnigent.server.runner_connect_watchdog import runner_connect_watchdog
 from omnigent.server.runner_session_init import complete_session_init
 from omnigent.server.scheduled import check_sessions, session_triggers
 from omnigent.server.schemas import (
@@ -8993,6 +8994,8 @@ async def _launch_runner_on_host_locked(
                     error_phase=ErrorPhase.RUNNER_LAUNCH.value,
                 ),
             )
+            # A launch that never lands must not leave the session connecting forever.
+            runner_connect_watchdog.arm(new_runner_id)
             return _HostLaunchAttempt(runner_id=new_runner_id)
         finally:
             host_conn.pending_launches.pop(request_id, None)
@@ -9030,6 +9033,7 @@ async def _launch_runner_on_host_locked(
             )
             if ran_here:
                 await _note_workspace_recreated_on_host(conv, conversation_store)
+        runner_connect_watchdog.arm(new_runner_id)
         return _HostLaunchAttempt(runner_id=new_runner_id, acknowledged=True)
 
 
@@ -15100,6 +15104,9 @@ async def _runner_client_for_mcp(
     """
     from omnigent.runner.routing import routing_host_id  # noqa: FlagLocalImports
     from omnigent.runtime import get_runner_client
+    from omnigent.server.routes._host_launch import (  # noqa: FlagLocalImports
+        _deployment_is_sharded,
+    )
 
     client = await _get_runner_client(session_id, runner_router)
     if client is None:
@@ -15120,10 +15127,14 @@ async def _runner_client_for_mcp(
     if (
         host_id is not None
         and runner_router is not None
+        and _deployment_is_sharded()
         and await asyncio.to_thread(runner_router.host_is_on_another_replica, host_id)
     ):
         # The tunnel is live on another replica, so waiting here can't find it.
         return McpRunnerLookup(None, reconnectable=False)
+    # Unsharded, a host that's online but not here is mid-move: during an app
+    # rollout the old process holds every tunnel until it recycles them onto this
+    # one, so wait for the tunnel rather than fail a call that never ran.
     client = await _wait_for_runner_client(
         session_id,
         runner_router,

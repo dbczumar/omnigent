@@ -297,6 +297,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _TURN_ACTOR_LABEL,
     _TURN_LEVEL_CAP_LABEL,
     _TURN_PERSON_STARTED_LABEL,
+    _approval_held_sessions,
     _deferred_elicitation_clear_tasks,
     _intentional_runner_stop_locks,
     _intentional_stop_sessions,
@@ -1030,6 +1031,42 @@ async def _wait_for_event_unless_disconnected(
     return event.is_set()
 
 
+def _parked_on_pending_approval(session_id: str) -> bool:
+    """Whether the session's own turn waits on a tool permission prompt nobody has answered.
+
+    Forms, URL prompts and prompts mirrored from a child don't hold the turn this way.
+
+    :param session_id: Session to check, e.g. ``"conv_abc123"``.
+    """
+    for event in pending_elicitations.snapshot_for(session_id):
+        params = event.get("params")
+        if not isinstance(params, dict):
+            continue
+        if params.get("target_session_id") not in (None, session_id):
+            continue
+        if str(params.get("policy_name") or "").endswith("_native_permission"):
+            return True
+    return False
+
+
+def _release_approval_hold(session_id: str, conversation_store: ConversationStore | None) -> None:
+    """End a runner-loss hold and give its prompts the usual unanswered clear.
+
+    A prompt the returning runner still waits on re-parks within the grace and keeps its
+    card; one whose runner died with it (a cold resume asks again) is cleared.
+
+    :param session_id: Session whose hold ends, e.g. ``"conv_abc123"``.
+    :param conversation_store: Store used to mirror the clear into ancestor streams.
+    """
+    if session_id not in _approval_held_sessions:
+        return
+    _approval_held_sessions.discard(session_id)
+    for event in pending_elicitations.snapshot_for(session_id):
+        elicitation_id = event.get("elicitation_id")
+        if isinstance(elicitation_id, str) and elicitation_id not in _harness_elicitation_registry:
+            _schedule_deferred_elicitation_clear(session_id, elicitation_id, conversation_store)
+
+
 def _schedule_deferred_elicitation_clear(
     session_id: str,
     elicitation_id: str,
@@ -1072,6 +1109,10 @@ def _schedule_deferred_elicitation_clear(
         await asyncio.sleep(_facade._HARNESS_ELICITATION_REPARK_GRACE_S)
         if elicitation_id in _harness_elicitation_registry:
             # Re-parked — the new wait owns the eventual clear.
+            return
+        if session_id in _approval_held_sessions:
+            # The runner is gone and the turn waits on this prompt; the card is the only
+            # place left to answer it, so it stays until the runner returns or the session stops.
             return
         if native_delivery_attempt is not None:
             entry = pending_elicitations.lookup(elicitation_id, conversation_id=session_id)
@@ -6670,6 +6711,17 @@ async def _mark_runner_sessions_offline_once(
             fail_idle_top_level=fail_idle_top_level,
             error_code=error.code,
         ):
+            if _session_status_cache.get(
+                conv.id, conv.live_status
+            ) in _MID_TURN_STATUSES and _parked_on_pending_approval(conv.id):
+                # Held for its prompt rather than failed; the host still resumes it on return.
+                _approval_held_sessions.add(conv.id)
+                if host_session_recoverer is not None:
+                    await asyncio.to_thread(
+                        host_session_recoverer.record_interruption,
+                        conv,
+                        interrupted_at=interrupted_at,
+                    )
             continue
         recovery = None
         if host_session_recoverer is not None:
@@ -13117,6 +13169,9 @@ async def _runner_disconnect_requires_failure(
         decision = "handed_off"
     elif live in _MID_TURN_STATUSES and source != "cache" and _owned_by_parent_runtime(conv):
         decision = "subagent_unobserved"
+    elif live in _MID_TURN_STATUSES and _parked_on_pending_approval(session_id):
+        # The turn can only finish once its prompt is answered, so a lost runner holds it.
+        decision = "held_pending_approval"
     elif live in _MID_TURN_STATUSES:
         decision = "failed_mid_turn"
     elif source == "unknown":
@@ -13325,6 +13380,8 @@ async def _relay_runner_stream(
         """Record one ready-confirmed recovery for the active outage."""
         nonlocal outage_id, outage_started, outage_runner_id, outage_turn_id
         nonlocal outage_bound_elsewhere
+        # A ready runner, including a fresh relay's first one, ends any hold for a lost runner.
+        _release_approval_hold(session_id, conversation_store)
         if outage_id is None or outage_started is None:
             # The first ready heartbeat is ordinary relay startup, not recovery.
             return
@@ -13382,6 +13439,10 @@ async def _relay_runner_stream(
                 outage_turn_id = _session_active_response_cache.get(session_id)
                 outage_intake = _next_status_intake()
                 outage_generation = _relay_connection_generation(runner_client)
+                if not lost.intentional and _parked_on_pending_approval(session_id):
+                    # Keep the prompt's card up through the re-park grace; see
+                    # _clear_after_grace.
+                    _approval_held_sessions.add(session_id)
                 _logger.info(
                     "Relay: runner transport lost for session=%s (intentional=%s, grace=%.1fs)",
                     session_id,
@@ -13444,12 +13505,21 @@ async def _relay_runner_stream(
                 and await _relay_turn_held_for_host(outage_runner_id, session_id)
             ):
                 decision = "held_host_offline"
+            elif _parked_on_pending_approval(session_id):
+                # Held for the prompt the turn waits on; see _runner_disconnect_requires_failure.
+                decision = "held_pending_approval"
             elif await _runner_disconnect_requires_failure(
                 session_id, conversation_store, origin="runner_disconnected_mid_turn"
             ):
                 decision = "failed_mid_turn"
             else:
                 decision = "idle_no_failure"
+            if decision == "held_pending_approval" or (
+                decision == "held_host_offline" and _parked_on_pending_approval(session_id)
+            ):
+                _approval_held_sessions.add(session_id)
+            else:
+                _release_approval_hold(session_id, conversation_store)
             # One row per outage outcome: which branch below fired, how long the
             # runner was gone against the grace, and how many retries it got.
             _logger.warning(
@@ -13517,6 +13587,14 @@ async def _relay_runner_stream(
             elif decision == "held_host_offline":
                 # The disconnect task holds the turn; the reconnect restarts the relay.
                 pass
+            elif decision == "held_pending_approval":
+                # The turn waits on its prompt; the card stays until answered, stopped, or
+                # the runner returns.
+                _logger.info(
+                    "Relay: runner gone while session=%s waits on a prompt; holding the turn",
+                    session_id,
+                    extra={"session_id": session_id},
+                )
 
             elif decision == "idle_no_failure":
                 # No evidence of an interrupted turn. Liveness drives the
@@ -20418,8 +20496,12 @@ async def _get_session_snapshot(
             and cause_runner is not None
             and cause_runner != conv.runner_id
         )
+        held_for_prompt = conv.id in _approval_held_sessions and _parked_on_pending_approval(
+            conv.id
+        )
         if (
             exit_error is not None
+            and not held_for_prompt
             and (status != "idle" or not runner_ran)
             and (status != "failed" or last_task_error is None or stale_cause)
         ):
@@ -20771,6 +20853,7 @@ __all__ = [
     "_recover_subagent_status_forward_via_parent",
     "_register_policy_elicitation",
     "_relay_runner_stream",
+    "_release_approval_hold",
     "_resolve_elicitation",
     "_run_managed_launch",
     "_run_managed_wake",

@@ -120,6 +120,16 @@ async def test_a_task_with_three_sub_tasks_on_two_boards_tracks_and_closes(
     assert row["latest_update"] == "1 of 3 sub-tasks done. Next: “Released”."
     # Nothing changed, so a second pass writes nothing.
     assert await briefs.reconcile(admin, task) is None
+    # A label edit after the progress says nothing about the work; the progress stays.
+    await _patch(client, admin, task, {"add_labels": [{"key": "area", "value": "export"}]})
+    assert (await _row(client, admin, task))["latest_update"] == (
+        "1 of 3 sub-tasks done. Next: “Released”."
+    )
+    # A person's comment is news, even one that reads like the board's own line.
+    await _patch(client, admin, task, {"comment": "Priority: P0, a customer is waiting"})
+    assert (await _row(client, admin, task))["latest_update"] == (
+        "Priority: P0, a customer is waiting"
+    )
 
     await _patch(
         client,
