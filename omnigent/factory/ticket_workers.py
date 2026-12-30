@@ -85,6 +85,8 @@ _ENDED_INVOLVEMENTS = {_WORKING: _ENDED, _REVIEWING: _REVIEW_ENDED}
 _REPLACED = "Worked this ticket; replaced because it never got a host"
 #: A worker archived because its host failed and a fresh one took the ticket on another host.
 _MOVED = "Worked this ticket; moved to another host when its host failed"
+#: Every involvement of a session started to work its ticket, not to review it.
+WORKER_INVOLVEMENTS = frozenset({_WORKING, _ENDED, _REPLACED, _MOVED})
 
 
 def ticket_workers_on(config: dict[str, Any] | None) -> bool:
