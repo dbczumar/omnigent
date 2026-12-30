@@ -22,6 +22,7 @@ import {
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { ElicitationCard } from "@/components/blocks/ApprovalCard";
 import { TaskMarkersProvider } from "@/components/blocks/TaskActivityMessage";
+import { readSubagentActivity } from "@/lib/subagentActivity";
 import { readTaskActivity, taskMarkerId } from "@/lib/taskActivity";
 import { cn } from "@/lib/utils";
 import { getCurrentAuthorId } from "@/lib/identity";
@@ -30,6 +31,7 @@ import {
   FAILURE_WATCH_ORIGIN,
   isInterruptMarkerContent,
   isSystemUserContent,
+  PEER_MESSAGE_WAKE_TEXT,
   parseSystemMessage,
 } from "@/lib/systemMessage";
 import { continueFailedTurn } from "@/lib/sessionsApi";
@@ -47,6 +49,7 @@ import { TranscriptScrollbar } from "@/pages/TranscriptScrollbar";
 import { TurnRail, type Turn } from "@/pages/TurnRail";
 import { FloatingBannerStack, StreamBudgetBanner } from "@/components/StreamBudgetBanner";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
+import { useIsOmniAgentThread } from "@/hooks/useIsOmniAgentThread";
 import { FactorySessionIdentity } from "@/projectHome/FactorySessionIdentity";
 import {
   FactoryCardPinsProvider,
@@ -231,21 +234,42 @@ export function buildTranscriptTurns(
   }
 }
 
+// In an agent chat, a peer wake and a sub-agent's finished return add no answer: the agent's
+// reply already says what happened, so a standalone marker for either only repeats it. A
+// failed or stopped return stays, since the agent may never get to say so.
+function isAgentChatNoiseBubble(bubble: Bubble): boolean {
+  if (bubble.kind === "subagent_activity") {
+    const activity = readSubagentActivity(bubble.data);
+    return (
+      activity?.phase === "returned" &&
+      (activity.status === null || activity.status === "completed")
+    );
+  }
+  return bubble.kind === "user" && extractUserText(bubble.content) === PEER_MESSAGE_WAKE_TEXT;
+}
+
 /**
  * Keep model-facing sub-agent wakes, and notices a task line already covers, out of the
  * visible row geometry.
  *
  * :param hideSessionMessages: Also drop messages other sessions sent, when the
  *     reader chose to hide them.
+ * :param hideAgentChatNoise: Also drop the peer-wake marker and standalone sub-agent
+ *     returns, in an agent's chat only.
  */
-export function visibleTranscriptBubbles(bubbles: Bubble[], hideSessionMessages = false): Bubble[] {
+export function visibleTranscriptBubbles(
+  bubbles: Bubble[],
+  hideSessionMessages = false,
+  hideAgentChatNoise = false,
+): Bubble[] {
   let visible: Bubble[] | null = null;
   for (let index = 0; index < bubbles.length; index += 1) {
     const bubble = bubbles[index]!;
     if (
       isHiddenSubagentWakeBubble(bubble) ||
       isCoveredHandOffNoticeBubble(bubble) ||
-      (hideSessionMessages && isSessionMessageBubble(bubble))
+      (hideSessionMessages && isSessionMessageBubble(bubble)) ||
+      (hideAgentChatNoise && isAgentChatNoiseBubble(bubble))
     ) {
       visible ??= bubbles.slice(0, index);
     } else {
@@ -396,13 +420,15 @@ function TranscriptImpl({
   const showsUncommitted = useMemo(() => showsUncommittedBelowReply(bubbles), [bubbles]);
   const factoryPins = useFactoryCardPins(blocks, showsUncommitted ? null : conversationId);
   const hideSessionMessages = usePeerSessionMessageDisplay() === "hide";
+  const agentChat = useIsOmniAgentThread(conversationId);
   const streamBubbles = useMemo(
     () =>
       visibleTranscriptBubbles(
         pendingElicitations.length === 0 ? bubbles : stripPendingElicitations(bubbles),
         hideSessionMessages,
+        agentChat,
       ),
-    [bubbles, pendingElicitations.length, hideSessionMessages],
+    [bubbles, pendingElicitations.length, hideSessionMessages, agentChat],
   );
   const committedUserIds = useMemo(() => {
     const ids = new Set<string>();
