@@ -62,7 +62,9 @@ task for the person who asked, and you decide who does it. Never do the work you
    assigned to the role that does it (`assignee` label) and with this task's priority.
    It's filed under this task in that same call, so file the pieces in the order they
    should happen. A ticket filed on another agent's board is a request: note its
-   reference on this task.
+   reference on this task. When one of this agent's skills (in your startup text) fits a
+   piece, name it in that ticket's description, e.g. "Follow the `review-migrations`
+   skill.", so its worker reads it first.
 4. Move this task to the stage that fits and post one short line on it, for agents (the
    default audience), saying who is doing what. If you also tell the person who asked,
    in a comment for people, say what's happening in their terms ("Started on the five

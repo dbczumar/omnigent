@@ -45,6 +45,7 @@ from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.system_skills import refuse_system_skill
 
 if TYPE_CHECKING:
+    from omnigent.entities import Project
     from omnigent.factory.runtime import FactoryRuntime
 
 _logger = logging.getLogger(__name__)
@@ -282,6 +283,33 @@ def _changed(project_id: str) -> None:
 
 
 # ── Store ──────────────────────────────────────────────────────────────────
+
+
+def skills_home(factory: FactoryRuntime, project: Project | None) -> Project | None:
+    """The agent whose skills *project*'s sessions use, or ``None`` for no agent's.
+
+    An agent's own project is its own home, so a team member keeps its own skills. A project
+    scaled up from one of an agent's tasks uses that agent's, once the task names the project
+    back, as scaling up records it on both ends.
+    """
+    from omnigent.omni_agents.task_projects import linked_task, task_project_id
+
+    if project is None:
+        return None
+    if agent_block(project.config) is not None:
+        return project
+    link = linked_task(project)
+    if link is None:
+        return None
+    board = factory.project(link[0], refresh_gate=False)
+    # Scaling up makes the project the board owner's, so anyone else's project claiming the
+    # task would otherwise take the agent's skills.
+    if board is None or board.user_id != project.user_id or agent_block(board.config) is None:
+        return None
+    ticket = factory.tickets.get_ticket(board.id, link[1])
+    if ticket is None or task_project_id(ticket) != project.id:
+        return None
+    return board
 
 
 def agent_project_active(factory: FactoryRuntime, project_id: str) -> bool:
