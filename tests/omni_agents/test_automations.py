@@ -1054,3 +1054,34 @@ def test_each_item_a_check_listed_keeps_its_own_task_whatever_its_title(
         )
         assert item["agent_ticket"]["added"] is False
     assert len(factory_app.state.factory.tickets.list_tickets(agent_project.id).items) == 2
+
+
+def test_a_check_that_finds_many_items_starts_only_a_few_on_their_own() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.automations import _start_match_runs, match_label_key
+
+    class _Labels:
+        def __init__(self) -> None:
+            self.labels: dict[str, str] = {}
+
+        def set_labels(self, conversation_id: str, labels: dict[str, str]) -> None:
+            self.labels.update(labels)
+
+    store = _Labels()
+    requested: list[str] = []
+    run = SimpleNamespace(id="run", conversation_id="check")
+    task = SimpleNamespace(id="task")
+    _start_match_runs(
+        task,  # type: ignore[arg-type]
+        run,  # type: ignore[arg-type]
+        store,  # type: ignore[arg-type]
+        [f"PR {number}" for number in range(400, 413)],
+        lambda _task, key: requested.append(key),
+        "outcome",
+    )
+    assert store.labels["outcome"] == "Found 13 items; the first 3 run on their own."
+    assert [key for key in store.labels if key.startswith(match_label_key("run", 0)[:-1])] == [
+        match_label_key("run", index) for index in range(3)
+    ]
+    assert len(requested) == 1
