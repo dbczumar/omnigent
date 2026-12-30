@@ -32,11 +32,11 @@ import { ComposerChipRow } from "./ChatComposer";
 const NO_ROWS: readonly GlobalTask[] = [];
 
 /**
- * The chip classes the composer's local-review chips use. A chip keeps its readable width and
- * never shrinks below it; its label truncates instead.
+ * The chip classes the composer's local-review chips use. On a narrow screen chips share the row,
+ * each truncating its label down to a readable minimum, so none is pushed off the edge.
  */
 const CHIP_CLASS =
-  "flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
+  "flex min-w-[4.5rem] shrink items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm text-muted-foreground max-w-[220px]";
 
 /**
  * The row above an agent chat's composer: its running tasks, the watches that check a source
