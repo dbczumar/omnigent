@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -126,6 +127,43 @@ def over_target_note(mandate: str) -> str | None:
         f"{MANDATE_TARGET_TOKENS:,}-token target. Tidy it before adding more: merge rules "
         "that overlap, and move procedures, reference material and facts into memory."
     )
+
+
+#: A skill name set off as one, next to "skill": `notes` skill, "notes" skill, skill `notes`.
+#: The bounded name keeps the search linear in the text's length.
+_QUOTED_SKILL = re.compile(
+    r"[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}[`\"'\u2019\u201d*]{1,2}\s+skill\b"
+    r"|\bskill\s+(?:named\s+|called\s+)?[`\"'\u2018\u201c*]{1,2}[a-z0-9][a-z0-9_-]{0,63}"
+    r"[`\"'\u2019\u201d*]",
+    re.IGNORECASE,
+)
+_SKILL_WORD = re.compile(r"\bskills?\b", re.IGNORECASE)
+#: Why a rule may not name a skill: the skill list already offers each one.
+SKILL_IN_MANDATE_REFUSAL = (
+    "Refused: don't name a skill in your mandate. Your skills are listed for you with "
+    "when to use each, so no rule is needed to follow one, and a rule naming one goes "
+    "stale once it's discarded or deleted. To have a skill used more often, sharpen its "
+    "description instead."
+)
+
+
+def mentions_skills(text: str) -> bool:
+    """Whether *text* speaks of a skill at all, which :func:`names_a_skill` needs."""
+    return _SKILL_WORD.search(text) is not None
+
+
+def names_a_skill(text: str, skill_names: Iterable[str] = ()) -> bool:
+    """Whether *text*, which speaks of a skill, names one: any name set off as a skill's,
+    or one of *skill_names* in any case, its hyphens also written as spaces or underscores."""
+    if not mentions_skills(text):
+        return False
+    if _QUOTED_SKILL.search(text):
+        return True
+    for name in skill_names:
+        words = r"[-_\s]+".join(re.escape(part) for part in name.split("-") if part)
+        if words and re.search(rf"(?<![\w-]){words}(?![\w-])", text, re.IGNORECASE):
+            return True
+    return False
 
 
 def _invalid(message: str) -> OmnigentError:

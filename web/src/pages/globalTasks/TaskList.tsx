@@ -166,7 +166,6 @@ export function TaskList({
   groups: TaskGroups;
   /** How the groups were made; every section heads the same way whatever it is. */
   grouping: GroupBy;
-  doneDays: number;
   /** Other things waiting on the viewer, such as tool approvals, shown first under Needs you. */
   needsYouLead?: { count: number; content: ReactNode } | null;
   /** The row to light up, as a just-filed task. */

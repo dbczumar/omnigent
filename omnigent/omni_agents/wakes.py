@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from omnigent.factory.priority import PRIORITY_NONE, PRIORITY_URGENT
 from omnigent.factory.signoffs import label_values
 from omnigent.factory.stall import NEEDS_HUMAN_LABEL
-from omnigent.factory.ticket_store import parent_on_another_project
 from omnigent.omni_agents import agent_block
+from omnigent.planes.project_records import parent_on_another_project
 
 if TYPE_CHECKING:
     from omnigent.entities import Project

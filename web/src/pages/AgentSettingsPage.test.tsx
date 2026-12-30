@@ -405,7 +405,7 @@ describe("AgentSettingsPage", () => {
 
     const group = await screen.findByTestId("agent-settings-model");
     expect(
-      await within(group).findByRole("combobox", { name: "Default harness for new workers" }),
+      await within(group).findByRole("combobox", { name: "Worker harness" }),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("agent-settings-advanced")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Advanced" })).not.toBeInTheDocument();
@@ -565,6 +565,14 @@ describe("AgentSettingsPage", () => {
     renderPage("o1");
     await screen.findByLabelText("Description");
     expect(screen.queryByTestId("agent-settings-icon")).toBeNull();
+  });
+
+  it("shows the description once, in its field", async () => {
+    api.getOmniAgent.mockResolvedValue(agent());
+    renderPage();
+
+    expect(await screen.findByLabelText("Description")).toHaveValue("ships releases");
+    expect(screen.queryByText("ships releases")).not.toBeInTheDocument();
   });
 
   it("saves Omni's description without renaming it", async () => {
@@ -765,7 +773,7 @@ describe("AgentSettingsPage", () => {
     const { invalidate } = renderPage();
 
     const trigger = await screen.findByRole("combobox", {
-      name: "Default harness for new workers",
+      name: "Worker harness",
     });
     // The default reads as the harness it is, by its product name.
     await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
@@ -777,9 +785,7 @@ describe("AgentSettingsPage", () => {
 
     await waitFor(() => expect(api.setWorkerHarness).toHaveBeenCalledWith("a1", "codex-native"));
     await waitFor(() =>
-      expect(
-        screen.getByRole("combobox", { name: "Default harness for new workers" }),
-      ).toHaveTextContent("Codex"),
+      expect(screen.getByRole("combobox", { name: "Worker harness" })).toHaveTextContent("Codex"),
     );
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["omni-agents"] });
   });
@@ -790,16 +796,16 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     const trigger = await screen.findByRole("combobox", {
-      name: "Default harness for new workers",
+      name: "Worker harness",
     });
     await waitFor(() => expect(trigger).toHaveTextContent("Claude Code"));
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("option", { name: "Codex" }));
 
     expect(await screen.findByText("Codex isn't set up on this agent's host")).toBeInTheDocument();
-    expect(
-      screen.getByRole("combobox", { name: "Default harness for new workers" }),
-    ).toHaveTextContent("Claude Code");
+    expect(screen.getByRole("combobox", { name: "Worker harness" })).toHaveTextContent(
+      "Claude Code",
+    );
   });
 
   it("shows an Editor the workers' harness read-only", async () => {
@@ -815,9 +821,7 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Codex");
-    expect(
-      screen.queryByRole("combobox", { name: "Default harness for new workers" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Worker harness" })).not.toBeInTheDocument();
     expect(api.setWorkerHarness).not.toHaveBeenCalled();
   });
   it("reads the saved harness from the agent where the setting's route is off", async () => {
@@ -826,9 +830,7 @@ describe("AgentSettingsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("agent-settings-harness")).toHaveTextContent("Claude Code");
-    expect(
-      screen.queryByRole("combobox", { name: "Default harness for new workers" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Worker harness" })).not.toBeInTheDocument();
   });
 
   describe("Slack", () => {
@@ -891,19 +893,41 @@ describe("AgentSettingsPage", () => {
       expect(screen.queryByTestId("agent-settings-slack")).not.toBeInTheDocument();
     });
 
-    it("says when the server can't make Slack apps, and when an install didn't finish", async () => {
+    it("hides Slack on a server that can't make Slack apps, even from a Manager", async () => {
       api.getOmniAgent.mockResolvedValue(agent());
       api.getOmniAgentSlackApp.mockResolvedValue(
         slackApp({ available: false, unavailable_reason: "No secret store" }),
       );
+      renderPage();
+
+      await screen.findByTestId("agent-settings-model");
+      await waitFor(() => expect(api.getOmniAgentSlackApp).toHaveBeenCalled());
+      expect(screen.queryByTestId("agent-settings-slack")).not.toBeInTheDocument();
+      expect(screen.queryByText("Not set up on this server.")).not.toBeInTheDocument();
+    });
+
+    it("keeps an installed app on a server that can no longer make Slack apps", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(
+        slackApp({
+          state: "installed",
+          handle: "release-helper",
+          team: "Example",
+          available: false,
+        }),
+      );
+      renderPage();
+
+      const group = await screen.findByTestId("agent-settings-slack");
+      expect(group).toHaveTextContent("release-helper");
+    });
+
+    it("says when an install didn't finish", async () => {
+      api.getOmniAgent.mockResolvedValue(agent());
+      api.getOmniAgentSlackApp.mockResolvedValue(slackApp());
       renderPage("a1", "?slack=failed");
 
       const group = await screen.findByTestId("agent-settings-slack");
-      expect(within(group).getByText("Not set up on this server.")).toHaveAttribute(
-        "title",
-        "No secret store",
-      );
-      expect(within(group).queryByRole("button")).not.toBeInTheDocument();
       expect(within(group).getByRole("alert")).toHaveTextContent("didn't finish");
     });
 
@@ -963,12 +987,7 @@ describe("AgentSettingsPage model", () => {
     );
     // The editable rows come first.
     const labels = Array.from(group.querySelectorAll(".w-32")).map((label) => label.textContent);
-    expect(labels).toEqual([
-      "Default model",
-      "Default effort",
-      "Default harness for new workers",
-      "Host",
-    ]);
+    expect(labels).toEqual(["Default model", "Default effort", "Worker harness", "Chat host"]);
     expect(within(group).getByTestId("agent-settings-model-helper")).toHaveTextContent(
       /^Running chats keep their model\.$/,
     );
@@ -1064,7 +1083,7 @@ describe("AgentSettingsPage model", () => {
     expect(api.getOmniAgentThread).toHaveBeenCalledWith("a1", { peek: true });
     // Its workers aren't tied to that host, so the helper says where they run.
     expect(screen.getByTestId("agent-settings-model-helper")).toHaveTextContent(
-      "Running chats keep their model. Workers use any online host.",
+      "Running chats keep their model. New workers start on any online host.",
     );
   });
 

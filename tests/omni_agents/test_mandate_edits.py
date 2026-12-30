@@ -353,3 +353,38 @@ def test_seeding_bullets_only_plain_prose_lines() -> None:
     assert seeded_mandate("Example:\n```\n- a\n\n- b\n```") == (
         "## Instructions\n- Example:\n```\n- a\n\n- b\n```"
     )
+
+
+def test_a_rule_naming_a_skill_is_spotted() -> None:
+    import time
+
+    from omnigent.omni_agents.mandate_edits import names_a_skill
+
+    # Any name set off as a skill's.
+    for text in (
+        "Use the `notes` skill.",
+        'Follow the "release-notes" skill.',
+        "Follow the **release-notes** skill.",
+        "See skill `notes` first.",
+        "Follow the 'release-notes' skill.",
+    ):
+        assert names_a_skill(text), text
+    # A skill the agent has, or is waiting to save, in any case or with spaces.
+    for text in (
+        "Follow the release-notes skill every time.",
+        "Follow the Release Notes skill.",
+        "Run release-notes first; that skill has the steps.",
+        "Use the release_notes skill.",
+    ):
+        assert names_a_skill(text, ["release-notes"]), text
+    # Ordinary prose isn't a skill's name.
+    for text in (
+        "Offer a follow-up skill check.",
+        "Write release notes for each release.",
+        "Hire for Python skills.",
+    ):
+        assert not names_a_skill(text, ["release-notes"]), text
+    # A long run stays fast: the search is linear in the text.
+    started = time.monotonic()
+    assert not names_a_skill("a-" * 16_000 + " x skill", ["release-notes"])
+    assert time.monotonic() - started < 1

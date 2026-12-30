@@ -3,6 +3,7 @@ import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import type { Conversation } from "@/hooks/useConversations";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 import type { SessionUpdatesFrame } from "@/lib/sessionUpdatesSocket";
 
@@ -43,7 +44,7 @@ function send(frame: SessionUpdatesFrame) {
   for (const listener of [...listeners]) listener(frame);
 }
 
-const row = (id: string, status: string, updatedAt = 1, runnerOnline = true) => ({
+const row = (id: string, status: Conversation["status"], updatedAt = 1, runnerOnline = true) => ({
   id,
   status,
   updated_at: updatedAt,
