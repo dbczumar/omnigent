@@ -8160,6 +8160,56 @@ async def _note_workspace_recreated_on_host(
         _publish_external_conversation_item(conv.id, persisted[0])
 
 
+RUNNER_AUTO_RELAUNCHED_NOTICE_CODE = "runner_auto_relaunched"
+
+
+async def note_runner_auto_relaunched(
+    conv: Conversation,
+    conversation_store: ConversationStore,
+    *,
+    host_name: str,
+    bound_minutes: int,
+) -> None:
+    """
+    Persist and publish the notice that a silent runner was relaunched once.
+
+    Lets a person see the automatic retry in the session before a second miss fails it. A
+    persistence failure is logged, not raised: the relaunch is already under way.
+
+    :param conv: The session whose runner was relaunched.
+    :param conversation_store: Store used for the durable append.
+    :param host_name: The host the runner is relaunched on, e.g. ``"laptop"``.
+    :param bound_minutes: The connect bound that expired, in minutes.
+    """
+    item = NewConversationItem(
+        type="error",
+        response_id=generate_task_id(),
+        data=ErrorData(
+            source="execution",
+            code=RUNNER_AUTO_RELAUNCHED_NOTICE_CODE,
+            title="Runner didn't connect, so it was relaunched",
+            message=(
+                f"The runner on {host_name} didn't connect within {bound_minutes} minutes, "
+                "so it was started again once on the same host. If it doesn't connect "
+                "either, the session fails and you can restart it or pick another host."
+            ),
+            level="info",
+        ),
+    )
+    try:
+        persisted = await asyncio.to_thread(conversation_store.append, conv.id, [item])
+    except Exception:  # noqa: BLE001
+        _logger.warning(
+            "Failed to persist runner auto-relaunch notice for session %s",
+            conv.id,
+            exc_info=True,
+            extra={"session_id": conv.id},
+        )
+        return
+    if persisted:
+        _publish_external_conversation_item(conv.id, persisted[0])
+
+
 async def _launch_runner_on_host_impl(
     conv: Conversation,
     conversation_store: ConversationStore,

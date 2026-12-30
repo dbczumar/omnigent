@@ -73,3 +73,29 @@ async def test_arming_does_nothing_without_a_handler_or_twice() -> None:
     watchdog.disarm("runner_token_c")
     with suppress(asyncio.CancelledError):
         await first
+
+
+async def test_a_relaunch_armed_from_the_expiry_gets_its_own_full_bound() -> None:
+    clock = FakeClock()
+    expired: list[tuple[str, float]] = []
+    rearmed: list[asyncio.Task[None] | None] = []
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    watchdog = RunnerConnectWatchdog(bound_s=120, clock=clock, sleep=sleep)
+
+    async def on_expired(runner_id: str) -> None:
+        expired.append((runner_id, clock.now))
+        # The first expiry relaunches the runner, which arms its bound again under the same id.
+        if len(expired) == 1:
+            rearmed.append(watchdog.arm(runner_id))
+
+    watchdog.configure(on_expired)
+    first = watchdog.arm("runner_token_d")
+    assert first is not None
+    await first
+
+    assert rearmed[0] is not None
+    await rearmed[0]
+    assert expired == [("runner_token_d", 120.0), ("runner_token_d", 240.0)]
