@@ -2,12 +2,13 @@
 
 Real server, built web app. On a wide window an agent's round orb hangs below the chat
 header, over the thread, so the header's frost must reach the orb's bottom edge. On a
-phone the frost must stay solid behind the whole header, around the agent's name too.
+phone the header is a solid bar instead, so no text shows around the agent's name.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -155,6 +156,9 @@ _PHONE_FROST = """() => {
         glass: header.classList.contains('session-header-glass'),
         frostBottom: box.bottom - parseFloat(frost.bottom),
         frostMask: frost.maskImage || frost.webkitMaskImage,
+        frostFill: frost.backgroundColor,
+        frostImage: frost.backgroundImage,
+        frostBlur: frost.backdropFilter || frost.webkitBackdropFilter,
         headerBottom: box.bottom,
         textUnder,
     };
@@ -163,7 +167,7 @@ _PHONE_FROST = """() => {
 
 @_PHONE
 @pytest.mark.timeout(300)
-def test_scrolled_agent_thread_is_frosted_behind_the_whole_phone_header(
+def test_scrolled_agent_thread_is_hidden_behind_a_solid_phone_header(
     page: Page, agent_server: str
 ) -> None:
     thread_id = _agent_thread_with_replies(agent_server, "Phone investigator")
@@ -181,12 +185,32 @@ def test_scrolled_agent_thread_is_frosted_behind_the_whole_phone_header(
     measured = page.evaluate(_PHONE_FROST)
     if shots := os.environ.get("AGENT_ORB_FADE_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "phone-scrolled.png"))
-    assert measured["glass"], "the phone header of an agent's chat has no frost"
+    assert measured["glass"], "the phone header of an agent's chat has no bar behind it"
     assert f"calc(100% - {_FROST_FADE_PX}px)" in measured["frostMask"], (
         f"the frost's mask isn't solid until its last {_FROST_FADE_PX}px: {measured['frostMask']}"
     )
+    # A frost lets text read through at phone size, so the bar is a solid fill.
+    assert measured["frostImage"] == "none" and measured["frostBlur"] == "none", (
+        f"the phone header is frosted, not solid: {measured}"
+    )
+    _assert_opaque(measured["frostFill"], "light")
+    # The dark theme's frost rule has the same specificity, so the phone bar must follow it.
+    dark = page.evaluate(
+        f"() => {{ document.documentElement.classList.add('dark'); return ({_PHONE_FROST})(); }}"
+    )
+    assert dark["frostImage"] == "none" and dark["frostBlur"] == "none", (
+        f"the dark phone header is frosted, not solid: {dark}"
+    )
+    _assert_opaque(dark["frostFill"], "dark")
     solid_until = measured["frostBottom"] - _FROST_FADE_PX
     assert solid_until >= measured["headerBottom"] - 1, (
         f"the header's frost is solid only to {solid_until}px, above its bottom edge at "
         f"{measured['headerBottom']}px, so text shows around the agent's name"
+    )
+
+
+def _assert_opaque(color: str, theme: str) -> None:
+    alpha = re.fullmatch(r"rgba?\((?:[^,]+,){2}[^,)]+(?:,\s*([\d.]+))?\)", color)
+    assert alpha and (alpha.group(1) is None or float(alpha.group(1)) == 1), (
+        f"the {theme} phone header's fill isn't opaque: {color}"
     )

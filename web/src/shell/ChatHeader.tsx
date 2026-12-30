@@ -744,8 +744,8 @@ export function ChatHeader({
       }
       className={cn(
         // Desktop sessions fade scrolling content behind the header. On a phone an agent's
-        // chat frosts it too, since its name sits between the buttons; other phone chats keep
-        // only the individual button surfaces, solid over the chat's text.
+        // chat gets a solid bar (index.css), since its name sits between the buttons; other
+        // phone chats keep only the individual button surfaces, solid over the chat's text.
         "chat-header group/project-header absolute inset-x-0 top-0 z-30 flex h-[76px] md:h-12 items-center justify-between px-4 py-4 md:py-3 md:right-[var(--workspace-panel-offset,0px)]",
         (conversationId || hasPageTitle) && (!isMobile || agentChat) && "session-header-glass",
         conversationId && PHONE_SOLID_SURFACE,

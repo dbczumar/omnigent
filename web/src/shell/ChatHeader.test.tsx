@@ -311,8 +311,8 @@ describe("ChatHeader — workspace pane alignment", () => {
     });
     const header = container.querySelector("header");
     expect(header).toHaveClass("session-header-glass");
-    // index.css keys the phone frost's solid-to-the-edge mask on this, not on the portrait,
-    // which isn't there until the agent loads.
+    // index.css keys the phone's solid bar on this, not on the portrait, which isn't there
+    // until the agent loads.
     expect(header).toHaveAttribute("data-agent-chat", "");
   });
 
