@@ -444,15 +444,13 @@ def test_composer_plan_and_goal_actions_fit_mobile_and_desktop(
                     }""")
             menu = page.get_by_test_id("composer-add-menu")
             shown = _menu_row_texts_shown(menu.evaluate(_MENU_ROW_TEXT_JS))
-            assert {
-                "Start a new side chat",
-                "Goal",
+            assert {"Start a new side chat", "Goal", "Plan"} <= shown
+            # Rows hold one line at every width; a row's description is its tooltip.
+            assert not shown & {
                 "Set a goal for this session",
-                "Plan",
                 "Turn plan mode on",
-            } <= shown
-            description_shown = "Ask without affecting this conversation" in shown
-            assert description_shown == (viewport["width"] >= 1200)
+                "Ask without affecting this conversation",
+            }
             page.keyboard.press("Escape")
             expect(trigger).to_be_focused()
     finally:
@@ -573,10 +571,9 @@ async def _drive_landing_collapse(base_url: str, session_id: str) -> None:
             ).to_be_visible()
             await async_expect(model_text).to_be_visible()
             await async_expect(input_field).to_have_value("Keep this draft")
-            assert {
-                "Work in a project",
-                "Choose a project for this session",
-            } <= await _landing_add_menu_texts_shown(page)
+            shown = await _landing_add_menu_texts_shown(page)
+            assert "Work in a project" in shown
+            assert "Choose a project for this session" not in shown
             if shot_dir:
                 await page.screenshot(path=str(Path(shot_dir) / "landing-composer-desktop.png"))
         finally:

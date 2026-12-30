@@ -263,6 +263,15 @@ class ProjectStore(ABC):
         """Save owned IDs; unranked projects append. Null retains IDs in alphabetical mode."""
         raise NotImplementedError
 
+    def get_agent_order(self, *, user_id: str | None) -> builtins.list[str] | None:
+        """Read the saved order of the user's agent projects; None means creation order."""
+        del user_id
+        return None
+
+    def save_agent_order(self, ids: builtins.list[str], *, user_id: str | None) -> None:
+        """Save the order of owned agent project IDs; unranked agents append."""
+        raise NotImplementedError
+
     def get_for_access(self, project_ids: Sequence[str]) -> dict[str, Project]:
         """Projects by id, whoever owns them, for deciding a caller's access.
 

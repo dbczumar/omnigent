@@ -196,7 +196,7 @@ import {
   useRebasePath,
 } from "@/lib/routing";
 import { SidebarHeaderActions, SidebarSearchButton } from "./SidebarHeaderActions";
-import { AgentsSection } from "./AgentsSection";
+import { type AgentOrderDragData, AgentsSection, agentOrderDragId } from "./AgentsSection";
 import { useOmniLink } from "./useOmniLink";
 import omnigentWordmark from "@/assets/omnigent-wordmark.svg";
 import { Button } from "@/components/ui/button";
@@ -3494,6 +3494,7 @@ function ConversationList({
   const projectOrder = useProjectOrder();
   const saveOrder = useSaveProjectOrder();
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
+  const [draggedAgent, setDraggedAgent] = useState<string | null>(null);
   const dragOrigin = useRef<{ left: number; top: number; width: number } | undefined>(undefined);
   const [overProject, setOverProject] = useState<string | null>(null);
   const [overPin, setOverPin] = useState<string | null>(null);
@@ -4214,18 +4215,29 @@ function ConversationList({
   const handleDragStart = useCallback((event: DragStartEvent) => {
     dragClickPending.current = true;
     const isProject = event.active.data.current?.type === "project-order";
+    const isAgent = event.active.data.current?.type === "agent-order";
     // New drop zones can shift the source row; preserve its position before rendering them.
     const target = event.activatorEvent.target;
     const rect =
       ("clientX" in event.activatorEvent || "touches" in event.activatorEvent) &&
       target instanceof Element
         ? target
-            .closest(isProject ? "[data-project-order-name]" : "[data-sidebar-session-id]")
+            .closest(
+              isProject
+                ? "[data-project-order-name]"
+                : isAgent
+                  ? "[data-agent-order-id]"
+                  : "[data-sidebar-session-id]",
+            )
             ?.getBoundingClientRect()
         : undefined;
     dragOrigin.current = rect ? { left: rect.left, top: rect.top, width: rect.width } : undefined;
     if (event.active.data.current?.type === "project-order") {
       setDraggedProject(event.active.data.current.name as string);
+      return;
+    }
+    if (isAgent) {
+      setDraggedAgent((event.active.data.current as AgentOrderDragData).name);
       return;
     }
     const data = event.active.data.current as
@@ -4248,6 +4260,16 @@ function ConversationList({
   }, []);
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
+      if (event.active.data.current?.type === "agent-order") {
+        setDraggedAgent(null);
+        const over = event.over?.data.current;
+        if (over?.type === "agent-order" && event.over?.id !== event.active.id) {
+          (event.active.data.current as AgentOrderDragData).dropOn(
+            String(event.over?.id).slice(agentOrderDragId("").length),
+          );
+        }
+        return;
+      }
       if (event.active.data.current?.type === "project-order") {
         setDraggedProject(null);
         setOverProject(null);
@@ -4934,9 +4956,13 @@ function ConversationList({
       <DndContext
         sensors={sensors}
         collisionDetection={(args) => {
-          const ordering = args.active.data.current?.type === "project-order";
+          // Project and agent rows each sort only among themselves; other drags skip both.
+          const orderType = (type: unknown) =>
+            type === "project-order" || type === "agent-order" ? type : null;
+          const activeOrder = orderType(args.active.data.current?.type);
+          const ordering = activeOrder !== null;
           const droppableContainers = args.droppableContainers.filter(
-            (container) => (container.data.current?.type === "project-order") === ordering,
+            (container) => orderType(container.data.current?.type) === activeOrder,
           );
           if (!ordering) {
             const source = args.active.data.current;
@@ -5031,6 +5057,7 @@ function ConversationList({
           setActiveDrag(null);
           setOverPin(null);
           setDraggedProject(null);
+          setDraggedAgent(null);
           setOverProject(null);
         }}
       >
@@ -5402,12 +5429,12 @@ function ConversationList({
             className="pointer-events-none"
             style={dragOrigin.current}
           >
-            {activeDrag || draggedProject ? (
+            {activeDrag || draggedProject || draggedAgent ? (
               <div
                 className="pointer-events-none max-w-[16rem] truncate rounded-md border bg-card-solid px-3 py-2 text-ui shadow-tooltip"
                 style={dragOrigin.current ? { maxWidth: "none" } : undefined}
               >
-                {draggedProject ?? activeDrag?.label}
+                {draggedProject ?? draggedAgent ?? activeDrag?.label}
               </div>
             ) : null}
           </DragOverlay>,
