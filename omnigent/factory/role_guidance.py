@@ -388,8 +388,9 @@ session or start one yourself: that starts the work twice.
 1. Keep the ticket's existing `assignee`. If it clearly does not fit the work, record
    the mismatch and ask for a decision before handing it off. If it is unassigned,
    assign it as **Assigning work** says.
-2. Put anything the worker needs that the ticket doesn't already say in a comment on it.
-   Comments on the ticket reach its worker.
+2. Put anything the worker needs that the ticket doesn't already say in a comment on it,
+   without @mentioning the role: that comment reaches the ticket's worker, while one that
+   @mentions the role goes to the role's own session.
 3. Follow up on the ticket. Its sessions (`omnigent_factory__ticket_sessions`) and new
    events show the worker and its first progress; report it started only with that
    evidence, otherwise say it's waiting and why.
@@ -401,7 +402,8 @@ _AGENT_BOARD_HANDOFF_BULLET = """\
   record the mismatch and ask for a decision before handing it off. If unassigned,
   select a fitting existing role and set its `assignee` label. On this board that
   assignment starts the role's worker for the ticket; don't also message a role's
-  session. Put what it needs in a ticket comment and follow up on the ticket.
+  session. Put what it needs in a ticket comment that doesn't @mention the role, and
+  follow up on the ticket.
 """
 
 
@@ -912,7 +914,8 @@ def for_session(
     standing authority. An agent board's *coordinator* gets :data:`COORDINATOR_SECTION`.
     """
     if identity is None:
-        return _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
+        text = _kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)
+        return _agent_board_handoffs(text) if agent_board else text
     if identity.is_lead:
         text = _kind_policy_applied(LEAD_SKILL, settings)
         if spaces_on:
