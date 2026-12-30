@@ -30,7 +30,7 @@ export function SubTaskToggle({
       aria-expanded={open}
       aria-label={`Sub-tasks: ${task.title}`}
       data-testid={`task-row-sub-tasks-toggle-${task.id}`}
-      className="grid size-[18px] place-items-center rounded text-muted-foreground hover:bg-border-weak"
+      className="mobile-hit-area relative grid size-[18px] place-items-center rounded text-muted-foreground hover:bg-border-weak"
       onClick={(event) => {
         // The row opens the task; the arrow only opens its sub-tasks.
         event.stopPropagation();
