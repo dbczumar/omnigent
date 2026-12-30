@@ -423,9 +423,8 @@ NO_WORKTREE_KICKOFF = (
     "that you can't."
 )
 NO_WORKTREE_COMMENT = (
-    "This worker has no git worktree of its own. Its host's folder isn't a git repository "
-    "it could make one in, so it started in that shared folder and won't commit there "
-    "until it has a branch of its own."
+    "This worker has no git worktree of its own: none could be made for it, so it started "
+    "in its host's shared folder and won't commit there until it has a branch of its own."
 )
 
 
@@ -899,17 +898,29 @@ class TicketWorkers:
             session_id,
             involvement=_REVIEWING if review else _WORKING,
         )
-        if shared_folder and started.get("created"):
+        if shared_folder:
             await asyncio.to_thread(self._say_no_worktree, project, ticket, session_id)
         self._refresh_agent_sessions(project)
         return session_id
 
     def _say_no_worktree(self, project: Project, ticket: Ticket, session_id: str) -> None:
-        """Comment on *ticket*, as its worker, that the worker has no worktree of its own."""
+        """Comment on *ticket*, as its worker, that the worker has no worktree of its own.
+
+        Once per worker: a retried start that joins the same session doesn't say it again.
+        """
         from omnigent.factory.access import agent_caller
         from omnigent.factory.tickets import comment_on_ticket
 
         try:
+            said = self._factory.tickets.list_events_of_kind(
+                project.id, ticket.id, "comment", limit=100
+            ).items
+            if any(
+                event.actor.session_id == session_id
+                and event.payload.get("text") == NO_WORKTREE_COMMENT
+                for event in said
+            ):
+                return
             caller = agent_caller(
                 self._factory, project, session_id, None, credential_owner=project.user_id
             )
@@ -917,7 +928,9 @@ class TicketWorkers:
                 self._factory, caller, ticket.id, text=NO_WORKTREE_COMMENT, audience="human"
             )
         except Exception:  # noqa: BLE001 -- The worker's start matters more than the note.
-            _logger.warning("Couldn't note T-%s's worker has no worktree", ticket.number)
+            _logger.warning(
+                "Couldn't note T-%s's worker has no worktree", ticket.number, exc_info=True
+            )
 
     def _refresh_agent_sessions(self, project: Project) -> None:
         """Bring a just-linked agent worker its task's person's preferences."""

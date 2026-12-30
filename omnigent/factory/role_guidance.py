@@ -614,14 +614,13 @@ WORKER_CONFLICTS_SECTION = """\
 A ticket's worker starts in its own git worktree, on a branch made for that ticket, and
 its first message names the branch. If yours did, commit and push only on that branch
 there, and never work in another session's checkout or branch. If no branch was named,
-you're in a shared folder, and your ticket says so: don't commit, rebase or switch
-branches in it; make your own branch in a worktree of your own first, or say on the
-ticket that you can't. Never work in another folder without saying so on the ticket.
-Other workers change the same repository at the same time. When your pull request
-conflicts with a change that landed first, resolve it yourself, as an engineer would:
-rebase onto the current base branch, fix each conflict so both changes keep working,
-re-run your tests, then push your branch again. Don't wait for the coordinator to sort
-it out or ask another worker to hold back.
+you're in a shared folder: don't commit, rebase or switch branches in it; make your own
+branch in a worktree of your own first, or say on the ticket that you can't. Other
+workers change the same repository at the same time. When your pull request conflicts
+with a change that landed first, resolve it yourself: rebase onto the current base
+branch, fix each conflict so both changes keep working, re-run your tests, then push
+your branch again. Don't wait for the coordinator to sort it out or ask another worker
+to hold back.
 
 A base branch whose tip fails hooks or tests in files your pull request doesn't touch
 doesn't hold up your merge, and isn't a reason to ask the person. Once the review has
@@ -686,9 +685,9 @@ _CHILD_WORKERS = (
 _AGENT_BOARD_WORKERS = (
     "On this board every ticket already gets its own worker: assigning a ticket to a role "
     "starts a fresh session from that role for it, linked to the ticket, and that session "
-    "ends when the ticket does. Don't start a session per ticket yourself or link one to a "
-    "ticket; assign the ticket and follow up on it. Use helpers only for steps of work you "
-    "already own. Keep approvals and sign-offs in your main session."
+    "ends when the ticket does. Don't start a worker for a ticket yourself: assign the "
+    "ticket and follow up on it. Use helpers only for steps of work you already own. Keep "
+    "approvals and sign-offs in your main session."
 )
 
 

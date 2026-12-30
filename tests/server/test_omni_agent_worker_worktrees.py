@@ -222,6 +222,14 @@ async def test_workers_in_a_folder_that_isnt_a_git_repo_start_there_and_say_so(
         assert len(notes) == 1
         assert notes[0].actor.session_id == session.id
         assert notes[0].payload["audience"] == "human"
+        # A retried start that joins this worker doesn't say it again.
+        workers = TicketWorkers(client._transport.app, factory)
+        project = factory.project(ticket["project_id"])
+        workers._say_no_worktree(
+            project, factory.tickets.get_ticket(ticket["project_id"], ticket["id"]), session.id
+        )
+        events = factory.tickets.list_events(ticket["project_id"], ticket["id"]).items
+        assert sum(event.payload.get("text") == notes[0].payload["text"] for event in events) == 1
 
 
 async def test_a_host_slow_to_answer_the_check_still_gives_each_worker_its_own_worktree(
