@@ -2173,7 +2173,13 @@ export function setFactoryReviewers(
 export const TICKET_LABELS_MAX = 20;
 
 /** A related ticket; one on another board the caller can read names that board and its stage. */
-export type RelatedTicket = Ticket & { project_id?: string; stage_name?: string | null };
+export type RelatedTicket = Ticket & {
+  project_id?: string;
+  stage_name?: string | null;
+  /** Sent for a ticket on another board, whose stages this board doesn't know. */
+  is_complete?: boolean;
+  outcome?: StageOutcome | null;
+};
 
 /** One page of the existing tickets *ticketId* lists as related, by id. */
 export function listRelatedTickets(

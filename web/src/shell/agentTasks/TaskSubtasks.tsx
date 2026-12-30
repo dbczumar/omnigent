@@ -2,7 +2,7 @@
 // target date. Edits go through the parent, so a person who can edit it changes sub-tasks on
 // the agent's own boards without opening those boards. A sub-task's own details, such as its
 // target date, are set on the sub-task.
-import { type DragEvent, type FormEvent, useState } from "react";
+import { type DragEvent, type FormEvent, type ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, GripVerticalIcon, PlusIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -48,6 +48,71 @@ const STATUS_TONE: Record<SubtaskStatus, string> = {
   done: "bg-emerald-500",
   dropped: "bg-muted-foreground/20",
 };
+
+/** A ticket row as the Sub-tasks list shows it; other ticket lists on the panel share it. */
+export const TICKET_ROW_CLASS =
+  "group flex flex-col gap-1 border-b border-border py-1.5 text-sm last:border-b-0";
+/** On a phone the title takes its own line and wraps in full; the rest goes below. */
+export const TICKET_ROW_LINE_CLASS = "flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap";
+
+export function TicketRowDot({ status }: { status: SubtaskStatus | null }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("size-2 shrink-0 rounded-full", status ? STATUS_TONE[status] : "bg-border")}
+    />
+  );
+}
+
+/** The row's reference and title, which open it. */
+export function TicketRowTitle({
+  reference,
+  title,
+  onOpen,
+  struck = false,
+}: {
+  reference: string | null;
+  title: string;
+  onOpen: (() => void) | null;
+  struck?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={!onOpen}
+      onClick={onOpen ?? undefined}
+      className={cn(
+        "min-w-0 flex-1 break-words text-left underline-offset-2 enabled:hover:underline disabled:cursor-default md:truncate",
+        struck && "text-muted-foreground line-through",
+      )}
+    >
+      {reference && <span className="mr-1 text-muted-foreground">{reference}</span>}
+      {title}
+    </button>
+  );
+}
+
+export function TicketRowStatusText({
+  testId,
+  emphasis = false,
+  children,
+}: {
+  testId?: string;
+  emphasis?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      data-testid={testId}
+      className={cn(
+        "shrink-0 text-xs",
+        emphasis ? "font-medium text-brand-accent" : "text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
 
 function subtaskKey(subtask: Subtask): string {
   return `${subtask.project_id}:${subtask.ticket_id}`;
@@ -237,51 +302,36 @@ function SubtaskRow({
         if (canMove) event.preventDefault();
       }}
       onDrop={onDrop}
-      className={cn(
-        "group flex flex-col gap-1 border-b border-border py-1.5 text-sm last:border-b-0",
-        dragging && "opacity-50",
-      )}
+      className={cn(TICKET_ROW_CLASS, dragging && "opacity-50")}
     >
       {/* On a phone the title takes its own line and wraps in full; its date, status and
           move buttons go on the line below. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
+      <div className={TICKET_ROW_LINE_CLASS}>
         {canMove && (
           <GripVerticalIcon
             aria-hidden="true"
             className="size-3.5 shrink-0 cursor-grab text-muted-foreground/60"
           />
         )}
-        <span
-          aria-hidden="true"
-          className={cn("size-2 shrink-0 rounded-full", status ? STATUS_TONE[status] : "bg-border")}
+        <TicketRowDot status={status} />
+        <TicketRowTitle
+          reference={reference}
+          title={title}
+          onOpen={subtask.hidden ? null : onOpen}
+          struck={status === "dropped"}
         />
-        <button
-          type="button"
-          disabled={subtask.hidden || !onOpen}
-          onClick={onOpen ?? undefined}
-          className={cn(
-            "min-w-0 flex-1 break-words text-left underline-offset-2 enabled:hover:underline disabled:cursor-default md:truncate",
-            status === "dropped" && "text-muted-foreground line-through",
-          )}
-        >
-          {reference && <span className="mr-1 text-muted-foreground">{reference}</span>}
-          {title}
-        </button>
         <span aria-hidden="true" className="hidden max-md:block max-md:basis-full" />
         {subtask.target_date && (
           <span className="shrink-0 text-xs text-muted-foreground">
             {formatTargetDate(subtask.target_date)}
           </span>
         )}
-        <span
-          data-testid={`task-subtask-status-${subtask.ticket_id}`}
-          className={cn(
-            "shrink-0 text-xs",
-            subtask.needs_you ? "font-medium text-brand-accent" : "text-muted-foreground",
-          )}
+        <TicketRowStatusText
+          testId={`task-subtask-status-${subtask.ticket_id}`}
+          emphasis={subtask.needs_you}
         >
           {subtask.needs_you ? "Waiting on you" : status ? STATUS_TEXT[status] : "Gone"}
-        </span>
+        </TicketRowStatusText>
         {canMove && (
           // A phone has no hover, so its move buttons always show.
           <span className="flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-md:ml-auto max-md:opacity-100">
