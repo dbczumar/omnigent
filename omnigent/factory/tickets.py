@@ -115,7 +115,7 @@ from omnigent.factory.stages import (
     stage_settings_fingerprint,
 )
 from omnigent.factory.stall import WAITING_LABEL, check_wait_value, wait_ticket_number
-from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
+from omnigent.factory.system_actors import BUDGET_AGENT_ID, TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_outputs import (
     OUTPUT_EVENT,
     OUTPUT_URL_MAX_CHARS,
@@ -151,7 +151,6 @@ from omnigent.factory.ticket_store import (
 )
 from omnigent.factory.work_rules import InvalidWorkRules, WorkRules, project_work_rules
 from omnigent.omni_agents import escalation, is_agent_config
-from omnigent.omni_agents.budget import BUDGET_AGENT_ID
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_MANAGE, LEVEL_READ
 
 logger = logging.getLogger(__name__)

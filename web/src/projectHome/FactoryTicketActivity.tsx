@@ -29,6 +29,7 @@ import {
 import type { LanePage } from "./FactoryTicketBoard";
 import { Link, useSearchParams } from "@/lib/routing";
 import { factoryTicketPath } from "@/lib/factoryTicketReferences";
+import { useAppName } from "@/lib/branding";
 import { relativeTime } from "@/lib/relativeTime";
 import { nearestScrollParent, scrollToCenterWithin } from "@/lib/scrollParent";
 import { FactoryAvatar } from "./FactoryAvatar";
@@ -114,6 +115,7 @@ function useEntryActor(
   viewerId: string | null,
 ): { name: string; avatar: ReactNode; title?: string } {
   const agent = useContext(ActivityAgentActorContext);
+  const appName = useAppName();
   const role = event.session_id && !agent ? roles.get(event.session_id) : undefined;
   const harness = useCachedFactoryHarness(
     !event.system && !agent && !role ? event.session_id : null,
@@ -123,7 +125,7 @@ function useEntryActor(
     const moved =
       event.kind === "updated" &&
       typeof (event.payload.stage as { name?: unknown } | null)?.name === "string";
-    return { name: moved ? "Automatically" : "Omnigent", avatar: neutralAvatar };
+    return { name: moved ? "Automatically" : appName, avatar: neutralAvatar };
   }
   if (event.session_id) {
     if (agent) return { name: agent.name, title: agent.name, avatar: agent.avatar };

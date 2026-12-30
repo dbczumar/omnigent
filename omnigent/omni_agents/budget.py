@@ -41,7 +41,6 @@ import hashlib
 import logging
 import threading
 import time
-import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -53,6 +52,7 @@ from omnigent.factory.background import background_scope
 from omnigent.factory.priority import priority_rank
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL, label_values
 from omnigent.factory.stages import CANCELLED, project_stages
+from omnigent.factory.system_actors import BUDGET_AGENT_ID
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.scope import TASK_LABEL_KEY, is_team_session
 from omnigent.planes.project_records import EventActor, Ticket, TicketChange, factory_settings
@@ -69,8 +69,6 @@ _logger = logging.getLogger(__name__)
 
 #: The label on the "near the limit" task, valued ``YYYY-MM:<limit micros>``.
 BUDGET_LABEL = "omni-budget"
-#: Who the budget's own ticket writes are by: the agent's system, not a person.
-BUDGET_AGENT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "omnigent:omni-agents:budget").hex
 #: How much of the limit has to be spent for the heads-up, in percent.
 NEAR_LIMIT_PERCENT = 80
 #: What a paused task's row says it waits on.
