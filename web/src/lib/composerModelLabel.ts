@@ -68,8 +68,10 @@ export function claudeModelFamilyLabel(value: string): string | null {
 }
 
 // A Claude model id's family and version ("claude-opus-5-5", "x.y.claude-sonnet-4-5-20250929").
+// Only a release date or provider revision may follow, so a custom endpoint
+// ("claude-opus-4-5-finetune") or a 1M variant keeps its raw id rather than passing as the stock model.
 const CLAUDE_MODEL_VERSION_ID =
-  /^(?:\S*?[-./])?claude-(fable|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?![\d.])/i;
+  /^(?:\S*?[-./])?claude-(fable|opus|sonnet|haiku)-(\d)(?:-(\d{1,2}))?(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?$/i;
 
 /** A readable name ("Claude Opus 5.5") for a Claude model id that no catalog names, else ``null``. */
 export function claudeModelNameFromId(value: string): string | null {
