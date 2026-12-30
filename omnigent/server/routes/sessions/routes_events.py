@@ -355,7 +355,10 @@ from omnigent.server.routes._sessions.orchestration import (
     _stop_host_runner_intentionally,
     _wait_for_host_bound_runner_client,
     _wait_for_host_reconnect,
+    cancel_held_approval_resume,
     ensure_runner_connected,
+    held_answer_call,
+    settle_held_answer,
 )
 from omnigent.server.scheduled import session_triggers
 from omnigent.server.scheduled.telemetry import start_fire_stage
@@ -3487,6 +3490,7 @@ def register_events_routes(
                     created_by,
                 )
             _release_approval_hold(session_id, conversation_store)
+            cancel_held_approval_resume(session_id)
             if stop_codex_side_chat:
                 await asyncio.to_thread(
                     conversation_store.set_labels,
@@ -3541,6 +3545,7 @@ def register_events_routes(
                     created_by,
                 )
                 _release_approval_hold(session_id, conversation_store)
+                cancel_held_approval_resume(session_id)
             try:
                 if require_confirmed_stop:
                     stop_delivered = await _stop_session_via_runner(
@@ -3740,6 +3745,9 @@ def register_events_routes(
             card = pending_elicitations.identity_for(
                 session_id, str((body.data or {}).get("elicitation_id", ""))
             )
+            held_call = held_answer_call(
+                session_id, str((body.data or {}).get("elicitation_id", "")), card
+            )
             resolution = await _resolve_elicitation(
                 session_id,
                 body.data,
@@ -3751,6 +3759,14 @@ def register_events_routes(
                 return {"queued": False, "already_answered": True}
             if resolution in ("stale", "expired"):
                 return {"queued": False}
+            settle_held_answer(
+                session_id,
+                held_call,
+                body.data or {},
+                app_state=request.app.state,
+                conversation_store=conversation_store,
+                runner_router=runner_router,
+            )
             await _persist_approval_card_permission_mode(
                 session_id,
                 card,

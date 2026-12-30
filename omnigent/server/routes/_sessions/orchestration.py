@@ -210,6 +210,7 @@ from omnigent.server.child_questions import child_questions_turn_flag
 from omnigent.server.creation_logging import creation_metadata, creation_stage, session_created
 from omnigent.server.failed_status_diagnostics import failed_status_intake_attributes
 from omnigent.server.feature_flags import Feature
+from omnigent.server.held_approval_grants import discard_held_approval, record_held_approval
 from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
 from omnigent.server.launch_resolver import (
     _derive_terminal_launch_args_from_spec,
@@ -1059,6 +1060,194 @@ def _release_approval_hold(session_id: str, conversation_store: ConversationStor
         elicitation_id = event.get("elicitation_id")
         if isinstance(elicitation_id, str) and elicitation_id not in _harness_elicitation_registry:
             _schedule_deferred_elicitation_clear(session_id, elicitation_id, conversation_store)
+
+
+# Continuation for a held session once its runner is back. The worker re-asks for the
+# answered call, and the hook answers it from the recorded verdict.
+HELD_APPROVAL_RESUME_PROMPT = (
+    "The approval for the tool call that was waiting when your runner stopped has been "
+    "answered. Make that same tool call again with the same arguments. Its answer is already "
+    "recorded: an approved call runs without a new prompt, and a declined one is refused with "
+    "the reason. Then continue the task."
+)
+# The resume in flight per session, so Stop can cancel it before the worker restarts.
+_held_approval_resumes: dict[str, asyncio.Task[None]] = {}
+
+
+def _held_prompt_call(
+    session_id: str, card: dict[str, Any] | None
+) -> tuple[str, dict[str, Any]] | None:
+    """The tool call and arguments a held Claude permission prompt gates, or ``None``.
+
+    Only a plain tool prompt of this session qualifies. A question or plan review takes an
+    answer rather than a yes or no, and a child's mirrored prompt belongs to the child.
+
+    :param session_id: Session the prompt was answered in, e.g. ``"conv_abc123"``.
+    :param card: The pending prompt as the event stream holds it, e.g. ``{"params": {...}}``.
+    """
+    params = card.get("params") if card is not None else None
+    if not isinstance(params, dict) or params.get("policy_name") != "claude_native_permission":
+        return None
+    if params.get("target_session_id") not in (None, session_id):
+        return None
+    tool_name = params.get("tool_name")
+    if not isinstance(tool_name, str) or not tool_name or tool_name == "AskUserQuestion":
+        return None
+    if params.get("exit_plan_mode") is not None:
+        return None
+    file_edit = params.get("file_edit")
+    arguments = params.get("tool_input")
+    if arguments is None and isinstance(file_edit, dict):
+        arguments = file_edit.get("tool_input")
+    return tool_name, arguments if isinstance(arguments, dict) else {}
+
+
+def held_answer_call(
+    session_id: str, elicitation_id: str, card: dict[str, Any] | None
+) -> tuple[str, dict[str, Any]] | None:
+    """The call an answer to this prompt must carry into a resume, read before the answer lands.
+
+    ``None`` when the session is not held, or when a live hook still waits on the prompt: that
+    hook takes the answer itself and its turn carries on, so replaying the call would run it twice.
+
+    :param session_id: Session that owns the prompt, e.g. ``"conv_abc123"``.
+    :param elicitation_id: The prompt being answered, e.g. ``"elicit_claude_abc"``.
+    :param card: The prompt as it stands before the answer.
+    """
+    if session_id not in _approval_held_sessions:
+        return None
+    waiting = _harness_elicitation_registry.get(elicitation_id)
+    if waiting is not None and not waiting.done():
+        return None
+    return _held_prompt_call(session_id, card)
+
+
+def settle_held_answer(
+    session_id: str,
+    call: tuple[str, dict[str, Any]] | None,
+    data: dict[str, Any],
+    *,
+    app_state: Any,
+    conversation_store: ConversationStore,
+    runner_router: RunnerRouter | None,
+) -> None:
+    """Record an accepted answer to a held prompt for its call, then resume the session.
+
+    Call this only after the answer was accepted. A Stop cancels the resume through
+    :func:`cancel_held_approval_resume`; a cancelled prompt is not an answer and resumes nothing.
+
+    :param session_id: Session that owns the prompt, e.g. ``"conv_abc123"``.
+    :param call: From :func:`held_answer_call`, read before the answer.
+    :param data: The verdict, e.g. ``{"elicitation_id": "elicit_x", "action": "accept"}``.
+    :param app_state: ``request.app.state``, which supplies the recoverer and initializer.
+    """
+    action = data.get("action")
+    if call is None or app_state is None or action not in ("accept", "decline"):
+        return
+    tool_name, tool_input = call
+    feedback = None
+    content = data.get("content")
+    if action == "decline" and isinstance(content, dict):
+        candidate = content.get("feedback")
+        feedback = candidate if isinstance(candidate, str) and candidate.strip() else None
+    behavior: Literal["allow", "deny"] = "allow" if action == "accept" else "deny"
+    record_held_approval(session_id, tool_name, tool_input, behavior, message=feedback)
+    previous = _held_approval_resumes.get(session_id)
+    if previous is not None:
+        previous.cancel()
+    task = asyncio.get_running_loop().create_task(
+        _resume_held_session(
+            session_id,
+            call,
+            app_state,
+            conversation_store,
+            runner_router,
+        ),
+        name=f"held-approval-resume-{session_id}",
+    )
+    _held_approval_resumes[session_id] = task
+    task.add_done_callback(
+        lambda done, sid=session_id: (
+            _held_approval_resumes.pop(sid, None)
+            if _held_approval_resumes.get(sid) is done
+            else None
+        )
+    )
+
+
+def cancel_held_approval_resume(session_id: str) -> None:
+    """Stop a resume still launching the runner, so the worker is not restarted after a Stop."""
+    task = _held_approval_resumes.pop(session_id, None)
+    if task is not None:
+        task.cancel()
+
+
+def _runner_attached(runner_router: RunnerRouter, session_id: str, conv: Conversation) -> bool:
+    """Whether the session's pinned runner is online. An offline pin is not attached."""
+    try:
+        return (
+            runner_router.client_for_existing_conversation(session_id, conversation=conv)
+            is not None
+        )
+    except OmnigentError:
+        return False
+
+
+async def _resume_held_session(
+    session_id: str,
+    call: tuple[str, dict[str, Any]],
+    app_state: Any,
+    conversation_store: ConversationStore,
+    runner_router: RunnerRouter | None,
+) -> None:
+    """Relaunch a held session's runner and resume its interrupted turn with the answer.
+
+    The verdict is dropped again whenever the resume does not happen, so it cannot answer a
+    later call. The automatic host recovery is fenced first, so it cannot send a second
+    continuation.
+    """
+    from omnigent.server.runner_session_init import SESSION_HANDSHAKE_DEADLINE_S
+
+    tool_name, tool_input = call
+    try:
+        conv = await asyncio.to_thread(conversation_store.get_conversation, session_id)
+        if conv is None or conv.archived:
+            discard_held_approval(session_id, tool_name, tool_input)
+            return
+        if runner_router is not None and _runner_attached(runner_router, session_id, conv):
+            # The runner is attached, so its turn is live and the answer already reached it.
+            discard_held_approval(session_id, tool_name, tool_input)
+            return
+        recoverer = getattr(app_state, "host_session_recoverer", None)
+        if recoverer is not None:
+            await asyncio.to_thread(recoverer.stop_recovery, conv)
+        client, conv = await ensure_runner_connected(
+            session_id=session_id,
+            conv=conv,
+            app_state=app_state,
+            conversation_store=conversation_store,
+            runner_router=runner_router,
+            unattended=True,
+        )
+        if client is None:
+            raise ConnectionError("no runner came back")
+        response = await app_state.runner_session_initializer.initialize(
+            conv,
+            client,
+            timeout=SESSION_HANDSHAKE_DEADLINE_S,
+            resume_interrupted_turn=True,
+            recovery_id=uuid.uuid4().hex,
+            recovery_prompt=HELD_APPROVAL_RESUME_PROMPT,
+            trigger="held_approval",
+        )
+        response.raise_for_status()
+    except asyncio.CancelledError:
+        discard_held_approval(session_id, tool_name, tool_input)
+        raise
+    except Exception:  # noqa: BLE001 - a failed resume is logged, and its verdict is dropped.
+        discard_held_approval(session_id, tool_name, tool_input)
+        _release_approval_hold(session_id, conversation_store)
+        _logger.warning("Resuming held approval for session=%s failed", session_id, exc_info=True)
 
 
 def _schedule_deferred_elicitation_clear(

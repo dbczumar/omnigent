@@ -72,6 +72,10 @@ from omnigent.server.auth import (
     AuthProvider,
     level_satisfies,
 )
+from omnigent.server.held_approval_grants import (
+    HELD_APPROVAL_DENIAL_MESSAGE,
+    consume_held_approval,
+)
 from omnigent.server.permissions import check_session_access
 from omnigent.server.routes._auth_helpers import (
     get_user_id as _get_user_id,
@@ -763,6 +767,26 @@ def register_hooks_routes(
                             "hookSpecificOutput": {
                                 "hookEventName": "PermissionRequest",
                                 "decision": decision,
+                            }
+                        }
+                    ),
+                    media_type="application/json",
+                )
+
+        if is_claude:
+            # The person already answered this exact call while its runner was gone; the
+            # resumed worker asks again, so the verdict applies without a second card.
+            held_verdict = consume_held_approval(session_id, tool_name, tool_input)
+            if held_verdict is not None:
+                held_decision: dict[str, Any] = {"behavior": held_verdict.behavior}
+                if held_verdict.behavior == "deny":
+                    held_decision["message"] = held_verdict.message or HELD_APPROVAL_DENIAL_MESSAGE
+                return Response(
+                    content=json.dumps(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PermissionRequest",
+                                "decision": held_decision,
                             }
                         }
                     ),

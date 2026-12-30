@@ -104,16 +104,30 @@ class SessionDriver:
         self.approve_until(turn, lambda: turn.started is not None and turn.started.exists())
         return turn
 
-    def start_approval_turn(self) -> tuple[Turn, str]:
+    def start_approval_turn(self, *, resumed_calls: tuple[str, ...] = ()) -> tuple[Turn, str]:
         """Start a turn that stops at an approval prompt.
 
+        Every call appends its tag to the marker's ``ran-*.txt`` file, so the file's lines
+        count the runs of each call, and touches the ``done`` file. Call ``first`` prompts.
+
+        :param resumed_calls: Tags of the calls the model makes after ``first``, in order.
+            A tag of ``"first"`` repeats that exact call; any other tag is a different call.
         :returns: The waiting turn and the pending approval's id.
         """
         marker = self._marker()
         done = self.lab.workspace / f"done-{marker}"
-        call = self._shell_call(marker, 0, f"touch {done.name}", escalate=True)
-        turn = Turn(marker, _reply(marker), None, done, (call["call_id"],))
-        self._script(turn, [{"tool_calls": [call]}, {"text": turn.reply}])
+        tags = ("first", *resumed_calls)
+        calls = [
+            self._shell_call(
+                marker,
+                index,
+                f"echo {tag} >> ran-{marker}.txt && touch {done.name}",
+                escalate=True,
+            )
+            for index, tag in enumerate(tags)
+        ]
+        turn = Turn(marker, _reply(marker), None, done, tuple(c["call_id"] for c in calls))
+        self._script(turn, [*({"tool_calls": [call]} for call in calls), {"text": turn.reply}])
         self.send(turn)
         approval = wait_for(
             lambda: self.pending_approval(turn),
