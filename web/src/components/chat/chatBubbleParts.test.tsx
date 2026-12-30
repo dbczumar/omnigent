@@ -3009,6 +3009,48 @@ describe("system-injected user items", () => {
     agent.unmount();
   });
 
+  it("hides a finished background task's wake in an agent chat, keeping a failed one", () => {
+    const user = (
+      itemId: string,
+      content: Extract<Bubble, { kind: "user" }>["content"],
+    ): Bubble => ({
+      kind: "user",
+      itemId,
+      content,
+    });
+    const done = user("bg_done", [
+      { type: "input_text", text: "[System: background task bg1 completed]" },
+    ]);
+    const failed = user("bg_failed", [
+      { type: "input_text", text: "[System: background task bg1 failed]" },
+    ]);
+    // A pasted raw notification, a peer's message and one with a file all render as messages.
+    const pasted = user("bg_pasted", [
+      {
+        type: "input_text",
+        text: "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Write the project</summary>\n</task-notification>",
+      },
+    ]);
+    const withFile = user("bg_file", [
+      { type: "input_text", text: "[System: background task bg1 completed]" },
+      { type: "input_file", file_id: "file_1", filename: "out.txt" },
+    ]);
+    const fromPeer = user("bg_peer", [
+      {
+        type: "input_text",
+        text: "[Message from session s_src]\n[System: background task bg1 completed]",
+      },
+    ]);
+    const all = [done, failed, pasted, withFile, fromPeer];
+    expect(visibleTranscriptBubbles(all, false, true)).toEqual([
+      failed,
+      pasted,
+      withFile,
+      fromPeer,
+    ]);
+    expect(visibleTranscriptBubbles(all, false, false)).toEqual(all);
+  });
+
   it("keeps a failed or stopped sub-agent return in an agent chat", () => {
     for (const status of ["failed", "stopped"]) {
       const returned = bubbles[3]!;
