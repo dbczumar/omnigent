@@ -24,10 +24,12 @@ cases run against that server, host and runners.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import secrets
+import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
@@ -85,6 +87,9 @@ class Person:
     email: str
     client: httpx.Client
     host_id: str | None = None
+    #: The running host daemon, and how to start it again after :meth:`AgentStack.drop_host`.
+    host_process: subprocess.Popen[bytes] | None = None
+    host_launch: Callable[[], subprocess.Popen[bytes]] | None = None
 
 
 @dataclass
@@ -152,13 +157,10 @@ class AgentStack:
                 {}, "omnigent.host._daemon_entry", ("--server", self.stack.base_url)
             )
         )
-        self.stack._spawn(
-            f"host-{name}",
-            ["-c", bootstrap],
-            home,
-            env,
-            cwd=workspace,
+        person.host_launch = lambda: self.stack._spawn(
+            f"host-{name}", ["-c", bootstrap], home, env, cwd=workspace
         )
+        person.host_process = person.host_launch()
         _wait(
             lambda: _host_online(person.client, host_id),
             TURN_TIMEOUT_S / 5,
@@ -166,6 +168,37 @@ class AgentStack:
         )
         person.host_id = host_id
         return host_id
+
+    def drop_host(self, who: str) -> None:
+        """Kill *who*'s host outright, as a crash or a lost machine does; wait until offline."""
+        import psutil
+
+        person = self.people[who]
+        assert person.host_process is not None and person.host_id is not None, who
+        root = psutil.Process(person.host_process.pid)
+        tree = [*root.children(recursive=True), root]
+        for process in tree:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                process.kill()
+        psutil.wait_procs(tree, timeout=10)
+        host_id = person.host_id
+        _wait(
+            lambda: not _host_online(person.client, host_id),
+            TURN_TIMEOUT_S / 5,
+            f"{who}'s host still shows online after it was killed",
+        )
+
+    def restart_host(self, who: str) -> None:
+        """Start *who*'s dropped host again, same id and config; wait until it's online."""
+        person = self.people[who]
+        assert person.host_launch is not None and person.host_id is not None, who
+        person.host_process = person.host_launch()
+        host_id = person.host_id
+        _wait(
+            lambda: _host_online(person.client, host_id),
+            TURN_TIMEOUT_S / 5,
+            f"{who}'s host never came back online\n{self.stack.log_tail()}",
+        )
 
     # -- the agent's chat --------------------------------------------------------------
 
@@ -234,12 +267,26 @@ class AgentStack:
         return dict(response.json())
 
     def comments(self, who: str, ticket_id: str) -> list[dict[str, Any]]:
-        response = self.client(who).get(
-            f"/v1/projects/{self.project_id}/tickets/{ticket_id}/comments"
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        return list(body.get("data", body.get("comments", [])))
+        """The ticket's comments, oldest first, read from its activity as the board does.
+
+        Each is the comment event's fields with its payload (``text`` and so on) merged in.
+        """
+        found: list[dict[str, Any]] = []
+        after: str | None = None
+        while True:
+            response = self.client(who).get(
+                f"/v1/projects/{self.project_id}/tickets/{ticket_id}/events",
+                params={"limit": 100, **({"after": after} if after else {})},
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            for event in body.get("data", []):
+                if event.get("kind") == "comment":
+                    rest = {k: v for k, v in event.items() if k != "payload"}
+                    found.append({**rest, **(event.get("payload") or {})})
+            after = body.get("next_cursor")
+            if not after:
+                return found
 
     def comment(self, who: str, ticket_id: str, text: str) -> dict[str, Any]:
         """Comment on a ticket as *who*; also how a person answers the agent's ask."""
@@ -286,12 +333,15 @@ class AgentStack:
 
     def task_sessions(self, who: str, ticket_id: str) -> list[str]:
         """The sessions working or linked to *ticket_id*, oldest first."""
+        return [str(link["session_id"]) for link in self.task_session_links(who, ticket_id)]
+
+    def task_session_links(self, who: str, ticket_id: str) -> list[dict[str, Any]]:
+        """*ticket_id*'s session links, oldest first, each with its ``involvement``."""
         response = self.client(who).get(
             f"/v1/projects/{self.project_id}/tickets/{ticket_id}/sessions"
         )
         assert response.status_code == 200, response.text
-        links = sorted(response.json().get("data", []), key=lambda link: link["created_at"])
-        return [str(link["session_id"]) for link in links]
+        return sorted(response.json().get("data", []), key=lambda link: link["created_at"])
 
     def task_text(self, who: str, ticket_id: str) -> str:
         """Everything the task's sessions wrote and every comment on it, as *who* reads it."""
@@ -299,6 +349,10 @@ class AgentStack:
         for session_id in self.task_sessions(who, ticket_id):
             parts.append(assistant_text(_items(self.client(who), session_id)))
         return "\n".join(parts)
+
+    def session_text(self, who: str, session_id: str) -> str:
+        """What the model wrote in a session so far: its assistant messages, joined."""
+        return assistant_text(_items(self.client(who), session_id))
 
     def tool_calls(self, who: str, session_id: str) -> list[dict[str, Any]]:
         """The tool calls a session made, each as ``{"name", "arguments"}``."""
@@ -618,7 +672,11 @@ def real_model_gateway(config: Any, suite: str) -> ModelGateway:
         config.getoption("--model"),
     )
     if found is None:
-        pytest.skip(f"the {suite} suite needs a real model: pass --llm-api-key and --profile")
+        missing = f"the {suite} suite needs a real model: pass --llm-api-key and --profile"
+        if os.environ.get("CI"):
+            # A green skip would hide that CI never ran a case.
+            pytest.fail(f"{missing} (CI gave none: check its model gateway secrets)")
+        pytest.skip(missing)
     for cli in ("claude", "tmux"):
         if shutil.which(cli) is None:
             pytest.skip(f"the {suite} suite needs {cli} on PATH")
