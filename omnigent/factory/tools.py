@@ -39,7 +39,7 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory import file_comments, file_folders, files, identities, tickets
 from omnigent.factory.access import FactoryCaller, agent_caller, not_found
 from omnigent.factory.board_reads import BoardRead, read_board
-from omnigent.factory.deploy_hold import hold_for_deploy
+from omnigent.factory.deploy_hold import hold_for_deploy, moves_to_done, stage_name
 from omnigent.factory.file_routes import LinkCreate, LinkEdit
 from omnigent.factory.helper_limit import MAX_CONCURRENT_HELPERS_SETTING, max_concurrent_helpers
 from omnigent.factory.home_space import link_home_space, suggest_home_space
@@ -74,7 +74,7 @@ from omnigent.factory.ticket_routes import (
     TicketEdit,
     handle_ticket_writes,
 )
-from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX
+from omnigent.factory.ticket_store import EVENT_PAGE_MAX, TICKET_PAGE_MAX, parse_id
 from omnigent.factory.work_rules import project_work_rules
 from omnigent.inner._subprocess_lifecycle import to_thread_joined
 from omnigent.omni_agents import agent_block
@@ -460,6 +460,15 @@ def _receipted(
     run = _in_thread(action, *names)
 
     async def receipt(call: _Call, arguments: BaseModel) -> Any:
+        if request_model is not TicketUpdateRequest:
+            return await written(call, arguments)
+        try:
+            return await written(call, arguments)
+        except OmnigentError as error:
+            await _name_the_stage(call, arguments, error)
+            raise
+
+    async def written(call: _Call, arguments: BaseModel) -> Any:
         held = None
         if request_model is TicketUpdateRequest:
             values, held = await hold_for_deploy(
@@ -495,6 +504,34 @@ def _receipted(
         return await _asking_for_a_category(call, written, local)
 
     return receipt
+
+
+async def _name_the_stage(call: _Call, arguments: BaseModel, error: OmnigentError) -> None:
+    """Add to *error*, a refused move to Done, the stage the ticket is still in.
+
+    So the agent tells the person where the task really is, not the stage it tried to reach.
+    """
+    values = arguments.model_dump(exclude_unset=True)
+    project = call.caller.project
+    if moves_to_done(project, values.get("stage_id")) is None:
+        return
+    key = parse_id(str(values.get("ticket_id", "")))
+    try:
+        ticket = (
+            await to_thread_joined(call.factory.tickets.get_ticket, project.id, key)
+            if key is not None
+            else None
+        )
+    except Exception:  # noqa: BLE001 — a failed read leaves the refusal as it was
+        _logger.warning("Couldn't read a ticket's stage after a refused move", exc_info=True)
+        return
+    if ticket is None or ticket.stage_id == values.get("stage_id"):
+        return
+    error.message = (
+        f"{error.message} Not moved: the ticket is still in "
+        f"{stage_name(project, ticket.stage_id)}."
+    )
+    error.args = (error.message,)
 
 
 async def _asking_for_a_category(call: _Call, result: Any, shown: Any) -> Any:

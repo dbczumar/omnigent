@@ -25,8 +25,8 @@ from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.stall import WAITING_LABEL, DeployWait, wait_deploy
 from omnigent.factory.ticket_outputs import PULL_REQUEST_OUTPUT, linked_pull_requests
-from omnigent.factory.ticket_store import parse_id
-from omnigent.factory.tickets import LABELS_MAX
+from omnigent.factory.ticket_store import EVENT_PAGE_MAX, parse_id
+from omnigent.factory.tickets import COMMENT_MAX_CHARS, LABELS_MAX, final_update_problem
 from omnigent.server import github_pr_status
 
 if TYPE_CHECKING:
@@ -42,9 +42,16 @@ _READ_DEADLINE_S = 10.0
 _NOT_YET_DEPLOYED = "behind"
 #: What a move to Done that was held says, so the agent leaves the ticket where it is.
 HELD_NOTE = (
-    "Not moved to {stage}: waiting on a deployed check. The app doesn't run {merge} yet. "
-    "The wait ends by itself when the deploy that includes it is live; then check the "
-    "change on the deployed app and move the ticket again."
+    "Not moved to {stage}: waiting on a deployed check. The ticket is still in {current}. "
+    "The app doesn't run {merge} yet. The wait ends by itself when the deploy that includes "
+    "it is live; then check the change on the deployed app and move the ticket again."
+)
+#: Starts the comment a held move kept, so the move that later goes through can find it.
+KEPT_PREFIX = "Kept for when the move to Done goes through: "
+#: Added to the held note when the move carried a comment, which waits with the move.
+HELD_COMMENT_NOTE = (
+    " Your comment was kept in its activity for agents, not as its summary; it becomes the "
+    "final update when the move goes through, unless that move posts its own."
 )
 
 #: Reads ``(owner, repo, merge, running)`` pairs' compare statuses; see ``commit_comparisons``.
@@ -64,14 +71,20 @@ def moves_to_done(project: Project, stage_id: str | None) -> str | None:
     return stage.name
 
 
+def stage_name(project: Project, stage_id: str) -> str:
+    """*stage_id*'s name on *project*'s board, or the id when the board has no such stage."""
+    stage = project_stages(factory_settings(project.config)).get(stage_id)
+    return stage.name if stage is not None else stage_id
+
+
 def _linked_urls(
     factory: FactoryRuntime, project: Project, ticket_id: str, new_outputs: Sequence[Any]
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """The ticket's GitHub pull request links, with the new ones first, and its labels."""
+) -> tuple[list[str], list[dict[str, Any]], str | None]:
+    """The ticket's GitHub pull request links, with the new ones first, its labels and stage."""
     key = parse_id(ticket_id)
     ticket = factory.tickets.get_ticket(project.id, key) if key is not None else None
     if ticket is None:
-        return [], []
+        return [], [], None
     events = factory.tickets.recent_events(
         project.id, ticket.id, "output", before=ticket.next_event_position, limit=_LINKS_READ
     )
@@ -87,7 +100,31 @@ def _linked_urls(
         )
     ]
     found = [url for url in dict.fromkeys(urls) if github_pr_status.is_github_pull_request(url)]
-    return found, list(ticket.labels)
+    return found, list(ticket.labels), ticket.stage_id
+
+
+def _held_closing_note(factory: FactoryRuntime, project: Project, ticket_id: str) -> str | None:
+    """The comment the latest held move to Done kept, since the ticket's last stage move.
+
+    Only a note that reads as a final update is carried, so carrying it never refuses the
+    move that brings it.
+    """
+    key = parse_id(ticket_id)
+    if key is None:
+        return None
+    events = factory.tickets.list_events(project.id, key, newest_first=True, limit=EVENT_PAGE_MAX)
+    for event in events.items:
+        if event.kind == "updated" and "stage" in event.payload:
+            return None
+        text = str(event.payload.get("text") or "")
+        if (
+            event.kind == "comment"
+            and event.payload.get("audience") == "agents"
+            and text.startswith(KEPT_PREFIX)
+        ):
+            kept = text.removeprefix(KEPT_PREFIX).strip()
+            return kept if kept and final_update_problem(kept) is None else None
+    return None
 
 
 async def undeployed_merge(
@@ -136,16 +173,18 @@ async def hold_for_deploy(
 ) -> tuple[dict[str, Any], str | None]:
     """*arguments* for an agent's ticket update, held off Done while its merge isn't live.
 
-    A held update keeps the rest of its edit, comment included, without the move or a
-    final update, and adds the deploy wait. A move that goes through drops an old deploy
-    wait, which only a done move could have left behind.
+    A held update keeps the rest of its edit without the move or a final update, and adds
+    the deploy wait. Its comment is kept for agents, since a closing note as the task's
+    summary would say it's done while it isn't. A later move to Done that goes through
+    without a comment of its own posts that note as its final update. A move that goes
+    through drops an old deploy wait, which only a done move could have left behind.
 
     :returns: The arguments to apply and, when held, the note for the agent.
     """
     stage = moves_to_done(project, arguments.get("stage_id"))
     if stage is None:
         return arguments, None
-    urls, labels = await asyncio.to_thread(
+    urls, labels, current = await asyncio.to_thread(
         _linked_urls, factory, project, str(arguments["ticket_id"]), arguments.get("outputs") or ()
     )
     try:
@@ -165,6 +204,13 @@ async def hold_for_deploy(
         None,
     )
     if found is None:
+        if arguments.get("comment") is None:
+            note = await asyncio.to_thread(
+                _held_closing_note, factory, project, str(arguments["ticket_id"])
+            )
+            if note is not None:
+                arguments = {**arguments, "comment": note, "final": True}
+                arguments.pop("audience", None)
         sets_waiting = any(
             label.get("key") == WAITING_LABEL for label in arguments.get("add_labels", ())
         )
@@ -173,6 +219,12 @@ async def hold_for_deploy(
             return {**arguments, "remove_labels": list(dict.fromkeys(removed))}, None
         return arguments, None
     held = {key: value for key, value in arguments.items() if key not in ("stage_id", "final")}
+    comment = held.get("comment")
+    kept = comment is not None and len(KEPT_PREFIX) + len(comment) <= COMMENT_MAX_CHARS
+    if comment is not None:
+        held["audience"] = "agents"
+    if kept:
+        held["comment"] = KEPT_PREFIX + comment
     added = [
         label for label in arguments.get("add_labels", ()) if label.get("key") != WAITING_LABEL
     ]
@@ -186,4 +238,9 @@ async def hold_for_deploy(
     held["remove_labels"] = [
         key for key in arguments.get("remove_labels", ()) if key != WAITING_LABEL
     ]
-    return held, HELD_NOTE.format(stage=stage, merge=found.merge)
+    note = HELD_NOTE.format(
+        stage=stage,
+        current=stage_name(project, current) if current is not None else "its stage",
+        merge=found.merge,
+    )
+    return held, note + (HELD_COMMENT_NOTE if kept else "")
