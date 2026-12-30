@@ -39,8 +39,9 @@ describe("TaskComposerTray", () => {
     openTask("conv_1", TASK);
     renderTray({ [OMNI_AGENT_THREAD_LABEL]: "p-agent" });
     const tray = screen.getByTestId("composer-task-tray");
-    expect(tray).toHaveTextContent("Chatting about T-7 ·");
-    expect(tray).toHaveTextContent("Ship the export");
+    // The header names the task by its title, never its board number.
+    expect(tray).toHaveTextContent("Chatting aboutShip the export");
+    expect(tray).not.toHaveTextContent(/T-7/);
     fireEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
     expect(getFocusedTask("conv_1")).toBeNull();
     expect(screen.queryByTestId("composer-task-tray")).toBeNull();

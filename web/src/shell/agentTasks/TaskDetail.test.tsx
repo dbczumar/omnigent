@@ -72,6 +72,8 @@ interface FakeServer {
   fileReads: string[];
   /** Files attached to the task, which its agent made. */
   madeFiles: Record<string, unknown>[];
+  /** How many times the agent's spend was read for the task's cost row. */
+  spendReads: number;
 }
 
 const OMNI = {
@@ -163,6 +165,7 @@ beforeEach(() => {
     sessions: [{ session_id: "conv_builder" }],
     fileReads: [],
     madeFiles: [],
+    spendReads: 0,
   };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -258,6 +261,15 @@ beforeEach(() => {
               },
             ]
           : [{ path: "tests/test_retry.py", status: "added", additions: 40, deletions: 0 }],
+      });
+    }
+    if (path === `/v1/omni-agents/${PROJECT_ID}/spend`) {
+      server.spendReads += 1;
+      return json({
+        tracked: true,
+        spent_micros: 0,
+        limit_micros: null,
+        tasks: { status: "ready", days: 29, by_task: {}, via: {} },
       });
     }
     if (path === `${TICKET}/attachments`)
@@ -590,6 +602,51 @@ it("tells the requester of an agent's task how long it stalled, without the boar
   expect(panel).toHaveTextContent("Work update");
 });
 
+it("shows a spend-limit notice as a system note: no label, no cost, named for the system", async () => {
+  server.ticket = {
+    ...server.ticket,
+    title: "This agent is near its monthly spend limit",
+    labels: [
+      { key: "omni-task", value: "" },
+      { key: "omni-budget", value: "2026-12:400000" },
+    ],
+    ask: {
+      reason: "question",
+      question: "Raise the limit, or let new work wait until next month?",
+      responders: [VIEWER],
+    },
+  };
+  server.events = [
+    {
+      id: "event-created",
+      position: 1,
+      kind: "created",
+      user_id: null,
+      session_id: null,
+      system: true,
+      payload: {},
+      created_at: FILED_AT,
+    },
+  ];
+  server.ticket = { ...server.ticket, last_position: 1 };
+  mount(<TaskDetail projectId={PROJECT_ID} ticketId={TICKET_ID} onBack={vi.fn()} />);
+  const panel = await screen.findByTestId("factory-ticket-panel");
+  const created = await within(panel).findByText(/created the task/);
+  expect(created.closest("[data-testid=factory-ticket-event]")).toHaveTextContent(
+    /^Omnigent created the task/,
+  );
+  expect(panel).not.toHaveTextContent("You created");
+  expect(panel).not.toHaveTextContent("omni-budget");
+  // A notice spends nothing, so its cost row is never read, let alone shown as $0.
+  await act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  });
+  expect(server.spendReads).toBe(0);
+  expect(within(panel).queryByTestId("factory-ticket-task-cost")).toBeNull();
+});
+
 it("rewords a progress brief stored before sub-tasks had their name", async () => {
   server.ticket = {
     ...server.ticket,
@@ -712,7 +769,8 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
     }),
   );
   const tray = screen.getByTestId("composer-task-tray");
-  expect(tray).toHaveTextContent("Chatting about T-17 ·");
+  expect(tray).toHaveTextContent("Chatting about");
+  expect(tray).not.toHaveTextContent(/Chatting about T-/);
   expect(tray).toHaveTextContent("Ship the payments retry");
   await userEvent.click(within(tray).getByTestId("composer-task-tray-open"));
   const dialog = await screen.findByRole("dialog");
@@ -728,7 +786,7 @@ it("shows the focused task in the tray, opens its detail, and × ends the focus"
   expect(getFocusedTask("conv_1")).toBeNull();
 });
 
-it("keeps the task number whole and leaves the full title on hover when the tray is narrow", () => {
+it("keeps the label whole and leaves the full title on hover when the tray is narrow", () => {
   mount(<TaskComposerTray conversationId="conv_1" />);
   act(() =>
     openTask("conv_1", {
@@ -744,7 +802,7 @@ it("keeps the task number whole and leaves the full title on hover when the tray
   // The title is the one part that gives way; the number and its label never truncate.
   expect(open).toHaveClass("min-w-0", "truncate");
   const label = open.previousElementSibling;
-  expect(label).toHaveTextContent("Chatting about T-13 ·");
+  expect(label).toHaveTextContent("Chatting about");
   expect(label).toHaveClass("shrink-0", "whitespace-nowrap");
   expect(label).not.toHaveClass("truncate");
 });
