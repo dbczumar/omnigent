@@ -204,6 +204,10 @@ class FactoryAccess:
     conversation_store: ConversationStore
     permission_store: PermissionStore | None
     announce_projects_changed: Callable[[str | None], None] | None = None
+    #: Tells one reader of a board that a task was filed or moved; see :mod:`task_filed`.
+    announce_tasks_changed: Callable[[str | None, str, str], None] | None = None
+    #: Forgets a board's cached busy answers; see :func:`working.forget_board_busy`.
+    forget_board_busy: Callable[[str], None] | None = None
 
 
 def _source_level_cap(request: Request, source_session_id: str) -> int | None:

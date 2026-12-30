@@ -5,6 +5,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useTaskFiledUpdates } from "@/hooks/useTaskFiledUpdates";
 import { getSessionState } from "@/hooks/useSessionState";
 import { liveSessionsInCache, subscribeToSessionLists } from "@/lib/liveSessions";
 import { OMNI_AGENTS_WORKING_QUERY_KEY, getOmniAgentsWorking } from "@/lib/omniAgentsApi";
@@ -41,6 +42,13 @@ const workingQuery = {
 export function useOmniAgentsWorking({ enabled = true } = {}): OmniAgentsWorkingView {
   const queryClient = useQueryClient();
   const { data } = useQuery({ ...workingQuery, enabled });
+  // A task filed or moved on an agent's board can start its spinner before the next poll.
+  useTaskFiledUpdates(() => {
+    void queryClient.invalidateQueries(
+      { queryKey: OMNI_AGENTS_WORKING_QUERY_KEY, exact: true },
+      { cancelRefetch: false },
+    );
+  });
   const subscribe = useCallback(
     (onChange: () => void) => subscribeToSessionLists(queryClient, onChange),
     [queryClient],

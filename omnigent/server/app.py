@@ -107,6 +107,7 @@ from omnigent.omni_agents.skill_delivery import AgentSkillsProvider, push_agent_
 from omnigent.omni_agents.skill_routes import create_omni_skill_router
 from omnigent.omni_agents.skill_tools import OmniSkillsInstructionsProvider, OmniSkillTools
 from omnigent.omni_agents.tools import OmniTaskTools
+from omnigent.omni_agents.working import forget_board_busy
 from omnigent.planes.home_spaces import HomeSpaceReads
 from omnigent.planes.routes import iter_effective_routes
 from omnigent.resources import examples as _examples_resources
@@ -230,6 +231,7 @@ from omnigent.server.routes.sessions import (
     announce_automations_changed,
     announce_hosts_changed,
     announce_projects_changed,
+    announce_tasks_changed,
     create_sessions_router,
     set_relay_host_offline_probe,
     set_server_host_registry,
@@ -6800,6 +6802,8 @@ def create_app(
             conversation_store=conversation_store,
             permission_store=permission_store,
             announce_projects_changed=announce_projects_changed,
+            announce_tasks_changed=announce_tasks_changed,
+            forget_board_busy=forget_board_busy,
         ),
     )
     if project_store is not None:

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon, CircleDashedIcon } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -7,6 +7,7 @@ import { RunningDot } from "@/components/RunningDot";
 import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useTaskFiledUpdates } from "@/hooks/useTaskFiledUpdates";
 import { useTaskTicketUpdates } from "@/hooks/useTaskTicketUpdates";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
@@ -55,6 +56,7 @@ const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
 export function useTaskList(scope: TaskListScope | null) {
+  const queryClient = useQueryClient();
   const queryKey = globalTaskKeys.scope(scope ?? { doneDays: 0, project: "" });
   const query = useQuery({
     queryKey,
@@ -64,6 +66,10 @@ export function useTaskList(scope: TaskListScope | null) {
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
   useTaskTicketUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  // A task filed or moved on this board shows now; the poll stays as the fallback.
+  useTaskFiledUpdates(() => {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+  });
   return query;
 }
 

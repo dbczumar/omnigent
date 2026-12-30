@@ -45,6 +45,13 @@ def clear_busy_cache() -> None:
         _busy.clear()
 
 
+def forget_board_busy(project_id: str) -> None:
+    """Forget the shared answers for one board, so its next read scans it again."""
+    with _busy_lock:
+        for key in [key for key in _busy if key[0] == project_id]:
+            del _busy[key]
+
+
 def _turn_running(session: Conversation, now: int) -> bool:
     """A turn in progress on a live runner: not a prompt waiting on a person, not a
     shell left over after the turn."""
