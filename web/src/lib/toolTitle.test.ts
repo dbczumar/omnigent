@@ -3,6 +3,7 @@ import {
   formatToolRunLabel,
   formatToolTitle,
   humanizeToolName,
+  isPlumbingToolName,
   shellCommandPreview,
   shellToolCall,
   splitEnvPrefix,
@@ -768,5 +769,40 @@ describe("Antigravity native tool formatting", () => {
         { name: "grep_search", args: { query: "foo" } },
       ]),
     ).toBe("Ran 1 shell command, listed 2 directories, read 1 file, edited 1 file, ran 1 search");
+  });
+});
+
+describe("isPlumbingToolName", () => {
+  it("marks tool lookups and skill loads, bare or Omnigent-prefixed", () => {
+    for (const name of [
+      "ToolSearch",
+      "tool_search",
+      "Skill",
+      "load_skill",
+      "mcp__omnigent__load_skill",
+    ]) {
+      expect(isPlumbingToolName(name)).toBe(true);
+    }
+  });
+
+  it("leaves real work and other MCP tools alone", () => {
+    for (const name of [
+      "Bash",
+      "sys_scheduled_task_delete",
+      "mcp__omnigent__sys_scheduled_task_delete",
+      "mcp__linear__get_issue",
+      "ToolSearchResults",
+    ]) {
+      expect(isPlumbingToolName(name)).toBe(false);
+    }
+  });
+});
+
+describe("summarizeArgs MCP names", () => {
+  it("shows a tool-search query's MCP tool names as bare names", () => {
+    expect(summarizeArgs({ query: "select:mcp__omnigent__sys_scheduled_task_delete" })).toBe(
+      "select:sys_scheduled_task_delete",
+    );
+    expect(summarizeArgs({ tools: ["mcp__linear__get_issue", "Read"] })).toBe("get_issue, Read");
   });
 });

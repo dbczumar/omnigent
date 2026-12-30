@@ -458,7 +458,7 @@ function argSummaryPart(key: string, value: unknown): string | null {
   const lastWord = identifierWords(key).at(-1);
   if (lastWord !== undefined && SELECTOR_KEY_WORDS.has(lastWord)) return null;
   if (typeof value === "string") {
-    const text = value.trim();
+    const text = stripMcpNamePrefix(value).trim();
     if (text.length === 0 || text.length > ARG_STRING_MAX_CHARS || text.includes("\n")) return null;
     return text;
   }
@@ -470,7 +470,7 @@ function argSummaryPart(key: string, value: unknown): string | null {
     const shortStrings =
       value.length <= ARG_LIST_MAX_ITEMS &&
       value.every((item) => typeof item === "string" && item.length <= ARG_LIST_ITEM_MAX_CHARS);
-    if (shortStrings) return value.join(", ");
+    if (shortStrings) return value.map((item) => stripMcpNamePrefix(String(item))).join(", ");
     return `${value.length} ${value.length === 1 ? "item" : "items"}`;
   }
   return null;
@@ -556,6 +556,23 @@ function runPhrase(category: RunCategory, n: number): string {
 /** A tool name without Omnigent's `mcp__omnigent__` prefix. */
 export function stripOmnigentPrefix(name: string): string {
   return name.startsWith("mcp__omnigent__") ? name.slice("mcp__omnigent__".length) : name;
+}
+
+// Harness plumbing that finds or loads a tool or skill rather than doing the
+// user's work; left in a turn's steps, it inflates the step count.
+const PLUMBING_TOOL_NAMES = new Set(["ToolSearch", "tool_search", "Skill", "load_skill"]);
+
+/** Whether a tool call is a tool lookup or skill load, which the chat hides from the steps. */
+export function isPlumbingToolName(name: string): boolean {
+  return PLUMBING_TOOL_NAMES.has(stripOmnigentPrefix(name));
+}
+
+// An MCP tool name can ride inside argument text, e.g. a tool-search query
+// `select:mcp__omnigent__x`; the chat shows the bare name instead.
+const MCP_NAME_PREFIX_RE = /\bmcp__(?:[A-Za-z0-9-]+__)?/g;
+
+function stripMcpNamePrefix(text: string): string {
+  return text.replace(MCP_NAME_PREFIX_RE, "");
 }
 
 // Login-shell wrapper Codex puts around every command, e.g.
