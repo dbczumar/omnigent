@@ -339,6 +339,10 @@ APPROVAL_WAIT_MARKER_REFRESH_S = 60.0
 APPROVAL_WAIT_MARKER_TTL_S = 420.0
 _CONFIG_FILE = "bridge.json"
 _SERVER_FILE = "server.json"
+# Written by ``serve-mcp`` once it has answered Claude's first tools/list, i.e. once
+# Claude has connected to it. Claude Code connects MCP servers in the background and
+# takes a first prompt before they finish, so a turn can wait for this instead.
+_TOOLS_LISTED_FILE = "tools_listed.json"
 # Control socket of one ``serve-mcp`` process under the harness socket root,
 # named by owner pid so a socket left behind by a dead process can be reaped.
 _MCP_SOCKET_PREFIX = "mcp-"
@@ -431,6 +435,7 @@ TOOLS_RELIST_MAX_WAIT_S = 10.0
 # newest number answered, so a tools-changed POST waits only for a list built after
 # it arrived: an answer begun earlier may still carry the old relay's tools.
 _TOOLS_LISTED = threading.Condition()
+_claude_connected_marker_written = threading.Event()
 _tools_lists_begun = 0
 _newest_tools_list_served = 0
 # Active dispatch budget; each call excludes its own bounded approval waits.
@@ -12700,6 +12705,7 @@ def _handle_and_write_mcp_request(
             elif method == "tools/list":
                 _startup_trace.record("tools_list_served")
                 _record_tools_listed(list_number)
+                _mark_claude_connected(bridge_dir)
     finally:
         request_slots.release()
 
@@ -12714,6 +12720,59 @@ def _begin_tools_list() -> int:
     with _TOOLS_LISTED:
         _tools_lists_begun += 1
         return _tools_lists_begun
+
+
+def _mark_claude_connected(bridge_dir: Path) -> None:
+    """
+    Record that Claude has listed this ``serve-mcp`` process's tools.
+
+    :param bridge_dir: Bridge directory ``server.json`` lives in.
+    :returns: None; a write failure only costs a turn its wait.
+    """
+    if _claude_connected_marker_written.is_set():
+        return
+    _claude_connected_marker_written.set()
+    with contextlib.suppress(OSError):
+        _write_json_file(bridge_dir / _TOOLS_LISTED_FILE, {"pid": os.getpid()})
+
+
+def claude_bridge_configured(bridge_dir: Path) -> bool:
+    """
+    Whether *bridge_dir* holds the connection file a launched Claude's ``serve-mcp`` reads.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: ``True`` once ``bridge.json`` exists.
+    """
+    return (bridge_dir / _CONFIG_FILE).is_file()
+
+
+def serve_mcp_started_ns(bridge_dir: Path) -> int | None:
+    """
+    When the ``serve-mcp`` process now serving *bridge_dir* advertised itself.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: ``server.json``'s mtime in nanoseconds, or ``None`` before one starts.
+    """
+    try:
+        return (bridge_dir / _SERVER_FILE).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def claude_connected_to_bridge(bridge_dir: Path) -> bool:
+    """
+    Whether Claude has connected to the ``serve-mcp`` process now serving *bridge_dir*.
+
+    :param bridge_dir: Bridge directory of a Claude-native session.
+    :returns: True once that process has answered a tools/list. A marker from an
+        earlier ``serve-mcp`` (older than its ``server.json``) does not count.
+    """
+    started = serve_mcp_started_ns(bridge_dir)
+    try:
+        listed = (bridge_dir / _TOOLS_LISTED_FILE).stat().st_mtime_ns
+    except OSError:
+        return False
+    return started is not None and listed >= started
 
 
 def _record_tools_listed(list_number: int) -> None:
