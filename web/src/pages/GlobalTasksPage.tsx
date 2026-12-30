@@ -1,9 +1,4 @@
-import {
-  AlertTriangleIcon,
-  ChevronDownIcon,
-  SearchIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { AlertTriangleIcon, SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -15,14 +10,6 @@ import {
 } from "@/components/PageHeader";
 import { PageScroll } from "@/components/PageScroll";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useDocumentTitle } from "@/lib/documentTitle";
 import { type GlobalTask, TASKS_DONE_DAYS, type TaskShow } from "@/lib/globalTasksApi";
@@ -34,6 +21,7 @@ import { openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { PHONE_TAP_HEIGHT, TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
 import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
+import { TaskDisplayMenu, TaskShowMenu } from "@/pages/globalTasks/TaskToolbar";
 import {
   applyTaskFilters,
   EMPTY_TASK_FILTERS,
@@ -161,42 +149,7 @@ export function GlobalTasksPage() {
       </div>
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className={PHONE_TAP_HEIGHT}
-              componentId="global-tasks.show"
-              data-testid="global-tasks-show"
-            >
-              <span className="text-muted-foreground">Show</span>
-              {show === "mine" ? (
-                "Mine"
-              ) : (
-                <>
-                  {/* A phone's toolbar keeps one row, so the long name shortens there. */}
-                  <span className="max-md:hidden">Everything I can see</span>
-                  <span className="md:hidden">All</span>
-                </>
-              )}
-              <ChevronDownIcon className="size-3.5" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuRadioGroup
-              value={show}
-              onValueChange={(value) => setShow(value as TaskShow)}
-            >
-              <DropdownMenuRadioItem value="mine" className="mobile-touch-target">
-                Mine
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all" className="mobile-touch-target">
-                Everything I can see
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <TaskShowMenu show={show} onChange={setShow} />
 
         <TaskFilterControls
           keys={FILTER_KEYS}
@@ -207,39 +160,7 @@ export function GlobalTasksPage() {
         <TaskSortMenu sort={sort} onSortChange={setSort} className={PHONE_TAP_HEIGHT} />
 
         <div className="ml-auto">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                className={PHONE_TAP_HEIGHT}
-                componentId="global-tasks.display"
-                data-testid="global-tasks-display"
-              >
-                <SlidersHorizontalIcon className="size-3.5" />
-                Display
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Group by</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={grouping}
-                onValueChange={(value) => setGroupBy(value as GroupBy)}
-              >
-                <DropdownMenuRadioItem value="state" className="mobile-touch-target">
-                  State
-                </DropdownMenuRadioItem>
-                {hasProjects && (
-                  <DropdownMenuRadioItem value="project" className="mobile-touch-target">
-                    Project
-                  </DropdownMenuRadioItem>
-                )}
-                <DropdownMenuRadioItem value="agent" className="mobile-touch-target">
-                  Agent
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <TaskDisplayMenu grouping={grouping} onGrouping={setGroupBy} hasProjects={hasProjects} />
         </div>
       </div>
 
