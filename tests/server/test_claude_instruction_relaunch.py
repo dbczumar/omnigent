@@ -20,7 +20,13 @@ from omnigent.runner import session_instructions as instructions
 from omnigent.runner.identity import RUNNER_TUNNEL_TOKEN_HEADER, token_bound_runner_id
 from omnigent.runner.resource_registry import SessionResourceRegistry
 from omnigent.runner.session_instructions_refresh import refresh_only
-from omnigent.runtime.project_instructions_notice import INSTRUCTIONS_RELAUNCH_FAILED_CODE
+from omnigent.runtime.project_instructions_notice import (
+    HOOK_CONTEXT_CAP_CHARS,
+    HOOK_CONTEXT_CHUNKS,
+    INSTRUCTIONS_RELAUNCH_FAILED_CODE,
+    compose_project_instructions_parts,
+    update_fits_inline,
+)
 from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER
 from omnigent.server.routes.sessions import routes_harness_switch
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
@@ -35,8 +41,8 @@ from tests.runner.helpers import make_test_terminal_instance
 _SECTION_CHARS = 4_000
 _OLD_RULE = "Sign replies as Ada."
 _NEW_RULE = "Sign replies as Grace."
-# Past the inline budget on its own, so the edit cannot be written into a running Claude.
-_OVERSIZED_CHARS = 12_000
+# Past what the hook pieces carry, so the edit cannot be delivered to a running Claude.
+_OVERSIZED_CHARS = HOOK_CONTEXT_CAP_CHARS * HOOK_CONTEXT_CHUNKS * 2
 _PREVIEW_MARKER = "If this is a saved-output preview"
 
 
@@ -59,6 +65,27 @@ def _guidance(rule: str, *, board_chars: int = _SECTION_CHARS) -> str:
             f"<project_mandate>\n{rule}\n</project_mandate>",
         ]
     )
+
+
+def _fits_chunked(board_chars: int) -> bool:
+    """Whether the edit with a board of *board_chars* reaches Claude whole, in hook pieces."""
+    binding, rest = compose_project_instructions_parts(
+        _guidance(_NEW_RULE, board_chars=board_chars), earlier=(_guidance(_OLD_RULE),)
+    )
+    return update_fits_inline(binding, rest)
+
+
+def _largest_chunked_board() -> int:
+    """The largest board size whose edit fits the chunked delivery; one more does not."""
+    fits, over = 0, _OVERSIZED_CHARS
+    assert _fits_chunked(fits) and not _fits_chunked(over)
+    while over - fits > 1:
+        middle = (fits + over) // 2
+        if _fits_chunked(middle):
+            fits = middle
+        else:
+            over = middle
+    return fits
 
 
 async def _harness_session(
@@ -89,12 +116,14 @@ async def _send_turns(
     launch: Any,
     turns: int,
     busy_turns: tuple[int, ...] = (),
+    board_chars: int = _OVERSIZED_CHARS,
 ) -> tuple[SqlAlchemyConversationStore, str, list[_ScriptedHarnessClient], list[Any]]:
     """Run *turns* messages through the real runner after an oversized edit of the guidance.
 
     *launch* is the fake Claude launcher; it registers a live terminal when it succeeds.
     The guidance changes from the old text to one whose board subsection is too long to inline.
     A turn whose index is in *busy_turns* starts while an earlier reply is still being written.
+    The board subsection is *board_chars* long, so the edit is as large as that makes it.
 
     :returns: The store, the session id, the client each turn was sent on, and the clients the
         fake manager handed out, in order.
@@ -135,7 +164,7 @@ async def _send_turns(
             instructions.remember_given_instructions(session_id, _guidance(_OLD_RULE), launch=True)
             response = await client.post(
                 f"/v1/sessions/{session_id}/instructions",
-                json={"session_instructions": _guidance(_NEW_RULE, board_chars=_OVERSIZED_CHARS)},
+                json={"session_instructions": _guidance(_NEW_RULE, board_chars=board_chars)},
             )
             assert response.status_code == 200
             for turn in range(turns):
@@ -355,3 +384,50 @@ async def test_the_relaunch_route_admits_the_bound_runner_and_the_owner_only(
     assert editor.status_code == 403, editor.text
     assert stranger.status_code >= 400, stranger.text
     assert wrong_runner.status_code >= 400, wrong_runner.text
+
+
+async def test_an_update_just_over_the_chunked_limit_relaunches_exactly_once(
+    app: Any, db_uri: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    over = _largest_chunked_board() + 1
+    assert not _fits_chunked(over)
+    launches: list[str] = []
+    store, session_id, sent_on, clients = await _send_turns(
+        app,
+        db_uri,
+        tmp_path,
+        monkeypatch,
+        launch=_launching(launches),
+        turns=2,
+        board_chars=over,
+    )
+
+    # One relaunch for the update, and the second turn finds the new Claude already on it.
+    assert launches == [session_id]
+    assert sent_on[0] is clients[1] and sent_on[1] is clients[1]
+    assert _notices(store, session_id) == []
+
+
+async def test_an_update_just_under_the_chunked_limit_is_delivered_inline(
+    app: Any, db_uri: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    under = _largest_chunked_board()
+    assert _fits_chunked(under)
+    launches: list[str] = []
+    store, session_id, sent_on, clients = await _send_turns(
+        app,
+        db_uri,
+        tmp_path,
+        monkeypatch,
+        launch=_launching(launches),
+        turns=1,
+        board_chars=under,
+    )
+
+    # No relaunch and no card: the turn stays on the same Claude, and the edit goes to its hooks.
+    assert launches == []
+    assert sent_on[0] is clients[0]
+    assert all(_PREVIEW_MARKER not in snapshot for snapshot in clients[0].posted_snapshots)
+    assert _notices(store, session_id) == []
+    update = bridge.bridge_dir_for_bridge_id(session_id) / bridge.CLAUDE_INSTRUCTIONS_UPDATE_FILE
+    assert _NEW_RULE in update.read_text("utf-8")

@@ -287,6 +287,7 @@ def test_a_heading_line_inside_a_code_fence_is_not_a_section_break() -> None:
         "### Real subsection\nBody.",
     ]
 
+
 def test_pieces_fit_the_cap_as_claude_code_counts_it() -> None:
     # Claude Code counts UTF-16 units, so each emoji is two against the cap.
     rules = "🚀 Ship it.\n" * 3000

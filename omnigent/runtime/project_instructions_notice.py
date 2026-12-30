@@ -8,6 +8,11 @@ from pathlib import Path
 #: long for its hook, so the chat is still on its old instructions.
 INSTRUCTIONS_RELAUNCH_FAILED_CODE = "instructions_relaunch_failed"
 
+#: Chat notice code from the preview-only notice. The runner no longer posts it, since an
+#: update too long for chunked delivery relaunches Claude instead; the e2e test still
+#: checks that no such notice appears.
+INSTRUCTIONS_PREVIEW_ONLY_CODE = "instructions_update_preview_only"
+
 #: Runner hello capability: the runner saves project-instruction updates for its sessions.
 CAP_PROJECT_INSTRUCTION_REFRESH = "project_instruction_refresh"
 
