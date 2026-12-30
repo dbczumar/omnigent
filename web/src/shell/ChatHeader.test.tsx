@@ -302,6 +302,20 @@ describe("ChatHeader — workspace pane alignment", () => {
     ).toBe(!mobile);
   });
 
+  it.each([false, true])("frosts an agent's chat header on every width (mobile=%s)", (mobile) => {
+    isMobileMock.mockReturnValue(mobile);
+    const { container } = renderHeader({
+      sidebarOpen: true,
+      conversationId: "conv-1",
+      agentThreadId: "omni-id",
+    });
+    const header = container.querySelector("header");
+    expect(header).toHaveClass("session-header-glass");
+    // index.css keys the phone frost's solid-to-the-edge mask on this, not on the portrait,
+    // which isn't there until the agent loads.
+    expect(header).toHaveAttribute("data-agent-chat", "");
+  });
+
   it("lets a page's content take clicks under the header, away from its controls", () => {
     // A page scrolls under the header without a backdrop, e.g. its Back link.
     const page = renderHeader({ sidebarOpen: true });
