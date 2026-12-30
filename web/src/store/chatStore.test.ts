@@ -10266,6 +10266,53 @@ describe("chatStore — startStreamPump reconnect loop", () => {
     await pump.stop();
   });
 
+  it.each([
+    ["answered", "own", true, true],
+    ["committed but not yet answered", "own", false, false],
+    ["held while another sender's message was answered", "other", true, false],
+  ] as const)(
+    "settles a send latch from an ended snapshot only when the backfill shows its send %s",
+    async (_, sender, replied, settles) => {
+      const id = `conv_latched_turn_in_gap_${sender}_${replied}`;
+      const pump = await startMissedEventPump(id, "idle");
+      const latchedAt = Date.now();
+      // A committed send's item id is its stable id.
+      const sent = userMessage(`resp_gap_${sender}`, "summarize the release notes");
+      const ownStableId = sender === "own" ? sent.id : "stable_still_in_flight";
+      pump.bound.set({
+        pendingUserMessages: [
+          {
+            tempId: "temp_latched",
+            stableId: ownStableId,
+            content: [{ type: "input_text", text: "summarize the release notes" }],
+            posted: sender === "own",
+          },
+        ],
+        activeResponse: null,
+        sessionStatus: "idle",
+        sendLatchedAt: latchedAt,
+        sendLatchStableId: ownStableId,
+      });
+      // The whole turn ran while the stream was away, so no running edge ever arrived.
+      const reply = assistantMessage(`resp_gap_${sender}`, "Here is the summary");
+      const gapItems = replied ? [sent, reply] : [sent];
+      seedSessionItems(id, [pump.before, ...gapItems]);
+
+      pump.sinks[0]!.error();
+      await vi.advanceTimersByTimeAsync(6_000);
+      await drainAsync();
+
+      expect(pump.bound.get().blocks.flatMap((b) => b.ctx.itemId ?? [])).toEqual([
+        pump.before.id,
+        ...gapItems.map((item) => item.id),
+      ]);
+      expect(pump.bound.get().status).toBe(settles ? "idle" : "streaming");
+      expect(pump.bound.get().sendLatchedAt).toBe(settles ? null : latchedAt);
+
+      await pump.stop();
+    },
+  );
+
   it("keeps a fresh send latch after the previous turn's idle edge was missed", async () => {
     const id = "conv_fresh_latch_after_missed_idle";
     const pump = await startMissedEventPump(id, "idle");
