@@ -14,6 +14,7 @@ function renderCost(
   status = 200,
   taskStatus = "ready",
   via: Record<string, unknown> = {},
+  byTask: Record<string, number> = { "tk-1": 3_250_000 },
 ) {
   fetchMock.mockResolvedValue(
     new Response(
@@ -21,7 +22,7 @@ function renderCost(
         tracked: true,
         spent_micros: 0,
         limit_micros: null,
-        tasks: { status: taskStatus, days: 29, by_task: { "tk-1": 3_250_000 }, via },
+        tasks: { status: taskStatus, days: 29, by_task: byTask, via },
       }),
       { status },
     ),
@@ -46,14 +47,37 @@ describe("FactoryTaskCost", () => {
     expect(fetchMock).toHaveBeenCalledWith("/v1/omni-agents/p-agent/spend", expect.anything());
   });
 
-  it("lists what another agent paid for the task's work, by name", async () => {
+  it("shows just the amount when the assignee did all the work", async () => {
+    renderCost([{ key: "omni-task" }]);
+    const cost = await screen.findByTestId("factory-ticket-task-cost");
+    expect(cost).toHaveTextContent(/^\$3\.25$/);
+    expect(screen.queryByTestId("factory-ticket-task-cost-breakdown")).toBeNull();
+  });
+
+  it("totals a task another agent did all of, naming who paid", async () => {
+    renderCost(
+      [{ key: "omni-task" }],
+      200,
+      "ready",
+      { "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 1_060_000 }] },
+      {},
+    );
+    const cost = await screen.findByTestId("factory-ticket-task-cost");
+    expect(cost).toHaveTextContent(/^\$1\.06by Authoring PRs$/);
+    expect(cost).not.toHaveTextContent("$0");
+    expect(screen.getByTestId("factory-ticket-task-cost-breakdown")).toHaveTextContent(
+      /^by Authoring PRs$/,
+    );
+  });
+
+  it("totals a mixed cost and splits it into here and by whom", async () => {
     renderCost([{ key: "omni-task" }], 200, "ready", {
       "tk-1": [{ agent_id: "p-prs", agent_name: "Authoring PRs", micros: 2_500_000 }],
     });
-    expect(await screen.findByTestId("factory-ticket-task-cost-by-p-prs")).toHaveTextContent(
-      "$2.50 by Authoring PRs",
+    expect(await screen.findByTestId("factory-ticket-task-cost-breakdown")).toHaveTextContent(
+      /^\$3\.25 here · \$2\.50 by Authoring PRs$/,
     );
-    expect(screen.getByTestId("factory-ticket-task-cost")).toHaveTextContent("$3.25");
+    expect(screen.getByTestId("factory-ticket-task-cost")).toHaveTextContent(/^\$5\.75/);
   });
 
   it("shows what another agent paid before this agent's own costs are calculated", async () => {
