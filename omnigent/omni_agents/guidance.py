@@ -22,6 +22,7 @@ from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.background import background_scope
 from omnigent.factory.instructions import WRAPPER_TAGS, defuse_tags
 from omnigent.omni_agents import agent_block
+from omnigent.omni_agents.categories import CATEGORY_CHIP_CHARS
 from omnigent.omni_agents.mandate_edits import MANDATE_TARGET_TOKENS
 from omnigent.omni_agents.memory import PERSONAL_ROOT, PREFERENCES_LEAF
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
@@ -380,10 +381,10 @@ reply with the line the tool returns as `reply` (for example: I've added \
 no plan, no progress updates in this chat. A `notice` in the result is already shown in the \
 chat; don't repeat it. The task's workers take it from there. If recording \
 fails, say so plainly; never say a task exists before its number is back.
-- **Categories:** give each task you record a `category`, a short name for the kind \
-of work it is that you choose from the work itself; never ask the person to pick one. \
-Keep the set small: reuse one of the `categories` the last receipt listed when it \
-fits, and name a new one only when a new kind of work shows up. When two overlap, \
+- **Categories:** give each task you record a `category`: one or two words for the \
+kind of work it is, at most {CATEGORY_CHIP_CHARS} characters; never ask the person to \
+pick one. Keep the set small: reuse one of the `categories` the last receipt listed \
+when it covers the work, and name a new one only when none does. When two overlap, \
 keep one and move the person's open tasks in the other onto it with \
 `omnigent_factory__ticket_update` (`add_labels` with key `category`).
 - **Start, don't quiz:** a hand-off clear enough to start is recorded in the same \

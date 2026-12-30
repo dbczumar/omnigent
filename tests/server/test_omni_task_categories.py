@@ -55,7 +55,7 @@ def test_record_takes_a_short_category_and_leaves_it_out_by_default() -> None:
 def test_guidance_has_the_agent_name_and_merge_categories_without_asking() -> None:
     assert "give each task you record a `category`" in OMNI_GUIDANCE
     assert "never ask the person to pick one" in OMNI_GUIDANCE
-    assert "name a new one only when a new kind of work shows up" in OMNI_GUIDANCE
+    assert "name a new one only when none does" in OMNI_GUIDANCE
     assert "`add_labels` with key `category`" in OMNI_GUIDANCE
 
 
