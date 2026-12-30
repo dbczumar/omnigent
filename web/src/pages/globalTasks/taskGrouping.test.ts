@@ -57,12 +57,12 @@ describe("taskGrouping", () => {
       task("parent", {
         needs_you: true,
         priority: "low",
-        progress: { done: 1, total: 4, state: "needs_you" },
+        progress: { done: 1, total: 4, state: "waiting" },
       }),
       task("finished-subtasks", {
         needs_you: true,
         priority: "high",
-        progress: { done: 2, total: 2, state: "needs_you" },
+        progress: { done: 2, total: 2, state: "waiting" },
       }),
       task("old-alone", { needs_you: true, priority: "urgent", created_at: 1 }),
     ];
@@ -169,7 +169,7 @@ describe("taskGrouping", () => {
   });
 
   it("files a newer server's needs_you state under In progress in the State filter", () => {
-    const options = filterOptions([task("a", { state: "waiting" }), task("b")], {
+    const options = filterOptions([task("a", { state: "needs_you" }), task("b")], {
       doneOpen: false,
     }).state;
     expect(options).toEqual([{ value: "in_progress", label: "In progress", count: 2 }]);
