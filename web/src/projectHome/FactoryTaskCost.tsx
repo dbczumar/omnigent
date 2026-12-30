@@ -10,6 +10,7 @@ import {
   paidByLine,
 } from "@/lib/omniAgentsApi";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { BUDGET_LABEL } from "./factoryTicketLabels";
 
 export function FactoryTaskCost({
   projectId,
@@ -20,7 +21,10 @@ export function FactoryTaskCost({
   ticketId: string;
   labels: { key: string }[];
 }) {
-  const isTask = labels.some((label) => label.key === OMNI_TASK_LABEL);
+  // A spend-limit notice is a system item: nothing is spent on it, so it has no cost.
+  const isTask =
+    labels.some((label) => label.key === OMNI_TASK_LABEL) &&
+    !labels.some((label) => label.key === BUDGET_LABEL);
   const spend = useQuery({
     queryKey: omniAgentSpendQueryKey(projectId),
     queryFn: ({ signal }) => getOmniAgentSpend(projectId, signal),

@@ -51,6 +51,16 @@ def hand_off_item_id(ticket_id: str, thread_id: str) -> str:
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
+#: The ``event_type`` of the chat item that records which agent task the person named.
+HAND_OFF_NAMED_EVENT = "omni.hand_off.named"
+
+
+def hand_off_named_item_id(ticket_id: str, receiver_id: str) -> str:
+    """The id of the chat item that records the person naming *receiver_id* for *ticket_id*."""
+    seed = f"omni-hand-off-named:{ticket_id}:{receiver_id}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
 def hand_off_stall_reason(agent: str, waited_seconds: float) -> str:
     """Why a hand-off that hasn't started is flagged Stuck, in the person's words."""
     return f"{agent} hasn't started it after {max(int(waited_seconds // 60), 1)} min"

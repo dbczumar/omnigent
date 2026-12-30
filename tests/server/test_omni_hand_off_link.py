@@ -222,6 +222,83 @@ async def test_an_acknowledged_receiver_is_linked_and_the_task_reads_its_number(
 
 
 @pytest.mark.asyncio
+async def test_a_handed_off_row_carries_the_receiving_agents_avatar(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    builder_row = next(
+        entry
+        for entry in list_tasks(factory, ALICE, project_id=builder_id)["data"]
+        if entry["id"] == hand.receiver.id
+    )
+
+    # Before the watch links the receiver, the thread names its board; after, the link does.
+    for linked in (False, True):
+        if linked:
+            await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+        listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+        row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+        assert row["hand_off"]["agent_icon"] == builder_row["agent_icon"] is not None
+        assert row["hand_off"]["agent_builtin"] is None
+        assert row["agent_icon"] != builder_row["agent_icon"]
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_hand_off_keeps_its_avatar_after_the_agent_is_renamed(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    before = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    icon = next(entry for entry in before if entry["id"] == hand.sender.id)["hand_off"][
+        "agent_icon"
+    ]
+    assert SqlAlchemyProjectStore(db_uri).update(builder_id, user_id=ALICE, name="Builder 2")
+
+    listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    row = next(entry for entry in listed if entry["id"] == hand.sender.id)
+    assert row["hand_off"]["agent"] == "Builder"
+    assert row["hand_off"]["agent_icon"] == icon is not None
+
+
+@pytest.mark.asyncio
+async def test_a_hand_off_thread_on_an_agent_the_row_doesnt_name_gives_no_avatar(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    thread = SqlAlchemyConversationStore(db_uri).create_conversation(
+        title="Builder", agent_id=IDENTITY_AGENT_ID, project_id=builder_id
+    )
+    # Undelivered, and labeled with another agent's name but Builder's thread.
+    ticket = SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+        omni_id,
+        title="Ship the fixes",
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, omni_id),
+        labels=[
+            {"key": HANDED_OFF_LABEL, "value": "Someone else"},
+            {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
+        ],
+    )
+
+    listed = list_tasks(factory, ALICE, project_id=omni_id)["data"]
+    row = next(entry for entry in listed if entry["id"] == ticket.id)
+    assert row["hand_off"]["agent"] == "Someone else"
+    assert row["hand_off"]["agent_icon"] is None
+
+
+@pytest.mark.asyncio
 async def test_the_receiver_starting_leaves_the_chats_ticket_where_it_is_on_its_event_path(
     client_for: Any,  # noqa: F811
     db_uri: str,
