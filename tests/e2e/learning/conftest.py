@@ -16,14 +16,12 @@ built from the base revision.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from tests._helpers.system_config import system_config_isolation_unavailable
-from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack, gateway_from_options
+from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack, real_model_gateway
 
 #: Throwaway people. The owner is the agent's Manager.
 MANAGER = "learning-manager@example.com"
@@ -41,20 +39,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 @pytest.fixture(scope="session")
 def gateway(request: pytest.FixtureRequest) -> ModelGateway:
-    found = gateway_from_options(
-        request.config.getoption("--profile"),
-        request.config.getoption("--llm-api-key"),
-        request.config.getoption("--model"),
-    )
-    if found is None:
-        pytest.skip("the learning suite needs a real model: pass --llm-api-key and --profile")
-    for cli in ("claude", "tmux"):
-        if shutil.which(cli) is None:
-            pytest.skip(f"the learning suite needs {cli} on PATH")
-    unavailable = system_config_isolation_unavailable()
-    if unavailable:
-        pytest.skip(f"needs private /etc for the CLIs: {unavailable}")
-    return found
+    return real_model_gateway(request.config, "learning")
 
 
 @pytest.fixture

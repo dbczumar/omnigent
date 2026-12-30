@@ -600,6 +600,34 @@ def gateway_from_options(profile: str, api_key: str | None, model: str) -> Model
     return ModelGateway(host=host, api_key=api_key, model=model)
 
 
+def real_model_gateway(config: Any, suite: str) -> ModelGateway:
+    """The real model a suite runs on, or skip: a mocked model can't show behavior.
+
+    Call it from a session fixture with ``request.config``. It also skips when the CLIs
+    the host runs, or a private ``/etc`` for them, are missing.
+    """
+    import shutil
+
+    import pytest
+
+    from tests._helpers.system_config import system_config_isolation_unavailable
+
+    found = gateway_from_options(
+        config.getoption("--profile"),
+        config.getoption("--llm-api-key"),
+        config.getoption("--model"),
+    )
+    if found is None:
+        pytest.skip(f"the {suite} suite needs a real model: pass --llm-api-key and --profile")
+    for cli in ("claude", "tmux"):
+        if shutil.which(cli) is None:
+            pytest.skip(f"the {suite} suite needs {cli} on PATH")
+    unavailable = system_config_isolation_unavailable()
+    if unavailable:
+        pytest.skip(f"needs private /etc for the CLIs: {unavailable}")
+    return found
+
+
 def scrubbed() -> bool:
     """Whether this test process itself started from ``env -i`` with an allowlist."""
     return not any(key in os.environ for key in ("SSH_AUTH_SOCK", "XDG_SESSION_ID"))
