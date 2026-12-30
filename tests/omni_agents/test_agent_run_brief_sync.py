@@ -44,6 +44,8 @@ PREVIOUS = [
     "This automation's earlier runs couldn't be read for this run. Say so in your "
     "reply, and don't report anything as new that an earlier run may already have "
     "reported.\n",
+    "None of this automation's earlier runs finished its check, so treat everything you "
+    "find as not yet reported.\n",
     "This automation's previous run started ",
     "What it reported is already reported: don't report it again as new. Report only "
     "what changed since it started, or what it couldn't check.\n",
