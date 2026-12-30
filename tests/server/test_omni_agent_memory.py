@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from omnigent.factory.beta.agent_memory import NO_SOURCE
+from omnigent.factory.beta.agent_memory import NO_ONES_TASK, NO_SOURCE
 from omnigent.factory.beta.memory import MemoryList, ProjectMemory
 from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
@@ -330,6 +330,43 @@ async def test_a_task_worker_saves_what_it_learns_for_later_tasks_by_audience(
             _mine(store, BOB, f"/agents/{project_id}/resources/pipeline")
             == "Pipeline numbers come from the sales mart."
         )
+        failed, text = await _call(
+            client,
+            bob_worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/resources/quota",
+            text="The quota report is weekly.",
+            source={"kind": "work_result", "ref": bob_task},
+        )
+        assert not failed and "saved only for" in text, text
+        assert memory.read("/project/resources/quota") is None
+
+        # A worker doesn't remove what everyone relies on.
+        failed, text = await _call(
+            client, alice_worker, "memory_delete", parse_json=False, path="/project/resources/gtm"
+        )
+        assert failed, text
+        assert memory.read("/project/resources/gtm") is not None
+
+        # A worker on two people's tasks has no one whose task it can cite.
+        shared_worker = _worker(
+            client, db_uri, project_id, alice_task, name="Shared", ticket_worker=True
+        )
+        SqlAlchemyProjectTicketStore(db_uri).link_session(
+            project_id, bob_task, shared_worker[ORCHESTRATION_SOURCE_HEADER]
+        )
+        failed, text = await _call(
+            client,
+            shared_worker,
+            "memory_write",
+            parse_json=False,
+            path="/project/resources/both",
+            text="Seen on both tasks.",
+            source={"kind": "ticket", "ref": alice_task},
+        )
+        assert failed and text == f"Refused: {NO_ONES_TASK}", text
+        assert memory.read("/project/resources/both") is None
     finally:
         for undo in unregister:
             undo()
