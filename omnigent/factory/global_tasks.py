@@ -773,6 +773,9 @@ def list_tasks(
             receivers[(ticket.project_id, ticket.id)] = receiver
         if hand_off is not None:
             hand_off.update(_receiving_agent(factory, ticket, hand_off, receiver, agents_by_name))
+            if row["state"] == "done" and hand_off["agent_id"] is None:
+                # It carries only who did the work; unconfirmed, the task's own agent shows.
+                hand_off = None
         row["hand_off"] = hand_off
         if hand_off is not None and hand_off["started"]:
             # The agent it was handed to is working it, so the row mustn't say otherwise.
