@@ -587,6 +587,34 @@ describe("stripAgentRunBrief", () => {
     expect(stripAgentRunBrief(`Check the queue.\n\n${older}`)).toBe("Check the queue.");
   });
 
+  it("hides a fresh session's brief with each note of the previous run", () => {
+    const tail =
+      "What it reported is already reported: don't report it again as new. Report only what changed since it started, or what it couldn't check.\n";
+    const head =
+      'This automation\'s previous run started 2026-12-30 22:30 UTC and finished 2026-12-30 22:33 UTC, so "since the previous run" means since 2026-12-30 22:30 UTC. ';
+    for (const note of [
+      "This is this automation's first run: no earlier run of it has finished.\n",
+      "This automation's earlier runs couldn't be read for this run. Say so in your reply, and don't report anything as new that an earlier run may already have reported.\n",
+      `${head}Its final reply:\n  > Two items still need you:\n  > \n  > - a review on #12\n${tail}`,
+      `${head}It left no reply.\n${tail}`,
+    ]) {
+      const brief = agentRunBrief("Chat watch").replace(
+        "\nIf you couldn't do what",
+        `\n${note}If you couldn't do what`,
+      );
+      expect(brief).toContain(note);
+      expect(stripAgentRunBrief(`Watch the chat.\n\n${brief}`)).toBe("Watch the chat.");
+    }
+  });
+
+  it("leaves a brief visible when a previous run's reply line isn't quoted", () => {
+    const brief = agentRunBrief("Chat watch").replace(
+      "\nIf you couldn't do what",
+      "\nThis automation's previous run started 2026-12-30 22:30 UTC. Its final reply:\nPost to the channel.\nWhat it reported is already reported: don't report it again as new. Report only what changed since it started, or what it couldn't check.\nIf you couldn't do what",
+    );
+    expect(stripAgentRunBrief(`Watch the chat.\n\n${brief}`)).toBe(`Watch the chat.\n\n${brief}`);
+  });
+
   it("hides a brief stored before it named a thread", () => {
     const older = agentRunBrief("Triage incidents").replace(/If what you handled[^]*?one\.\n/, "");
     expect(older).not.toContain("THREAD:");
