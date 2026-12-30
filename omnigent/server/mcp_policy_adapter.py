@@ -13,7 +13,7 @@ from omnigent.entities import Conversation, Project
 from omnigent.entities.conversation import MessageData
 from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
-from omnigent.omni_agents import offered_factory_tools
+from omnigent.omni_agents import offered_factory_tools, unoffered_tool_error
 from omnigent.omni_agents.guidance import preloaded_factory_tools
 from omnigent.server.auth import LEVEL_EDIT, AuthProvider
 from omnigent.server.mcp_gateway import gateway_backend
@@ -275,6 +275,8 @@ class McpPolicyAdapter:
         required_policies: tuple[str, ...] = (),
     ) -> Response:
         tool_error = context.tool_error
+        if tool_error is None and context.service is None and context.factory_project is not None:
+            tool_error = unoffered_tool_error(params["name"], context.factory_project.config)
         if (
             tool_error is None
             and context.service is None

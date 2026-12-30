@@ -41,6 +41,20 @@ def offered_factory_tools(tools: list[dict[str, Any]], config: Any) -> list[dict
     return [tool for tool in tools if tool.get("name") not in UNOFFERED_ON_AGENT_BOARD]
 
 
+def unoffered_tool_error(name: str, config: Any) -> str | None:
+    """Why a call to *name* is refused on a project with this ``config``, else ``None``.
+
+    Hiding a tool from the list isn't enough: a session that remembers its name could still
+    call it, and an agent's mandate would get a second, unreviewed path.
+    """
+    if agent_block(config) is None or name not in UNOFFERED_ON_AGENT_BOARD:
+        return None
+    return (
+        f"`{name}` isn't available on an agent's own board. Change the agent's mandate "
+        "with `omni_mandate_edit` instead."
+    )
+
+
 def agent_name(name: str, config: Any) -> str:
     """An agent's name. Deleting one renames its project to free the name and keeps the
     name in the delete record, so read it from there while the agent is deleted."""
