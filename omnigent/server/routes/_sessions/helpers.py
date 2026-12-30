@@ -8536,15 +8536,15 @@ def _note_persisted_budget_exhaustion(
         if model is None:
             continue
         try:
-            failed_at = int(conv.labels.get(_LAST_TASK_ERROR_AT_LABEL_KEY) or 0)
+            failed_ago_s = now - int(conv.labels.get(_LAST_TASK_ERROR_AT_LABEL_KEY) or 0)
         except ValueError:
             continue
-        if now - failed_at > BUDGET_EXHAUSTED_SKIP_S:
+        if failed_ago_s > BUDGET_EXHAUSTED_SKIP_S:
             continue
         harness = _resolve_harness(
             conversation_store.get_conversation(conv.id) or conv, agent_store=agent_store
         )
-        note_budget_exhausted(host_id, harness, model)
+        note_budget_exhausted(host_id, harness, model, failed_ago_s=max(0.0, failed_ago_s))
 
 
 async def move_host_sessions_off_budget_exhausted_models(

@@ -1127,6 +1127,27 @@ async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out
         assert await default_model("claude-native", model_options, host_id=host_id) == NEWER_OPUS
 
 
+def test_a_budget_failure_expires_on_its_own_clock_not_on_the_reconnect() -> None:
+    """A failure hours old keeps only the rest of its window, however late it is noted."""
+    from omnigent.omni_agents import launch_defaults as ld
+
+    clock = [1000.0]
+    original = ld.time.monotonic
+    ld.time.monotonic = lambda: clock[0]  # type: ignore[assignment]
+    ld._budget_exhausted.clear()
+    try:
+        host = uuid.uuid4().hex
+        ld.note_budget_exhausted(
+            host, "claude-native", "old-model", failed_ago_s=ld.BUDGET_EXHAUSTED_SKIP_S - 60
+        )
+        assert ld.is_budget_exhausted(host, "claude-native", "old-model")
+        clock[0] += 61
+        assert not ld.is_budget_exhausted(host, "claude-native", "old-model")
+    finally:
+        ld.time.monotonic = original  # type: ignore[assignment]
+        ld._budget_exhausted.clear()
+
+
 def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> None:
     """An old failure already expired, so a reconnect must not restart its six hours."""
     import time

@@ -2919,7 +2919,14 @@ async def _unpinned_run_model(
     )
     if would_use is None:
         return None
-    rows = await options(canonical)
+    try:
+        rows = await options(canonical)
+    except Exception:
+        # The host didn't list its models in time; the run starts on the harness default.
+        _logger.warning(
+            "Couldn't read host %s's models for a scheduled run", task.host_id, exc_info=True
+        )
+        return None
     if not is_model_spent(rows, would_use, skip):
         return None
     working_saved = (

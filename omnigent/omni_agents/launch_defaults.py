@@ -192,10 +192,20 @@ BUDGET_EXHAUSTED_SKIP_S = 6 * 60 * 60
 _budget_exhausted: dict[tuple[str, str, str], float] = {}
 
 
-def note_budget_exhausted(host_id: str | None, harness: str | None, model: str | None) -> None:
-    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it."""
+def note_budget_exhausted(
+    host_id: str | None,
+    harness: str | None,
+    model: str | None,
+    *,
+    failed_ago_s: float = 0.0,
+) -> None:
+    """Remember that *model*'s budget ran out on *host_id*, so sessions there skip it.
+
+    :param failed_ago_s: How long ago the failure happened. The skip window runs
+        from the failure, not from this call, so a reconnect doesn't extend it.
+    """
     if host_id and harness and model:
-        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic()
+        _budget_exhausted[(host_id, harness, model.lower())] = time.monotonic() - failed_ago_s
 
 
 def budget_exhausted_models(host_id: str | None, harness: str | None) -> frozenset[str]:
@@ -286,8 +296,9 @@ def _answered_row(rows: list[Any], model: str | None, skip: frozenset[str]) -> s
 def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> bool:
     """Whether *model* runs a row the host skips, so a pick must move off it.
 
-    A family alias such as ``"opus"`` runs the newest row of its family, so that
-    row decides, the same way :func:`pick_default_model` treats it.
+    A row the host lists under the alias's own id decides for the alias. Otherwise
+    a family alias such as ``"opus"`` runs the newest row of its family, and a
+    concrete id counts as spent when any row naming it is.
 
     :param rows: The host's model-options rows for the harness.
     :param model: A concrete id or a family alias, in any case.
@@ -299,16 +310,27 @@ def is_model_spent(rows: Iterable[Any], model: str, skip: frozenset[str]) -> boo
         return False
     if model.lower() in skip:
         return True
+    # A suffixed alias such as "opus[1m]" names the same family as "opus".
     key = _model_key(model)
-    named = []
-    for row in rows:
-        if not isinstance(row, Mapping):
-            continue
-        names = [str(row.get(k) or "") for k in ("id", "model") if row.get(k)]
-        family = claude_model_alias(str(row.get("model") or row.get("id") or ""), env={})
-        if any(_model_key(name) == key for name in names) or family == model.lower():
-            named.append(row)
-    return bool(named) and _is_exhausted(max(named, key=_rank), skip)
+    mappings = [row for row in rows if isinstance(row, Mapping)]
+    # A row the host lists under the alias's own id decides for the alias.
+    own = [row for row in mappings if row.get("id") and _model_key(str(row["id"])) == key]
+    if own:
+        return any(_is_exhausted(row, skip) for row in own)
+    concrete = [
+        row
+        for row in mappings
+        if any(row.get(k) and _model_key(str(row[k])) == key for k in ("id", "model"))
+    ]
+    if concrete:
+        return any(_is_exhausted(row, skip) for row in concrete)
+    # Otherwise the alias runs the newest row of its family.
+    family = [
+        row
+        for row in mappings
+        if claude_model_alias(str(row.get("model") or row.get("id") or ""), env={}) == key
+    ]
+    return bool(family) and _is_exhausted(max(family, key=_rank), skip)
 
 
 def _is_exhausted(row: Mapping[str, Any], skip: frozenset[str]) -> bool:
