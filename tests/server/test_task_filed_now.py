@@ -208,3 +208,33 @@ def test_a_failing_notice_does_not_stop_the_notices_after_it() -> None:
     task_filed._submit(delivered.append, "after")
     drain()
     assert delivered == ["after"]
+
+
+def test_a_factory_with_the_listener_installed_is_collected_once_dropped() -> None:
+    """The listener's remover keeps the factory it stops, so the factory must sit on the
+    factory itself; a module-level map would hold every test app's factory for the process."""
+    import gc
+    import weakref
+
+    from omnigent.factory import task_filed
+
+    class Factory:
+        def __init__(self) -> None:
+            self._listeners: list[object] = []
+
+        def on_ticket_events(self, listener: object) -> object:
+            self._listeners.append(listener)
+
+            def remove() -> None:
+                self._listeners.remove(listener)
+
+            return remove
+
+    factory = Factory()
+    task_filed.install_task_filed(factory, announce=lambda *_: None, forget_busy=None)
+    task_filed.install_task_filed(factory, announce=lambda *_: None, forget_busy=None)
+    assert len(factory._listeners) == 1  # Installing again replaces the listener
+    ref = weakref.ref(factory)
+    del factory
+    gc.collect()
+    assert ref() is None

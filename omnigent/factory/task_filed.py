@@ -12,7 +12,6 @@ import contextvars
 import logging
 import queue
 import threading
-import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -34,10 +33,9 @@ _jobs: queue.Queue[Callable[[], None]] = queue.Queue(maxsize=DELIVERY_QUEUE_MAX)
 _worker_lock = threading.Lock()
 _worker: threading.Thread | None = None
 
-#: Each factory's current stop function, so installing again replaces rather than stacks.
-_installed: weakref.WeakKeyDictionary[FactoryRuntime, Callable[[], None]] = (
-    weakref.WeakKeyDictionary()
-)
+#: The attribute on a factory holding its current stop function. It lives on the factory, not in
+#: a module map, so a factory that is dropped isn't kept alive by its own listener's remover.
+_STOP_ATTRIBUTE = "_task_filed_stop"
 
 
 def is_task_news(change: TicketActivityChange) -> bool:
@@ -69,7 +67,7 @@ def install_task_filed(
     :param forget_busy: Called with the board's id on the writer's thread, so the next
         busy read for that board scans it again.
     """
-    previous = _installed.pop(factory, None)
+    previous = getattr(factory, _STOP_ATTRIBUTE, None)
     if previous is not None:
         previous()
 
@@ -89,7 +87,7 @@ def install_task_filed(
             )
 
     stop = factory.on_ticket_events(listener)
-    _installed[factory] = stop
+    setattr(factory, _STOP_ATTRIBUTE, stop)
     return stop
 
 
@@ -134,7 +132,7 @@ def _deliver(
         return
     if not complete:
         # Readers past the cap aren't told now; their poll still shows the change.
-        _logger.info("Task-filed notices reached only the first %d members", ASK_MEMBERS_MAX)
+        _logger.debug("Task-filed notices reached only the first %d members", ASK_MEMBERS_MAX)
     # Without an owner the project is single-user, and its readers share one channel.
     readers: list[str | None] = [] if project.user_id is not None else [None]
     readers.extend(
