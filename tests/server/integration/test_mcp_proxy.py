@@ -333,13 +333,13 @@ async def test_mcp_tools_list_waits_while_a_rollout_moves_the_tunnel(
     assert [tool["name"] for tool in resp.json()["result"]["tools"]] == ["tracker__update"]
 
 
-async def test_a_tool_call_mid_rollout_is_held_for_the_runner_to_resend(
+async def test_a_lookup_mid_rollout_stays_reconnectable(
     client: httpx.AsyncClient,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unsharded, a lookup that misses mid-rollout may still recover, so a runner's
-    tools/call is answered "not started" and resent rather than failed outright."""
+    """Unsharded, a lookup that misses mid-rollout stays reconnectable, which is what
+    lets tools/call answer "not started" for the runner to resend."""
     import omnigent.runner.routing as routing_module
 
     monkeypatch.setattr(helpers_module, "_MCP_RUNNER_RECONNECT_GRACE_S", 0.05)
