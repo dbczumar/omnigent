@@ -1569,6 +1569,26 @@ async def test_two_replicas_have_one_scanner_and_sixty_second_pacing(scan_board,
 
 
 @pytest.mark.asyncio
+async def test_a_scan_tick_says_why_the_boards_it_visited_were_inactive(scan_board, caplog):
+    # A tick that visits boards but finds none active must say which gate shut them.
+    board, clock = scan_board
+    active = board.project()
+    _ticket(board, active, board.role(active, "Engineer"))
+    off = board.project()
+    _ticket(board, off, board.role(off, "Engineer"))
+    board.factory.settings.update(off.id, actor_user_id=OWNER, changes={"enabled": False})
+    await _flush_usage(board)
+    clock.now += 1801
+    with caplog.at_level(logging.INFO, logger="omnigent.factory.board_scan"):
+        await board.worker._board_scan.maybe_scan(leased=True)
+    (tick,) = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Board scan tick")
+    ]
+    assert "2 board keys, 2 visited, 1 active (inactive: 1 factory off);" in tick
+    assert tick.endswith("rotation after the start")
+
+
+@pytest.mark.asyncio
 async def test_each_scan_tick_logs_how_far_it_got(scan_board, caplog):
     # A scan that never reaches a board on a deployment must say why in its logs.
     board, clock = scan_board
