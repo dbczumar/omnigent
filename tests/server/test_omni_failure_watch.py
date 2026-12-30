@@ -2768,6 +2768,125 @@ async def test_a_board_role_with_a_capable_host_starts_as_before(
     assert started == [board.roles.router]
 
 
+def _open_task(board: Any, title: str) -> Any:
+    """Another open task on the board, in the same stage and assigned to the same worker."""
+    return board.tickets.create_ticket(
+        board.project_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=board.ticket.stage_id,
+        labels=[{"key": "assignee", "value": identity_assignee(board.builder)}],
+    )
+
+
+def _asked_tickets(board: Any, tickets: list[Any]) -> list[str]:
+    """The ids of *tickets* that carry a needs-human question right now."""
+    asked = []
+    for ticket in tickets:
+        stored = board.tickets.get_ticket(board.project_id, ticket.id)
+        assert stored is not None
+        if "needs-human" in [label["key"] for label in stored.labels]:
+            asked.append(ticket.id)
+    return asked
+
+
+def _capable_watch(board: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch, clock: list[float]):
+    """A failure watch whose role starts go through the real start, recorded, not launched."""
+    started: list[str] = []
+
+    async def start_identity(_request: Any, _factory: Any, _caller: Any, identity_id: str, **_kw):
+        started.append(identity_id)
+        return {"session_id": f"fresh-{identity_id}"}
+
+    monkeypatch.setattr(identity_sessions, "start_identity_session", start_identity)
+    workers = TicketWorkers(board.app, board.factory)
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        _RecordingDelivery(),
+        start_role=workers.start_role,
+        clock=lambda: clock[0],
+    )
+    return watch, started
+
+
+@pytest.mark.asyncio
+async def test_a_no_host_question_is_raised_once_across_open_tasks_and_passes(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    other = _open_task(board, "Write the changelog")
+    watch, started = _capable_watch(board, db_uri, monkeypatch, [time.time()])
+
+    for _ in range(4):
+        await watch.check_once()
+
+    assert started == []
+    assert len(_asked_tickets(board, [board.ticket, other])) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_no_host_question_survives_a_restart_and_clears_once_a_host_can_run_the_role(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    clock = [time.time()]
+    watch, started = _capable_watch(board, db_uri, monkeypatch, clock)
+    await watch.check_once()
+    assert _asked_tickets(board, [board.ticket]) == [board.ticket.id]
+
+    # A restarted watch reads the question back: it doesn't give the role up for good.
+    _host_reporting(db_uri, _STALE_HOST, harness, True)
+    restarted, started = _capable_watch(board, db_uri, monkeypatch, clock)
+    await restarted.check_once()
+
+    assert started == [board.roles.router]
+    assert _asked_tickets(board, [board.ticket]) == []
+
+
+@pytest.mark.asyncio
+async def test_failed_workers_on_several_tasks_raise_one_question_while_no_host_can_run_the_role(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    harness = CODEX_NATIVE_CODING_AGENT.harness
+    _board_on_harness(db_uri, board.project_id, harness)
+    _host_reporting(db_uri, _STALE_HOST, harness, False)
+    board.conversations.archive_conversation_if_project(
+        board.coordinator, expected_project_id=board.project_id
+    )
+    other = _open_task(board, "Write the changelog")
+    for ticket in (board.ticket, other):
+        worker = _ticket_worker(db_uri, board.project_id, ticket.id, board.builder)
+        board.conversations.set_labels(worker, {LATEST_ACTIVITY_ERROR_LABEL_KEY: "error"})
+    watch, started = _capable_watch(board, db_uri, monkeypatch, [time.time()])
+
+    for _ in range(3):
+        await watch.check_once()
+
+    assert started == []
+    assert len(_asked_tickets(board, [board.ticket, other])) == 1
+
+
 @pytest.mark.asyncio
 async def test_a_board_flag_clears_itself_once_the_role_runs_again_and_leaves_other_work_alone(
     client_for: Any,  # noqa: F811

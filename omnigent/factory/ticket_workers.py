@@ -304,6 +304,17 @@ def _worker_harness(factory: FactoryRuntime, project: Project, role_id: str) -> 
     return saved_worker_harness(project.config)
 
 
+def _role_harness(factory: FactoryRuntime, project: Project, role_id: str) -> str | None:
+    """The harness a board role's start runs: its own harness override, else its worker's."""
+    from omnigent.harness_aliases import canonicalize_harness
+
+    identity = factory.identities.get_identity(project.id, role_id)
+    override = identity.session_overrides.get("harness") if identity is not None else None
+    if isinstance(override, str) and override:
+        return canonicalize_harness(override) or override
+    return _worker_harness(factory, project, role_id)
+
+
 def _task_placement(
     app: Any,
     factory: FactoryRuntime,
@@ -993,7 +1004,7 @@ class TicketWorkers:
         from omnigent.factory.identity_sessions import start_identity_session
         from omnigent.server.auth import LEVEL_MANAGE
 
-        harness = await asyncio.to_thread(_worker_harness, self._factory, project, identity_id)
+        harness = await asyncio.to_thread(_role_harness, self._factory, project, identity_id)
         if await asyncio.to_thread(
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):

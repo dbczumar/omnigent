@@ -136,6 +136,8 @@ URGENT_MAX_RESTARTS = 1
 RESTART_COOLDOWN_S = 5 * 60
 #: A board's coordinator or back office revived this many times within the window is flagged.
 BOARD_REVIVES_PER_WINDOW = 3
+#: The Stuck cause of a board role no connected host can run; its flag doesn't give up the role.
+NO_HOST_CAUSE = "no_host"
 BOARD_REVIVE_WINDOW_S = 60 * 60
 #: A worker counts as stalled after this many stall thresholds without progress.
 STALL_FACTOR = 2
@@ -475,6 +477,8 @@ class FailureWatch:
         self._revive_times: dict[tuple[str, str], list[float]] = {}
         # Board roles that keep stopping: flagged once, and not revived until seen live.
         self._gave_up: set[tuple[str, str]] = set()
+        # Board roles no connected host can run: asked about once, until one can start again.
+        self._no_host_asked: set[tuple[str, str]] = set()
         # Board roles whose revives and flag were read back from their tickets since start.
         self._revives_loaded: set[tuple[str, str]] = set()
         self._owner_scope = owner_scope
@@ -1727,6 +1731,7 @@ class FailureWatch:
             found = assess_worker(session, now=now, last_progress=now, stall_seconds=math.inf)
             if found.health != "dead":
                 self._gave_up.discard(key)
+                self._no_host_asked.discard(key)
                 await self._clear_board_flag(project, identity_id, label, page.items)
                 continue
             await self._load_revives(project, identity_id, session_id, page.items)
@@ -1836,7 +1841,11 @@ class FailureWatch:
                     # The newest flag on a still-Stuck task is the one standing.
                     if newest_stuck and board and marker.get("identity") == identity_id:
                         if has_label(ticket, STUCK_LABEL):
-                            self._gave_up.add(key)
+                            if marker.get("cause") == NO_HOST_CAUSE:
+                                # Not a give-up: a connected host brings the role back.
+                                self._no_host_asked.add(key)
+                            else:
+                                self._gave_up.add(key)
                     newest_stuck = False
                     continue
                 role = marker.get("identity")
@@ -1909,16 +1918,25 @@ class FailureWatch:
                 started = await self._start_role(project, identity_id)
             except NoConnectedHostForRole:
                 # Nothing started, so this try doesn't count against the cap, and the role
-                # isn't marked as having failed to start: a person is asked instead.
+                # isn't marked as having failed to start. A person is asked once, not per try.
                 self._revive_times[key].remove(now)
-                await self._flag_stuck(
-                    project,
-                    ticket,
-                    EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
-                    reason=f"no connected host can run the {label}",
-                    question=f"No connected host can run {label}; connect one or change its host",
-                    marker={"kind": "stuck", "cycle": "board", "identity": identity_id},
-                )
+                if key not in self._no_host_asked:
+                    self._no_host_asked.add(key)
+                    await self._flag_stuck(
+                        project,
+                        ticket,
+                        EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+                        reason=f"no connected host can run the {label}",
+                        question=(
+                            f"No connected host can run {label}; connect one or change its host"
+                        ),
+                        marker={
+                            "kind": "stuck",
+                            "cycle": "board",
+                            "identity": identity_id,
+                            "cause": NO_HOST_CAUSE,
+                        },
+                    )
                 return None
             except Exception:
                 _logger.warning("Failure watch could not start the %s", label, exc_info=True)
@@ -1927,6 +1945,7 @@ class FailureWatch:
             await self._flag_role_down(project, ticket, label, identity_id)
             return None
         self._revived[key] = (now, started)
+        self._no_host_asked.discard(key)
         attempt = len(self._revive_times[key])
         stable_id = hashlib.sha256(
             f"failure-watch-revive-v1:{project.id}:{started}:{attempt}".encode()
