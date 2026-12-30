@@ -336,23 +336,43 @@ def _digest_body(
     )
 
 
-def _report_duty(events: list[TicketEvent], reports_to_requester: bool) -> str:
-    """Trusted text after the fence: the report a placement under another project owes.
+def _report_duty(
+    events: list[TicketEvent],
+    reports_to_requester: bool,
+    finished_under_requester: frozenset[str],
+) -> str:
+    """Trusted text after the fence: the reports a placement under another project owes.
 
-    It sits outside the fence because the fenced ticket text is data, not instructions.
+    It sits outside the fence because the fenced ticket text is data, not instructions. A
+    finish repeats the duty too, since the placement's notice may be long gone by then.
     """
     if not reports_to_requester:
         return ""
-    ids = dict.fromkeys(
+    placed = dict.fromkeys(
         event.ticket_id for event in events if parent_on_another_project(event) is not None
     )
-    if not ids:
-        return ""
-    sends = ", ".join(f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in ids)
-    return (
-        "\n\nThe tickets placed under another project's ticket above report to that project's "
-        f"Lead. Send {sends} when each moves stage, needs a person, or finishes."
-    )
+    # A ticket placed in this same batch already gets the full duty above.
+    finished = [
+        ticket_id
+        for ticket_id in dict.fromkeys(event.ticket_id for event in events)
+        if ticket_id in finished_under_requester and ticket_id not in placed
+    ]
+    duty = ""
+    if placed:
+        sends = ", ".join(f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in placed)
+        duty += (
+            "\n\nThe tickets placed under another project's ticket above report to that project's "
+            f"Lead. Send {sends} when each moves stage, needs a person, or finishes."
+        )
+    if finished:
+        sends = ", ".join(
+            f"project_lead_report(ticket_id=`{ticket_id}`)" for ticket_id in finished
+        )
+        duty += (
+            "\n\nThe ticket(s) placed under another project's ticket above finished. Send "
+            f"{sends} with the finished stage, so that project's Lead hears of it."
+        )
+    return duty
 
 
 # web/src/lib/ticketUpdateMessage.ts reads this digest into chat cards; change both together.
@@ -361,13 +381,15 @@ def ticket_batch_turn(
     names: Mapping[str, str] | None = None,
     *,
     reports_to_requester: bool = False,
+    finished_under_requester: frozenset[str] = frozenset(),
 ) -> str:
     """One digest of *events*: a single notice and fence, grouped by ticket then sender.
 
     *names* maps a session id to its role's name, so each sender is named once. Comments
     are trimmed further until the digest fits the batch size; one that still doesn't
     raises :class:`TicketValueTooLargeError`, so the caller splits it. Set
-    *reports_to_requester* for an agent's board (see :func:`_event_line`).
+    *reports_to_requester* for an agent's board (see :func:`_event_line`), and pass the
+    ids of tickets among *events* that finished under another project's ticket.
     """
     names = names or {}
     limit = DIGEST_TEXT_MAX_CHARS
@@ -379,7 +401,7 @@ def ticket_batch_turn(
                 _DIGEST_SOURCE,
                 _digest_body(events, names, limit, reports_to_requester=reports_to_requester),
             )
-            + _report_duty(events, reports_to_requester)
+            + _report_duty(events, reports_to_requester, finished_under_requester)
         )
         if len(text.encode()) <= BATCH_TEXT_MAX_BYTES or limit == 0:
             break

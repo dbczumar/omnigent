@@ -484,6 +484,16 @@ def _routine_stage(settings: Mapping[str, Any], stage_id: object, previous_stage
     )
 
 
+def _ends_ticket(settings: Mapping[str, Any], event: TicketEvent) -> bool:
+    """Whether *event* moves its ticket into an end stage."""
+    changes = event.payload.get("changes")
+    if event.kind != "updated" or not isinstance(changes, dict):
+        return False
+    stage_id = changes.get("stage_id")
+    stage = project_stages(settings).get(stage_id) if isinstance(stage_id, str) else None
+    return stage is not None and stage.is_complete
+
+
 def _sender_names(roles: Mapping[str, ProjectIdentity]) -> dict[str, str]:
     """Each role's active session, by id, so a digest names its senders."""
     return {role.active_session_id: role.name for role in roles.values() if role.active_session_id}
@@ -1962,6 +1972,7 @@ class FactoryNotifications:
             < self._retry_at.get(self._singleton_retry_key(events[0]), (0, 0.0))[1]
         ):
             return True
+        finished = await self._finished_under_requester(project, events)
         try:
             batch = await to_thread_joined(
                 self._runtime.tickets.reserve_notification_batch,
@@ -1971,6 +1982,7 @@ class FactoryNotifications:
                     events,
                     _sender_names(await asyncio.to_thread(load_roles)),
                     reports_to_requester=is_agent_board(project),
+                    finished_under_requester=finished,
                 ),
                 creation_comments=creation_comments,
             )
@@ -2078,11 +2090,13 @@ class FactoryNotifications:
             return True
         # Names come only from roles this pass already read; a cold pass names senders by session.
         roles = load_roles.read_so_far()
+        finished = await self._finished_under_requester(project, [event])
         try:
             text = ticket_batch_turn(
                 [event],
                 _sender_names(roles) if roles is not None else None,
                 reports_to_requester=is_agent_board(project),
+                finished_under_requester=finished,
             )
         except TicketValueTooLargeError:
             # No digest can hold this event, so retrying would fail on every pass.
@@ -2950,6 +2964,7 @@ class FactoryNotifications:
         ):
             return event, first_comment
         names = _sender_names(roles)
+        finished = await self._finished_under_requester(project, [creation_event, comment_event])
         try:
             batch = await to_thread_joined(
                 self._runtime.tickets.reserve_notification_batch,
@@ -2959,6 +2974,7 @@ class FactoryNotifications:
                     [creation_event, comment_event],
                     names,
                     reports_to_requester=is_agent_board(project),
+                    finished_under_requester=finished,
                 ),
                 creation_comment=True,
             )
@@ -3140,6 +3156,32 @@ class FactoryNotifications:
         author = f"Session `{event.actor.session_id}`"
         turn = comment_turn(ticket, author, text, ASSIGNEE)
         return _Plan([[_Delivery(worker, turn)]], relay=True)
+
+    async def _finished_under_requester(
+        self, project: Project, events: list[TicketEvent]
+    ) -> frozenset[str]:
+        """The tickets among *events* that finished under another project's ticket on this board.
+
+        Only an agent's board reports to a requester, and only a finish needs the lookup.
+        """
+        if not is_agent_board(project):
+            return frozenset()
+        settings = factory_settings(project.config)
+        finishing = {event.ticket_id for event in events if _ends_ticket(settings, event)}
+        if not finishing:
+            return frozenset()
+
+        def placed_under_another_project(ticket_id: str) -> bool:
+            family = self._runtime.tickets.get_family(project.id, ticket_id)
+            parent = family.parent if family is not None else None
+            return parent is not None and parent.project_id != project.id
+
+        placed = await asyncio.to_thread(
+            lambda: [
+                ticket_id for ticket_id in finishing if placed_under_another_project(ticket_id)
+            ]
+        )
+        return frozenset(placed)
 
     def _routine_agent_event(
         self, project: Project, event: TicketEvent, load_roles: _HopRoles

@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.entities import Conversation, Project
@@ -87,6 +87,22 @@ class LeadReport(BaseModel):
         max_length=NOTE_MAX_CHARS,
         description="One or two sentences on what changed, without private detail.",
     )
+    # Agents reach for `message` (the word the other lead tools use), so it's an alias.
+    message: str | None = Field(
+        default=None,
+        max_length=NOTE_MAX_CHARS,
+        description="Another name for `note`; send one of the two, not both.",
+    )
+
+    @model_validator(mode="after")
+    def _one_note(self) -> LeadReport:
+        if self.message is None:
+            return self
+        # Two different notes would be a guess about which one the sender meant.
+        if self.note and self.note != self.message:
+            raise ValueError("send the note once, as `note` or `message`, not two different texts")
+        self.note = self.message
+        return self
 
 
 class LeadMessage(BaseModel):
@@ -118,7 +134,8 @@ _SCHEMAS = [
             "For an agent's Lead: report progress on one of your tickets that another "
             "project placed under its own ticket. Send one when the ticket moves stage, "
             "needs a person, or finishes. The report goes to that project's Lead, naming "
-            "both tickets, the stage and whether a person is needed, with your short note."
+            "both tickets, the stage and whether a person is needed, with your short note "
+            "in `note` (`message` works too)."
         ),
         "inputSchema": LeadReport.model_json_schema(),
     },
