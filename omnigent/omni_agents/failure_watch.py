@@ -471,8 +471,10 @@ def _event_id(ticket: Ticket, cycle: Cycle, what: str) -> str:
     ).hex
 
 
-def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int) -> str:
+def _stable_id(ticket: Ticket, cycle: Cycle, attempt: int, what: str = "") -> str:
     seed = f"failure-watch-v1:{ticket.project_id}:{ticket.id}:{cycle.key}:{attempt}"
+    if what:
+        seed = f"{seed}:{what}"
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -1960,6 +1962,8 @@ class FailureWatch:
             and role != roles.router
             and await self._move_worker(project, ticket, role, worker, found, cycle, attempt)
         ):
+            if worker.git_branch is not None:
+                await self._work_lost(workspace, project, roles, ticket, worker, cycle, attempt)
             return
         coordinator = await self._coordinator(project, roles, worker)
         reference = _reference(ticket)
@@ -2052,6 +2056,60 @@ class FailureWatch:
             },
         )
         return True
+
+    async def _work_lost(
+        self,
+        workspace: int,
+        project: Project,
+        roles: Roles,
+        ticket: Ticket,
+        worker: Conversation,
+        cycle: Cycle,
+        attempt: int,
+    ) -> None:
+        """Say the moved worker's branch stayed on its old host, out of the new worker's reach.
+
+        The new worker starts on a fresh branch and can't reach the old host's worktree, so
+        this is posted on the ticket and to the coordinator, not left to be found later.
+        """
+        branch = worker.git_branch
+        assert branch is not None
+        old_host = worker.host_id or "unknown"
+        actor = EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID)
+        await self._record(
+            ticket,
+            cycle,
+            f"lost:{attempt}",
+            f"Work may be lost: branch `{branch}` stayed on host {old_host}. Commits on it "
+            "that were never pushed can't be reached from the new worker, which starts over.",
+            actor,
+        )
+        coordinator = await self._coordinator(project, roles, worker)
+        if coordinator is None:
+            return
+        text = (
+            f"{watch_notice_header('Work may be lost')}\n"
+            f"The worker on {_reference(ticket)} was moved off host {old_host}. Its branch "
+            f"`{branch}` stayed there, so commits on it that were never pushed can't be reached. "
+            "A fresh worker starts over on the ticket."
+        )
+        try:
+            await self._delivery.deliver(
+                coordinator,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=_stable_id(ticket, cycle, attempt, "lost"),
+                    text=text,
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning(
+                "Failure watch could not tell the coordinator of lost work", exc_info=True
+            )
 
     async def _keep_board_roles(
         self,
