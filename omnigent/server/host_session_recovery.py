@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -17,6 +18,7 @@ from omnigent.entities import (
     FunctionCallOutputData,
 )
 from omnigent.server.feature_flags import DeploymentGate, deployment_gate_enabled
+from omnigent.server.host_placement import HOST_LOAD_STALE_S, OVERLOADED_LOAD_SCORE, load_score
 from omnigent.server.runner_session_init import SESSION_HANDSHAKE_DEADLINE_S
 from omnigent.server.schemas import ErrorDetail
 from omnigent.session_recovery import (
@@ -57,6 +59,12 @@ _REASK_PROMPT = (
 )
 # How far back to look for the cut call; a parked question is the turn's last call.
 _REASK_SCAN_ITEMS = 50
+# A restart resumes its cut sessions together, and each resumed pane starts its own tools,
+# so while the host's load is at the placement overload line a resume waits for it to drop.
+# The wait is shared by one recovery pass and capped, so a host that stays hot only delays
+# its sessions, never strands them.
+RECOVERY_LOAD_POLL_S = 15.0
+RECOVERY_LOAD_WAIT_MAX_S = 600.0
 
 
 def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
@@ -429,6 +437,7 @@ class HostSessionRecoverer:
             await self.retire_disabled(connection)
             return
         after = None
+        load_wait = [RECOVERY_LOAD_WAIT_MAX_S]
         while self.hosts.get(connection.host_id) is connection:
             ids = await asyncio.to_thread(
                 self.store.list_host_conversation_ids, connection.host_id, after=after
@@ -437,7 +446,9 @@ class HostSessionRecoverer:
                 if self.hosts.get(connection.host_id) is not connection:
                     return
                 try:
-                    await self._recover_session(connection, session_id, live_runners)
+                    await self._recover_session(
+                        connection, session_id, live_runners, load_wait=load_wait
+                    )
                 except Exception:
                     _logger.exception("Host session recovery failed for %s", session_id)
             if len(ids) < 32:
@@ -495,8 +506,40 @@ class HostSessionRecoverer:
             )
         return await asyncio.to_thread(self.store.get_conversation, conv.id)
 
+    async def _wait_for_load_headroom(
+        self, connection: HostConnection, load_wait: list[float]
+    ) -> bool:
+        """Wait while the host's fresh load is at or over the overload line.
+
+        :param connection: The recovering host's connection.
+        :param load_wait: Seconds of waiting left in this recovery pass, as one shared
+            element, e.g. ``[600.0]``; each wait is taken off it.
+        :returns: ``False`` when the connection was replaced while waiting.
+        """
+        while load_wait[0] > 0:
+            if self.hosts.get(connection.host_id) is not connection:
+                return False
+            loaded_at = getattr(connection, "host_load_at", None)
+            score = load_score(getattr(connection, "host_load", None))
+            if (
+                loaded_at is None
+                or time.time() - loaded_at > HOST_LOAD_STALE_S
+                or score is None
+                or score < OVERLOADED_LOAD_SCORE
+            ):
+                break
+            pause = min(RECOVERY_LOAD_POLL_S, load_wait[0])
+            await asyncio.sleep(pause)
+            load_wait[0] -= pause
+        return self.hosts.get(connection.host_id) is connection
+
     async def _recover_session(
-        self, connection: HostConnection, session_id: str, live_runners: list[str]
+        self,
+        connection: HostConnection,
+        session_id: str,
+        live_runners: list[str],
+        *,
+        load_wait: list[float] | None = None,
     ) -> None:
         from omnigent.server.child_session_recovery import _restorable
         from omnigent.server.routes.sessions import (
@@ -602,6 +645,8 @@ class HostSessionRecoverer:
             recovery = await asyncio.to_thread(self.store.get_session_recovery, session_id)
             if recovery is None or recovery.phase != "pending":
                 return
+        if load_wait is not None and not await self._wait_for_load_headroom(connection, load_wait):
+            return
         now = now_epoch()
         if recovery.retry_at > now:
             return

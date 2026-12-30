@@ -27,9 +27,10 @@ from omnigent.host.frames import (
     HostLaunchRunnerFrame,
     decode_host_frame,
 )
+from omnigent.host.host_load import HostLoad
 from omnigent.runner.identity import token_bound_runner_id
 from omnigent.runtime import pending_elicitations
-from omnigent.server import session_live_state
+from omnigent.server import host_session_recovery, session_live_state
 from omnigent.server.host_session_recovery import (
     HostSessionRecoverer,
     record_turn,
@@ -1340,3 +1341,92 @@ async def test_refused_launch_fails_the_queued_input_and_is_not_retried(recovery
         assert restarted.submitted == []
     finally:
         await restarted.inputs.shutdown()
+
+
+def _overloaded(connection: Any, load1: float, *, at: float | None = None) -> None:
+    import time
+
+    connection.host_load = HostLoad(load1=load1, cpu_count=8)
+    connection.host_load_at = time.time() if at is None else at
+
+
+@pytest.mark.asyncio
+async def test_a_resume_waits_while_its_host_is_overloaded(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart's resumes would pile onto a saturated host, so each waits for headroom."""
+    _overloaded(recovery.connection, 40.0)
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        assert recovery.launch.await_count == 0
+        _overloaded(recovery.connection, 8.0)
+
+    monkeypatch.setattr(host_session_recovery.asyncio, "sleep", pause)
+    await recovery.service.recover(recovery.connection, [])
+    assert pauses == [host_session_recovery.RECOVERY_LOAD_POLL_S]
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_stays_hot_only_delays_its_resumes(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr(host_session_recovery.asyncio, "sleep", pause)
+    await recovery.service.recover(recovery.connection, [])
+    assert sum(pauses) == host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_load_wait_is_shared_by_one_recovery_pass(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    monkeypatch.setattr(host_session_recovery.asyncio, "sleep", AsyncMock())
+    budget = [host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S]
+    assert await recovery.service._wait_for_load_headroom(recovery.connection, budget)
+    assert budget == [0.0]
+    assert await recovery.service._wait_for_load_headroom(recovery.connection, budget)
+    host_session_recovery.asyncio.sleep.assert_awaited()
+    assert host_session_recovery.asyncio.sleep.await_count == int(
+        host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S / host_session_recovery.RECOVERY_LOAD_POLL_S
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "unknown", "under_the_line"])
+async def test_a_resume_does_not_wait_without_a_fresh_overload(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    if case == "stale":
+        _overloaded(recovery.connection, 40.0, at=1.0)
+    elif case == "under_the_line":
+        _overloaded(recovery.connection, 15.9)
+    sleep = AsyncMock()
+    monkeypatch.setattr(host_session_recovery.asyncio, "sleep", sleep)
+    await recovery.service.recover(recovery.connection, [])
+    sleep.assert_not_awaited()
+    recovery.launch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_connection_ends_the_load_wait(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overloaded(recovery.connection, 40.0)
+    service = recovery.service
+
+    async def pause(_seconds: float) -> None:
+        service.hosts.get = lambda _: object()
+
+    monkeypatch.setattr(host_session_recovery.asyncio, "sleep", pause)
+    await service.recover(recovery.connection, [])
+    recovery.launch.assert_not_awaited()
