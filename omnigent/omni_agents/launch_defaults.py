@@ -273,6 +273,12 @@ _REFUSED_MODEL = re.compile(r"\b(?:[a-z0-9_]+\.)*claude-[a-z0-9-]*[a-z0-9]", re.
 _MODEL_FAMILIES = frozenset(_FAMILY_RANK)
 
 
+def refused_budget(text: str | None) -> str | None:
+    """The budget a gateway refusal names, e.g. ``"shared"``, or ``None`` when it names none."""
+    found = _REFUSED_BUDGET.search(text or "")
+    return (found.group("quoted") or found.group("bare")) if found else None
+
+
 def _budget_token(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
