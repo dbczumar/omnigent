@@ -79,6 +79,7 @@ import { TerminalSplitControls } from "./TerminalSplitControls";
 import { ViewModeMenuItems, ViewModeToggle } from "./ViewModeToggle";
 import { useChatPaneViewToggleHost } from "./chatPaneToolbarHost";
 import { SidebarOpenButton } from "./SidebarOpenButton";
+import { HeaderLandingMenu } from "./HeaderHarnessMenu";
 import {
   MobileHeaderButton,
   MobileHeaderButtonGroup,
@@ -469,6 +470,9 @@ export function ChatHeader({
   const offeredHarnessEntry = useHeaderHarnessEntry(conversationId ?? null);
   // A phone's agent chat keeps its bar for the agent's name: the harness menu opens from ⋯.
   const harnessEntry = isMobile && agentChat ? offeredHarnessEntry : null;
+  // So does an agent's empty chat, from a ⋯ of its own.
+  const landingHarnessEntry = isMobile && !conversationId ? offeredHarnessEntry : null;
+  const harnessInMenu = (isMobile && agentChat) || landingHarnessEntry !== null;
   const threadAgent = useOmniAgent(isChildSession || pending ? null : agentThreadId);
   // An agent chat's Share shares the agent, on its project's share form; Omni can't be shared.
   const shareableAgent =
@@ -892,10 +896,9 @@ export function ChatHeader({
             sessionId={conversationId ?? null}
             // The agent's bar's tighter gaps, so its name keeps the room.
             className={cn(
-              agentChat && "max-md:gap-1",
+              (agentChat || landingHarnessEntry) && "max-md:gap-1",
               // Still mounted, as the anchor the menu opens from, but takes no room.
-              isMobile &&
-                agentChat &&
+              harnessInMenu &&
                 "relative [&>[data-header-harness]]:invisible [&>[data-header-harness]]:absolute [&>[data-header-harness]]:right-0 [&>[data-header-harness]]:bottom-0 [&>[data-header-harness]]:size-0 [&>[data-header-harness]]:overflow-hidden",
             )}
           />
@@ -1143,6 +1146,7 @@ export function ChatHeader({
           <MobileAgentTasksButton waiting={rightPanelWaiting} onClick={onOpenAgentTasks} />
         )}
         {isMobile && !conversationId && <MobileHeaderActionsSlot />}
+        {landingHarnessEntry && <HeaderLandingMenu harnessEntry={landingHarnessEntry} />}
         {/* Mobile-only session-actions kebab, rightmost in the cluster. Same
             menu the desktop breadcrumb hangs off its title. */}
         {isMobile && conversationMenu}
