@@ -20,11 +20,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from omnigent.build_commit import running_build_commit
+from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.stages import CANCELLED, project_stages
 from omnigent.factory.stall import WAITING_LABEL, DeployWait, wait_deploy
 from omnigent.factory.ticket_outputs import PULL_REQUEST_OUTPUT, linked_pull_requests
 from omnigent.factory.ticket_store import parse_id
+from omnigent.factory.tickets import LABELS_MAX
 from omnigent.server import github_pr_status
 
 if TYPE_CHECKING:
@@ -163,7 +165,10 @@ async def hold_for_deploy(
         None,
     )
     if found is None:
-        if waiting is not None and wait_deploy(waiting) is not None:
+        sets_waiting = any(
+            label.get("key") == WAITING_LABEL for label in arguments.get("add_labels", ())
+        )
+        if waiting is not None and wait_deploy(waiting) is not None and not sets_waiting:
             removed = [*arguments.get("remove_labels", ()), WAITING_LABEL]
             return {**arguments, "remove_labels": list(dict.fromkeys(removed))}, None
         return arguments, None
@@ -171,6 +176,12 @@ async def hold_for_deploy(
     added = [
         label for label in arguments.get("add_labels", ()) if label.get("key") != WAITING_LABEL
     ]
+    if len(added) >= LABELS_MAX:
+        raise OmnigentError(
+            f"Not moved to {stage}: waiting on a deployed check, and this update already adds "
+            f"{LABELS_MAX} labels, so there's no room for the wait. Add fewer labels.",
+            code=ErrorCode.INVALID_INPUT,
+        )
     held["add_labels"] = [*added, {"key": WAITING_LABEL, "value": found.value}]
     held["remove_labels"] = [
         key for key in arguments.get("remove_labels", ()) if key != WAITING_LABEL

@@ -182,3 +182,42 @@ async def test_a_merge_the_app_isnt_built_from_never_holds_done(
     assert not called["isError"], called
     assert "held" not in json.loads(called["result"]["output"])
     assert _stage(board, project, ticket) == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_done_that_sets_its_own_wait_keeps_it(
+    scan_board, github, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    board, _clock = scan_board
+    project = board.project()
+    role = board.role(project, "Engineer")
+    ticket = _ticket(board, project, role)
+    worker_session = board.conversations.get_conversation(role.active_session_id)
+    assert worker_session is not None
+    stale = f"on a deployed check of dbczumar/omnigent@{MERGE[:12]}"
+    tickets.update_ticket(
+        board.factory,
+        board.agent(project, role.active_session_id),
+        ticket["id"],
+        add_labels=[{"key": WAITING_LABEL, "value": stale}],
+    )
+    monkeypatch.setattr(deploy_hold, "running_build_commit", lambda: ELSEWHERE)
+    app = SimpleNamespace(
+        state=SimpleNamespace(factory_github_transport=httpx.MockTransport(_GitHub()))
+    )
+    request = Request({"type": "http", "app": app, "headers": []})
+    own = f"on a deployed check of dbczumar/omnigent@{ELSEWHERE[:12]}"
+    called = await FactoryTools(board.factory).call(
+        worker_session,
+        "ticket_update",
+        {
+            "ticket_id": ticket["id"],
+            "stage_id": "done",
+            "add_labels": [{"key": WAITING_LABEL, "value": own}],
+        },
+        None,
+        request=request,
+    )
+    assert not called["isError"], called
+    assert _stage(board, project, ticket) == "done"
+    assert _labels(board, project, ticket)[WAITING_LABEL] == own
