@@ -352,7 +352,10 @@ def _sub_task_lines(factory: FactoryRuntime, board: Project, task: Ticket) -> li
             where = f" ({stage.name})" if stage is not None else ""
         else:
             where = " (on another board)"
-        lines.append(f"- T-{child.number}: {child.title}{where}")
+        lines.append(
+            f"- T-{child.number} (project_id {ref.project_id}, ticket_id {ref.ticket_id}): "
+            f"{child.title}{where}"
+        )
     return lines
 
 
@@ -396,7 +399,12 @@ def project_lead_brief(
             f"There's a new ask about the agent's task T-{task.number}, which this project "
             "realizes. Act on it as this project's Lead.",
         ]
-    lines += ["", fenced_data("TASK", "The task's title", task.title, max_chars=_NAME_MAX_CHARS)]
+    lines += [
+        "",
+        fenced_data("TASK", "The task's title", task.title, max_chars=_NAME_MAX_CHARS),
+        f"Read the task and its sub-tasks with project_board_read (get or comments): the "
+        f"task is project_id {board.id}, ticket_id {task.id}.",
+    ]
     if handoff and handoff.strip():
         lines += [
             "",
