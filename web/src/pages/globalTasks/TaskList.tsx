@@ -25,6 +25,7 @@ import {
 } from "@/lib/globalTasksApi";
 import { useNavigate } from "@/lib/routing";
 import { cn } from "@/lib/utils";
+import { ABBREVIATION_END } from "@/lib/sentences";
 import { AgentMark } from "@/pages/globalTasks/AgentMark";
 import { AnswerInPlace } from "@/pages/globalTasks/AnswerInPlace";
 import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
@@ -427,9 +428,6 @@ export function questionSentence(text: string): string {
   }
   return source;
 }
-
-// "e.g. Lodash" or "vs. Yarn" doesn't end a sentence.
-const ABBREVIATION_END = /(\b[a-z]\.[a-z]\.|\b(?:etc|vs|cf|approx)\.)$/i;
 
 /** A task realized through a project links to its page; the nav calls it a project. */
 function ProjectLink({

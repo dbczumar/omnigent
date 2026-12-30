@@ -390,6 +390,74 @@ def test_a_row_with_no_category_gives_the_title_the_room_and_agents_stay_aligned
         page.screenshot(path=str(Path(shots) / "tasks-page-title-room.png"))
 
 
+def _seed_needs_you_ask(base_url: str, db_uri: str, question: str) -> str:
+    """Files a ticket for this user, raises an agent's ask on it, and returns its title.
+
+    ``question`` may name the user as ``{me}``, as an ask routed to them does.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    title = f"Merge the fix {suffix}"
+    board = _board(base_url, f"merge-{suffix}")
+    asked = _post(base_url, f"/v1/projects/{board}/tickets", {"title": title})
+    me = str(asked["requested_by"])
+    ask = Ask(QUESTION, (me,), question.format(me=me))
+    SqlAlchemyProjectTicketStore(db_uri).edit_ticket(
+        board,
+        str(asked["id"]),
+        actor=EventActor(user_id=me, session_id=uuid.uuid4().hex),
+        edit=lambda _project, ticket, _event: TicketChange(
+            labels=[*ticket.labels, {"key": "needs-human", "value": "merge"}],
+            events=[(ASK_EVENT, ask.payload())],
+        ),
+    )
+    return title
+
+
+_MERGE_QUESTION = "Nothing has been merged or pushed. @{me} Do you approve merging the branch?"
+
+
+def _merge_card_text(title: str) -> re.Pattern[str]:
+    """A Needs you card's whole text: its title, time, the asking sentence, and Reply.
+
+    The card shows only the sentence that asks, so the lead-up is left to the task.
+    """
+    # The parts sit in flex items, so their text meets without a space.
+    return re.compile(
+        rf"^\s*{re.escape(title)}\s*\d{{1,2}}:\d{{2}}\s*[AP]M\s*"
+        r"Do you approve merging the branch\?\s*Reply\s*$"
+    )
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-desktop.png"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_needs_you_drops_a_mention_that_starts_a_sentence(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = board_server
+    title = _seed_needs_you_ask(base_url, db_uri, _MERGE_QUESTION)
+    page.goto(f"{base_url}/inbox")
+    needs_you = page.get_by_test_id("global-tasks-needs-you")
+    card = needs_you.locator('[data-testid^="global-task-"]', has_text=title)
+    expect(card).to_have_text(_merge_card_text(title), timeout=60_000)
+    if shots := os.environ.get("NEEDS_YOU_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "needs-you-phone.png"))
+
+
 @_DESKTOP
 @pytest.mark.timeout(300)
 def test_a_task_with_sub_tasks_shows_its_count_and_opens_them_underneath(
