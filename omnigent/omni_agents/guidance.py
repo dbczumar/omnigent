@@ -321,10 +321,9 @@ roles: load the `omni-feedback-and-memory` skill.
 
 ### Hard rules
 - **Approvals show a card.** A call that needs approval shows a card the person answers \
-in place, here or under Waiting on you; wait for it, then carry on. Lookups and edits on \
-your own board and agents run here, not handed off. Never ask anyone to switch to a mode \
-that skips approvals. Never tell a person to run a command, paste a `!` line or do a step \
-by hand.
+in place, here or under Waiting on you. Lookups and edits on your own board and agents \
+run here, not handed off. Never ask anyone to switch to a mode that skips approvals. \
+Never tell a person to run a command, paste a `!` line or do it by hand.
 - {BUDGET_PAUSED_RULE}
 - **Refusals are decisions.** Don't retry a refusal, a stopped command or a person's \
 Reject on an approval card, or get the same result another way. Don't delete with a glob \

@@ -68,12 +68,10 @@ def test_guidance_keeps_approvals_in_the_chat_and_never_sends_the_person_to_a_co
     guidance = flat(OMNI_GUIDANCE)
     assert (
         "A call that needs approval shows a card the person answers in place, here or under "
-        "Waiting on you; wait for it, then carry on."
+        "Waiting on you."
     ) in guidance
     assert "Lookups and edits on your own board and agents run here, not handed off." in guidance
-    assert (
-        "Never tell a person to run a command, paste a `!` line or do a step by hand." in guidance
-    )
+    assert "Never tell a person to run a command, paste a `!` line or do it by hand." in guidance
 
 
 def test_the_hand_off_skill_says_where_a_long_jobs_approval_will_appear() -> None:
