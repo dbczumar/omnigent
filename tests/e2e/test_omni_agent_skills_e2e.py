@@ -190,26 +190,25 @@ async def test_a_chats_reply_beside_the_save_card_says_only_what_the_skill_does(
     await ask(
         "omni_skill_write",
         name="review-mysql-migrations",
-        description="Checklist for reviewing MySQL migrations.",
+        description="Checklist for reviewing MySQL migrations",
         instructions=TAUGHT,
     )
     await ask("omni_skill_write", name="review-mysql-migrations", instructions=TAUGHT + "3.\n")
+    await ask(
+        "omni_skill_write",
+        name="review-mysql-migrations",
+        description="Use when a migration adds an index?",
+    )
     await ask("omni_skill_delete", name="review-mysql-migrations")
     _record([{"replies": replies}])
 
-    save, edit, delete = replies.values()
-    assert save == (
-        "The skill `review-mysql-migrations`, for everyone who uses this agent: "
-        "Checklist for reviewing MySQL migrations."
-    )
-    assert (
-        edit
-        == "This updates the skill `review-mysql-migrations` for everyone who uses this agent."
-    )
-    assert (
-        delete
-        == "This removes the skill `review-mysql-migrations` for everyone who uses this agent."
-    )
+    everyone = "the skill `review-mysql-migrations` for everyone who uses this agent"
+    assert list(replies.values()) == [
+        f"This adds {everyone}: Checklist for reviewing MySQL migrations.",
+        f"This updates {everyone}.",
+        f"This updates {everyone}: Use when a migration adds an index?",
+        f"This removes {everyone}.",
+    ]
     for reply in replies.values():
         assert "\n" not in reply
         assert not [w for w in _PENDING_WORDS if re.search(rf"\b{w}\b", reply, re.I)], reply

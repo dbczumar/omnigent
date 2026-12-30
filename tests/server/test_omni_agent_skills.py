@@ -613,7 +613,7 @@ async def test_the_mandate_never_names_a_skill_so_a_discard_or_delete_leaves_no_
     agent_id, session = await _first_chat(client, db_uri)
     factory = client._transport.app.state.factory
     assert "Never name a skill in the mandate" in SKILLS_GUIDANCE
-    assert "never whether it's saved" in SKILLS_GUIDANCE
+    assert "Tell them with the tool's one-line `reply`" in SKILLS_GUIDANCE
 
     failed, made = await _call(
         client,

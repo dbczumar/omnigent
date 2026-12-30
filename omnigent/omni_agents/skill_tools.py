@@ -28,6 +28,7 @@ from omnigent.omni_agents.mandate_edits import level_role
 from omnigent.omni_agents.scope import ActingFor, acting_for, front_lead_scope
 from omnigent.omni_agents.skills import (
     DESCRIPTION_MAX_CHARS,
+    INDEX_DESCRIPTION_MAX_CHARS,
     NOT_YOURS_SKILL,
     SKILL_NAME_MAX_CHARS,
     SKILLS_GUIDANCE,
@@ -72,21 +73,25 @@ NO_ACCESS_SKILL = (
 )
 
 
-def _chat_reply(change: SkillChange, *, delete: bool) -> str:
+def _chat_reply(change: SkillChange, *, delete: bool, exists: bool) -> str:
     """The one line a chat replies with beside the save card.
 
     The card asks for the person's OK and then shows their answer, so this line says only
     what the skill does: a line about its pending state would contradict the card once
     it's answered.
     """
+    everyone = f"the skill `{change.name}` for everyone who uses this agent"
     if delete:
-        return f"This removes the skill `{change.name}` for everyone who uses this agent."
-    if change.description:
-        return (
-            f"The skill `{change.name}`, for everyone who uses this agent: "
-            f"{change.description.rstrip('.')}."
-        )
-    return f"This updates the skill `{change.name}` for everyone who uses this agent."
+        return f"This removes {everyone}."
+    line = f"This {'updates' if exists else 'adds'} {everyone}"
+    if not change.description:
+        return line + "."
+    description = change.description
+    if len(description) > INDEX_DESCRIPTION_MAX_CHARS:
+        description = description[: INDEX_DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+    if description[-1] not in ".!?…":
+        description += "."
+    return f"{line}: {description}"
 
 
 class SkillSource(BaseModel):
@@ -138,7 +143,7 @@ _SCHEMAS = [
             "what changes. `files` adds or replaces scripts and reference files in its "
             "folder, and null removes one. In a person's chat, or on a task someone asked "
             "for, the change waits for that person's OK; on a task, a `source` shares it "
-            "at once. In a chat, reply with the result's `reply` line: the card shows the OK."
+            "at once. Tell them with the result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -175,7 +180,8 @@ _SCHEMAS = [
         "name": DELETE_TOOL,
         "description": (
             "Delete one of this agent's skills. It's gone: there's no history. In a "
-            "person's chat, or on a task, it waits for that person's OK."
+            "person's chat, or on a task, it waits for that person's OK. Tell them with the "
+            "result's one-line `reply`."
         ),
         "inputSchema": {
             "type": "object",
@@ -280,7 +286,11 @@ class OmniSkillTools:
                     "save": pending.id,
                     "name": change.name,
                     "ask": save_block(project_id, pending.id),
-                    "reply": _chat_reply(change, delete=delete),
+                    "reply": _chat_reply(
+                        change,
+                        delete=delete,
+                        exists=read_skill(self._factory, project_id, change.name) is not None,
+                    ),
                 }
             )
         project = self._factory.project(project_id, refresh_gate=False)
