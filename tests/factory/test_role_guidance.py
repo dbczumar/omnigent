@@ -740,8 +740,9 @@ def test_the_back_office_decides_and_files_and_the_coordinator_bounces_misfiled_
     assert WORKER_CONFLICTS_SECTION not in text
     assert COORDINATOR_SECTION not in text
     flat = _flat(text)
-    for step in ("identity_create", "ticket_child_place", "project_ticket_file", "needs-human"):
+    for step in ("identity_create", "project_ticket_file", "needs-human"):
         assert step in flat
+    assert "filed under this task in that same call" in flat
     assert "Never do the work yourself" in flat
     plain = for_session(back_office, router_id=LEAD_IDENTITY_UUID)
     assert BACK_OFFICE_SECTION not in plain

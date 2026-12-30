@@ -435,6 +435,7 @@ class TicketCreateRequest(TicketWriteRequest):
     follow_up_for: Literal["source_owner", "caller"] | None = None
     external_ref: str | None = None
     priority: str | None = None
+    parent_ticket_id: Annotated[str | None, Field(min_length=1, max_length=64)] = None
 
 
 class TicketUpdateRequest(TicketWriteRequest):

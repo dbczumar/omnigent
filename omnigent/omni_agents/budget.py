@@ -381,7 +381,7 @@ def ensure_item(factory: FactoryRuntime, project: Project, budget: Budget) -> Ti
             managers = []
         responders = list(dict.fromkeys([owner, *managers]))[:ASK_RESPONDERS_MAX]
         stages = project_stages(factory_settings(project.config))
-        ticket, events = factory.tickets.create_ticket_recording(
+        ticket, events, _ = factory.tickets.create_ticket_recording(
             project.id,
             title=_title(budget),
             description=_description(budget),
