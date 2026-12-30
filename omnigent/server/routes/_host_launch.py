@@ -244,6 +244,23 @@ def host_liveness_ttl_s() -> int | None:
     return resolve_host_liveness_window_s(_host_liveness_ttl_resolver)
 
 
+FALLBACK_HOST_IDS_ENV_VAR = "OMNIGENT_FALLBACK_HOST_IDS"
+
+
+def fallback_host_ids() -> frozenset[str]:
+    """Host ids the deployment marks fallback-only, read from ``OMNIGENT_FALLBACK_HOST_IDS``.
+
+    A fallback-only host is never the default a new chat or landing picks while any
+    other host is online; the user can still choose it explicitly. The setting is a
+    comma-separated list of host ids, e.g. ``"host_a1b2c3d4,host_e5f6a7b8"``, read on
+    each call so an env change takes effect on the next host listing.
+
+    :returns: The marked host ids; empty when unset.
+    """
+    raw = os.environ.get(FALLBACK_HOST_IDS_ENV_VAR, "")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
 def host_absent_error(
     host: Host, *, sharded: bool | None = None, ttl_s: int | None = None
 ) -> OmnigentError:
