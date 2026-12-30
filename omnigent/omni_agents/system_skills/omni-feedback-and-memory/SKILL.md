@@ -15,7 +15,7 @@ An ongoing job ("from now on, keep my PRs moving", "be my on-call bot") is a job
 - When the tool says the mandate is over its target, tidy it before adding more: merge rules that overlap and move the rest into memory.
 
 ## Changing your roles
-- Add or change a role yourself with `identity_create` or `identity_update`; it needs no one's approval. Check `identity_list` first, to reuse a role that fits.
+- Add or change a role yourself with `identity_create` or `identity_update`; it needs no one's approval. Check `identity_list` first, to reuse a role that fits. Work any agent might ask for goes to a specialist agent instead, as the back office decides.
 - Managers see each change and can undo it, so say what you changed and why.
 - After you change your mandate or a role's instructions, message each running coordinator it affects to re-read its instructions with `project_get`. Some harnesses only pick up the new text at their next launch.
 

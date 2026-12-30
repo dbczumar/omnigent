@@ -43,6 +43,7 @@ from omnigent.factory.ticket_store import (
 from omnigent.factory.ticket_workers import (
     STRANDED_AFTER_SECONDS,
     TICKET_WORKER_LABEL_KEY,
+    NoConnectedHostForRole,
     TicketWorkers,
 )
 from omnigent.factory.tickets import event_view
@@ -54,6 +55,9 @@ from omnigent.omni_agents.failure_watch import (
     BOARD_REVIVES_PER_WINDOW,
     FAILURE_WATCH_AGENT_ID,
     HAND_OFF_RETRY_SECONDS,
+    LEAD_BACKLOG_S,
+    LEAD_REWAKE_S,
+    LEAD_WAKE_GRACE_S,
     MARKER_KEY,
     MAX_RESTARTS,
     RESTART_COOLDOWN_S,
@@ -2534,7 +2538,9 @@ async def test_a_retry_reply_to_a_budget_stop_restarts_the_work_on_the_model_it_
 
     await reply("The model budget is back now, please retry.")
     await watch.check_once()
-    assert label(STUCK_LABEL) is None and label("needs-human") is None
+    # The ask is answered, but the task reads Stuck until its worker runs again.
+    assert label(STUCK_LABEL) == "Retrying, not running yet: model error (budget)"
+    assert label("needs-human") is None
     assert "Trying it again, as asked." in _ticket_texts(ctx)
     session = ctx.conversations.get_conversation(ctx.worker)
     assert session is not None
@@ -2544,17 +2550,72 @@ async def test_a_retry_reply_to_a_budget_stop_restarts_the_work_on_the_model_it_
     await watch.check_once()
     # One restart, not a second flag for the error it already showed.
     assert len(delivery.sent) == 1 and "try 1 of" in delivery.sent[0][1].text
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Retrying, not running yet: model error (budget)"
+
+    # Up again, and a person comments: still no turn, so still Stuck.
+    for key in _BUDGET_FAILURE:
+        ctx.conversations.delete_label(ctx.worker, key)
+    await reply("Thanks, keep me posted.")
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Retrying, not running yet: model error (budget)"
+
+    # The restarted worker takes a turn: only now is it not stuck.
+    clock[0] += 1
+    _say(ctx.conversations, ctx.worker, "assistant")
+    await watch.check_once()
     assert label(STUCK_LABEL) is None
+    assert "Not stuck: the worker is running again." in _ticket_texts(ctx)
 
     # Nothing is left to retry, and the earlier reply doesn't retry a later stop.
     assert not await watch.retry_stopped_work(
         SqlAlchemyProjectStore(db_uri).get(ctx.project_id, user_id=ALICE), ctx.ticket
     )
+    ctx.conversations.set_labels(ctx.worker, _BUDGET_FAILURE)
     clock[0] += RESTART_COOLDOWN_S + 1
     await watch.check_once()
     assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
     await watch.check_once()
     assert label(STUCK_LABEL) is not None and len(delivery.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retried_worker_that_fails_again_is_flagged_and_asked_about_afresh(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker, model_override="claude-opus-5-5", label_updates=_BUDGET_FAILURE
+    )
+    clock = [time.time() + 120]
+    delivery = _RecordingDelivery()
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+
+    def label(key: str) -> str | None:
+        stored = ctx.tickets.get_ticket(ctx.project_id, ctx.ticket.id)
+        assert stored is not None
+        return label_value(stored, key)
+
+    await watch.check_once()
+    answered = await ctx.client.post(
+        f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}/comments",
+        json={"text": "Please retry."},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await watch.check_once()
+    await watch.check_once()
+    assert len(delivery.sent) == 1
+    # Restarted but not running: Stuck stays, with the reason.
+    assert label(STUCK_LABEL) == "Retrying, not running yet: model error (budget)"
+
+    # The restart met the same error: flagged again, with a new ask.
+    clock[0] += RESTART_COOLDOWN_S + 1
+    await watch.check_once()
+    assert label(STUCK_LABEL) == "Work on it stopped: model error (budget)"
+    assert label("needs-human") is not None and 'reply "retry"' in label("needs-human")
+    assert len(delivery.sent) == 1
 
 
 @pytest.mark.asyncio
@@ -2584,6 +2645,95 @@ async def test_a_retry_keeps_a_model_the_person_picked_after_the_fallback(
     # The fallback is spent either way, so a later refusal may fall back again.
     assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
     assert BUDGET_FALLBACK_TARGET_LABEL_KEY not in session.labels
+
+
+@pytest.mark.asyncio
+async def test_a_retry_moves_a_worker_still_pinned_to_the_spent_model_back(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    from omnigent.omni_agents.launch_defaults import (
+        BUDGET_FALLBACK_LABEL_KEY,
+        BUDGET_MOVED_FROM_LABEL_KEY,
+        BUDGET_MOVED_MODEL_LABEL_KEY,
+        BUDGET_SPENT_MODEL_LABEL_KEY,
+    )
+
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    # A fallback from before its target was recorded; the last refusal named the model it's on.
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker,
+        model_override="claude-opus-5-6",
+        label_updates={
+            **_BUDGET_FAILURE,
+            BUDGET_FALLBACK_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_MOVED_FROM_LABEL_KEY: "claude-opus-5-5",
+            BUDGET_SPENT_MODEL_LABEL_KEY: "claude-opus-5-6",
+        },
+    )
+    delivery = _RecordingDelivery()
+    clock = [time.time() + 120]
+    watch = FailureWatch(ctx.factory, ctx.conversations, delivery, clock=lambda: clock[0])
+    await watch.check_once()
+    answered = await ctx.client.post(
+        f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}/comments",
+        json={"text": "The budget is back, please retry."},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await watch.check_once()
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None
+    assert session.model_override == "claude-opus-5-5"
+    assert session.labels[BUDGET_MOVED_MODEL_LABEL_KEY] == "claude-opus-5-5"
+    assert BUDGET_FALLBACK_LABEL_KEY not in session.labels
+    await watch.check_once()
+    assert len(delivery.sent) == 1 and "try 1 of" in delivery.sent[0][1].text
+
+
+@pytest.mark.asyncio
+async def test_a_restart_moves_a_worker_pinned_to_a_model_out_of_budget_first(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    ctx = await _ticket_with_worker(client_for, db_uri, urgent=False)
+    # Pinned by hand, with no fallback to undo.
+    ctx.conversations.update_conversation_with_changes(
+        ctx.worker, model_override="claude-opus-5-6", label_updates=_BUDGET_FAILURE
+    )
+    repinned: list[tuple[str, int]] = []
+
+    async def repin(session_id: str) -> str:
+        repinned.append((session_id, len(delivery.sent)))
+        ctx.conversations.update_conversation_with_changes(
+            session_id, model_override="claude-opus-5-5"
+        )
+        return "claude-opus-5-5"
+
+    delivery = _RecordingDelivery()
+    clock = [time.time() + 120]
+    watch = FailureWatch(
+        ctx.factory,
+        ctx.conversations,
+        delivery,
+        repin_budget_stopped=repin,
+        clock=lambda: clock[0],
+    )
+    await watch.check_once()
+    answered = await ctx.client.post(
+        f"/v1/projects/{ctx.project_id}/tickets/{ctx.ticket.id}/comments",
+        json={"text": "Retry please."},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200, answered.text
+    await watch.check_once()
+    await watch.check_once()
+    # Moved on the retry, and again before the restart was sent, never after it.
+    assert repinned and all(sent == 0 for _, sent in repinned)
+    assert {session_id for session_id, _ in repinned} == {ctx.worker}
+    assert len(delivery.sent) == 1
+    session = ctx.conversations.get_conversation(ctx.worker)
+    assert session is not None and session.model_override == "claude-opus-5-5"
 
 
 def test_a_native_threads_taken_request_reads_as_taken_and_its_reply_as_started(
@@ -2704,10 +2854,18 @@ class _RoleStarts:
         self._db_uri = db_uri
         self.calls: list[str] = []
         self.started: list[str] = []
+        self.replacing: list[str] = []
         self.fail = False
+        self.no_host = False
 
-    async def __call__(self, project: Any, identity_id: str) -> str | None:
+    async def __call__(
+        self, project: Any, identity_id: str, *, replacing: str | None = None
+    ) -> str | None:
         self.calls.append(identity_id)
+        if replacing is not None:
+            self.replacing.append(replacing)
+        if self.no_host:
+            raise NoConnectedHostForRole(identity_id)
         if self.fail:
             raise RuntimeError("no host is available")
         session = _role_session(self._db_uri, project.id, identity_id)
@@ -4680,3 +4838,324 @@ async def test_a_moved_worker_without_a_branch_of_its_own_leaves_no_work_lost_no
     ]
     assert kinds == ["restart", "moved"]
     assert all("Work may be lost" not in request.text for _, request in delivery.sent)
+
+
+class _RefusingDelivery(_RecordingDelivery):
+    """Stands in for a session plane that defers every turn, as one does for a busy session."""
+
+    async def deliver(self, session_id: str, request: TurnDeliveryRequest) -> bool:
+        await super().deliver(session_id, request)
+        return False
+
+
+def _lead_wakes(delivery: _RecordingDelivery) -> list[str]:
+    return [r.text for _, r in delivery.sent if "Tickets waiting on you" in r.text]
+
+
+def _lead_ticket(board: Any, db_uri: str, title: str) -> Any:
+    """A ticket in the first stage assigned to the board's coordinator, as an agent files it."""
+    return board.tickets.create_ticket(
+        board.project_id,
+        title=title,
+        description="",
+        actor=EventActor(user_id=ALICE),
+        stage_id=_first_stage(db_uri, board.project_id),
+        labels=[{"key": "assignee", "value": identity_assignee(board.roles.router)}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_idle_coordinator_is_woken_for_its_waiting_tickets_then_started_fresh(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    waiting = _lead_ticket(board, db_uri, "Mitigate the failing export")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time()]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    # Just filed, the ticket is the coordinator's to take in its own time.
+    await watch.check_once()
+    assert delivery.sent == []
+
+    # Left waiting while the coordinator sits idle: it's woken, with the ticket named.
+    clock[0] += LEAD_BACKLOG_S + 1
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent] == [board.coordinator]
+    brief = delivery.sent[0][1].text
+    assert "Tickets waiting on you" in brief
+    assert f"T-{waiting.number} “Mitigate the failing export”" in brief
+
+    # Within the grace nothing more happens.
+    clock[0] += LEAD_WAKE_GRACE_S - 10
+    await watch.check_once()
+    assert len(delivery.sent) == 1
+    assert starts.calls == []
+
+    # The wake moved nothing, so the turn never ran: its session is retired and a fresh
+    # one started, with a line on the ticket.
+    clock[0] += 20
+    await watch.check_once()
+    assert starts.replacing == [board.coordinator]
+    assert starts.calls == [board.roles.router]
+    lines = _watch_events(board.tickets, board.project_id, waiting.id)
+    assert [event.payload[MARKER_KEY]["kind"] for event in lines] == ["revive"]
+    assert [target for target, _ in delivery.sent][-1] == starts.started[0]
+
+    # The fresh session is left to its brief while it starts, not woken and retired again.
+    sent = len(delivery.sent)
+    clock[0] += LEAD_BACKLOG_S + 1
+    await watch.check_once()
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    assert len(delivery.sent) == sent
+    assert starts.replacing == [board.coordinator]
+
+    # Once it has had that while, the ticket it still hasn't taken wakes it.
+    clock[0] += RESTART_COOLDOWN_S
+    await watch.check_once()
+    assert [target for target, _ in delivery.sent[sent:]] == [starts.started[0]]
+    assert len(_lead_wakes(delivery)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_that_hands_its_ticket_off_is_not_restarted_or_woken_again(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    waiting = _lead_ticket(board, db_uri, "Review the queue change")
+    kept = _lead_ticket(board, db_uri, "Plan next quarter")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    await watch.check_once()
+    assert len(delivery.sent) == 1
+
+    # The woken coordinator hands one ticket to a specialist and leaves the other.
+    board.tickets.update_ticket(
+        board.project_id,
+        waiting.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[{"key": "assignee", "value": identity_assignee(board.builder)}],
+    )
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    assert starts.calls == []
+
+    # The ticket it kept isn't raised again on every pass, only after a long while.
+    def wakes() -> list[str]:
+        return _lead_wakes(delivery)
+
+    clock[0] += LEAD_BACKLOG_S
+    await watch.check_once()
+    assert len(wakes()) == 1
+    clock[0] += LEAD_REWAKE_S
+    await watch.check_once()
+    assert len(wakes()) == 2
+    assert f"T-{kept.number}" in wakes()[1]
+    assert f"T-{waiting.number}" not in wakes()[1]
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_that_never_takes_its_tickets_is_handed_to_a_person_at_the_cap(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    waiting = _lead_ticket(board, db_uri, "Answer the customer")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    # Each fresh session it gets is woken and again moves nothing.
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 1):
+        await watch.check_once()
+        clock[0] += LEAD_WAKE_GRACE_S + 1
+        await watch.check_once()
+        clock[0] += RESTART_COOLDOWN_S + LEAD_BACKLOG_S + 1
+    assert len(starts.calls) == BOARD_REVIVES_PER_WINDOW
+    # One question for a person, on the board's oldest open task, naming why.
+    flags = [
+        label_value(board.tickets.get_ticket(board.project_id, ticket_id), STUCK_LABEL)
+        for ticket_id in (board.ticket.id, waiting.id)
+    ]
+    assert [flag for flag in flags if flag] == [
+        "the coordinator doesn't take the tickets assigned to it, even when started again"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_that_works_after_its_wake_is_not_restarted(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    _lead_ticket(board, db_uri, "Triage the alerts")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    await watch.check_once()
+    assert len(_lead_wakes(delivery)) == 1
+
+    # The turn ran, still reading the board, though no ticket has moved yet.
+    _write_at(board.conversations, board.coordinator, clock[0] + 5, _tool_call(1))
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    assert starts.calls == []
+    assert len(_lead_wakes(delivery)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_wake_the_session_plane_defers_is_sent_again_rather_than_counted_as_unrun(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    _lead_ticket(board, db_uri, "Reply to the reviewer")
+    starts, delivery = _RoleStarts(db_uri), _RefusingDelivery()
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    await watch.check_once()
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    assert starts.calls == []
+    assert len(_lead_wakes(delivery)) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_question_at_the_cap_stays_until_a_person_clears_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    _lead_ticket(board, db_uri, "Answer the customer")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+    for _ in range(BOARD_REVIVES_PER_WINDOW + 1):
+        await watch.check_once()
+        clock[0] += LEAD_WAKE_GRACE_S + 1
+        await watch.check_once()
+        clock[0] += RESTART_COOLDOWN_S + LEAD_BACKLOG_S + 1
+
+    def flagged() -> list[Any]:
+        open_tickets = board.tickets.list_tickets(board.project_id, limit=50).items
+        return [t for t in open_tickets if label_value(t, STUCK_LABEL)]
+
+    [flag] = flagged()
+    wakes = len(_lead_wakes(delivery))
+
+    # Later passes leave the question, and neither wake nor start the coordinator again,
+    # even from a watch that starts over, as after a deploy.
+    restarted = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+    for current in (watch, restarted, restarted):
+        await current.check_once()
+        clock[0] += LEAD_WAKE_GRACE_S + 1
+    assert [t.id for t in flagged()] == [flag.id]
+    assert len(starts.calls) == BOARD_REVIVES_PER_WINDOW
+    assert len(_lead_wakes(delivery)) == wakes
+
+    # Once the person clears it, the coordinator is woken for the ticket again.
+    board.tickets.update_ticket(
+        board.project_id,
+        flag.id,
+        actor=EventActor(user_id=ALICE),
+        labels=[label for label in flag.labels if label.get("key") != STUCK_LABEL],
+    )
+    clock[0] += LEAD_BACKLOG_S + 1
+    await restarted.check_once()
+    assert len(_lead_wakes(delivery)) == wakes + 1
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_no_connected_host_can_replace_keeps_one_flag_until_it_works(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    board = await _board_with_work(client_for, db_uri)
+    waiting = _lead_ticket(board, db_uri, "Rotate the keys")
+    starts, delivery = _RoleStarts(db_uri), _RecordingDelivery()
+    starts.no_host = True
+    clock = [time.time() + LEAD_BACKLOG_S + 1]
+    watch = FailureWatch(
+        board.factory,
+        board.conversations,
+        delivery,
+        start_role=starts,
+        clock=lambda: clock[0],
+    )
+
+    await watch.check_once()
+    clock[0] += LEAD_WAKE_GRACE_S + 1
+    await watch.check_once()
+    assert starts.calls == [board.roles.router]
+
+    def flag() -> str | None:
+        return label_value(board.tickets.get_ticket(board.project_id, waiting.id), STUCK_LABEL)
+
+    assert flag() == "no connected host can run the coordinator"
+
+    # The session it couldn't replace still reads healthy, but the question stays, and
+    # the coordinator is neither woken again nor tried again.
+    for _ in range(4):
+        clock[0] += RESTART_COOLDOWN_S + LEAD_WAKE_GRACE_S + 1
+        await watch.check_once()
+    assert flag() == "no connected host can run the coordinator"
+    assert starts.calls == [board.roles.router]
+    assert len(_lead_wakes(delivery)) == 1
+
+    # Once its host is back and it works again, the question is cleared.
+    _write_at(board.conversations, board.coordinator, clock[0] + 1, _tool_call(1))
+    clock[0] += 2
+    await watch.check_once()
+    await watch.check_once()
+    assert flag() is None

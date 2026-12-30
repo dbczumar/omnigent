@@ -761,8 +761,8 @@ async def test_cross_host_child_journey(client_for, db_uri, replicas, request, t
                 )
                 request.node.user_properties.append(("source_project_reads", source_project_reads))
                 # Authorization reads the project once; the Omni Agent scope checks that run
-                # before every Factory tool call read it once each.
-                assert source_project_reads == 3, source_statements
+                # before every Factory tool call share one more read.
+                assert source_project_reads == 2, source_statements
             request.node.user_properties.extend(
                 [
                     ("sql_select", selects),
@@ -1885,9 +1885,6 @@ async def test_native_sending_cannot_restore_an_old_opening(
 
     async with contextlib.AsyncExitStack() as stack:
         if delivery == "runner":
-            await stack.enter_async_context(
-                _tunnel(board.client, child, request_gate=("/resolve", post_started, resume_post))
-            )
             waiter = asyncio.create_task(
                 pending_approvals.wait_for_user_verdict(
                     elicitation_id=eid,
@@ -1900,6 +1897,11 @@ async def test_native_sending_cannot_restore_an_old_opening(
                 sid,
                 {"type": "response.elicitation_request", "elicitation_id": eid, "params": params},
             )
+            # The runner replays open prompts when its stream connects, so connect and wait first.
+            await stack.enter_async_context(
+                _tunnel(board.client, child, request_gate=("/resolve", post_started, resume_post))
+            )
+            await poll_until_async(lambda: pending_elicitations.snapshot_for(board.target))
         else:
             waiter = asyncio.create_task(
                 _publish_and_wait_for_harness_elicitation(

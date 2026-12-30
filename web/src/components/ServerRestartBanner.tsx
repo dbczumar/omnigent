@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Spinner } from "@/components/ui/spinner";
 import { authenticatedFetch } from "@/lib/identity";
+import { isIOSShell } from "@/lib/nativeBridge";
 import { queryRetryDelay } from "@/lib/queryRetry";
 import {
   SERVER_ANSWER_EVENT,
@@ -9,19 +10,22 @@ import {
   SERVER_RESTART_MESSAGE,
 } from "@/lib/serverRestart";
 import { isServerOutageNotice, useChatStore } from "@/store/chatStore";
+import { cn } from "@/lib/utils";
 
 /** Show sustained restart failures, then refresh the app when the server returns. */
 export function ServerRestartBanner() {
   const queryClient = useQueryClient();
-  const [restarting, setRestarting] = useState(false);
+  const [restartGeneration, setRestartGeneration] = useState<number | null>(null);
   const failureGeneration = useRef(0);
   const outageWaiting = useChatStore((s) => s.blocks.some(isServerOutageNotice));
 
   useEffect(() => {
     let failuresInARow = 0;
     const onRestart = () => {
-      failureGeneration.current += 1;
-      if (++failuresInARow >= 3) setRestarting(true);
+      const generation = ++failureGeneration.current;
+      // React can batch recovery with three failed refetches. Give the new outage
+      // its own polling effect without resetting backoff during an active outage.
+      if (++failuresInARow === 3) setRestartGeneration((active) => active ?? generation);
     };
     const onAnswer = () => {
       failuresInARow = 0;
@@ -35,7 +39,7 @@ export function ServerRestartBanner() {
   }, []);
 
   useEffect(() => {
-    if (!restarting) return;
+    if (restartGeneration === null) return;
     let cancelled = false;
     let attempts = 1;
     let timer: ReturnType<typeof setTimeout>;
@@ -72,7 +76,7 @@ export function ServerRestartBanner() {
       }
       if (cancelled) return;
       if (back && generation === failureGeneration.current) {
-        setRestarting(false);
+        setRestartGeneration(null);
         // Reads that succeeded or recovered on their own need no extra request.
         void queryClient.invalidateQueries({
           predicate: (query) => query.state.status === "error" || query.state.fetchFailureCount > 0,
@@ -88,14 +92,19 @@ export function ServerRestartBanner() {
       clearTimeout(timer);
       controller?.abort();
     };
-  }, [restarting, queryClient]);
+  }, [restartGeneration, queryClient]);
 
   // The held send's waiting line already says the server is unreachable.
-  if (!restarting || outageWaiting) return null;
+  if (restartGeneration === null || outageWaiting) return null;
   return (
     <div
       role="status"
-      className="pointer-events-none fixed top-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-background px-4 py-2 text-sm shadow-md"
+      className={cn(
+        "pointer-events-none fixed left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-background px-4 py-2 text-sm shadow-md",
+        isIOSShell()
+          ? "top-[calc(var(--omnigent-inset-top,0px)+var(--omnigent-header-height,3.5rem))]"
+          : "top-3",
+      )}
     >
       <Spinner aria-hidden className="size-3.5" />
       {SERVER_RESTART_MESSAGE}

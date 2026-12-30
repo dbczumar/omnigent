@@ -34,6 +34,7 @@ from omnigent.factory.sub_tasks import (
     done_brief,
     done_stage,
     legacy_done_briefs,
+    result_brief,
     task_ask,
     task_progress,
 )
@@ -65,8 +66,24 @@ _CLOSED_LOOKBACK_PAGES = 20
 #: The marker key listing the sub-tasks it counted, so a sub-task added later is told
 #: apart from one taken out and another put in.
 _COUNTED_KEY = "counted"
+#: The marker key listing the done sub-tasks whose result a brief gave or that finished
+#: before results were given, so each finished sub-task's result reaches the task once.
+_REPORTED_KEY = "reported"
 #: The close marker key holding the update it set, so a later brief knows it's its own.
 _SAID_KEY = "said"
+#: Where a sentence may end: a stop, then a word that starts a new one.
+_SENTENCE_END = re.compile(r"[.!?]\s+(?=[\"“(]?[A-Z0-9])")
+#: Words whose stop doesn't end a sentence.
+_ABBREVIATIONS = frozenset(
+    {"e.g.", "i.e.", "etc.", "vs.", "cf.", "approx.", "no.", "fig.", "mr.", "mrs.", "ms.", "dr."}
+)
+#: Initials and dotted abbreviations such as "U.S.".
+_DOTTED = re.compile(r"^(?:[A-Za-z]\.)+$")
+#: A line that only titles what follows: a markdown heading, or bold words alone.
+_HEADING_LINE = re.compile(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|__[^_]+__:?)\s*$")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+#: The longest result one finished sub-task gives its task.
+_RESULT_CHARS = 300
 #: The longest update a done task's sub-tasks' results make.
 _DELIVERED_CHARS = 500
 #: Event kinds that never change a task's progress, so they don't trigger a read.
@@ -181,6 +198,93 @@ def _sub_task_added(last: dict[str, Any], derived: TaskProgress, sub_tasks: list
     return isinstance(total, int) and derived.total > total
 
 
+def _done_ids(sub_tasks: list[SubTask]) -> list[str]:
+    return sorted(sub_task.ref.ticket_id for sub_task in sub_tasks if sub_task.status == "done")
+
+
+def _reported(last: dict[str, Any] | None, sub_tasks: list[SubTask]) -> set[str]:
+    """The done sub-tasks whose result a brief already gave, or that finished before
+    results were given.
+
+    One reopened since is no longer done, so its next finish is reported again. One that
+    finished before its final update was written isn't here until it has one.
+    """
+    done = [sub_task for sub_task in sub_tasks if sub_task.status == "done"]
+    ids = {sub_task.ref.ticket_id for sub_task in done}
+    if last is None:
+        return set()
+    reported = last.get(_REPORTED_KEY)
+    if isinstance(reported, list):
+        return ids & set(reported)
+    # Written before markers listed them: a higher count means the latest one finished.
+    # Within a second, the later one in order, as sub-tasks run in order.
+    if not isinstance(last.get("done"), int) or len(done) <= last["done"]:
+        return ids
+    latest = max(
+        enumerate(done), key=lambda at: (at[1].ticket.updated_at if at[1].ticket else 0, at[0])
+    )[1]
+    return ids - {latest.ref.ticket_id}
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip(" .,;:") + "…"
+
+
+def _first_sentence(text: str) -> str:
+    """The first sentence of a final update, past any heading, on one line."""
+    from omnigent.omni_agents.task_outcomes import _DONE_PREFIX, _flat
+
+    lines = text.strip().splitlines()
+    while len(lines) > 1 and (not lines[0].strip() or _HEADING_LINE.match(lines[0])):
+        lines.pop(0)
+    # Its first paragraph, or its first item when it opens with a list.
+    first: list[str] = []
+    for line in lines:
+        if not line.strip() or (first and _LIST_ITEM.match(line)):
+            break
+        first.append(line)
+        if _LIST_ITEM.match(line):
+            break
+    flat = _DONE_PREFIX.sub("", _flat("\n".join(first)))
+    for end in _SENTENCE_END.finditer(flat):
+        word = flat[: end.start() + 1].rsplit(None, 1)[-1].lstrip('("“')
+        if word.lower() not in _ABBREVIATIONS and not _DOTTED.match(word):
+            flat = flat[: end.start() + 1]
+            break
+    return _clip(flat.rstrip(" ."), _RESULT_CHARS)
+
+
+def _visible(sub_task: SubTask) -> bool:
+    """Whether everyone reading the task may read what *sub_task* says."""
+    return sub_task.ticket is not None and sub_task.editable and not sub_task.hidden
+
+
+def _final_result(factory: FactoryRuntime, project: Project, sub_task: SubTask) -> str:
+    """The first sentence of the sub-task's own final update, which says what it delivered."""
+    from omnigent.omni_agents.task_outcomes import final_update_text
+
+    if not _visible(sub_task):
+        return ""
+    assert sub_task.ticket is not None
+    text = final_update_text(factory, sub_task.project or project, sub_task.ticket)
+    return _first_sentence(text) if text else ""
+
+
+def _results(
+    factory: FactoryRuntime, project: Project, unreported: list[SubTask]
+) -> tuple[str, list[str]]:
+    """What the *unreported* sub-tasks' final updates say, and which of them have one."""
+    parts: list[str] = []
+    said: list[str] = []
+    for sub_task in unreported:
+        if part := _final_result(factory, project, sub_task):
+            parts.append(part)
+            said.append(sub_task.ref.ticket_id)
+    return "; ".join(parts), said
+
+
 def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTask]) -> str:
     """What the task's finished sub-tasks delivered, from those its readers may see."""
     from omnigent.omni_agents.task_outcomes import delivered_text
@@ -188,15 +292,9 @@ def _delivered(factory: FactoryRuntime, project: Project, sub_tasks: list[SubTas
     finished = [
         (sub_task.project or project, sub_task.ticket)
         for sub_task in sub_tasks
-        if sub_task.ticket is not None
-        and sub_task.status == "done"
-        and sub_task.editable
-        and not sub_task.hidden
+        if _visible(sub_task) and sub_task.status == "done" and sub_task.ticket is not None
     ]
-    text = delivered_text(factory, finished)
-    if len(text) <= _DELIVERED_CHARS:
-        return text
-    return text[: _DELIVERED_CHARS - 1].rstrip(" .,;:") + "…"
+    return _clip(delivered_text(factory, finished), _DELIVERED_CHARS)
 
 
 class TaskBriefs:
@@ -339,7 +437,17 @@ class TaskBriefs:
             if last is None:
                 return None
             if _sub_task_added(last, derived, sub_tasks):
-                reopened = self._reopen(project, stages, task, derived, last, text, counted, actor)
+                reopened = self._reopen(
+                    project,
+                    stages,
+                    task,
+                    derived,
+                    last,
+                    text,
+                    counted,
+                    _done_ids(sub_tasks),
+                    actor,
+                )
                 return "reopened" if reopened else None
             # Its brief follows its sub-tasks while the brief is still this watcher's; a
             # final update someone wrote since stands.
@@ -348,7 +456,7 @@ class TaskBriefs:
             return (
                 "brief"
                 if self._rebrief_closed(
-                    project, task, derived, last, said_texts, text, counted, actor
+                    project, task, derived, last, said_texts, text, counted, sub_tasks, actor
                 )
                 else None
             )
@@ -364,15 +472,35 @@ class TaskBriefs:
                 # Someone reopened the task this closed; it stays open until its
                 # sub-tasks change.
                 return None
-            closed = self._close(project, stages, task, derived, text, counted, actor)
+            closed = self._close(
+                project, stages, task, derived, text, counted, _done_ids(sub_tasks), actor
+            )
             return "closed" if closed else None
+        before = _reported(last, sub_tasks)
+        unreported = [
+            sub_task
+            for sub_task in sub_tasks
+            if sub_task.status == "done" and sub_task.ref.ticket_id not in before
+        ]
+        result, resulted = _results(factory, project, unreported)
+        if result:
+            # The finished sub-task's own result, so the task never keeps saying what that
+            # sub-task was still waiting on.
+            text = _clip(result_brief(derived, result), _DELIVERED_CHARS)
+        reported = sorted(before | set(resulted))
         marker = derived.marker()
-        said = {key: value for key, value in (last or {}).items() if key != _COUNTED_KEY}
+        said = {
+            key: value
+            for key, value in (last or {}).items()
+            if key not in (_COUNTED_KEY, _REPORTED_KEY)
+        }
         # Markers written before they listed their sub-tasks stand while their counts do.
         fresh = last is not None and last.get(_COUNTED_KEY, counted) == counted
-        if (fresh and said == marker) or (last is None and task.latest_update == text):
+        if not result and (
+            (fresh and said == marker) or (last is None and task.latest_update == text)
+        ):
             return None
-        seed = f"{task.id}:{position}:{json.dumps(marker, sort_keys=True)}"
+        seed = f"{task.id}:{position}:{json.dumps(marker, sort_keys=True)}:{','.join(resulted)}"
         event = factory.tickets.append_event(
             project.id,
             task.id,
@@ -380,7 +508,11 @@ class TaskBriefs:
             payload={
                 "text": text,
                 "system_actor": SYSTEM_ACTOR_NAME,
-                MARKER_KEY: {**marker, _COUNTED_KEY: counted},
+                MARKER_KEY: {
+                    **marker,
+                    _COUNTED_KEY: counted,
+                    _REPORTED_KEY: reported,
+                },
             },
             actor=actor,
             latest_update=text,
@@ -400,6 +532,7 @@ class TaskBriefs:
         said_texts: frozenset[str],
         text: str,
         counted: list[str],
+        sub_tasks: list[SubTask],
         actor: EventActor,
     ) -> bool:
         # Carried over from the close, so a reopen still returns where it closed from, a
@@ -411,7 +544,12 @@ class TaskBriefs:
         payload = {
             "text": text,
             "system_actor": SYSTEM_ACTOR_NAME,
-            MARKER_KEY: {**derived.marker(), **kept, _COUNTED_KEY: counted},
+            MARKER_KEY: {
+                **derived.marker(),
+                **kept,
+                _COUNTED_KEY: counted,
+                _REPORTED_KEY: _done_ids(sub_tasks),
+            },
         }
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
@@ -499,6 +637,7 @@ class TaskBriefs:
         derived: TaskProgress,
         text: str,
         counted: list[str],
+        reported: list[str],
         actor: EventActor,
     ) -> bool:
         done = done_stage(stages)
@@ -522,6 +661,8 @@ class TaskBriefs:
                     # Where a reopen returns the task.
                     "from": current.id if current is not None else None,
                     _COUNTED_KEY: counted,
+                    # The close gives every finished sub-task's result.
+                    _REPORTED_KEY: reported,
                     _SAID_KEY: text,
                 },
             }
@@ -551,6 +692,7 @@ class TaskBriefs:
         last: dict[str, Any],
         text: str,
         counted: list[str],
+        reported: list[str],
         actor: EventActor,
     ) -> bool:
         # Back to the stage the watcher closed it from, else the first active stage past
@@ -582,6 +724,7 @@ class TaskBriefs:
                         "done": derived.done,
                         "total": derived.total,
                         _COUNTED_KEY: counted,
+                        _REPORTED_KEY: reported,
                     },
                 },
                 latest_update=text,

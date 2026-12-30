@@ -97,3 +97,43 @@ export function approvalActionSummary(elicitation: ElicitationRequest): string |
   const summary = firstLine(shell.command);
   return summary ? `Bash · ${summary}` : "Bash";
 }
+
+/**
+ * A gating line: "<harness> wants to call|use **<tool>**". Group 2 is the tool name. Only this
+ * exact shape is a tool call; authored policy prompts stay verbatim.
+ */
+export const TOOL_NAME_MESSAGE = /^(.+ wants to (?:call|use) )\*\*([^\s*]+)\*\*$/;
+
+// Input fields that name what a non-shell tool call acts on, most telling first.
+const SUBJECT_INPUT_FIELDS = ["file_path", "notebook_path", "path", "url", "pattern", "query"];
+
+/**
+ * What a collapsed verdict line names for a gated tool call: the Bash command verbatim, else the
+ * input field that says most about the call, else the tool's name (`isToolName`). Null when the
+ * message is not a tool-call gate.
+ */
+export function gatedCallSubject(call: {
+  message: string;
+  contentPreview: string;
+  toolInput: Record<string, unknown> | null;
+}): { text: string; isToolName: boolean } | null {
+  const tool = TOOL_NAME_MESSAGE.exec(call.message)?.[2];
+  if (tool === undefined) return null;
+  const toolName = { text: tool, isToolName: true };
+  if (tool === "Bash") {
+    const command = call.toolInput?.command;
+    if (typeof command === "string" && command.trim() !== "")
+      return { text: command, isToolName: false };
+    // The preview is cut at a fixed length, so a cut command is not shown as if it were whole.
+    const shell = bashCommandOf(call.contentPreview);
+    if (shell !== null && !shell.commandTruncated && shell.command.trim() !== "") {
+      return { text: shell.command, isToolName: false };
+    }
+    return toolName;
+  }
+  for (const field of SUBJECT_INPUT_FIELDS) {
+    const value = call.toolInput?.[field];
+    if (typeof value === "string" && value.trim() !== "") return { text: value, isToolName: false };
+  }
+  return toolName;
+}

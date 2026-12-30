@@ -19,14 +19,16 @@ from typing import Any
 import httpx
 import pytest
 
+from omnigent.onboarding.harness_readiness import _harness_availability
 from tests._helpers.native_session import create_native_session
 from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests.e2e.test_omni_hand_off_delivery_e2e import _call, _omni_chat
 
+# The host refuses a Claude start it reports as not ready, e.g. signed out (412); skip then.
 pytestmark = pytest.mark.skipif(
-    shutil.which("claude") is None or shutil.which("tmux") is None,
-    reason="requires the claude CLI and tmux on PATH",
+    shutil.which("tmux") is None or _harness_availability("claude-native") is not True,
+    reason="requires tmux and a signed-in claude CLI",
 )
 
 _FIRST = "Reply with just the word ready"

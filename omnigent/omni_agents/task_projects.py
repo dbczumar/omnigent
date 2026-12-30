@@ -22,6 +22,7 @@ task scales it up first, because Factory shares a whole board, not one ticket.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import uuid
@@ -43,6 +44,14 @@ if TYPE_CHECKING:
     from omnigent.planes.project_records import Ticket
 
 _logger = logging.getLogger(__name__)
+
+# Waits between tries to brief a task project's lead: about half a minute in all, long
+# enough for hosts to reconnect after a server restart, so the person never has to ask.
+_LEAD_BRIEF_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
+# Refusals a lead's start can outgrow: no host for it yet, or a start under way at once.
+_LEAD_BRIEF_RETRY_CODES = frozenset(
+    {ErrorCode.FACTORY_ROLE_AGENT_REQUIRED, ErrorCode.RUNNER_UNAVAILABLE, ErrorCode.CONFLICT}
+)
 
 #: The task's label naming the project it's realized through.
 TASK_PROJECT_LABEL = "project"
@@ -80,6 +89,18 @@ def linked_task(project: Project) -> tuple[str, str] | None:
     if isinstance(board, str) and isinstance(ticket_id, str) and board and ticket_id:
         return board, ticket_id
     return None
+
+
+def scaled_up_projects(factory: FactoryRuntime, board: Project) -> list[Project]:
+    """The projects scaled up from *board*'s tasks, which the board's owner holds."""
+    store = factory.project_store
+    if store is None:
+        return []
+    return [
+        project
+        for project in store.list(user_id=board.user_id)
+        if (link := linked_task(project)) is not None and link[0] == board.id
+    ]
 
 
 def task_project_id(ticket: Ticket) -> str | None:
@@ -417,8 +438,11 @@ async def brief_project_lead(
 
     A just-made project's lead is briefed once, however often this runs; each later ask is
     its own turn. Nothing is sent for an existing project without an ask. Returns whether
-    a brief went to the lead's session, started or live; it may still be held for a host.
+    a brief went to a lead's session on a host, started or live. A start that fails, or
+    that finds no host to run on, is tried again for about half a minute before this
+    gives up.
     """
+    from omnigent.factory.session_overlay import uses_sandbox_placement
     from omnigent.inner._subprocess_lifecycle import to_thread_joined
 
     if not made and not (handoff and handoff.strip()):
@@ -438,6 +462,41 @@ async def brief_project_lead(
     text = await to_thread_joined(
         project_lead_brief, factory, board, task, handoff=handoff, made=made
     )
-    # The same ask said again later is a new turn, not a repeat to drop.
+    # The same ask said again later is a new turn, not a repeat to drop. Each try keeps the
+    # key, so a brief that did go through before a later failure is still one turn.
     key = "made" if made else uuid.uuid4().hex
-    return await workers.keep_coordinator(project, brief=(text, f"task-project-{key}")) is not None
+    brief = (text, f"task-project-{key}")
+    hostless = False
+    for delay in (*_LEAD_BRIEF_RETRY_DELAYS, None):
+        try:
+            session_id = await workers.keep_coordinator(
+                project, brief=brief, replace_hostless=hostless
+            )
+        except OmnigentError as exc:
+            if delay is None or exc.code not in _LEAD_BRIEF_RETRY_CODES:
+                raise
+            _logger.info("Lead of %s didn't take its brief; retrying", project.id, exc_info=True)
+            session_id = ""
+        except Exception:
+            if delay is None:
+                raise
+            _logger.info("Lead of %s didn't take its brief; retrying", project.id, exc_info=True)
+            session_id = ""
+        if session_id is None:
+            # The board has no lead to brief.
+            return False
+        if session_id:
+            session = await to_thread_joined(factory.project_session, project, session_id)
+            # A sandbox lead gets its host when its launch binds it, so it's briefed already.
+            if session is not None and (
+                session.host_id is not None
+                or session.runner_id is not None
+                or uses_sandbox_placement({}, project.config)
+            ):
+                return True
+            # A lead started with no host holds its brief where nothing can run it.
+            hostless = session is not None
+        if delay is None:
+            return False
+        await asyncio.sleep(delay)
+    return False

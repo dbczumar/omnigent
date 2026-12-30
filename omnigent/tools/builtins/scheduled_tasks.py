@@ -403,19 +403,25 @@ class SysScheduledTaskCreateTool(Tool):
                         "workspace": {
                             "type": "string",
                             "description": (
-                                "For connected_host: an optional existing absolute runner "
-                                "start path; omit for the host's home directory. For "
-                                "managed_sandbox: an optional repository URL, optionally "
-                                "with #branch; omit for the provider default."
+                                "Usually omit: runs made from an agent's own chat start in "
+                                "the agent's folder on that chat's host. For connected_host: an "
+                                "existing absolute runner start path, only when the user "
+                                "names one; otherwise runs start in the host's home "
+                                "directory. For managed_sandbox: an optional repository "
+                                "URL, optionally with #branch; omit for the provider "
+                                "default. Don't write host paths into the prompt; a run "
+                                "starts where its files are."
                             ),
                         },
                         "host_id": {
                             "type": "string",
                             "description": (
                                 "Optional PIN of a connected host to run on, from the "
-                                "current workspace's host list. Omit to run on the owner's "
-                                "online host at fire time; a failed run is recorded if none "
-                                "is online. Existing managed sandbox hosts cannot be pinned."
+                                "current workspace's host list. Omit to run on the host "
+                                "of the agent's chat that creates the task, or else on the "
+                                "owner's online host at fire time; a failed run is recorded "
+                                "if none is online. Existing managed sandbox hosts cannot be "
+                                "pinned."
                             ),
                         },
                         "execution_target": {

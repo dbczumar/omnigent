@@ -379,6 +379,9 @@ LOOP_TIMER_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "current"
 # Server-owned: set once another session supersedes this one (/clear, /rewind). No loop
 # arms or fires here afterwards, so one armed as its viewers moved on can't tick unseen.
 LOOP_TIMER_SUPERSEDED_LABEL_KEY = LOOP_TIMER_LABEL_PREFIX + "superseded"
+# Server-owned: a repeating timer's wakes in a row that reached no runner, as
+# ``<count>:<first failed at>`` under the timer's ID.
+TIMER_WAKE_FAILURE_LABEL_PREFIX = "omnigent.timer_wake_failures."
 
 
 class LoopSessionSupersededError(Exception):
@@ -1710,6 +1713,17 @@ class ConversationStore(ABC):
         :returns: The item, or ``None``.
         """
         ...
+
+    def get_items(
+        self, refs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], ConversationItem]:
+        """Fetch many persisted items by (conversation id, item id); absent ones are left out.
+
+        :param refs: Pairs such as ``[("conv_abc123", "item_1")]``.
+        :returns: Each found item under its pair.
+        """
+        found = {ref: self.get_item(*ref) for ref in dict.fromkeys(refs)}
+        return {ref: item for ref, item in found.items() if item is not None}
 
     def factory_delivery_saved(
         self, conversation_id: str, item_id: str, *, candidate: NewConversationItem | None = None

@@ -193,6 +193,7 @@ import {
 import { useResizableInlinePanel } from "@/hooks/useResizableInlinePanel";
 import { useResizableSidebar } from "@/hooks/useResizableSidebar";
 import { ChatHeader } from "./ChatHeader";
+import { parseProjectFileTabPath, projectFileTabPath } from "@/projectHome/projectFileViewerScope";
 import { FactoryLeadPortrait } from "@/projectHome/FactorySessionIdentity";
 import { AgentAvatar } from "@/components/omniAgents/AgentAvatar";
 import { useOmniAgent } from "./AgentChatTitle";
@@ -541,6 +542,7 @@ function useHeaderConversation(conversationId: string | undefined, conversations
       workspace: activeSession.workspace ?? null,
       agent_id: activeSession.agentId,
       agent_name: activeSession.agentName,
+      project_id: activeSession.projectId ?? null,
       family: activeSession.family,
       git_branch: activeSession.gitBranch ?? null,
       // `useArchivePrompt` applies `isSessionWorking` to these.
@@ -2184,6 +2186,11 @@ function AppShellImpl() {
   );
 
   useUiOpenFile(serverConversationId, showFilesPanel, openFileViewer);
+  // A project file opens in the panel as its path token; the panel hosts the token's viewer.
+  const openProjectFile = useCallback(
+    (projectId: string, fileId: string) => openFileViewer(projectFileTabPath(projectId, fileId)),
+    [openFileViewer],
+  );
 
   // Strip the file-viewer URL params (file/diff/comment). Memoized on
   // ``setSearchParams`` so it always closes over react-router's *current*
@@ -3449,7 +3456,13 @@ function AppShellImpl() {
   const workspaceRoot = environmentQuery.data?.root ?? null;
   const workspaceHome = environmentQuery.data?.home ?? null;
   const relativeFilePath = relativizeToWorkspace(selectedFilePath, workspaceRoot);
-  const shareableFilePath = isShareableWorkspacePath(relativeFilePath) ? relativeFilePath : null;
+  // A project file's tab path is not a workspace path, so it has nothing to share.
+  const shareableFilePath =
+    selectedFilePath !== null &&
+    parseProjectFileTabPath(selectedFilePath) === null &&
+    isShareableWorkspacePath(relativeFilePath)
+      ? relativeFilePath
+      : null;
   const shareFile = useMemo(
     () =>
       canShare && shareableFilePath
@@ -3465,6 +3478,7 @@ function AppShellImpl() {
   const fileViewerContextValue = useMemo(
     () => ({
       openFile: openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,
@@ -3481,6 +3495,7 @@ function AppShellImpl() {
     }),
     [
       openFileViewer,
+      openProjectFile,
       registerNavigationGuard,
       guardFileNavigation,
       openGithubTab,

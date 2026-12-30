@@ -51,7 +51,11 @@ from cachetools import LRUCache
 
 from omnigent.db.enum_codecs import SESSION_LIVE_STATUS
 from omnigent.db.workspace_cache import WorkspaceScopedCache
-from omnigent.entities.scheduled_task import agent_reported_failure
+from omnigent.entities.scheduled_task import (
+    AGENT_REPORTED_ERROR_CODES,
+    AGENT_REPORTED_REASON_MAX_CHARS,
+    agent_reported_failure,
+)
 from omnigent.runtime import pending_elicitations
 from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ACTIVITY_LABEL_KEY,
@@ -496,9 +500,13 @@ def persist_scheduled_run_completion(
             # The agent hasn't started on the run's prompt, so this idle isn't its end.
             return
         status, code, detail = run_status, error_code, error
+        step_failed = False
         if status == "succeeded":
             # A turn that ended normally still failed when its agent reported so.
             reported = _agent_reported_failure(conversation_id, run.id)
+            if reported is None:
+                reported = _run_step_failure(conversation_id, run.id)
+                step_failed = reported is not None
             if reported is not None:
                 status, (code, detail) = "failed", reported
         updated = store.update_run(
@@ -508,7 +516,8 @@ def persist_scheduled_run_completion(
             error=detail,
             error_code=code,
         )
-        if updated is not None and updated.status == "succeeded":
+        # A run failed by its steps still answered, so its reply is recorded like any other.
+        if updated is not None and (updated.status == "succeeded" or step_failed):
             for hook in tuple(_run_succeeded_hooks):
                 try:
                     hook(updated)
@@ -529,7 +538,8 @@ def _fire_turn_ended_hooks(conversation_id: str, run_status: str, error_code: st
 
 
 def add_run_succeeded_hook(hook: Callable[[ScheduledTaskRun], None]) -> None:
-    """Call *hook* with each scheduled run the completion path marks ``succeeded``.
+    """Call *hook* with each scheduled run whose turn answered: one the completion path
+    marks ``succeeded``, or ``failed`` only because its agent marked a step failed.
 
     Hooks run on the live-state worker, inside the run's workspace scope, so they
     must return quickly and hand slow work to a thread of their own.
@@ -554,6 +564,42 @@ def _agent_reported_failure(conversation_id: str, run_id: str) -> tuple[str, str
         return None
     labels = conversations.get_labels(conversation_id, (SCHEDULED_TASK_OUTCOME_LABEL_KEY,))
     return agent_reported_failure(labels.get(SCHEDULED_TASK_OUTCOME_LABEL_KEY), run_id)
+
+
+def _run_step_failure(conversation_id: str, run_id: str) -> tuple[str, str] | None:
+    """The run's failure when a step of its plan last stands ``failed``.
+
+    The run prompt has the agent record each step's status, which the run's timeline
+    shows; a run whose agent marked a step failed didn't succeed, whatever its reply says.
+    """
+    from omnigent.server.session_journal import open_store
+
+    conversations = _store
+    journal = None if conversations is None else open_store(conversations)
+    if journal is None:
+        return None
+    try:
+        (plan,) = journal.run_start_plans([(run_id, conversation_id)])
+        if plan is None:
+            return None
+        (latest,) = journal.run_latest_plans([plan])
+        (statuses,) = journal.plan_step_statuses([latest])
+    except Exception:
+        # Best-effort: an unreadable journal leaves the turn's own outcome standing.
+        _logger.warning("scheduled run %s: couldn't read its plan's steps", run_id, exc_info=True)
+        return None
+    names = {
+        step["id"]: step.get("name") or step["id"] for step in latest.content.get("steps", [])
+    }
+    failed = [step for step, entry in statuses.items() if entry.content.get("status") == "failed"]
+    if not failed:
+        return None
+    first = statuses[failed[0]].content.get("text")
+    reason = f"{len(failed)} of {len(names)} steps failed. {names.get(failed[0], failed[0])}"
+    reason = f"{reason}: {first}" if first else reason
+    return AGENT_REPORTED_ERROR_CODES["failed"], " ".join(reason.split())[
+        :AGENT_REPORTED_REASON_MAX_CHARS
+    ]
 
 
 def _agent_worked_on_run(conversation_id: str, run_id: str) -> bool:

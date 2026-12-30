@@ -15,8 +15,9 @@ import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from omnigent.entities import Conversation, Project, Ticket
+    from omnigent.entities import Conversation, Project
     from omnigent.factory.runtime import FactoryRuntime
+    from omnigent.factory.ticket_store import Ticket
 
 #: Owner-only project setting; off unless the owner sets it to ``true``.
 WORKERS_SHIP_PRS_SETTING = "workers_ship_prs"
