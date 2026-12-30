@@ -7,9 +7,11 @@ from typing import Any
 import pytest
 
 from omnigent.factory.ticket_store import EventActor
+from omnigent.omni_agents.person_time import PERSON_TIMEZONE_LABEL_KEY
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY, THREAD_LABEL_KEY
+from omnigent.server.proactive_agent import TIMEZONE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from tests.server.routes.test_factory_identity_sessions import (
@@ -77,9 +79,17 @@ async def test_a_task_gets_one_chat_of_its_own_apart_from_the_thread(
     }
 
     first, second = _chat(db_uri, ALICE, omni), _chat(db_uri, ALICE, omni)
-    claimed = await client.put(url, json={"conversation_id": first}, headers=_as(ALICE))
+    claimed = await client.put(
+        url,
+        json={"conversation_id": first},
+        headers={**_as(ALICE), TIMEZONE_HEADER: "Europe/Paris"},
+    )
     assert claimed.status_code == 200, claimed.text
     assert claimed.json()["conversation_id"] == first and claimed.json()["claimed"] is True
+    # It keeps the person's time zone, as the thread does, for the dates the agent writes.
+    assert conversations.get_labels(first, (PERSON_TIMEZONE_LABEL_KEY,)) == {
+        PERSON_TIMEZONE_LABEL_KEY: "Europe/Paris"
+    }
     # A second tab's chat loses to the first and is archived.
     lost = (await client.put(url, json={"conversation_id": second}, headers=_as(ALICE))).json()
     assert lost["conversation_id"] == first and lost["claimed"] is False
@@ -145,12 +155,11 @@ async def test_clients_cannot_label_a_chat_as_a_tasks(
     task = _task(client, omni, ALICE)
     chat = _chat(db_uri, ALICE, omni)
 
-    patched = await client.patch(
-        f"/v1/sessions/{chat}",
-        json={"labels": {TASK_CHAT_LABEL_KEY: task}},
-        headers=_as(ALICE),
-    )
-    assert patched.status_code == 400, patched.text
+    for key in (TASK_CHAT_LABEL_KEY, TASK_CHAT_LABEL_KEY.upper()):
+        patched = await client.patch(
+            f"/v1/sessions/{chat}", json={"labels": {key: task}}, headers=_as(ALICE)
+        )
+        assert patched.status_code == 400, patched.text
     labels = SqlAlchemyConversationStore(db_uri).get_labels(chat, (TASK_CHAT_LABEL_KEY,))
     assert labels == {}
 

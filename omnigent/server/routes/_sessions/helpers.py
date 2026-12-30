@@ -13941,12 +13941,18 @@ def _reject_server_reserved_label_seed(
     from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
     from omnigent.session_level_cap import reject_level_cap_labels
 
-    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL, TASK_CHAT_LABEL_KEY):
+    for server_key in (_TURN_ACTOR_LABEL, _TURN_PERSON_STARTED_LABEL):
         if server_key in labels:
             raise OmnigentError(
                 f"label {server_key!r} is server-internal and cannot be set by clients",
                 code=ErrorCode.INVALID_INPUT,
             )
+    # Casefolded like the thread label: a case-insensitive label column would match it.
+    if any(key.casefold() == TASK_CHAT_LABEL_KEY for key in labels):
+        raise OmnigentError(
+            f"label {TASK_CHAT_LABEL_KEY!r} is server-internal and cannot be set by clients",
+            code=ErrorCode.INVALID_INPUT,
+        )
     # Permission state is server-owned: a copied value on create grants nothing,
     # and a client may not set it on an existing session.
     from omnigent.factory.role_launch import (

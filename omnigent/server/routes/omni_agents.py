@@ -1033,6 +1033,10 @@ def create_omni_agents_router(
             winner, claimed = threads.claim_task_chat(
                 user_id, agent, ticket_id, body.conversation_id
             )
+            try:
+                remember_timezone(conversation_store, winner, request.headers.get(TIMEZONE_HEADER))
+            except Exception:
+                _logger.exception("Could not keep the time zone on task chat %s", winner)
             return {
                 "object": "omni_agent.task_chat",
                 "agent_id": agent.id,
