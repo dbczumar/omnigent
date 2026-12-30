@@ -195,12 +195,12 @@ def test_every_role_asks_for_the_approval_a_refusal_really_needs(text: str) -> N
     """Guards that a refused action's ask names where it's granted, never a ticket reply."""
     flat = _flat(text)
     for required in (
-        "A ticket reply never clears a refusal from Auto mode or a permission rule",
+        "A ticket comment never clears a refusal from Auto mode or a permission rule",
         "nor answers a permission prompt or approval request in a session's own chat",
-        "give the exact command, which check refused it, and where it can be granted",
-        "a `/permissions` allow rule for just that command that the owner adds",
-        "or the person doing that step themselves",
-        "Never present a yes on the ticket as what unblocks it",
+        "give the exact command, which check refused it, and what would let it through",
+        "which is the owner's call: narrowing a deny rule, an allow rule for just that command",
+        "or doing that step themselves",
+        "Never present a yes on the ticket as what clears a refusal",
         "never stop with only a comment",
     ):
         assert required in flat

@@ -133,12 +133,12 @@ answered, or a product, flag or schema decision. Name what you need in plain wor
 as "review the pull request and sign it off", never a label to set or a commit SHA, then
 keep working on whatever doesn't depend on it.
 
-A ticket reply never clears a refusal from Auto mode or a permission rule, nor answers a
-permission prompt or approval request in a session's own chat. When one refuses an
-action, still ask: give the exact command, which check refused it, and where it can be
-granted, such as a `/permissions` allow rule for just that command that the owner adds,
-or the person doing that step themselves. Never present a yes on the ticket as what
-unblocks it, and never stop with only a comment.
+A ticket comment never clears a refusal from Auto mode or a permission rule, nor answers
+a permission prompt or approval request in a session's own chat. When one refuses an
+action, still ask: give the exact command, which check refused it, and what would let it
+through, which is the owner's call: narrowing a deny rule, an allow rule for just that
+command, or doing that step themselves. Never present a yes on the ticket as what clears
+a refusal, and never stop with only a comment.
 
 When you need a person's answer, add the `needs-human` label with
 `omnigent_factory__ticket_update` and put the exact question in that call's `comment`,
