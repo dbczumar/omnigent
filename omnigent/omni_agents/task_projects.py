@@ -389,7 +389,9 @@ def project_lead_brief(
         lines = [
             f"You're this project's Lead, started because a task on the agent's board, "
             f"T-{task.number}, grew into a project. Its outcome is the project's mandate. "
-            "Start now: plan the work, keep this board true and give it to the right roles.",
+            "Start now: plan the work, keep this board true and give it to the right roles. "
+            "First assemble this project's team, the agents for the kinds of work it needs, "
+            "as your guidance's team section says.",
         ]
     else:
         lines = [

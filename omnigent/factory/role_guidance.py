@@ -17,6 +17,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from omnigent.factory.board_team import board_team_section
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
 from omnigent.factory.helper_limit import max_concurrent_helpers
 from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
@@ -459,9 +460,21 @@ _AGENT_BOARD_HANDOFF_BULLET = """\
 """
 
 
+#: How a project's Lead assembles the project's team and hands it work.
+_LEAD_TEAM = board_team_section(
+    "pick one with `omnigent_factory__project_agent_list`; when the project starts, "
+    "assemble the team for the kinds of work it will need the same way"
+)
+#: On an agent's board, its back office assembles the team.
+_AGENT_BOARD_LEAD_TEAM = board_team_section(
+    "file the work for the back office, which picks or makes one"
+)
+
+
 def _agent_board_handoffs(text: str) -> str:
     """*text* with each message handoff replaced by assignment, which starts the worker."""
     for message, assign in (
+        (_LEAD_TEAM, _AGENT_BOARD_LEAD_TEAM),
         (_MESSAGE_HANDOFF_INTRO, _AGENT_BOARD_HANDOFF_INTRO),
         (_MESSAGE_HANDOFF, _AGENT_BOARD_HANDOFF),
         (_MESSAGE_HANDOFF_BULLET, _AGENT_BOARD_HANDOFF_BULLET),
@@ -566,6 +579,8 @@ Reviewer, each with its own instructions and exactly one live session.
   project has no reviewer; after that, the owner changes reviewers in the Team panel.
 
 """
+    + _LEAD_TEAM
+    + "\n\n"
     + _MESSAGE_HANDOFF
     + """For quick research and parallel help, follow **Helper sessions** below. Keep the ticket
 with its accountable role; the Lead continues coordinating rather than implementing it.
@@ -1054,10 +1069,11 @@ def for_session(
             )
             text = f"{text}\n\n{section}"
     elif agent_board and identity.id == BACK_OFFICE_IDENTITY_UUID and identity.id != router_id:
-        from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION
+        from omnigent.omni_agents.back_office import BACK_OFFICE_SECTION, BACK_OFFICE_TEAM
 
         text = (
-            f"{_kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)}\n\n{BACK_OFFICE_SECTION}"
+            f"{_kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)}\n\n"
+            f"{BACK_OFFICE_SECTION}\n\n{BACK_OFFICE_TEAM}"
         )
     elif identity.id == router_id:
         text = _kind_policy_applied(ROUTER_GUIDANCE, settings)

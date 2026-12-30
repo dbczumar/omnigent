@@ -2882,13 +2882,19 @@ def _related_elsewhere(
 
 
 def caller_on(
-    factory: FactoryRuntime, caller: FactoryCaller, project_id: str, *, writing: bool = False
+    factory: FactoryRuntime,
+    caller: FactoryCaller,
+    project_id: str,
+    *,
+    writing: bool = False,
+    filing: bool = False,
 ) -> FactoryCaller:
     """The same caller's authority on another project, for a link that crosses projects.
 
     A person needs their own access there. An agent session works from its home project
     (the one it's filed in): reading needs that project among the target's board
     readers, and writing needs what filing there needs, the home project's live Lead.
+    With *filing*, a link that completes a filing also admits whoever may file there.
 
     :raises OmnigentError: ``NOT_FOUND`` when the caller can't reach that project, or
         ``FORBIDDEN`` when an agent session other than the live Lead writes there.
@@ -2908,7 +2914,9 @@ def caller_on(
     if source.project_id != project.id:
         if writing:
             actor = {} if caller.level_cap is None else {"level_cap": str(caller.level_cap)}
-            board_reads.authorize_lead(factory, source, actor, project.id, reading=False)
+            board_reads.authorize_lead(
+                factory, source, actor, project.id, reading=False, filing=filing
+            )
         else:
             home = factory.project(source.project_id, refresh_gate=False)
             if home is None:
@@ -3033,7 +3041,8 @@ def place_child(
     if parent is None:
         raise _ticket_not_found()
     child = _link_target(child_project_id, child_ticket_id, caller.project.id)
-    there = caller_on(factory, caller, child.project_id, writing=True)
+    # Placing what was filed there finishes the hand-off, so whoever may file may place.
+    there = caller_on(factory, caller, child.project_id, writing=True, filing=True)
     if there.level < LEVEL_EDIT:
         raise OmnigentError(
             "Adding a child needs Editor access to the child's project",

@@ -17,6 +17,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from omnigent.errors import ErrorCode, OmnigentError
+from omnigent.factory.board_team import board_team_section
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
     BACK_OFFICE_NAME,
@@ -81,6 +82,10 @@ task for the person who asked, and you decide who does it. Never do the work you
   as above. Don't send it back to the agent that bounced it.
 - A task labeled `omni-via` was already handed to that agent by the chat that recorded
   it, which follows it up. Don't route or file it again; leave it as it is."""
+
+
+#: How the back office keeps this agent's team: the agents it hands each kind of work to.
+BACK_OFFICE_TEAM = board_team_section("pick or make an agent for it as step 2 says")
 
 
 def ensure_back_office(factory: FactoryRuntime, project: Project) -> bool:
