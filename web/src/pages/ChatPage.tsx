@@ -343,6 +343,8 @@ import { FilePathAwareMessageResponse } from "@/components/blocks/ChatMarkdown";
 import { ComposerMicButton } from "@/components/ComposerMicButton";
 import { ComposerAttachments } from "@/components/ComposerAttachments";
 import { ComposerLocalReviewChips } from "@/components/composer/ComposerLocalReviewChips";
+import { AgentActivityTray } from "@/components/composer/AgentActivityTray";
+import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import { isSubagentRoutingSession } from "@/components/CostRoutingControl";
 import { useHosts } from "@/hooks/useHosts";
 import { useSandboxLaunchModelOptions } from "@/hooks/useSandboxModelOptions";
@@ -2973,6 +2975,10 @@ function ComposerImpl(
   // A send held while the host was offline goes out once the host is back.
   useReleaseHostHeldSends(composerSessionId);
   const { session: composerSession } = useSession(composerSessionId);
+  // An agent's own thread shows the agent's activity above its composer. The board is the one
+  // AppShell's Tasks panel reads, so the tray and the panel agree.
+  const agentThreadLabel = composerSession?.labels?.[OMNI_AGENT_THREAD_LABEL];
+  const agentBoardId = agentThreadLabel ? (composerSession?.projectId ?? agentThreadLabel) : null;
   // The question the Lead's newest reply ends on, as plain values so streaming text doesn't
   // re-render the composer. A queued answer counts as sent. None under the sub-agent tray.
   const leadSession = useIsFactoryLeadSession(composerSession);
@@ -5840,7 +5846,8 @@ function ComposerImpl(
               {attachmentError !== null && (
                 <ComposerFeedbackRow tone="error">{attachmentError}</ComposerFeedbackRow>
               )}
-              <ComposerLocalReviewChips comments={localReviewComments} />
+              {agentBoardId !== null && <AgentActivityTray boardId={agentBoardId} />}
+              <ComposerLocalReviewChips comments={localReviewComments} />{" "}
               {/* Inline slash-command feedback: errors and /help output. It closes on
                   Escape, so page-wide Escape shortcuts leave it the key. */}
               {commandError !== null && (
