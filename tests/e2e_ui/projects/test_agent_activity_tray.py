@@ -303,9 +303,10 @@ def _run_sub_task_in_background(
     return sub_id, worker_id, idle_worker_id, chat_id
 
 
-# Each task chip's tap target in the tray, measured from its ::after box: the box is positioned
-# by its computed top and margin, and a hit test at its top and bottom edges shows the target is
-# reachable there. The tray's own box is reported too, so a target can be checked against it.
+# Each task chip's and merged chip's tap target in the tray, measured from its ::after box: the
+# box is positioned by its computed top and margin, and a hit test at its top and bottom edges
+# shows the target is reachable there. The tray's own box is reported too, so a target can be
+# checked against it.
 _HIT_READOUT_JS = """() => {
   const tray = document.querySelector('[data-testid="agent-activity-tray"]');
   const trayRect = tray.getBoundingClientRect();
@@ -320,7 +321,9 @@ _HIT_READOUT_JS = """() => {
       const y = r.top + el.clientTop + px(after.top) + px(after.marginTop);
       const w = px(after.width);
       const h = px(after.height);
-      const group = el.closest('[data-testid="agent-activity-tasks"]');
+      const group = el.closest(
+        '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+      );
       const clip = group.getBoundingClientRect();
       const chip = el.parentElement.getBoundingClientRect();
       const visibleW = Math.max(0, Math.min(x + w, clip.right) - Math.max(x, clip.left));
@@ -555,9 +558,11 @@ def test_phone_long_watch_name_shows_its_source_whole_and_tasks_stay_reachable(
     chip = tray.get_by_test_id("agent-activity-watch").filter(has_text="PagerDuty")
     expect(chip).to_be_visible(timeout=60_000)
     expect(chip).to_have_attribute("title", _LONG_WATCH_NAME)
-    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(
-        2, timeout=60_000
+    # Both titles don't fit a phone row beside the source, so the tasks are one "2 new" chip.
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_have_text(
+        "2 new", timeout=60_000
     )
+    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(1)
     # The source label is whole and the chip sits inside the row.
     assert _label_fits(chip, "PagerDuty")
     tray_box = tray.bounding_box()
@@ -567,7 +572,7 @@ def test_phone_long_watch_name_shows_its_source_whole_and_tasks_stay_reachable(
         chip_box,
         tray_box,
     )
-    # Both task chips sit left of the source chip and each tap target is reachable.
+    # The task chip sits left of the source chip and each tap target is reachable.
     for task_chip in tray.get_by_test_id("agent-activity-tasks").get_by_role("button").all():
         task_box = task_chip.bounding_box()
         assert task_box and task_box["x"] + task_box["width"] <= chip_box["x"] + 1, (
@@ -588,16 +593,15 @@ def test_phone_task_chips_are_touch_sized_and_do_not_overlap(
     session_id, project_id, watch_id = _seed_agent_with_watch(
         base_url, f"Inbound mail {uuid.uuid4().hex[:6]}"
     )
-    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Triage the overnight alerts")
-    _file_task_by_watch(
-        base_url, db_uri, project_id, watch_id, "Reply to the vendor about the invoice"
-    )
+    # Short titles, which fit a phone row as chips of their own.
+    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Triage")
+    _file_task_by_watch(base_url, db_uri, project_id, watch_id, "Reply")
 
     page.goto(f"{base_url}/c/{session_id}")
     tray = page.get_by_test_id("agent-activity-tray")
-    expect(tray.get_by_test_id("agent-activity-tasks").get_by_role("button")).to_have_count(
-        2, timeout=60_000
-    )
+    expect(
+        tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="filed"]')
+    ).to_have_count(2, timeout=60_000)
     expect(tray.get_by_test_id("agent-activity-watch").filter(has_text="Gmail")).to_be_visible()
     _check_touch_targets(page)
     if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
@@ -620,11 +624,9 @@ def test_phone_running_task_keeps_room_beside_long_source_labels(
     tray = page.get_by_test_id("agent-activity-tray")
     running = tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="running"]')
     expect(running).to_be_visible(timeout=60_000)
-    expect(
-        tray.get_by_test_id("agent-activity-watch").filter(has_text="PagerDuty")
-    ).to_be_visible()
-    slack = tray.get_by_test_id("agent-activity-watch").filter(has_text="#release-notification-")
-    expect(slack).to_be_visible()
+    # The two sources don't fit beside the task, so they are one "Watching 2" chip.
+    expect(tray.get_by_test_id("agent-activity-watching")).to_have_text("Watching 2")
+    expect(tray.get_by_test_id("agent-activity-watch")).to_have_count(0)
 
     readout = _write_readout(page)
     running_item = next(item for item in readout["targets"] if item["kind"] == "running")
@@ -633,10 +635,10 @@ def test_phone_running_task_keeps_room_beside_long_source_labels(
         running_item["chipL"], running_item["groupL"]
     )
     assert chip_visible_w >= _RUNNING_CHIP_MIN_PX, running_item
-    # The source chips stay inside the row's right edge rather than pushing the tasks away.
+    # The sources' chip stays inside the row's right edge rather than pushing the task away.
     tray_box = tray.bounding_box()
     assert tray_box
-    for watch in tray.get_by_test_id("agent-activity-watch").all():
+    for watch in tray.get_by_test_id("agent-activity-watching").all():
         box = watch.bounding_box()
         assert box and box["x"] + box["width"] <= tray_box["x"] + tray_box["width"] + 0.5, (
             box,
@@ -712,3 +714,193 @@ def test_running_sub_task_with_idle_worker_shows_its_start_and_stop_stops_its_wo
     # Stop sends its requests together, so a second one would have arrived by now.
     page.wait_for_timeout(500)
     assert stopped == [worker_id], stopped
+
+
+_MANY_TASK_TITLES = [
+    "Show each task's agent avatar in the Tasks list",
+    "Keep the Tasks page filters when coming back from a task",
+    "Fix the chat composer losing its draft when switching agents",
+    "Find why the builder agents stop after their first hand-off",
+    "Drop the Activity card from the agent home page",
+    "Make an agent's Settings page remember its last tab",
+    "Ship the Skills tab empty state",
+    "Retry a failed sync once before asking",
+]
+_SECOND_SLACK_TEMPLATE = {**_SLACK_TEMPLATE, "scope": "product-feedback"}
+
+
+def _seed_busy_agent(base_url: str, db_uri: str) -> str:
+    """An agent with many running tasks and four watched sources. Returns its thread's id."""
+    session_id, project_id, _watch_id = _seed_agent_with_watch(
+        base_url, f"Inbound mail {uuid.uuid4().hex[:6]}"
+    )
+    _add_watch(base_url, project_id, _LONG_WATCH_NAME, _PAGERDUTY_TEMPLATE)
+    _add_watch(base_url, project_id, f"Channel watch {uuid.uuid4().hex[:6]}", _SLACK_TEMPLATE)
+    _add_watch(
+        base_url, project_id, f"Feedback watch {uuid.uuid4().hex[:6]}", _SECOND_SLACK_TEMPLATE
+    )
+    for title in _MANY_TASK_TITLES:
+        _run_task(base_url, db_uri, project_id, title)
+    return session_id
+
+
+# The tray's single-row readout: its box, its own and each group's scroll and client widths, and
+# the box of each chip it shows beside its group's edges.
+_ROW_READOUT_JS = """(tray) => {
+  const groups = [...tray.querySelectorAll(
+    '[data-testid="agent-activity-tasks"], [data-testid="agent-activity-sources"]'
+  )];
+  const chips = groups.flatMap((group) => {
+    const g = group.getBoundingClientRect();
+    return [...group.children].map((chip) => {
+      const r = chip.getBoundingClientRect();
+      return {
+        top: r.top, bottom: r.bottom, height: r.height, left: r.left, right: r.right,
+        groupLeft: g.left, groupRight: g.right, text: chip.textContent,
+      };
+    });
+  });
+  const r = tray.getBoundingClientRect();
+  return {
+    height: r.height,
+    right: r.right,
+    overflow: [tray, ...groups].map((el) => ({
+      scroll: el.scrollWidth, client: el.clientWidth, id: el.dataset.testid,
+    })),
+    chips,
+  };
+}"""
+
+
+def _check_one_row(page: Page) -> None:
+    """The tray is one row of chips that nothing overflows."""
+    readout = page.get_by_test_id("agent-activity-tray").evaluate(_ROW_READOUT_JS)
+    print(readout)
+    chips = readout["chips"]
+    assert chips, readout
+    # Every chip shares one line: their boxes overlap vertically, and the row is no taller than
+    # one chip with the row's padding, or a 44px phone row.
+    top = max(chip["top"] for chip in chips)
+    bottom = min(chip["bottom"] for chip in chips)
+    assert top < bottom, chips
+    tallest = max(chip["height"] for chip in chips)
+    assert readout["height"] <= max(tallest + 16, _TOUCH_MIN_PX + 1), readout
+    # A group clips what overflows it, which scroll widths don't show: every chip lies whole
+    # inside its group and the tray.
+    for chip in chips:
+        assert chip["left"] >= chip["groupLeft"] - 0.5, chip
+        assert chip["right"] <= chip["groupRight"] + 0.5, chip
+        assert chip["right"] <= readout["right"] + 0.5, (chip, readout["right"])
+    for box in readout["overflow"]:
+        assert box["scroll"] <= box["client"], box
+
+
+def _shoot(page: Page, name: str) -> None:
+    """A screenshot of the page, when a directory is asked for."""
+    if shots := os.environ.get("AGENT_ACTIVITY_TRAY_SCREENSHOT_DIR"):
+        # An open menu fades in; the shot waits for it to settle.
+        page.wait_for_function(
+            """() => {
+              const menu = document.querySelector('[role="menu"]');
+              return menu === null || menu.getAnimations().length === 0;
+            }"""
+        )
+        page.screenshot(path=str(Path(shots) / name))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_many_chips_merge_sources_then_tasks_into_one_row(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    watching = tray.get_by_role("button", name=re.compile(r"^Watching 4 sources"))
+    expect(watching).to_be_visible(timeout=60_000)
+    expect(watching).to_have_text("Watching 4")
+    expect(tray.get_by_test_id("agent-activity-watch")).to_have_count(0)
+    more = tray.get_by_test_id("agent-activity-more")
+    expect(more).to_be_visible(timeout=60_000)
+    shown = tray.get_by_test_id("agent-activity-tasks").locator('[data-hit-kind="running"]')
+    expect(shown.first).to_be_visible()
+    hidden = len(_MANY_TASK_TITLES) - shown.count()
+    assert 1 <= hidden < len(_MANY_TASK_TITLES), hidden
+    expect(more).to_have_text(f"+{hidden} more")
+    noun = "task" if hidden == 1 else "tasks"
+    expect(more).to_have_attribute("aria-label", f"+{hidden} more running {noun}")
+    _check_one_row(page)
+
+    more.click()
+    menu = page.get_by_test_id("agent-activity-working-menu")
+    expect(menu).to_be_visible()
+    expect(menu.get_by_text(f"Working on {len(_MANY_TASK_TITLES)}")).to_be_visible()
+    expect(menu.get_by_role("menuitem")).to_have_count(len(_MANY_TASK_TITLES))
+    _shoot(page, "tray-desktop-working-on.png")
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+
+    # The menus are keyboard reachable: focus the merged chip and open it with Enter.
+    watching.focus()
+    page.keyboard.press("Enter")
+    sources = page.get_by_test_id("agent-activity-watching-menu")
+    expect(sources).to_be_visible()
+    expect(sources.get_by_text("Watching 4", exact=True)).to_be_visible()
+    expect(sources.get_by_test_id("agent-activity-menu-source")).to_have_count(4)
+    expect(sources.get_by_role("menuitem", name="Manage in Automations")).to_be_visible()
+    _shoot(page, "tray-desktop-watching.png")
+    sources.get_by_role("menuitem", name="Manage in Automations").click()
+    expect(page).to_have_url(re.compile(r"/automations$"))
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_many_chips_are_just_n_running_and_watching_n(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    running = tray.get_by_test_id("agent-activity-running-count")
+    expect(running).to_have_text(f"{len(_MANY_TASK_TITLES)} running", timeout=60_000)
+    watching = tray.get_by_test_id("agent-activity-watching")
+    expect(watching).to_have_text("Watching 4")
+    expect(tray.locator('[data-hit-kind="running"]')).to_have_count(0)
+    expect(tray.get_by_test_id("agent-activity-more")).to_have_count(0)
+    _check_one_row(page)
+    _check_touch_targets(page)
+
+    running.click()
+    menu = page.get_by_test_id("agent-activity-working-menu")
+    expect(menu.get_by_role("menuitem")).to_have_count(len(_MANY_TASK_TITLES))
+    _shoot(page, "tray-phone-working-on.png")
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+
+    watching.click()
+    sources = page.get_by_test_id("agent-activity-watching-menu")
+    expect(sources.get_by_test_id("agent-activity-menu-source")).to_have_count(4)
+    _shoot(page, "tray-phone-watching.png")
+
+
+@pytest.mark.browser_context_args(
+    viewport={"width": 320, "height": 700}, has_touch=True, is_mobile=True
+)
+@pytest.mark.timeout(300)
+def test_narrowest_phone_keeps_the_busy_tray_on_one_row(
+    page: Page, tray_server: tuple[str, str]
+) -> None:
+    base_url, db_uri = tray_server
+    session_id = _seed_busy_agent(base_url, db_uri)
+
+    page.goto(f"{base_url}/c/{session_id}")
+    tray = page.get_by_test_id("agent-activity-tray")
+    expect(tray.get_by_test_id("agent-activity-running-count")).to_be_visible(timeout=60_000)
+    expect(tray.get_by_test_id("agent-activity-watching")).to_be_visible()
+    _check_one_row(page)
+    _check_touch_targets(page)
+    _shoot(page, "tray-phone-320.png")
