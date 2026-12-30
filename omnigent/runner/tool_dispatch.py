@@ -6562,6 +6562,7 @@ async def _execute_scheduled_task_tool(
             raise info
         return info
 
+    run_url: str | None = None
     try:
         if wants_project:
             # Older servers reject the field; refuse before creating a project for it.
@@ -6693,6 +6694,7 @@ async def _execute_scheduled_task_tool(
                         "from sys_scheduled_task_list"
                     }
                 )
+            run_url = task_url
             resp = await server_client.post(
                 f"{task_url}/run", headers=mutation_headers, timeout=30.0
             )
@@ -6749,12 +6751,12 @@ async def _execute_scheduled_task_tool(
         )
     if tool_name == "sys_scheduled_task_list" and args.get("scheduled_task_id") is None:
         return json.dumps(_with_prompt_previews(resp.json()))
-    if tool_name == "sys_scheduled_task_run":
+    if tool_name == "sys_scheduled_task_run" and run_url is not None:
         try:
             started = resp.json()
         except ValueError:
             return json.dumps({"error": f"{tool_name}: the server's reply was not JSON"})
-        return json.dumps(await _run_started_result(server_client, task_url, started))
+        return json.dumps(await _run_started_result(server_client, run_url, started))
     return json.dumps(resp.json())
 
 
