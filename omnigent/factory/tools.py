@@ -1108,7 +1108,9 @@ TOOLS: tuple[_Tool, ...] = (
     _Tool(
         "ticket_get",
         "Read one ticket, with its open ask and completed_at: when it entered the end "
-        "stages it's in now, or null." + _SCOPE,
+        "stages it's in now, or null. On a task handed to another agent, receiving_ticket "
+        "is that agent's ticket: its stage, latest_update and waiting, the question it "
+        "waits on." + _SCOPE,
         _TicketRef,
         _get_ticket(),
     ),

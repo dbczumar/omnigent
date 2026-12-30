@@ -50,7 +50,12 @@ import { ActivityNotice } from "./TaskActivityMessage";
 import { TerminalCommandCard } from "./TerminalCommandCard";
 import { ErrorBanner, PolicyDeniedBanner, RetryIndicator } from "./StatusBlocks";
 import { ToolCard, ToolGroupSummary } from "./ToolCard";
-import { AutomationChip, createdAutomation, SCHEDULED_TASK_CREATE_NAMES } from "./AutomationChip";
+import {
+  AutomationChip,
+  createdAutomation,
+  SCHEDULED_TASK_CREATE_NAMES,
+  SCHEDULED_TASK_UPDATE_NAMES,
+} from "./AutomationChip";
 import { foldNoticeRuns, type TaskMarkerItem, type TurnSegment } from "./turnSegments";
 
 // Re-exported for the existing import sites; it lives in ./ChatMarkdown so
@@ -896,7 +901,8 @@ const SESSION_SEND_NAMES = new Set(["sys_session_send", "mcp__omnigent__sys_sess
 function isAutomationChipItem(item: RenderItem): boolean {
   return (
     item.kind === "tool" &&
-    SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) &&
+    (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name) ||
+      SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name)) &&
     createdAutomation(item.output) !== null
   );
 }
@@ -1022,10 +1028,13 @@ function renderItem(
           />
         );
       }
-      // An automation the agent made reads as a chip naming it and its schedule.
-      if (SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name)) {
+      // An automation the agent made or changed reads as a chip naming it and its schedule.
+      const updated = SCHEDULED_TASK_UPDATE_NAMES.has(item.execution.name);
+      if (updated || SCHEDULED_TASK_CREATE_NAMES.has(item.execution.name)) {
         const automation = createdAutomation(item.output);
-        if (automation !== null) return <AutomationChip key={key} automation={automation} />;
+        if (automation !== null) {
+          return <AutomationChip key={key} automation={automation} updated={updated} />;
+        }
       }
       // A message to another session reads "To @recipient", once, in place of its call.
       const outbound = outboundSessionMessage(item);

@@ -8,6 +8,7 @@ import { UrgentMark } from "@/components/TicketPriority";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useWorkingTasks } from "@/hooks/useOmniAgentsWorking";
+import { useTaskTicketUpdates } from "@/hooks/useTaskTicketUpdates";
 import { useTaskWorkerUpdates } from "@/hooks/useTaskWorkerUpdates";
 import {
   approvalWait,
@@ -50,7 +51,7 @@ import { projectHomePath } from "@/projectHome/projectHomeNavigation";
 import { currentBriefWording } from "@/shell/agentTasks/taskBriefWording";
 import { ProjectRowIcon } from "@/shell/ProjectPicker";
 
-/** Refetch often enough that a new question shows up while the list is open. */
+/** A fallback for what the streams miss, such as a task newly filed for the viewer. */
 const TASK_LIST_REFETCH_MS = 30_000;
 
 /** The one query behind every task list: the Tasks page, an agent's Tasks tab, a project page. */
@@ -63,6 +64,7 @@ export function useTaskList(scope: TaskListScope | null) {
     refetchInterval: TASK_LIST_REFETCH_MS,
   });
   useTaskWorkerUpdates(queryKey, scope != null ? query.data?.data : undefined);
+  useTaskTicketUpdates(queryKey, scope != null ? query.data?.data : undefined);
   return query;
 }
 
