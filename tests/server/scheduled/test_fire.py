@@ -2977,7 +2977,8 @@ async def test_run_due_while_hosts_reconnect_after_a_server_start_waits_for_its_
         assert run["status"] == "running"
         assert [task.host_id for task in launched] == ["host_1"]
     else:
-        assert (run["status"], run["error_code"]) == ("failed", "host_offline")
+        # A repeating automation's scheduled run is skipped, not failed, while its host is offline.
+        assert (run["status"], run["error_code"]) == ("skipped", "host_offline")
         assert launched == []
 
 
@@ -6403,7 +6404,7 @@ async def test_a_run_title_shows_the_time_its_row_records(
             deps, task, Mock(run=Mock(fired_at=fired_at, follows_hand_back=False))
         )
         if claimed
-        else fire_mod._NewRunRecorder(deps, task, scheduled_at=fired_at)
+        else fire_mod._NewRunRecorder(deps, task, scheduled_at=fired_at, scheduled=True)
     )
     run_time = recorder.fired_at
     clock[0] += 180
