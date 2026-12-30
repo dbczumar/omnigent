@@ -10,21 +10,34 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import queue
+import threading
+import weakref
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from omnigent.factory.asks import ASK_MEMBERS_MAX
-from omnigent.server.auth import LEVEL_READ
+from omnigent.server.auth import LEVEL_READ, level_satisfies
 
 if TYPE_CHECKING:
     from omnigent.factory.runtime import FactoryRuntime, TicketActivityChange
 
 _logger = logging.getLogger(__name__)
 
-#: One worker, so readers hear of changes in the order the writes committed. Writers never
-#: wait on it: the member lookup runs here, not on the writer's thread.
-_delivery = ThreadPoolExecutor(max_workers=1, thread_name_prefix="task-filed")
+#: Notices waiting for delivery. A full queue drops the notice: readers poll as the fallback,
+#: and a writer must never wait on delivery.
+DELIVERY_QUEUE_MAX = 256
+
+#: One worker, so readers hear of changes in the order the writes committed. The member
+#: lookup runs here, not on the writer's thread.
+_jobs: queue.Queue[Callable[[], None]] = queue.Queue(maxsize=DELIVERY_QUEUE_MAX)
+_worker_lock = threading.Lock()
+_worker: threading.Thread | None = None
+
+#: Each factory's current stop function, so installing again replaces rather than stacks.
+_installed: weakref.WeakKeyDictionary[FactoryRuntime, Callable[[], None]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def is_task_news(change: TicketActivityChange) -> bool:
@@ -37,7 +50,7 @@ def is_task_news(change: TicketActivityChange) -> bool:
 
 def drain() -> None:
     """Wait until every delivery queued so far has run. For tests."""
-    _delivery.submit(lambda: None).result()
+    _jobs.join()
 
 
 def install_task_filed(
@@ -48,11 +61,17 @@ def install_task_filed(
 ) -> Callable[[], None]:
     """Listen for task filings and stage moves on *factory*; returns a function that stops it.
 
+    Installing again on the same factory replaces the earlier listener, so each app built on
+    it adds one rather than stacking another.
+
     :param announce: Called as ``(reader, project_id, ticket_id)`` for each reader who may
         read the board, on the delivery thread.
     :param forget_busy: Called with the board's id on the writer's thread, so the next
         busy read for that board scans it again.
     """
+    previous = _installed.pop(factory, None)
+    if previous is not None:
+        previous()
 
     def listener(change: TicketActivityChange) -> None:
         if not is_task_news(change):
@@ -60,7 +79,7 @@ def install_task_filed(
         if forget_busy is not None:
             forget_busy(change.project_id)
         if announce is not None:
-            _delivery.submit(
+            _submit(
                 contextvars.copy_context().run,
                 _deliver,
                 factory,
@@ -69,7 +88,32 @@ def install_task_filed(
                 announce,
             )
 
-    return factory.on_ticket_events(listener)
+    stop = factory.on_ticket_events(listener)
+    _installed[factory] = stop
+    return stop
+
+
+def _submit(run: Callable[..., None], *args: object) -> None:
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_work, name="task-filed", daemon=True)
+            _worker.start()
+    try:
+        _jobs.put_nowait(lambda: run(*args))
+    except queue.Full:
+        _logger.warning("Task-filed notices are backed up; readers will catch up on their poll")
+
+
+def _work() -> None:
+    while True:
+        job = _jobs.get()
+        try:
+            job()
+        except Exception:
+            _logger.warning("A task-filed notice failed", exc_info=True)
+        finally:
+            _jobs.task_done()
 
 
 def _deliver(
@@ -82,15 +126,20 @@ def _deliver(
         project = factory.project(project_id, refresh_gate=False)
         if project is None or not factory.project_active(project):
             return
-        members, _complete = factory.project_members_with_completeness(
+        members, complete = factory.project_members_with_completeness(
             project, limit=ASK_MEMBERS_MAX
         )
     except Exception:
         _logger.warning("Couldn't find the readers of a task that was filed", exc_info=True)
         return
+    if not complete:
+        # Readers past the cap aren't told now; their poll still shows the change.
+        _logger.info("Task-filed notices reached only the first %d members", ASK_MEMBERS_MAX)
     # Without an owner the project is single-user, and its readers share one channel.
     readers: list[str | None] = [] if project.user_id is not None else [None]
-    readers.extend(user_id for user_id, level in members.items() if level >= LEVEL_READ)
+    readers.extend(
+        user_id for user_id, level in members.items() if level_satisfies(level, LEVEL_READ)
+    )
     for reader in readers:
         try:
             announce(reader, project_id, ticket_id)

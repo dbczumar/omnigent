@@ -4,6 +4,7 @@ the person's go waits in the first stage, and the board's readers hear of each f
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from omnigent.omni_agents.guidance import TASK_TOOL_NAME
 from omnigent.omni_agents.working import clear_busy_cache
 from omnigent.planes.project_records import factory_settings
 from omnigent.runtime import user_session_stream
-from omnigent.server.auth import LEVEL_EDIT
+from omnigent.server.auth import LEVEL_READ
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
     HEADERS,
@@ -30,6 +31,7 @@ from tests.server.test_task_spin import _busy_agents
 
 BOB = "bob@example.com"
 CAROL = "carol@example.com"
+DAVE = "dave@example.com"
 
 #: Filing to a reader's busy answer must land well inside a second; the target is 1 s.
 LATENCY_BUDGET_SECONDS = 1.5
@@ -101,7 +103,9 @@ async def test_filing_delivers_to_a_board_reader_and_not_to_a_stranger(
     project_id, _workers, _turns, stops = await _activated(client, db_uri)
     factory = client._transport.app.state.factory
     project = factory.project(project_id)
-    SqlProjectShareProvider(db_uri).grant(project, BOB, LEVEL_EDIT, actor=ALICE)
+    shares = SqlProjectShareProvider(db_uri)
+    shares.grant(project, BOB, LEVEL_READ, actor=ALICE)
+    shares.grant(project, DAVE, LEVEL_READ, actor=ALICE)
     published: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
         user_session_stream, "publish", lambda key, event: published.append((key, event))
@@ -121,6 +125,22 @@ async def test_filing_delivers_to_a_board_reader_and_not_to_a_stranger(
         assert project.user_id in filed
         assert BOB in filed
         assert CAROL not in filed
+
+        # Once its share is removed, a person gets no notice, even though they had one before.
+        shares.revoke(project, DAVE, actor=ALICE)
+        failed, later = await _call(
+            client, _agent_in(db_uri, project_id), TASK_TOOL_NAME, title="Tidy the logs"
+        )
+        assert not failed, later
+        drain()
+        after = {
+            key
+            for key, event in published
+            if event
+            == {"type": "tasks_changed", "project_id": project_id, "ticket_id": later["id"]}
+        }
+        assert BOB in after
+        assert DAVE not in after
     finally:
         await _stop(stops)
 
@@ -145,3 +165,46 @@ async def test_filing_clears_the_busy_answer_the_board_had_cached(
         assert elapsed < LATENCY_BUDGET_SECONDS
     finally:
         await _stop(stops)
+
+
+def test_a_scan_that_straddles_a_forget_does_not_cache_its_stale_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A board read that began before a filing must not write its idle answer back after the
+    filing cleared the cache; the next read scans again and sees the task."""
+    from omnigent.omni_agents import working
+
+    clear_busy_cache()
+    scans: list[int] = []
+
+    def list_tasks(*_args: object, **_kwargs: object) -> dict[str, list[dict[str, object]]]:
+        scans.append(len(scans))
+        if len(scans) == 1:
+            # The filing lands while this read is still running.
+            working.forget_board_busy("board")
+            return {"data": []}
+        return {"data": [{"project_id": "board", "spinning": True, "mine": True, "id": "t"}]}
+
+    monkeypatch.setattr(working, "list_tasks", list_tasks)
+    agent = SimpleNamespace(id="agent", project=SimpleNamespace(id="board"), access="owner")
+    factory = object()  # Only passed through to the stubbed read.
+
+    assert working._board_busy(factory, agent, ALICE) is False
+    assert working._board_busy(factory, agent, ALICE) is True
+    assert len(scans) == 2
+    clear_busy_cache()
+
+
+def test_a_failing_notice_does_not_stop_the_notices_after_it() -> None:
+    """One notice's failure must not kill the delivery worker, or every later filing is lost."""
+    from omnigent.factory import task_filed
+
+    delivered: list[str] = []
+
+    def boom() -> None:
+        raise RuntimeError("reader lookup broke")
+
+    task_filed._submit(boom)
+    task_filed._submit(delivered.append, "after")
+    drain()
+    assert delivered == ["after"]

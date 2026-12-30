@@ -37,6 +37,9 @@ BUSY_CACHE_MAX = 512
 _busy_lock = threading.Lock()
 #: Each (board, caller)'s busy answer, with the monotonic time it goes stale.
 _busy: dict[tuple[str, str | None], tuple[float, bool]] = {}
+#: Bumped by :func:`forget_board_busy`, so a scan that began before a forget doesn't write
+#: its answer back over the forget.
+_board_generation: dict[str, int] = {}
 
 
 def clear_busy_cache() -> None:
@@ -48,6 +51,7 @@ def clear_busy_cache() -> None:
 def forget_board_busy(project_id: str) -> None:
     """Forget the shared answers for one board, so its next read scans it again."""
     with _busy_lock:
+        _board_generation[project_id] = _board_generation.get(project_id, 0) + 1
         for key in [key for key in _busy if key[0] == project_id]:
             del _busy[key]
 
@@ -111,6 +115,7 @@ def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str |
     current = time.monotonic()
     with _busy_lock:
         cached = _busy.get(key)
+        generation = _board_generation.get(agent.project.id, 0)
     if cached is not None and cached[0] > current:
         return cached[1]
     try:
@@ -134,6 +139,9 @@ def _board_busy(factory: FactoryRuntime | None, agent: OmniAgent, user_id: str |
         for row in rows
     )
     with _busy_lock:
+        # The board changed while this scan ran, so its answer may predate the change.
+        if _board_generation.get(agent.project.id, 0) != generation:
+            return busy
         for stale in [k for k, (until, _) in _busy.items() if until <= current]:
             del _busy[stale]
         _busy[key] = (current + BUSY_CACHE_SECONDS, busy)

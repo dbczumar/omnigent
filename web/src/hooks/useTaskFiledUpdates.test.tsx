@@ -28,7 +28,8 @@ vi.mock("@/lib/omniAgentsApi", async (importOriginal) => ({
   getOmniAgentsWorking: vi.fn(async () => ({ agents: [] })),
 }));
 
-const { TASK_FILED_COALESCE_MS, useTaskFiledUpdates } = await import("./useTaskFiledUpdates");
+const { TASK_FILED_COALESCE_MS, TASK_FILED_MAX_WAIT_MS, useTaskFiledUpdates } =
+  await import("./useTaskFiledUpdates");
 const { useTaskList } = await import("@/pages/globalTasks/TaskList");
 const { useOmniAgentsWorking } = await import("./useOmniAgentsWorking");
 const { OMNI_AGENTS_WORKING_QUERY_KEY } = await import("@/lib/omniAgentsApi");
@@ -68,6 +69,17 @@ it("calls back once for a burst of filings and ignores other frames", () => {
   expect(onFiled).not.toHaveBeenCalled();
   vi.advanceTimersByTime(TASK_FILED_COALESCE_MS);
   expect(onFiled).toHaveBeenCalledTimes(1);
+});
+
+it("still re-reads during a steady stream of filings", () => {
+  const onFiled = vi.fn();
+  renderHook(() => useTaskFiledUpdates(onFiled), { wrapper });
+  // A filing every 100 ms never leaves the quiet gap a burst waits for.
+  for (let elapsed = 0; elapsed < TASK_FILED_MAX_WAIT_MS * 2; elapsed += 100) {
+    send(FILED);
+    vi.advanceTimersByTime(100);
+  }
+  expect(onFiled.mock.calls.length).toBeGreaterThanOrEqual(2);
 });
 
 it("stops listening once unmounted", () => {

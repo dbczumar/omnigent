@@ -8,6 +8,8 @@ import { sessionUpdatesSocket } from "@/lib/sessionUpdatesSocket";
 
 /** A burst of filings and moves re-reads once, after this quiet gap. */
 export const TASK_FILED_COALESCE_MS = 150;
+/** A steady stream still re-reads at least this often, so a busy board never goes stale. */
+export const TASK_FILED_MAX_WAIT_MS = 500;
 
 /** Calls *onFiled* once per burst of `tasks_changed` frames while the component is mounted. */
 export function useTaskFiledUpdates(onFiled: () => void): void {
@@ -17,13 +19,20 @@ export function useTaskFiledUpdates(onFiled: () => void): void {
   });
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let burstStart = 0;
     const unsubscribe = sessionUpdatesSocket.subscribe((frame) => {
       if (frame.type !== "tasks_changed") return;
+      const now = Date.now();
+      if (timer === undefined) burstStart = now;
+      const wait = Math.min(
+        TASK_FILED_COALESCE_MS,
+        Math.max(0, burstStart + TASK_FILED_MAX_WAIT_MS - now),
+      );
       clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
         latest.current();
-      }, TASK_FILED_COALESCE_MS);
+      }, wait);
     });
     return () => {
       clearTimeout(timer);
