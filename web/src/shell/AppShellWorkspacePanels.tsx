@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { RenderErrorBoundary } from "@/components/RenderErrorBoundary";
 import { isOwnerLevel } from "@/lib/permissionsApi";
+import { hideTaskDetail } from "@/store/taskFocus";
 import { ContentSearchPanel } from "./ContentSearchPanel";
 import { ExecutionLogsPanel } from "./ExecutionLogsPanel";
 import type { OpenFileOptions } from "./FileViewerContext";
@@ -189,7 +190,12 @@ export const AppShellWorkspacePanels = memo(function AppShellWorkspacePanels({
         <MobilePanelDrawer
           open={tasksPanelOpen}
           title={sheetBoardId !== null ? "Tasks" : PLAN_TAB_LABEL}
-          onClose={() => setTasksPanelOpen(false)}
+          onClose={() => {
+            setTasksPanelOpen(false);
+            // Closing the sheet closes the task detail it showed too, so the chat's tray
+            // dialog doesn't open the same detail again.
+            hideTaskDetail(conversationId);
+          }}
           testId="tasks-panel-drawer"
         >
           {sheetBoardId !== null ? (

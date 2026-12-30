@@ -2,6 +2,12 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { ComponentProps } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  openTask,
+  resetTaskFocusForTesting,
+  showTaskDetail,
+  useTaskDetailShown,
+} from "@/store/taskFocus";
 import { AppShellWorkspacePanels } from "./AppShellWorkspacePanels";
 
 // The sheets' contents fetch their own data; these tests check only which one a sheet shows.
@@ -62,7 +68,15 @@ function renderPanels(overrides: Partial<Props>) {
   );
 }
 
-afterEach(cleanup);
+function DetailShown({ conversationId }: { conversationId: string }) {
+  const shown = useTaskDetailShown(conversationId);
+  return <output aria-label="Detail shown">{shown ? "yes" : "no"}</output>;
+}
+
+afterEach(() => {
+  cleanup();
+  resetTaskFocusForTesting();
+});
 
 describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
   it("shows the agent's board as a full-screen Tasks sheet that closes back to the chat", () => {
@@ -74,6 +88,23 @@ describe("AppShellWorkspacePanels — phone Tasks sheet", () => {
     expect(within(sheet).queryByTestId("session-tasks-panel")).toBeNull();
     fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
     expect(setTasksPanelOpen).toHaveBeenCalledWith(false);
+  });
+
+  it("closes the task detail the sheet showed when the sheet closes", () => {
+    openTask("conv_agent", {
+      projectId: "proj_agent",
+      ticketId: "t-1",
+      number: 1,
+      title: "A task",
+    });
+    showTaskDetail("conv_agent");
+    renderPanels({ agentBoardId: "proj_agent" });
+    render(<DetailShown conversationId="conv_agent" />);
+    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("yes");
+    fireEvent.click(
+      within(screen.getByTestId("tasks-panel-drawer")).getByRole("button", { name: "Close" }),
+    );
+    expect(screen.getByLabelText("Detail shown")).toHaveTextContent("no");
   });
 
   it("shows an agent chat's own plan in the sheet when its Plan is opened", () => {
