@@ -79,6 +79,7 @@ from omnigent.omni_agents.guidance import (
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
     HAND_OFF_CHAT_LABEL,
+    HAND_OFF_REF_LABEL,
     HAND_OFF_THREAD_LABEL,
     hand_off_item_id,
 )
@@ -130,6 +131,10 @@ _logger = logging.getLogger(__name__)
 VIA_LABEL_KEY = HANDED_OFF_LABEL_KEY
 #: The session of another agent that asked for a task, which hears how it goes.
 ASKED_BY_LABEL_KEY = ASKED_BY_LABEL
+
+
+#: A hand-off reference: the asking chat's ticket, as ``project:ticket``.
+HAND_OFF_REF_PATTERN = r"^[0-9A-Za-z_-]{1,64}:[0-9A-Za-z_-]{1,64}$"
 
 
 def _thread_workspace(
@@ -186,6 +191,14 @@ class TaskRecord(BaseModel):
             "message's header, so the task names that agent and you can tell it later."
         ),
     )
+    hand_off_ref: str | None = Field(
+        default=None,
+        pattern=HAND_OFF_REF_PATTERN,
+        description=(
+            "With `asked_by_session`: the hand-off reference that message gives, exactly, "
+            "so the asking agent's task follows this one."
+        ),
+    )
     category: str | None = Field(
         default=None,
         min_length=1,
@@ -230,10 +243,13 @@ def hand_off_request(
     title: str,
     details: str,
     priority: str | None,
+    reference: str | None = None,
 ) -> str:
     """The message a handed-off task sends into the receiving agent's thread.
 
-    Its Priority line is what lets the receiver file the task at the same level.
+    Its Priority line is what lets the receiver file the task at the same level. Its
+    *reference*, the chat's ticket as ``project:ticket``, goes on the task the receiver files,
+    which is how the server links the two at once.
     """
     from omnigent.server.session_orchestration import PEER_MESSAGE_PREFIX
 
@@ -245,6 +261,11 @@ def hand_off_request(
         f"{title}\n\n"
         + (f"{details}\n\n" if details else "")
         + (f"Priority: {level}. File it with that priority.\n\n" if level else "")
+        + (
+            f"Hand-off reference: {reference}. Pass it as `hand_off_ref` when you file it.\n\n"
+            if reference
+            else ""
+        )
         + hand_off_ask(number)
     )
 
@@ -846,8 +867,13 @@ class OmniTaskTools:
             if asker is None:
                 return _error("asked_by_session isn't another agent's session")
             labels.append({"key": ASKED_BY_LABEL_KEY, "value": record.asked_by_session})
+            if record.hand_off_ref is not None:
+                # Checked against the server's delivery record before anything is linked.
+                labels.append({"key": HAND_OFF_REF_LABEL, "value": record.hand_off_ref})
             # The person reads the description; the session id stays in the label.
             details = f"Asked by {asker}.\n\n{details}" if details else f"Asked by {asker}."
+        elif record.hand_off_ref is not None:
+            return _error("hand_off_ref needs asked_by_session")
         handed: dict[str, Any] | None = None
         if record.handed_to is not None:
             # Resolved before filing, so a task is never labeled for an agent it can't reach.
@@ -903,6 +929,8 @@ class OmniTaskTools:
             ticket = None
         if not isinstance(ticket, dict) or "number" not in ticket:
             return created
+        if record.hand_off_ref is not None and isinstance(ticket.get("id"), str):
+            await to_thread_joined(self._link_hand_off, project.id, ticket["id"])
         if handed is None and not back_office and isinstance(ticket.get("id"), str):
             await self._board_tools.call(
                 conversation,
@@ -1003,6 +1031,20 @@ class OmniTaskTools:
         except Exception:
             _logger.warning("Couldn't tell a chat its new task is paused", exc_info=True)
         return True
+
+    def _link_hand_off(self, project_id: str, ticket_id: str) -> None:
+        """Link the asking chat's ticket to the one just filed for its request.
+
+        Best effort: the failure watch's pass links it from the same reference.
+        """
+        from omnigent.omni_agents.hand_off_link import link_by_reference
+
+        try:
+            filed = self._factory.tickets.get_ticket(project_id, ticket_id)
+            if filed is not None:
+                link_by_reference(self._factory, filed)
+        except Exception:  # noqa: BLE001 -- The task is filed; linking can wait.
+            _logger.warning("Couldn't link a hand-off to the task filed for it", exc_info=True)
 
     def _asking_agent(self, session_id: str, owner: str) -> str | None:
         """The name of *owner*'s agent whose session *session_id* is, else ``None``.
@@ -1137,6 +1179,7 @@ class OmniTaskTools:
             ticket.get("title", record.title),
             record.details,
             record.priority,
+            reference=f"{project.id}:{ticket.get('id')}",
         )
         stable_id = hand_off_item_id(str(ticket.get("id")), thread.id)
         try:
