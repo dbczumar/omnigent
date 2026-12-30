@@ -6869,6 +6869,7 @@ function sessionBindingPatch(
     | "sessionModelSeeded"
     | "llmModel"
     | "sessionModelOverride"
+    | "budgetMovedModel"
     | "sandboxActionDismissed"
     | "budgetMovedModel"
   >,

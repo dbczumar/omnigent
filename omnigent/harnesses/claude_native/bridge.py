@@ -2758,20 +2758,18 @@ def _serve_mcp_entry(
     }
     if socket_dir is not None:
         env[HARNESS_TMP_PARENT_ENV_VAR] = socket_dir
-    entry: _JsonObject = {
-        "command": python,
-        "args": [
-            "-I",
-            "-m",
-            "omnigent.harnesses.claude_native.bridge",
-            "serve-mcp",
-            "--bridge-dir",
-            bridge_dir,
-        ],
-        "env": env,
-    }
+    args = [
+        "-I",
+        "-m",
+        "omnigent.harnesses.claude_native.bridge",
+        "serve-mcp",
+        "--bridge-dir",
+        bridge_dir,
+    ]
     if always_load:
-        entry["args"].append(SERVE_MCP_ALWAYS_LOAD_ARG)
+        args.append(SERVE_MCP_ALWAYS_LOAD_ARG)
+    entry: _JsonObject = {"command": python, "args": args, "env": env}
+    if always_load:
         entry["alwaysLoad"] = True
     return entry
 
