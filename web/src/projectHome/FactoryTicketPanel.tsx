@@ -593,7 +593,11 @@ function FactoryTicketPanelBody({
         !(label.key === TARGET_DATE_LABEL && targetDate) &&
         !(ticket.escalation && label.key === ESCALATES_TO_LABEL) &&
         !((agent || handedTo) && AGENT_BOOKKEEPING_LABELS.has(label.key)) &&
-        !(handOffWait && label.key === WAITING_LABEL),
+        // For a person, the recorded-wait line says what a wait is for, so it isn't a chip too.
+        !(
+          label.key === WAITING_LABEL &&
+          (handOffWait || ((agent || handedTo) && label.value.trim()))
+        ),
     )
     .map((label) => labelWithKindName(label, kinds));
   const attachments = (

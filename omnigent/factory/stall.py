@@ -29,7 +29,8 @@ WAIT_FORMS = (
     "go, until the person who asked says to start it",
     "on T-12, while another ticket in this project is not done",
     "on owner/repo@branch past 1a2b3c4, until that GitHub branch's head moves past the commit",
-    "on a deployed check of owner/repo@1a2b3c4, until the app runs a build with that merge",
+    "on a deployed check of owner/repo@1a2b3c4, optionally followed by its pull request as "
+    "(#12), until the app runs a build with that merge",
 )
 _WAIT_ON_TICKET = re.compile(r"on T-(\d+)")
 _WAIT_ON_BRANCH = re.compile(
@@ -37,6 +38,7 @@ _WAIT_ON_BRANCH = re.compile(
 )
 _WAIT_ON_DEPLOY = re.compile(
     r"on a deployed check of ([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([0-9a-fA-F]{7,40})"
+    r"(?: \(#([0-9]+)\))?"
 )
 #: A task the person said not to start yet waits on this until they say go.
 WAIT_FOR_GO = "go"
@@ -216,16 +218,32 @@ def wait_branch(value: str) -> BranchWait | None:
 
 @dataclass(frozen=True)
 class DeployWait:
-    """A wait for the app to run a build that includes *sha*, a merge in *owner*/*repo*."""
+    """A wait for the app to run a build that includes *sha*, a merge in *owner*/*repo*.
+
+    *pull_request* is the number of the pull request that merged it, when known; people
+    read the wait by that number, which the ticket lists, rather than by the commit.
+    """
 
     owner: str
     repo: str
     sha: str
+    pull_request: int | None = None
 
     @property
     def value(self) -> str:
-        """The ``waiting`` label's text, which the task's card shows."""
-        return f"on a deployed check of {self.owner}/{self.repo}@{self.sha}"
+        """The ``waiting`` label's text: the merge the board scan checks, then its PR."""
+        merge = f"on a deployed check of {self.owner}/{self.repo}@{self.sha}"
+        return merge if self.pull_request is None else f"{merge} (#{self.pull_request})"
+
+    @property
+    def merge(self) -> str:
+        """The merge as an agent reads it, ``owner/repo@sha``."""
+        return f"{self.owner}/{self.repo}@{self.sha}"
+
+    @property
+    def shown(self) -> str:
+        """The merge as a person reads it: its pull request, else its short commit."""
+        return f"#{self.pull_request}" if self.pull_request is not None else self.sha
 
 
 def wait_deploy(value: str) -> DeployWait | None:
@@ -233,10 +251,10 @@ def wait_deploy(value: str) -> DeployWait | None:
     match = _WAIT_ON_DEPLOY.fullmatch(value.strip())
     if match is None:
         return None
-    owner, repo, sha = match.groups()
+    owner, repo, sha, number = match.groups()
     if not owner.strip(".") or not repo.strip("."):
         return None
-    return DeployWait(owner, repo, sha.lower())
+    return DeployWait(owner, repo, sha.lower(), int(number) if number else None)
 
 
 def check_wait_value(value: str) -> str:
