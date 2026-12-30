@@ -5,9 +5,11 @@ A task is a ticket. Its state is read from the board it's on: Done in an end sta
 the board's first stage with no session on it and no sub-tasks hasn't started. An open ask the
 caller can answer puts it in "Needs you", as does a permission prompt in a session
 working it (:mod:`omnigent.factory.task_approvals`), and an open task on an agent at its monthly
-limit is paused for the budget. A task's child tickets are its sub-tasks
-(:mod:`omnigent.factory.sub_tasks`): they show in it rather than as tasks, its
-progress counts them, and a question on one the caller answers is the task's.
+limit is paused for the budget. An agent's unstarted tasks whose router has no session are
+stalled, asked about as recovery questions (:mod:`omnigent.factory.recovery_asks`). A task's
+child tickets are its sub-tasks (:mod:`omnigent.factory.sub_tasks`): they show in it rather
+than as tasks, its progress counts them, and a question on one the caller answers is the
+task's.
 Nothing new is stored.
 """
 
@@ -36,6 +38,7 @@ from omnigent.factory.assignees import (
 )
 from omnigent.factory.priority import priority_name
 from omnigent.factory.project_settings import factory_settings
+from omnigent.factory.recovery_asks import not_started_asks
 from omnigent.factory.runtime import FactoryRuntime
 from omnigent.factory.stages import CANCELLED, Stages, project_stages
 from omnigent.factory.sub_tasks import (
@@ -670,6 +673,8 @@ def list_tasks(
             task_row["approval"] = approval
             task_row["needs_you"] = True
             task_row["ask_needs_you"] = True
+    # Read over every row, shown or not, so each answer covers what the viewer may act on.
+    recovery_asks = not_started_asks(factory, projects, built, children, user_id)
 
     def from_my_projects(ticket: Ticket) -> bool:
         parent = families[(ticket.project_id, ticket.id)].parent
@@ -796,6 +801,7 @@ def list_tasks(
             key=lambda entry: (entry["builtin"] != "omni", entry["name"].casefold(), entry["id"]),
         ),
         "truncated": truncated,
+        "recovery_asks": recovery_asks,
     }
 
 

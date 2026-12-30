@@ -1239,6 +1239,50 @@ describe("GlobalTasksPage", () => {
     expect(screen.getByTestId("global-tasks-list")).not.toHaveTextContent(/Stuck/);
   });
 
+  it("shows a task its agent can't start once under Needs you, with its answers", async () => {
+    renderPage({
+      list: {
+        ...listing,
+        data: [
+          ...listing.data,
+          task({
+            id: "t-idle",
+            number: 9,
+            project_id: "p-omni",
+            project_name: "Omni",
+            title: "Summarize the offsite",
+            started: false,
+            agent: "Scout",
+            agent_id: "p-omni",
+          }),
+        ],
+        recovery_asks: [
+          {
+            id: "not-started:p-omni",
+            question: "Scout isn't running, so 1 task can't start.",
+            options: [
+              { id: "start", label: "Start it now" },
+              { id: "cancel", label: "Cancel" },
+            ],
+            ticket_ids: [{ project_id: "p-omni", ticket_id: "t-idle" }],
+            raised_at: now - 100,
+            cause: { kind: "not_started", agent: "Scout", agent_id: "p-omni", host: null },
+          },
+        ],
+      },
+    });
+    const needsYou = await screen.findByTestId("global-tasks-needs-you");
+    const row = within(needsYou).getByTestId("global-task-t-idle");
+    expect(screen.getAllByTestId("global-task-t-idle")).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: /^Not started/ })).toBeNull();
+    expect(within(row).getByTestId("task-row-question-t-idle")).toHaveTextContent(
+      /^Scout isn't running, so 1 task can't start\.$/,
+    );
+    await userEvent.click(within(row).getByTestId("task-row-reply-t-idle"));
+    expect(within(row).getByRole("button", { name: "Start it now" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  });
+
   it("assigns to Omni by default, filing it as one of Omni's tasks", async () => {
     renderPage();
     await screen.findByTestId("global-tasks-needs-you");
