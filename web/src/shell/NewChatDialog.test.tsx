@@ -16717,7 +16717,7 @@ describe("NewChatLandingScreen agent landing", () => {
     ).toHaveTextContent("Ask Omni for something and it shows up here.");
     expect(
       authenticatedFetchMock.mock.calls.some(([path]) =>
-        String(path).startsWith("/v1/factory/tasks?done_days=7&project=omni_proj&filter=all"),
+        String(path).startsWith("/v1/factory/tasks?done_days=365&project=omni_proj&filter=all"),
       ),
     ).toBe(true);
   });

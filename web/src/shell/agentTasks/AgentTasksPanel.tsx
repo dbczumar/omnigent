@@ -2,12 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ListChecksIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import {
-  AGENT_TASKS_DONE_DAYS,
-  agentBoardScope,
-  type AgentTaskFilter,
-  type GlobalTask,
-} from "@/lib/globalTasksApi";
+import { agentBoardScope, type AgentTaskFilter, type GlobalTask } from "@/lib/globalTasksApi";
 import {
   canEditOmniAgent,
   formatUsd,
@@ -21,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { useViewerId } from "@/hooks/useViewerId";
 import { openAgentTask, openGlobalTask } from "@/pages/globalTasks/openGlobalTask";
 import { TaskList, useTaskList } from "@/pages/globalTasks/TaskList";
+import { TaskSortMenu, useTaskSort } from "@/pages/globalTasks/TaskSortMenu";
 import { TaskFilterControls } from "@/pages/globalTasks/TaskFilterMenu";
 import {
   applyTaskFilters,
@@ -196,9 +192,10 @@ function AgentTaskList({
   const [doneOpen, setDoneOpen] = useState(false);
   const options = useMemo(() => filterOptions(rows, { doneOpen }), [rows, doneOpen]);
   const filtered = useMemo(() => applyTaskFilters(rows, taskFilters), [rows, taskFilters]);
+  const [sort, setSort] = useTaskSort();
   const groups = useMemo(
-    () => groupTasks(filtered, "state", data?.recovery_asks),
-    [filtered, data?.recovery_asks],
+    () => groupTasks(filtered, "state", data?.recovery_asks, sort),
+    [filtered, data?.recovery_asks, sort],
   );
   // A tool approval in the agent's own sessions waits on the viewer just like a question.
   const approvals = useAgentSessionApprovals(projectId, rows);
@@ -288,6 +285,9 @@ function AgentTaskList({
           idPrefix="agent-tasks"
         />
       )}
+      {rows.length > 0 && (
+        <TaskSortMenu sort={sort} onSortChange={setSort} className="ml-auto max-md:h-11" />
+      )}
     </div>
   );
 
@@ -346,7 +346,6 @@ function AgentTaskList({
         <TaskList
           groups={groups}
           grouping="state"
-          doneDays={AGENT_TASKS_DONE_DAYS}
           doneFold={{ open: doneOpen, onOpenChange: setDoneOpen }}
           needsYouLead={
             approvals.count > 0

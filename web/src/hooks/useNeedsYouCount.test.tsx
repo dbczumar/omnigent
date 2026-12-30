@@ -39,7 +39,7 @@ it("counts the tasks that need the viewer and drops one once its ask is answered
   vi.mocked(listTasks).mockResolvedValue(list(task("a", true), task("b", false), task("c", true)));
   const { result } = renderHook(() => useNeedsYouCount(true), { wrapper });
   await waitFor(() => expect(result.current).toBe(2));
-  expect(listTasks).toHaveBeenCalledWith({ show: "mine", doneDays: 7 }, expect.anything());
+  expect(listTasks).toHaveBeenCalledWith({ show: "mine", doneDays: 365 }, expect.anything());
 
   vi.mocked(listTasks).mockResolvedValue(list(task("a", false), task("b", false), task("c", true)));
   // What answering an ask on the Tasks page does.
@@ -94,7 +94,7 @@ describe("useUrgentNotices", () => {
     vi.mocked(listTasks).mockResolvedValue(list({ ...urgentAsk, updated_at: updated }));
     renderHook(() => useNeedsYouCount(true), { wrapper });
     await waitFor(() => expect(listTasks).toHaveBeenCalledTimes(1));
-    const query = client.getQueryCache().find({ queryKey: globalTaskKeys.list("mine", 7) });
+    const query = client.getQueryCache().find({ queryKey: globalTaskKeys.list("mine", 365) });
     await waitFor(() => expect(query?.state.data).toBeTruthy());
     const interval = query?.observers[0]?.options.refetchInterval;
     expect(typeof interval === "function" ? interval(query as never) : interval).toBe(expected);

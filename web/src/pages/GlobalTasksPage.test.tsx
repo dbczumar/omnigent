@@ -250,7 +250,7 @@ describe("GlobalTasksPage", () => {
     // A canceled row's state icon says so; no word on the line does.
     expect(within(done).getByRole("img", { name: "Canceled" })).toBeTruthy();
     expect(fetchMock.mock.calls.map(([path]) => path)).toContain(
-      "/v1/factory/tasks?show=mine&done_days=7",
+      "/v1/factory/tasks?show=mine&done_days=365",
     );
   });
 
