@@ -1291,6 +1291,7 @@ it("tells the owner when the stored attribution policy can't be read", async () 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Stored repo_attribution is invalid. Save it again.",
   );
+  expect(screen.getByText("Saving with no repos listed clears the policy.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Save attribution" }));
   await waitFor(() => expect(writes).toEqual([{ repo_attribution: { repos: [] } }]));
 });

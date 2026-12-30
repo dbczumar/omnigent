@@ -194,7 +194,10 @@ export function FactoryRepoAttributionField({
           );
         })}
       </ul>
-      {notice && <p role="status">{notice}</p>}
+      {notice && unsaved && <p role="status">{notice}</p>}
+      {storedError && drafts.length === 0 && (
+        <p role="status">Saving with no repos listed clears the policy.</p>
+      )}
       {unsaved && !save.isError && <p role="status">Not saved yet.</p>}
       {save.isError && (
         <p role="alert" className="text-destructive">
