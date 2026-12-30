@@ -458,6 +458,10 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
   // A summary that skipped a field would describe a different schedule.
   if (!phrasesStateEveryField(o)) return CUSTOM_SCHEDULE;
 
+  if (o.freq === RRule.SECONDLY) {
+    return interval === 1 ? "Every second" : `Every ${interval} seconds`;
+  }
+
   if (o.freq === RRule.MINUTELY) {
     const every = interval === 1 ? "Every minute" : `Every ${interval} minutes`;
     return `${every}${windowPhrase(days, normalizeNums(o.byhour))}`;
@@ -518,7 +522,8 @@ export function describeSchedule(rrule: string | null, timezone?: string): strin
 
   // Anything else: defer to the library's text, else the plain fallback.
   try {
-    return capitalize(rule.toText());
+    // The library returns an error sentence, not a throw, for rules it can't word.
+    return rule.isFullyConvertibleToText() ? capitalize(rule.toText()) : CUSTOM_SCHEDULE;
   } catch {
     return CUSTOM_SCHEDULE;
   }
@@ -557,7 +562,12 @@ function phrasesStateEveryField(o: RRule["origOptions"]): boolean {
     case RRule.SECONDLY:
       return dayFilters + hours.length + minutes.length === 0;
     case RRule.HOURLY:
-      return minutes.length <= 1 && months.length + monthDays.length === 0;
+      // A window shorter than the interval runs once a day, or never, so no window reads.
+      return (
+        minutes.length <= 1 &&
+        months.length + monthDays.length === 0 &&
+        (hours.length === 0 || hours.length >= Math.max(2, interval))
+      );
     case RRule.DAILY:
       return dayFilters === 0;
     case RRule.WEEKLY: {
@@ -654,7 +664,7 @@ function windowPhrase(days: number[], hours: number[]): string {
           : `on ${dayLabelList(days)}`;
   const hs = [...new Set(hours)].sort((a, b) => a - b);
   const hourText =
-    hs.length === 0
+    hs.length === 0 || hs.length === 24
       ? ""
       : `${formatClockTime(hs[0]!, 0)}–${formatClockTime((hs[hs.length - 1]! + 1) % 24, 0)}`;
   const window = [dayText, hourText].filter(Boolean).join(" ");

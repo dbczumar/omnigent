@@ -267,6 +267,11 @@ describe("describeSchedule", () => {
       "Every 2 hours at :30, 8:00 AM–1:00 PM",
     ],
     ["FREQ=HOURLY;BYDAY=MO,FR", "Hourly, on Monday and Friday"],
+    [
+      "FREQ=MINUTELY;INTERVAL=5;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23",
+      "Every 5 minutes",
+    ],
+    ["FREQ=SECONDLY;INTERVAL=30", "Every 30 seconds"],
   ])("puts a minute or hour interval's days and hours into words: %s", (rule, summary) => {
     expect(describeSchedule(rule)).toBe(summary);
   });
@@ -279,6 +284,8 @@ describe("describeSchedule", () => {
     "FREQ=MINUTELY;INTERVAL=15;BYHOUR=8,9,13,14",
     "FREQ=HOURLY;BYHOUR=8,12,17",
     "FREQ=HOURLY;BYMONTHDAY=1",
+    "FREQ=HOURLY;BYHOUR=9",
+    "FREQ=HOURLY;INTERVAL=3;BYHOUR=9,10",
   ])("shows the plain fallback for a minute or hour rule it can't state: %s", (rule) => {
     expect(describeSchedule(rule)).toBe(CUSTOM_SCHEDULE);
   });
