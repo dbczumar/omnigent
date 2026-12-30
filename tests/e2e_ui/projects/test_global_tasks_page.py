@@ -547,3 +547,67 @@ def test_on_a_phone_the_sub_task_arrow_sits_on_the_state_icons_line(
     assert abs(arrow_mid - state_mid) < 1.5, (arrow, state)
     if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
         page.screenshot(path=str(Path(shots) / "tasks-page-phone-sub-task-arrow.png"))
+
+
+def expect_toolbar_on_one_phone_row(toolbar: Locator, controls: dict[str, str]) -> None:
+    """Each control is listed by its accessible name, sits on one row, and has a 44px target.
+
+    *controls* maps a control's accessible name to its test id.
+    """
+    boxes: dict[str, dict[str, float]] = {}
+    for name, testid in controls.items():
+        control = toolbar.get_by_role("button", name=name, exact=True)
+        expect(control).to_have_count(1)
+        expect(control).to_have_attribute("data-testid", testid)
+        box = control.bounding_box()
+        assert box is not None, name
+        boxes[name] = box
+    tops = [box["y"] for box in boxes.values()]
+    assert max(tops) - min(tops) <= 2, f"the toolbar wraps onto two rows: {boxes}"
+    for name, box in boxes.items():
+        assert box["width"] >= 44 and box["height"] >= 44, f"{name!r} is {box} on a phone"
+
+
+@_PHONE
+@pytest.mark.timeout(300)
+def test_phone_the_tasks_toolbar_fits_one_row_with_44px_controls(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"toolbar-phone-{uuid.uuid4().hex[:6]}")
+    _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check the toolbar row"})
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id("global-tasks-sort")).to_be_visible(timeout=60_000)
+    toolbar = page.get_by_test_id("global-tasks-show").locator("xpath=..")
+    expect_toolbar_on_one_phone_row(
+        toolbar,
+        {
+            "Show Mine": "global-tasks-show",
+            "Filter": "global-tasks-filter",
+            "Sort": "global-tasks-sort",
+            "Display": "global-tasks-display",
+        },
+    )
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-toolbar-phone.png"))
+
+
+@_DESKTOP
+@pytest.mark.timeout(300)
+def test_desktop_the_tasks_toolbar_keeps_its_text_labels(
+    page: Page, board_server: tuple[str, str]
+) -> None:
+    base_url, _db_uri = board_server
+    board = _board(base_url, f"toolbar-desktop-{uuid.uuid4().hex[:6]}")
+    _post(base_url, f"/v1/projects/{board}/tickets", {"title": "Check the desktop labels"})
+
+    page.goto(f"{base_url}/inbox")
+    expect(page.get_by_test_id("global-tasks-sort")).to_be_visible(timeout=60_000)
+    for label in ("Filter", "Sort", "Display"):
+        expect(page.get_by_role("button", name=label, exact=True)).to_be_visible()
+        expect(page.get_by_test_id(f"global-tasks-{label.lower()}")).to_have_text(
+            re.compile(label)
+        )
+    if shots := os.environ.get("GLOBAL_TASKS_SCREENSHOT_DIR"):
+        page.screenshot(path=str(Path(shots) / "tasks-toolbar-desktop.png"))
