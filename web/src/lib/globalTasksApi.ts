@@ -9,6 +9,7 @@ import {
   type TicketLabel,
 } from "@/lib/factoryApi";
 import { authenticatedFetch } from "@/lib/identity";
+import { fileOmniAgentTask } from "@/lib/omniAgentsApi";
 import type { TicketPriority } from "@/lib/ticketPriority";
 import { TARGET_DATE_LABEL } from "@/projectHome/factoryTicketLabels";
 import { humanizeToolName, splitToolName } from "@/lib/toolTitle";
@@ -398,14 +399,28 @@ export async function listTasks(
 
 export interface NewTask {
   projectId: string;
+  /** The agent whose board the task goes on, when the board is an agent's. */
+  agentId?: string;
   title: string;
   description: string;
   targetDate: string | null;
   priority?: TicketPriority;
 }
 
-/** File a task on a project's board, where the project's lead takes it. */
+/**
+ * File a task on a board. An agent's task goes through the agent, so it's recorded and
+ * started as the agent's own tasks are; a project's task goes on the project's board, where
+ * the project's lead takes it.
+ */
 export function createGlobalTask(task: NewTask): Promise<Ticket> {
+  if (task.agentId) {
+    return fileOmniAgentTask(task.agentId, {
+      title: task.title,
+      description: task.description,
+      targetDate: task.targetDate,
+      priority: task.priority,
+    });
+  }
   const labels: TicketLabel[] = task.targetDate
     ? [{ key: TARGET_DATE_LABEL, value: task.targetDate }]
     : [];
