@@ -75,7 +75,8 @@ def test_the_job_does_the_work_one_task_per_item_and_reports_only_when_asked() -
         "and its workers do it",
         "Don't wait to be asked for each item.",
         "Report-only is for when the person asks for it",
-        "say so in that line and stop; don't do the job by hand",
+        "Then a short line as each step starts",
+        "if the automations can't be set up, stop there and don't do the job by hand",
     )
 
 
