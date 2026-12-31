@@ -27,7 +27,13 @@ export const SCHEDULED_TASK_UPDATE_NAMES = new Set([
 ]);
 
 /** The tool a person's task hand-off runs; its result carries the task's check-in, if any. */
-export const CHECK_IN_TOOL_NAMES = new Set(["omni_task_record", "mcp__omnigent__omni_task_record"]);
+export const CHECK_IN_TOOL_NAMES = new Set([
+  "omni_task_record",
+  "mcp__omnigent__omni_task_record",
+  // Omni agents reach it through the factory's MCP server.
+  "omnigent_factory__omni_task_record",
+  "mcp__omnigent___omnigent_factory__omni_task_record",
+]);
 
 export interface CreatedAutomation {
   id: string;

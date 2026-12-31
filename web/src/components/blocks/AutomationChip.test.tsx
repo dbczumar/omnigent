@@ -387,6 +387,19 @@ describe("check-in chip", () => {
     expect(screen.queryByRole("button", { name: /Undo/ })).toBeNull();
   });
 
+  it("shows the chip for an omni agent's hand-off through the factory's MCP server", () => {
+    const blocks = JSON.stringify([{ type: "text", text: CHECK_IN_RECEIPT }]);
+    render(
+      withProviders(
+        <BlockRenderer
+          items={[tool(1, "mcp__omnigent___omnigent_factory__omni_task_record", blocks)]}
+          sessionStatus="idle"
+        />,
+      ),
+    );
+    expect(screen.getByTestId("automation-chip")).toHaveTextContent("Checking in");
+  });
+
   it("Stop deletes the check-in and says it stopped", async () => {
     vi.mocked(deleteScheduledTask).mockResolvedValue(undefined);
     render(
