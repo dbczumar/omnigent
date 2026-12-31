@@ -6112,8 +6112,8 @@ def register_events_routes(
                 # Delivery no longer answers the sender, so the failure is stored
                 # with the message, as a terminal that cannot start is.
                 pending_inputs.resolve(session_id, reserved)
-                try:
-                    await _persist_native_terminal_failure(
+                persist = asyncio.ensure_future(
+                    _persist_native_terminal_failure(
                         session_id,
                         conv,
                         body,
@@ -6127,6 +6127,21 @@ def register_events_routes(
                         created_by=created_by,
                         cleared_pending_id=reserved,
                     )
+                )
+                try:
+                    await asyncio.shield(persist)
+                except asyncio.CancelledError:
+                    # The bubble is already gone, so a cancel must not cut the
+                    # message's stored copy short.
+                    await asyncio.wait({persist})
+                    if not persist.cancelled() and persist.exception() is not None:
+                        _logger.error(
+                            "Could not record the failed native message for session=%s",
+                            session_id,
+                            exc_info=persist.exception(),
+                            extra={"session_id": session_id},
+                        )
+                    raise
                 except Exception:
                     _logger.exception(
                         "Could not record the failed native message for session=%s",

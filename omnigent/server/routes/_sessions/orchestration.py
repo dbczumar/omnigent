@@ -12152,7 +12152,9 @@ class NativeSendQueue:
     """
 
     def __init__(self) -> None:
-        self._tails: dict[str, asyncio.Task[Any]] = {}
+        # Every unfinished delivery per session, in send order. A cancelled one
+        # leaves the others in place, so the session stays busy until all finish.
+        self._queued: dict[str, list[asyncio.Task[Any]]] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._closed = False
 
@@ -12161,8 +12163,7 @@ class NativeSendQueue:
 
         :param conversation_id: Session/conversation identifier.
         """
-        tail = self._tails.get(conversation_id)
-        return tail is not None and not tail.done()
+        return any(not task.done() for task in self._queued.get(conversation_id, ()))
 
     def enqueue(
         self,
@@ -12185,25 +12186,40 @@ class NativeSendQueue:
                 "The server is restarting. Send your message again.",
                 code=ErrorCode.RUNNER_UNAVAILABLE,
             )
-        previous = self._tails.get(conversation_id)
+        queued = self._queued.setdefault(conversation_id, [])
+        earlier = tuple(task for task in queued if not task.done())
 
         async def wait_turn() -> None:
-            if previous is not None and not previous.done():
-                # wait() leaves the earlier delivery running if this one is cancelled.
-                await asyncio.wait({previous})
+            pending = {task for task in earlier if not task.done()}
+            if not pending:
+                return
+            try:
+                # wait() leaves the earlier deliveries running if this one is cancelled.
+                await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                if self._closed:
+                    # Shutdown cancels every delivery at once; letting the earlier
+                    # ones record first keeps the stored failures in send order.
+                    await asyncio.wait(pending)
+                raise
 
         async def _run() -> _T:
             with _mark_dispatch_in_flight(conversation_id):
                 return await run(wait_turn)
 
         task = asyncio.create_task(_run(), name=f"native-send:{conversation_id}")
-        self._tails[conversation_id] = task
+        queued.append(task)
         self._tasks.add(task)
 
         def _forget(done: asyncio.Task[Any]) -> None:
             self._tasks.discard(done)
-            if self._tails.get(conversation_id) is done:
-                self._tails.pop(conversation_id, None)
+            remaining = self._queued.get(conversation_id)
+            if remaining is None:
+                return
+            if done in remaining:
+                remaining.remove(done)
+            if not remaining:
+                self._queued.pop(conversation_id, None)
 
         task.add_done_callback(_forget)
         return task
