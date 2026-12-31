@@ -169,6 +169,8 @@ export interface TriggerEvent {
   scopePrefix?: "#" | "@";
   /** The scope lists every member of one group, so it has no equals/in operator. */
   scopeIsGroup?: boolean;
+  /** The event watches everything of its kind, so it takes no scope; the form hides the scope row. */
+  scopeHidden?: boolean;
   /** Condition fields that don't apply to this event, e.g. Author when the scope is the sender. */
   hiddenFields?: string[];
   /** The inline value the event names, defaulting to "me". */
@@ -305,6 +307,20 @@ export const TRIGGER_TEMPLATES: Record<TriggerSource, TriggerTemplate> = {
         scopePlaceholder: "alice, bob",
         scopePrefix: "@",
         scopeIsGroup: true,
+      },
+      {
+        id: "dm_to_me",
+        label: "Direct message or group DM sent to you",
+        authorAction: "send you a direct message or a group DM",
+        scopeHidden: true,
+        linkBackDefault: false,
+      },
+      {
+        id: "mention",
+        label: "Message that mentions you",
+        authorAction: "mention you in a message",
+        scopeHidden: true,
+        linkBackDefault: false,
       },
     ],
     scopeLabel: "channel",
@@ -673,6 +689,7 @@ export function triggerScope(source: TriggerSource, eventId: string) {
     placeholder: event.scopePlaceholder ?? template.scopePlaceholder,
     prefix: event.scopePrefix ?? "",
     isGroup: event.scopeIsGroup === true,
+    hidden: event.scopeHidden === true,
   };
 }
 
@@ -842,7 +859,14 @@ function triggerPromptHeadings(prompt: string): TriggerPromptHeadings {
 const POSTING_INSTRUCTIONS = `Anything you post for this, such as a comment, reply, message, issue or pull request, ends with a line "${OMNIGENT_ATTRIBUTION}", since it posts with the owner's account.`;
 
 /** How a Slack worker replies: one start reply with its session link, then only new results. */
-function slackWorkerPostingInstructions(linkBack: boolean, sessionLink: string): string {
+function slackWorkerPostingInstructions(
+  linkBack: boolean,
+  sessionLink: string,
+  personWide: boolean,
+): string {
+  if (personWide && !linkBack) {
+    return `${POSTING_INSTRUCTIONS}\nDo not send an acknowledgement, a session link or any reply in Slack. Your result goes on your task, where the person reads it.`;
+  }
   const start = linkBack
     ? `As soon as you start working on a Slack message, call sys_session_get_info to obtain your session_id and substitute it for ${SESSION_LINK_ID_PLACEHOLDER} in the link below; if your Slack tool takes Markdown rather than Slack mrkdwn, write the link as [Omni Session](<url>) instead. Then reply once in the message's thread with exactly the lines between <slack-reply> and </slack-reply>, without those marker lines:\n<slack-reply>\n:hourglass_flowing_sand: Omnigent is working on it...\n\nTrack progress: <${sessionLink}|Omni Session>\n${OMNIGENT_ATTRIBUTION}\n</slack-reply>\n`
     : "Do not send an acknowledgement or a session link. ";
@@ -1447,7 +1471,8 @@ export function triggerFieldsComplete(
   instructionsMaxChars: number = MAX_INSTRUCTIONS_CHARS,
 ): boolean {
   const instructions = fields.instructions.trim();
-  const isGroup = source !== undefined && triggerScope(source, fields.event).isGroup;
+  const scope = source === undefined ? undefined : triggerScope(source, fields.event);
+  const isGroup = scope?.isGroup === true;
   const entries =
     source === undefined ? scopeList(fields.scope) : triggerScopeEntries(source, fields);
   return (
@@ -1455,7 +1480,7 @@ export function triggerFieldsComplete(
     fields.conditions.every(
       (c) => c.field !== "reviewer" || parseGithubReviewer(c.value) !== null,
     ) &&
-    entries.length >= (isGroup ? 2 : 1) &&
+    (scope?.hidden === true ? entries.length === 0 : entries.length >= (isGroup ? 2 : 1)) &&
     (isGroup || !singleValueScope(fields) || !fields.scope.includes(",")) &&
     fields.conditions.every(triggerConditionFilledIn) &&
     instructions !== "" &&
@@ -1667,10 +1692,14 @@ const SLACK_CHANNEL_NAME = /^[a-z0-9._-]+$/;
  * The channels a Slack channel trigger watches, as bare names and IDs, e.g.
  * `["eng", "C0123ABCD"]`. `null` for a direct-message trigger and for other sources.
  */
+/** Slack events about the person rather than a channel; they take no channel scope. */
+const SLACK_PERSON_EVENTS = ["dm", "group_dm", "dm_to_me", "mention"];
+
+/** Slack channels for a trigger, or null when its event names no channel. */
 export function slackTriggerChannels(
   trigger: Pick<TriggerConfig, "source" | "event" | "scope">,
 ): string[] | null {
-  if (trigger.source !== "slack" || trigger.event === "dm" || trigger.event === "group_dm") {
+  if (trigger.source !== "slack" || SLACK_PERSON_EVENTS.includes(trigger.event ?? "")) {
     return null;
   }
   return scopeList(stripScopePrefix(trigger.scope, "#"));
@@ -2017,6 +2046,41 @@ function sourceText(source: TriggerSource, fields: TriggerFields, shared: boolea
       title: '"Slack <channel> <message ts>"',
       linkBack: (link: string) => `Reply "${link}" in the thread of each message ${handled}.`,
     };
+    if (fields.event === "dm_to_me") {
+      const watched = filter !== "" ? ` ${filter}` : "";
+      return {
+        ...slack,
+        watch: () =>
+          `Watch: new Slack direct messages and group DMs sent to you by anyone${watched}`,
+        search: () =>
+          "List your direct-message and group-DM conversations with your Slack tools " +
+          "(users.conversations with types im,mpim, exclude_archived true, limit 1000, following " +
+          "the cursor), then read the messages posted in each since that time, oldest first. " +
+          "Skip a conversation with no new messages. Your own messages and replies inside a " +
+          "thread don't start a new session." +
+          (only || " Every other message counts.") +
+          slackCantRead("your direct messages"),
+        details: "the sender, the conversation's channel ID, the message text and permalink",
+      };
+    }
+    if (fields.event === "mention") {
+      const watched = filter !== "" ? ` ${filter}` : "";
+      return {
+        ...slack,
+        watch: () => `Watch: new Slack messages that mention you${watched}`,
+        search: () =>
+          "Find messages that mention you with your Slack tools: search for your own handle " +
+          "(search.messages, sorted by timestamp, newest first, following the cursor only while " +
+          "the page's oldest message is still after that time). Keep only messages whose text contains " +
+          "your Slack user ID as <@ID>, posted since that time, oldest first. Skip any result in a direct " +
+          "message or group DM (an im or mpim conversation), since dm_to_me covers those. " +
+          "Messages you posted " +
+          "yourself don't start a new session." +
+          (only || " Every other message counts.") +
+          slackCantRead("messages that mention you"),
+        details: "the channel or conversation, the author, the message text and permalink",
+      };
+    }
     if (fields.event === "dm" || fields.event === "group_dm") {
       const people = slackPeople(fields.scope);
       const watched = filter !== "" ? ` ${filter}` : "";
@@ -2399,7 +2463,11 @@ export function renderTriggerPrompt(
   const followsThreads = text.followsThreads === true;
   const workerPostingInstructions =
     source === "slack"
-      ? slackWorkerPostingInstructions(fields.linkBack, ctx.sessionLink)
+      ? slackWorkerPostingInstructions(
+          fields.linkBack,
+          ctx.sessionLink,
+          fields.event === "dm_to_me" || fields.event === "mention",
+        )
       : POSTING_INSTRUCTIONS;
   const pendingLines = [
     `"${DELIVERY_PENDING}"`,

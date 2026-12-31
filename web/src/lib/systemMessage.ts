@@ -427,16 +427,38 @@ const COULD_NOT_LINE =
   "unreadable or unreachable), first report the run with sys_scheduled_run_report, " +
   "blocked or failed with a one-line reason, then end with an OUTCOME line saying what " +
   "stopped you.\n";
+// A run in a fresh session is told of the automation's previous run; older briefs lack it.
+const PREVIOUS_FIRST_RUN =
+  "This is this automation's first run: no earlier run of it has finished.\n";
+const PREVIOUS_UNREADABLE =
+  "This automation's earlier runs couldn't be read for this run. Say so in your " +
+  "reply, and don't report anything as new that an earlier run may already have " +
+  "reported.\n";
+const PREVIOUS_NONE_SUCCEEDED =
+  "None of this automation's earlier runs finished its check, so treat everything you " +
+  "find as not yet reported.\n";
+const PREVIOUS_HEAD = "This automation's previous run started ";
+const PREVIOUS_TAIL =
+  "What it reported is already reported: don't report it again as new. Report only " +
+  "what changed since it started, or what it couldn't check.\n";
 // Briefs from a short-lived earlier build waited about 30 seconds instead.
 const TOOL_SEARCH_LINE_FIRST = TOOL_SEARCH_LINE.replace(
   "up to two minutes in all",
   "about 30 seconds in all",
 );
 const TRIGGER_SCOPE =
+  "If this check finds one or more separate items, don't handle them here: list each on its own line,\n" +
+  "  MATCH: <the item's id or link and a short summary>\n" +
+  "and end there. Each item then runs on its own. Otherwise:\n";
+// Briefs stored before a single item was listed as a MATCH line too.
+const TRIGGER_SCOPE_BEFORE_SINGLE_ITEM =
   "If this check finds more than one separate item, don't handle them here: list each on its own line,\n" +
   "  MATCH: <the item's id or link and a short summary>\n" +
   "and end there. Each item then runs on its own. Otherwise:\n";
 const MATCH_SCOPE_HEAD =
+  "An earlier check of this automation found one or more items; this run handles only this one:\n  ";
+// Match runs stored before a single item was listed said "several".
+const MATCH_SCOPE_HEAD_BEFORE_ONE =
   "An earlier check of this automation found several items; this run handles only this one:\n  ";
 const MATCH_SCOPE_TAIL = "\nDon't check for other items, and don't list items with MATCH lines.\n";
 const BRIEF_TASK_LINE =
@@ -489,8 +511,9 @@ function escapeRegExp(text: string): string {
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
+    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*${escapeRegExp(PREVIOUS_TAIL)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
-    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
+    `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
     `(?:${BRIEF_CLOSES.map(escapeRegExp).join("|")})$`,
 );
 

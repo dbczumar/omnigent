@@ -116,6 +116,7 @@ async def test_front_lead_and_lead_startup_text_is_measured(
             "omni_guidance",
             "factory_notice",
             "mandate",
+            "memory_index",
             "board_guidance",
             "skills",
             "preferences",
@@ -136,6 +137,39 @@ async def test_front_lead_and_lead_startup_text_is_measured(
         for size in reports.values():
             assert not size.over_budget, size.summary()
             assert size.estimated_tokens <= STARTUP_TEXT_BUDGET_TOKENS
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_persons_chat_with_an_agent_gets_the_shared_memory_index(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """The chat has no role, but reads the agent's shared memory the way its roles do."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        project_id = _agent_project(db_uri)
+        activated = await client.post(f"/v1/omni-agents/{project_id}/activate", headers=HEADERS)
+        assert activated.status_code == 200, activated.text
+        factory = client._transport.app.state.factory
+        factory.start_beta_hooks()
+        memory = ProjectMemory(
+            SqlAlchemyBetaFactoryStore(db_uri, gate=factory.beta_open), project_id
+        )
+        memory.write("/project/resources/release-calendar", "Releases ship on Thursdays.")
+
+        conversations = SqlAlchemyConversationStore(db_uri)
+        chat = conversations.get_conversation(
+            _agent_in(db_uri, project_id)[ORCHESTRATION_SOURCE_HEADER]
+        )
+        assert chat is not None
+        text = current_session_instructions(chat)
+        assert text is not None
+        assert "/project/resources/release-calendar" in text
+        assert "memory_read" in text
+        assert "memory_index" in startup_text_size(text).parts
     finally:
         for stop in unregister:
             stop()

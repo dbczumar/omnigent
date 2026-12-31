@@ -221,7 +221,7 @@ def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"
     assert tool in FRONT_LEAD_UNPROMPTED_CLAUDE_TOOLS
     assert_lives_in("skill:omni-board", f"`{SOURCES_TOOL_NAME}`")
-    assert "stays a draft" in flat(OMNI_GUIDANCE)
+    assert "draft it on its task" in flat(OMNI_GUIDANCE)
 
 
 def test_a_catch_up_starts_with_the_sources_and_only_offers_tidy_ups() -> None:

@@ -443,7 +443,7 @@ export function HeaderConversationMenu({
       {projectSharePath && (
         <DropdownMenuItem className={itemClass} onSelect={() => navigate(projectSharePath)}>
           <ShareIcon className="size-3.5" />
-          Project Share
+          Share project
         </DropdownMenuItem>
       )}
       {/* Wider screens show the header's Share button beside this menu. */}

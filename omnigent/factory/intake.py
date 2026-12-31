@@ -38,6 +38,13 @@ class IntakeTicket(BaseModel):
         default=None,
         description="urgent, high, medium or low, when the request makes the level obvious.",
     )
+    kind: Literal["review"] | None = Field(
+        default=None,
+        description=(
+            "review when the request asks for a review of a pull request or change: its "
+            "ticket can only be done with the review's findings and a link to the posted review."
+        ),
+    )
 
 
 class FileTicket(IntakeTicket):
@@ -291,6 +298,8 @@ def file_ticket(
     level = priority_level(arguments.priority) if arguments.priority is not None else 0
     if level:
         payload["priority"] = priority_name(level)
+    if arguments.kind is not None:
+        payload["source"]["kind"] = arguments.kind
     if found:
         payload["redacted"] = found
 

@@ -413,60 +413,67 @@ export function TriggerTemplateFields({
                     />
                   </>
                 )}
-                <span className="text-muted-foreground">
-                  {scope.word} {scope.label}
-                </span>
-                {!scope.isGroup && scopeOperators.length > 1 && (
-                  <Select
-                    value={fields.scopeOperator ?? "in"}
-                    onValueChange={(operator) =>
-                      onChange({ ...fields, scopeOperator: operator as TriggerScopeOperator })
-                    }
-                    onOpenChange={onSelectOpenChange}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      className={CHIP}
-                      aria-label="Scope operator"
-                      data-testid="task-trigger-scope-operator"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent position="popper" align="start">
-                      {scopeOperators.map((operator) => (
-                        <SelectItem key={operator} value={operator}>
-                          {TRIGGER_SCOPE_OPERATOR_LABELS[operator]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-                {/* The prefix wraps with its input, so it never ends a line on its own. */}
-                <span className="flex min-w-36 flex-1 items-center gap-1">
-                  {scope.prefix !== "" && (
-                    <span
-                      className="text-ui font-medium text-primary"
-                      aria-hidden="true"
-                      data-testid="task-trigger-scope-prefix"
-                    >
-                      {scope.prefix}
+                {!scope.hidden && (
+                  <>
+                    <span className="text-muted-foreground">
+                      {scope.word} {scope.label}
                     </span>
-                  )}
-                  <Input
-                    value={fields.scope}
-                    placeholder={
-                      singleValueScope(fields) && !scope.isGroup
-                        ? scope.placeholder.split(",")[0]
-                        : scope.placeholder
-                    }
-                    aria-label={scope.label}
-                    data-testid="task-trigger-scope"
-                    className="h-7 min-w-0 flex-1"
-                    onChange={(e) =>
-                      onChange({ ...fields, scope: stripScopePrefix(e.target.value, scope.prefix) })
-                    }
-                  />
-                </span>
+                    {!scope.isGroup && scopeOperators.length > 1 && (
+                      <Select
+                        value={fields.scopeOperator ?? "in"}
+                        onValueChange={(operator) =>
+                          onChange({ ...fields, scopeOperator: operator as TriggerScopeOperator })
+                        }
+                        onOpenChange={onSelectOpenChange}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          className={CHIP}
+                          aria-label="Scope operator"
+                          data-testid="task-trigger-scope-operator"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent position="popper" align="start">
+                          {scopeOperators.map((operator) => (
+                            <SelectItem key={operator} value={operator}>
+                              {TRIGGER_SCOPE_OPERATOR_LABELS[operator]}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                    {/* The prefix wraps with its input, so it never ends a line on its own. */}
+                    <span className="flex min-w-36 flex-1 items-center gap-1">
+                      {scope.prefix !== "" && (
+                        <span
+                          className="text-ui font-medium text-primary"
+                          aria-hidden="true"
+                          data-testid="task-trigger-scope-prefix"
+                        >
+                          {scope.prefix}
+                        </span>
+                      )}
+                      <Input
+                        value={fields.scope}
+                        placeholder={
+                          singleValueScope(fields) && !scope.isGroup
+                            ? scope.placeholder.split(",")[0]
+                            : scope.placeholder
+                        }
+                        aria-label={scope.label}
+                        data-testid="task-trigger-scope"
+                        className="h-7 min-w-0 flex-1"
+                        onChange={(e) =>
+                          onChange({
+                            ...fields,
+                            scope: stripScopePrefix(e.target.value, scope.prefix),
+                          })
+                        }
+                      />
+                    </span>
+                  </>
+                )}
                 <span className="size-6 shrink-0" aria-hidden="true" />
               </div>
 

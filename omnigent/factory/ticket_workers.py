@@ -646,6 +646,59 @@ class NoConnectedHostForRole(RuntimeError):
     """
 
 
+def _role_saves_placement(factory: FactoryRuntime, project: Project, role_id: str) -> bool:
+    """Whether the role or its board names the role's host, or runs it in a sandbox."""
+    from omnigent.factory.session_overlay import uses_sandbox_placement
+
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    return bool(
+        overrides.get("host_id") or project.config.get("host_id")
+    ) or uses_sandbox_placement(overrides, project.config)
+
+
+def role_placed_at_start(
+    factory: FactoryRuntime, project: Project, role_id: str, session: Conversation
+) -> bool:
+    """Whether *session*, the role's, gets its host from the start that made it.
+
+    So it is on a board placed on the owner's hosts, for a role and board that name no
+    host and no sandbox: there a session that has no host when made never gets one.
+    A sandbox start still binding its host doesn't count.
+    """
+    from omnigent.factory.identity_sessions import unbound_sandbox_start
+    from omnigent.factory.session_overlay import uses_sandbox_placement
+
+    if not _runs_on_owned_hosts(project) or _role_saves_placement(factory, project, role_id):
+        return False
+    identity = factory.identities.get_identity(project.id, role_id)
+    overrides = identity.session_overrides if identity is not None else {}
+    return not unbound_sandbox_start(
+        session, sandbox_placement=uses_sandbox_placement(overrides, project.config)
+    )
+
+
+def _role_placement(
+    app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
+) -> tuple[str, str | None] | None:
+    """The owned host, and folder, a board role with no saved host starts on.
+
+    ``None`` when the role's own placement applies: it or its board names a host, it runs
+    in a sandbox, or the board isn't placed on the owner's hosts.
+
+    :raises NoConnectedHostForRole: when none of the owner's connected hosts can run it.
+        A session started with no host is never placed later, so it would never run.
+    """
+    if not _runs_on_owned_hosts(project) or _role_saves_placement(factory, project, role_id):
+        return None
+    if getattr(app.state, "host_store", None) is None:
+        return None
+    placement = _task_placement(app, factory, project, None, harness)
+    if placement is None:
+        raise NoConnectedHostForRole(role_id)
+    return placement
+
+
 def _no_connected_host_for_role(
     app: Any, factory: FactoryRuntime, project: Project, role_id: str, harness: str | None
 ) -> bool:
@@ -1258,6 +1311,12 @@ class TicketWorkers:
         replaced, and the caller's brief is what brings a disconnected runner back. With
         *replacing*, that session is retired first, once a host can run the role, so a new
         one starts.
+
+        A role and board that save no host start where the board's tasks do, as the
+        coordinator's own restart does. The identity start replaces a session of theirs
+        that never got a host and never ran, rather than resuming it.
+
+        :raises NoConnectedHostForRole: when no connected host can run the role.
         """
         from omnigent.factory.access import FactoryCaller
         from omnigent.factory.identity_sessions import start_identity_session
@@ -1268,13 +1327,21 @@ class TicketWorkers:
             _no_connected_host_for_role, self._app, self._factory, project, identity_id, harness
         ):
             raise NoConnectedHostForRole(identity_id)
+        placement = await asyncio.to_thread(
+            _role_placement, self._app, self._factory, project, identity_id, harness
+        )
         if replacing is not None:
             await self._retire_role_session(project, replacing)
         previous = await asyncio.to_thread(_active_session_id, self._factory, project, identity_id)
         request = _background_request(self._app)
         caller = FactoryCaller(project.user_id, project, LEVEL_MANAGE)
         started = await start_identity_session(
-            request, self._factory, caller, identity_id, trigger="board_watch"
+            request,
+            self._factory,
+            caller,
+            identity_id,
+            trigger="board_watch",
+            chat_placement=placement,
         )
         session_id = started.get("session_id")
         if previous is not None and session_id is not None and session_id != previous:

@@ -200,6 +200,10 @@ TRIGGER_TEMPLATES: dict[str, dict[str, Any]] = {
                 "scope_prefix": "@",
                 "scope_is_group": True,
             },
+            # No scope: they watch every direct message or group DM sent to the person, and
+            # every message that mentions them, in any conversation they can read.
+            {"id": "dm_to_me", "scope_hidden": True, "link_back_default": False},
+            {"id": "mention", "scope_hidden": True, "link_back_default": False},
         ],
         "fields": _SLACK_FIELDS,
     },
@@ -606,7 +610,10 @@ def trigger_config_error(config: dict[str, Any], instructions_max_chars: int) ->
     scope_label = event.get("scope_label", template["scope_label"])
     prefix, is_group = _scope_prefix(event), bool(event.get("scope_is_group"))
     entries = _scope_entries(prefix, scope)
-    if len(entries) < (2 if is_group else 1):
+    if event.get("scope_hidden"):
+        if entries:
+            return f"scope isn't used for {event['id']}: leave it out"
+    elif len(entries) < (2 if is_group else 1):
         if is_group:
             return (
                 "scope must name at least two people besides you for a group DM; one person "
@@ -809,7 +816,7 @@ def _join_and(words: list[str]) -> str:
 
 def slack_trigger_channels(config: dict[str, Any]) -> list[str] | None:
     """The Slack channels *config* watches, or ``None`` when it watches no channels."""
-    if config.get("source") != "slack" or config.get("event") in ("dm", "group_dm"):
+    if config.get("source") != "slack" or config.get("event") in _SLACK_PERSON_EVENTS:
         return None
     return _scope_list(_strip_scope_prefix(str(config.get("scope") or ""), "#"))
 
@@ -825,6 +832,9 @@ def _strip_scope_prefix(scope: str, prefix: str) -> str:
         return scope
     return re.sub(rf"(^|,)({_WS}*)(?:{re.escape(prefix)})+", r"\1\2", scope)
 
+
+# Slack events that watch a person's conversations rather than named channels.
+_SLACK_PERSON_EVENTS = ("dm", "group_dm", "dm_to_me", "mention")
 
 _SLACK_ID = re.compile(r"[CDGUW][A-Z0-9]{6,}")
 _SLACK_CHANNEL_NAME = re.compile(r"[a-z0-9._-]+")
@@ -1333,6 +1343,38 @@ def _slack_text(fields: dict[str, Any], handled: str) -> _SourceText:
     }
     watched = f" {filter_text}" if filter_text != "" else ""
     event_id = fields["event"]
+    if event_id == "dm_to_me":
+        return _SourceText(
+            **base,
+            watch=f"Watch: new Slack direct messages and group DMs sent to you by anyone{watched}",
+            search=(
+                "List your direct-message and group-DM conversations with your Slack tools "
+                "(users.conversations with types im,mpim, exclude_archived true, limit 1000, following "
+                "the cursor), then read the messages posted in each since that time, oldest first. "
+                "Skip a conversation with no new messages. Your own messages and replies inside a "
+                "thread don't start a new session."
+                + (only or " Every other message counts.")
+                + _slack_cant_read("your direct messages")
+            ),
+            details="the sender, the conversation's channel ID, the message text and permalink",
+        )
+    if event_id == "mention":
+        return _SourceText(
+            **base,
+            watch=f"Watch: new Slack messages that mention you{watched}",
+            search=(
+                "Find messages that mention you with your Slack tools: search for your own handle "
+                "(search.messages, sorted by timestamp, newest first, following the cursor only while "
+                "the page's oldest message is still after that time). Keep only messages whose text contains "
+                "your Slack user ID as <@ID>, posted since that time, oldest first. Skip any result in a direct "
+                "message or group DM (an im or mpim conversation), since dm_to_me covers those. "
+                "Messages you posted "
+                "yourself don't start a new session."
+                + (only or " Every other message counts.")
+                + _slack_cant_read("messages that mention you")
+            ),
+            details="the channel or conversation, the author, the message text and permalink",
+        )
     if event_id in ("dm", "group_dm"):
         people = _slack_people(fields["scope"])
         if event_id == "dm":
@@ -1765,7 +1807,12 @@ def _github_text(
     )
 
 
-def _slack_worker_posting(link_back: bool, session_link: str) -> str:
+def _slack_worker_posting(link_back: bool, session_link: str, person_wide: bool) -> str:
+    if person_wide and not link_back:
+        return (
+            f"{_POSTING_INSTRUCTIONS}\nDo not send an acknowledgement, a session link or any reply in "
+            "Slack. Your result goes on your task, where the person reads it."
+        )
     if link_back:
         start = (
             "As soon as you start working on a Slack message, call sys_session_get_info to obtain your "
@@ -1972,7 +2019,9 @@ def _render_prompt(source: str, fields: dict[str, Any], ctx: dict[str, Any]) -> 
     link_back = fields.get("linkBack") is True
     manager_posts_link = link_back and source != "slack"
     worker_posting = (
-        _slack_worker_posting(link_back, ctx["sessionLink"])
+        _slack_worker_posting(
+            link_back, ctx["sessionLink"], person_wide=fields["event"] in ("dm_to_me", "mention")
+        )
         if source == "slack"
         else _POSTING_INSTRUCTIONS
     )

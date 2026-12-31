@@ -4,7 +4,7 @@ import { FactoryAvatar } from "./FactoryAvatar";
 import { personName } from "./factoryTicketLabels";
 import { parseTargetDate, targetDateChipLabel } from "./projectTargetDate";
 
-const CHIP_CLASS =
+export const CHIP_CLASS =
   "inline-flex h-6 min-w-0 shrink items-center gap-1 rounded-full border px-2 text-xs text-muted-foreground [&_svg]:size-3 [&_svg]:shrink-0";
 
 /**

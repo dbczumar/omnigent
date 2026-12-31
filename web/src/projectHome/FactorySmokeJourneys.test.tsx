@@ -730,6 +730,8 @@ function serve({
       });
     // The new-chat agent picker lists Omni Agents; this journey has none.
     if (path === "/v1/omni-agents" && method === "GET") return json({ data: [] });
+    // The header's team chips read the board's team; it has no members here.
+    if (path === `${PROJECT}/team` && method === "GET") return json({ data: [] });
     unhandled.push(`${method} ${path}`);
     return json(
       { error: { code: "not_found", message: `Unexpected request: ${method} ${path}` } },

@@ -79,6 +79,7 @@ import { FactoryShareDialog } from "./FactoryShareDialog";
 import { FactoryStagesDialog } from "./FactoryStagesDialog";
 import { FactoryProjectSpend } from "./FactoryProjectSpend";
 import { ProjectHeaderChips } from "./ProjectHeaderChips";
+import { ProjectTeamChips } from "./ProjectTeamChips";
 import { projectLeadId, useProjectHeaderRead } from "./projectLead";
 import { FactoryConnectionsMenu, useFactoryConnectionsAvailable } from "./FactoryConnectionsMenu";
 import { teamAccess } from "./FactoryTeamDialog";
@@ -180,7 +181,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
   const [searchParams] = useSearchParams();
   const factoryFeature = useFactoryFeature();
   const serverInfo = useServerInfo();
-  const { owner, projectId: factoryProjectId, betaAvailable } = useFactoryProject(projectName);
+  const {
+    owner,
+    projectId: factoryProjectId,
+    betaAvailable,
+    permissionLevel,
+  } = useFactoryProject(projectName);
   // Keyed on the Factory id, which a shared project has too: its viewer doesn't list it.
   const { ownerId, sharedConfig } = useProjectHeaderRead(factoryProjectId);
   const location = useLocation();
@@ -316,6 +322,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
             leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
           />
         )}
+        {factoryProjectId !== null && (
+          <ProjectTeamChips
+            projectId={factoryProjectId}
+            canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
+          />
+        )}
         {factoryProjectId !== null && betaAvailable && (
           <FactoryProjectSpend projectId={factoryProjectId} />
         )}
@@ -328,16 +340,25 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
 /** The phone page's own title row, as Tasks and Automations have, with its labeled create action. */
 export function ProjectPhoneHeading({ projectName: routeName }: { projectName: string }) {
   const { projectName } = useProjectHomeConfig(routeName);
-  const { projectId, pending, canCreateSession } = useFactoryProject(projectName);
+  const { projectId, pending, canCreateSession, owner, permissionLevel } =
+    useFactoryProject(projectName);
   return (
-    <div className="flex shrink-0 items-start justify-between gap-4 px-4 pb-3">
-      <h1 className="line-clamp-3 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
-      {/* A Factory project creates tickets, from its own menu; until it's known, offer neither. */}
-      {projectId === null && !pending && (
-        <ProjectNewSessionButton
-          projectName={projectName}
-          canCreateSession={canCreateSession}
-          className="h-11 shrink-0"
+    <div className="flex shrink-0 flex-col gap-2 px-4 pb-3">
+      <div className="flex items-start justify-between gap-4">
+        <h1 className="line-clamp-3 min-w-0 text-2xl font-medium wrap-anywhere">{projectName}</h1>
+        {/* A Factory project creates tickets, from its own menu; until it's known, offer neither. */}
+        {projectId === null && !pending && (
+          <ProjectNewSessionButton
+            projectName={projectName}
+            canCreateSession={canCreateSession}
+            className="h-11 shrink-0"
+          />
+        )}
+      </div>
+      {projectId !== null && (
+        <ProjectTeamChips
+          projectId={projectId}
+          canManage={permissionLevel !== null && teamAccess(owner, permissionLevel).canManage}
         />
       )}
     </div>

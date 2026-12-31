@@ -39,14 +39,26 @@ GUARDS = [
     "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
     "stopped you.\n",
 ]
+PREVIOUS = [
+    "This is this automation's first run: no earlier run of it has finished.\n",
+    "This automation's earlier runs couldn't be read for this run. Say so in your "
+    "reply, and don't report anything as new that an earlier run may already have "
+    "reported.\n",
+    "None of this automation's earlier runs finished its check, so treat everything you "
+    "find as not yet reported.\n",
+    "This automation's previous run started ",
+    "What it reported is already reported: don't report it again as new. Report only "
+    "what changed since it started, or what it couldn't check.\n",
+]
 TRIGGER_SCOPE = [
-    "If this check finds more than one separate item, don't handle them here: "
+    "If this check finds one or more separate items, don't handle them here: "
     "list each on its own line,\n",
     "  MATCH: <the item's id or link and a short summary>\n",
     "and end there. Each item then runs on its own. Otherwise:\n",
 ]
 MATCH_SCOPE = [
-    "An earlier check of this automation found several items; this run handles only this one:\n  ",
+    "An earlier check of this automation found one or more items; "
+    "this run handles only this one:\n  ",
     "\nDon't check for other items, and don't list items with MATCH lines.\n",
 ]
 CLOSING = [
@@ -64,8 +76,7 @@ CLOSING = [
     "- If you couldn't do the check at all (its service or tools were still unreachable "
     "after the wait), one line instead, and no task:\n",
     "  NOT CHECKED: <which service, and what failed>\n",
-    "In journal notes and these lines, say what you did or found, not that a session "
-    "started.\n",
+    "In journal notes and these lines, say what you did or found, not that a session started.\n",
     "If what you handled belongs to something that can come up again (an incident, a "
     "thread, an issue or a pull request), name it on a line before the OUTCOME or TASK "
     "line:\n",
@@ -111,7 +122,7 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
 
     # The web source joins its string literals with `+`; compare against the joined text.
     web_source = re.sub(r'"\s*\+\s*"', "", WEB_SYSTEM_MESSAGE.read_text())
-    for line in INTRO + GUARDS + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
+    for line in INTRO + GUARDS + PREVIOUS + TRIGGER_SCOPE + MATCH_SCOPE + CLOSING:
         assert line.replace("\n", "\\n") in web_source, line
 
 
@@ -132,3 +143,9 @@ def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
     assert agent_run_brief(_task(), can_report=False) == expected("Triage incidents", "").replace(
         GUARDS[2], ""
     )
+
+
+def test_a_fresh_sessions_note_of_its_previous_run_sits_where_the_web_matches_it() -> None:
+    note = PREVIOUS[0]
+    brief = agent_run_brief(_task(), previous=note)
+    assert brief == agent_run_brief(_task()).replace(GUARDS[2], note + GUARDS[2])

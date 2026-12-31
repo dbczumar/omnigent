@@ -130,7 +130,7 @@ def test_no_reply_or_guidance_points_the_person_to_a_tray() -> None:
     # The person doesn't know the word; a task's whereabouts is its own Tasks view.
     for text in (OMNI_GUIDANCE, *(skill_text(name) for name in SYSTEM_SKILL_NAMES)):
         assert re.search(r"\btray\b", text, re.IGNORECASE) is None
-    assert "It'll report back when it's done." in skill_text("omni-hand-off")
+    assert "I'll post an update here as parts of it finish." in skill_text("omni-hand-off")
 
 
 def test_guidance_answers_and_edits_from_the_board() -> None:
@@ -395,13 +395,14 @@ def test_recurring_work_with_its_own_process_gets_a_new_agent_not_an_automation(
     assert_lives_in("skill:omni-new-agent", "its automation is aimed at the new agent")
 
 
-def test_watching_a_service_reads_and_posts_as_the_person_only_when_asked() -> None:
-    # A watch's checks run unattended, so a post the person never asked for goes out unseen.
+def test_watching_a_service_posts_as_the_person_only_inside_their_job() -> None:
+    # A watch's checks run unattended, so a post outside a job would go out unseen.
     assert_lives_in(
         "skill:omni-automations",
         "Investigating is read-only",
         "never promise or make a post to an outside service as the person (a note, comment, "
-        "reply or message) unless they asked for that post.",
+        "reply or message); inside a job the person gave you, follow the `omni-standing-jobs` "
+        "skill.",
         "If one would help, ask them one plain question first.",
     )
 
@@ -417,10 +418,13 @@ def test_the_hard_rules_every_turn_needs_stay_always_loaded() -> None:
     # The front desk's own board and agents are never handed off.
     assert "Lookups and edits on your own board and agents run here, not handed off." in text
     assert "keep it to one friendly line" in text
-    # Nothing goes out as the person without their OK, even when they asked for it.
-    rule = text.partition("**Never post as the person.**")[2].partition("**")[0]
-    assert "stays a draft on its task for their OK. Never send it yourself." in rule
-    assert "unless" not in rule
+    # Sends as the person happen only inside a job, limited only by what the person set.
+    rule = flat(
+        text.partition("**Send as the person only in their job.**")[2].partition("- **")[0]
+    )
+    assert (
+        "Send to anyone it covers unless their words, preferences or the mandate limit it." in rule
+    )
 
 
 def test_a_job_for_another_agent_goes_to_its_chat_not_a_new_agent() -> None:

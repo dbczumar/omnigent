@@ -805,13 +805,13 @@ export const PermissionsModal = memo(function PermissionsModal(props: Permission
           <section className="min-w-0 space-y-1.5" data-testid="share-project-access">
             <h3 className="text-sm font-medium text-muted-foreground">People with access</h3>
             <p className="text-ui">
-              Manage who has access in{" "}
+              Manage who has access with{" "}
               <Link
                 to={projectSharePath}
                 className="font-medium text-primary hover:underline"
                 onClick={() => onOpenChange(false)}
               >
-                Project Share
+                Share project
               </Link>
               .
             </p>

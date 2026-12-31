@@ -189,8 +189,8 @@ def test_a_scan_that_straddles_a_forget_does_not_cache_its_stale_answer(
     agent = SimpleNamespace(id="agent", project=SimpleNamespace(id="board"), access="owner")
     factory = object()  # Only passed through to the stubbed read.
 
-    assert working._board_busy(factory, agent, ALICE) is False
-    assert working._board_busy(factory, agent, ALICE) is True
+    assert working._board_read(factory, agent, ALICE).busy is False
+    assert working._board_read(factory, agent, ALICE).busy is True
     assert len(scans) == 2
     clear_busy_cache()
 
