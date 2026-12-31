@@ -348,17 +348,20 @@ def test_a_chats_words_and_asker_stay_off_the_board_its_work_is_filed_on(
 
 def test_a_persons_request_doesnt_read_as_you_on_another_board(board: _Board) -> None:
     agent = _agent_board(board)
+    source = person_source("alice@example.com", when=7).with_item(
+        url="https://omni.example.com/tasks/1", quote="Plan it before Friday"
+    )
     task = tickets.create_ticket(
         board.factory,
         board.person(agent),
         title="Plan the offsite",
-        labels=person_source("alice@example.com", when=7).labels(),
+        labels=source.labels(),
     )
     shared = task_source(_intake_source(board.factory, agent, task["id"]))
     assert shared is not None
-    assert (shared["kind"], shared["name"], shared["who"], shared["when"]) == (
-        "person",
-        "A person",
-        None,
-        7,
-    )
+    # The other board names them neutrally, and keeps neither their words nor their link.
+    assert (shared["kind"], shared["name"], shared["when"]) == ("person", "Someone", 7)
+    assert shared["quote"] is None and shared["url"] is None
+    assert shared["name"] != "You"
+    assert "A person" not in json.dumps(shared)
+    assert "alice" not in json.dumps(shared)

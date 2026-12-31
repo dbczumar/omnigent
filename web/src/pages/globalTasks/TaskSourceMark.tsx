@@ -19,14 +19,19 @@ import type { GlobalTaskSource, TaskSourceKind } from "@/lib/globalTasksApi";
 import { longRelativeTime } from "@/lib/relativeTime";
 import { cn } from "@/lib/utils";
 import {
+  personName,
   TASK_SOURCE_LABEL,
   TASK_SOURCE_META_LABEL,
   TASK_SOURCE_QUOTE_LABEL,
   TASK_SOURCE_URL_LABEL,
 } from "@/projectHome/factoryTicketLabels";
 
-/** How a person's source reads on a board other than the one they filed it on. */
-const SHARED_PERSON_NAME = "A person";
+/** How a person's source reads where no name or email is known, such as a copy on another board. */
+const SOMEONE = "Someone";
+/** The requester id a single-user server records for its one person. */
+const SINGLE_USER_ID = "local";
+/** The names a person's source stores that say nothing about who they are. */
+const PERSON_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set(["You", SOMEONE, "A person"]);
 
 const OWN_KIND_ICONS: Record<Exclude<TaskSourceKind, TriggerSource>, LucideIcon> = {
   chat: MessageSquareIcon,
@@ -38,7 +43,7 @@ const OWN_KIND_ICONS: Record<Exclude<TaskSourceKind, TriggerSource>, LucideIcon>
 const OWN_KIND_NAMES: Record<Exclude<TaskSourceKind, TriggerSource>, string> = {
   chat: "Chat",
   agent: "Another agent",
-  person: "A person",
+  person: "People",
   schedule: "Schedule",
 };
 
@@ -86,31 +91,41 @@ export function TaskSourceKindIcon({ kind, className }: { kind: string; classNam
   );
 }
 
-/** The source's name as people read it: a person's own task is the one they added. */
-export function sourceName(source: GlobalTaskSource): string {
-  if (source.kind === "person") {
-    return source.name === SHARED_PERSON_NAME ? source.name : "Added by you";
-  }
-  return source.name;
+/**
+ * A person's source as the viewer reads it: "You" when the viewer is the requester, else the
+ * person's name, from the source when it's a real one or else from their id, else "Someone".
+ * Single-user servers file every request as "local", which is always the viewer, even before
+ * the viewer's identity loads.
+ */
+function requesterName(source: GlobalTaskSource, viewerId: string | null): string {
+  const who = source.who?.trim() ?? "";
+  if (who === SINGLE_USER_ID || (who !== "" && viewerId !== null && who === viewerId)) return "You";
+  const name = source.name.trim();
+  if (name !== "" && !PERSON_PLACEHOLDER_NAMES.has(name)) return name;
+  return who !== "" ? personName(who) : SOMEONE;
+}
+
+/** The source's name as people read it; a person's is who asked, as the viewer knows them. */
+export function sourceName(source: GlobalTaskSource, viewerId: string | null): string {
+  return source.kind === "person" ? requesterName(source, viewerId) : source.name;
 }
 
 /** "Slack · #channel": the name and, when recorded, where in it. */
-export function sourceTitle(source: GlobalTaskSource): string {
-  return [sourceName(source), source.where].filter(Boolean).join(" · ");
+export function sourceTitle(source: GlobalTaskSource, viewerId: string | null): string {
+  return [sourceName(source, viewerId), source.where].filter(Boolean).join(" · ");
 }
 
 /** The source as a screen reader names its mark, e.g. "From Slack". */
-export function sourceLabel(source: GlobalTaskSource): string {
-  return source.kind === "person" ? sourceName(source) : `From ${source.name}`;
+export function sourceLabel(source: GlobalTaskSource, viewerId: string | null): string {
+  return source.kind === "person" ? sourceName(source, viewerId) : `From ${source.name}`;
 }
 
-/** Who it came from, as the viewer reads it; nothing for a person's own, which says so. */
+/** Who it came from, as the viewer reads it; nothing for a person, whose name is the title. */
 function sourceWho(source: GlobalTaskSource, viewerId: string | null): string | null {
+  if (source.kind === "person") return null;
   const who = source.who?.trim();
   if (!who) return null;
-  const isViewer = viewerId !== null && who === viewerId;
-  if (isViewer && source.kind === "person") return null;
-  return isViewer ? "you" : who;
+  return viewerId !== null && who === viewerId ? "you" : who;
 }
 
 function sourceWhen(source: GlobalTaskSource): string | null {
@@ -237,7 +252,7 @@ export function TaskSourceCardBody({
       <div className="flex min-w-0 items-center gap-1.5 font-medium">
         <TaskSourceKindIcon kind={source.kind} />
         <span className="min-w-0 wrap-anywhere" data-testid={`${testId}-title`}>
-          {sourceTitle(source)}
+          {sourceTitle(source, viewerId)}
         </span>
       </div>
       {line && (
@@ -272,7 +287,7 @@ export function TaskSourceMark({
       <HoverCardTrigger asChild>
         <span
           role="img"
-          aria-label={sourceLabel(source)}
+          aria-label={sourceLabel(source, viewerId)}
           // Focus opens the card, so a keyboard reaches its link from the list too.
           tabIndex={0}
           // An empty title keeps the row's own hover from showing over the card.
@@ -309,23 +324,36 @@ export function TaskSourceDetail({
   viewerId: string | null;
 }) {
   if (!isKnownSourceKind(source.kind)) return null;
-  const by = [sourceWho(source, viewerId), sourceWhen(source)].filter(Boolean).join(", ");
-  const line = [sourceTitle(source), by].filter(Boolean).join(" · ");
+  const who = sourceWho(source, viewerId);
+  const when = sourceWhen(source);
   return (
     <div
       className="flex w-full min-w-0 items-start gap-2 group-data-[columns=2]/ticket:contents"
-      data-testid="factory-ticket-source"
+      data-testid="task-detail-source"
     >
       <dt className="text-muted-foreground">Source</dt>
       <dd className="flex min-w-0 flex-col gap-1.5">
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <TaskSourceKindIcon kind={source.kind} />
-          <span className="min-w-0 wrap-anywhere" data-testid="factory-ticket-source-line">
-            {line}
+          <span className="min-w-0 wrap-anywhere" data-testid="task-detail-source-where">
+            {sourceTitle(source, viewerId)}
           </span>
         </span>
-        {source.quote && <SourceQuote quote={source.quote} testId="factory-ticket-source-quote" />}
-        <SourceOpen source={source} testId="factory-ticket-source-open" />
+        {who && (
+          <span
+            className="min-w-0 wrap-anywhere text-sm text-muted-foreground"
+            data-testid="task-detail-source-who"
+          >
+            {who}
+          </span>
+        )}
+        {when && (
+          <span className="text-sm text-muted-foreground" data-testid="task-detail-source-when">
+            {when}
+          </span>
+        )}
+        {source.quote && <SourceQuote quote={source.quote} testId="task-detail-source-quote" />}
+        <SourceOpen source={source} testId="task-detail-source-open" />
       </dd>
     </div>
   );
