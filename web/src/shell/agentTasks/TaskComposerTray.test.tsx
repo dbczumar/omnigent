@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
+import { OMNI_AGENT_TASK_CHAT_LABEL, OMNI_AGENT_THREAD_LABEL } from "@/lib/omniAgentsApi";
 import {
   getFocusedTask,
   hostTaskDetailInPanel,
@@ -46,6 +46,18 @@ describe("TaskComposerTray", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop chatting about this task" }));
     expect(getFocusedTask("conv_1")).toBeNull();
     expect(screen.queryByTestId("composer-task-tray")).toBeNull();
+  });
+
+  it("keeps a chat about one task on it: it focuses there on opening, with no ×", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ id: "t-7", number: 7, title: "Ship the export" })),
+    );
+    renderTray({ [OMNI_AGENT_TASK_CHAT_LABEL]: "t-7" });
+    const tray = await screen.findByTestId("composer-task-tray");
+    expect(tray).toHaveTextContent("Chatting aboutShip the export");
+    await waitFor(() => expect(getFocusedTask("conv_1")).toEqual(TASK));
+    expect(screen.queryByRole("button", { name: "Stop chatting about this task" })).toBeNull();
   });
 
   it("shows the task's detail over the chat on a phone, where no Tasks tab hosts it", () => {

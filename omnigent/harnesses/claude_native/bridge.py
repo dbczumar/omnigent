@@ -13909,6 +13909,16 @@ def _read_relay_tool_specs(bridge_dir: Path) -> list[_JsonObject]:
     return [tool for tool in raw_tools if isinstance(tool, dict)]
 
 
+def tool_relay_present(bridge_dir: Path) -> bool:
+    """Whether *bridge_dir* has a ``tool_relay.json``, whichever session's relay it names.
+
+    :param bridge_dir: Bridge directory path.
+    :returns: ``False`` once a Claude launch has re-prepared the dir and nothing has
+        advertised a relay in it since.
+    """
+    return (bridge_dir / _TOOL_RELAY_FILE).is_file()
+
+
 def tool_relay_session_id(bridge_dir: Path) -> str | None:
     """
     Return the session id that ``tool_relay.json`` advertises.

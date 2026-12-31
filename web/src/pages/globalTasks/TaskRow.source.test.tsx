@@ -1,11 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it } from "vitest";
 
 import type { GlobalTask } from "@/lib/globalTasksApi";
 
 import { TaskRow } from "./TaskList";
-import { taskSource } from "./taskSource";
+import { rowSourceOf, viaLabelSource } from "./taskSource";
 
 const ME = "me@example.com";
 
@@ -42,9 +42,9 @@ function withLabels(labels: { key: string; value: string }[]): Partial<GlobalTas
 
 afterEach(cleanup);
 
-it("reads the trigger and the web link from the task's labels", () => {
+it("reads an older via label's service and automation as a source of the same kind", () => {
   expect(
-    taskSource(
+    viaLabelSource(
       task(
         withLabels([
           { key: "source", value: "via Slack · Watch channel" },
@@ -53,27 +53,69 @@ it("reads the trigger and the web link from the task's labels", () => {
         ]),
       ),
     ),
-  ).toEqual({ trigger: "via Slack · Watch channel", url: "https://chat.example.com/p2" });
-});
-
-it("gives no source for a task whose labels record neither", () => {
-  expect(taskSource(task(withLabels([{ key: "priority", value: "high" }])))).toBeNull();
-  expect(taskSource(task({}))).toBeNull();
-});
-
-it("never makes a link of a non-web scheme", () => {
+  ).toEqual({
+    kind: "slack",
+    name: "Slack",
+    where: null,
+    who: null,
+    when: null,
+    url: "https://chat.example.com/p2",
+    quote: null,
+    automation: null,
+  });
   expect(
-    taskSource(task(withLabels([{ key: "source_link", value: "javascript:alert(1)" }]))),
-  ).toBeNull();
+    viaLabelSource(task(withLabels([{ key: "source", value: "via Schedule · Daily" }])))?.kind,
+  ).toBe("schedule");
+  expect(
+    viaLabelSource(task(withLabels([{ key: "source", value: "via PagerDuty · Triage" }])))?.kind,
+  ).toBe("pagerduty");
 });
 
-it("shows the trigger and a link to the source on the row", () => {
+it("gives no source for a via label that names no known kind, or no label", () => {
+  expect(
+    viaLabelSource(task(withLabels([{ key: "source", value: "via Omnigent · Sweep" }]))),
+  ).toBeNull();
+  expect(viaLabelSource(task(withLabels([{ key: "priority", value: "high" }])))).toBeNull();
+  expect(rowSourceOf(task({}))).toBeNull();
+});
+
+it("never makes a link of a non-web scheme from an older via label", () => {
+  const derived = viaLabelSource(
+    task(
+      withLabels([
+        { key: "source", value: "via Slack · Watch channel" },
+        { key: "source_link", value: "javascript:alert(1)" },
+      ]),
+    ),
+  );
+  expect(derived?.url).toBeNull();
+});
+
+it("prefers a task's own source object over its older via label", () => {
+  const own = {
+    kind: "gmail",
+    name: "Gmail",
+    where: null,
+    who: null,
+    when: null,
+    url: null,
+    quote: null,
+    automation: null,
+  };
+  expect(
+    rowSourceOf(
+      task({ source: own, ...withLabels([{ key: "source", value: "via Slack · Watch" }]) }),
+    ),
+  ).toBe(own);
+});
+
+it("shows the row's source mark from an older via label, with no via line", () => {
   render(
     <MemoryRouter>
       <TaskRow
         task={task(
           withLabels([
-            { key: "source", value: "via Slack · Watch channel" },
+            { key: "source", value: "via PagerDuty · Triage incidents" },
             { key: "source_link", value: "https://chat.example.com/p2" },
           ]),
         )}
@@ -82,17 +124,21 @@ it("shows the trigger and a link to the source on the row", () => {
       />
     </MemoryRouter>,
   );
-  expect(screen.getByTestId("task-row-trigger-t-1").textContent).toBe("via Slack · Watch channel");
-  const link = screen.getByTestId("task-row-source-link-t-1");
-  expect(link.getAttribute("href")).toBe("https://chat.example.com/p2");
-  expect(link.getAttribute("rel")).toContain("noopener");
+  const cell = screen.getByTestId("task-row-source-cell-t-1");
+  expect(within(cell).getByRole("img", { name: "From PagerDuty" })).toBeInTheDocument();
+  // The old line is gone: no trigger text and no Source link under the row.
+  expect(screen.queryByTestId("task-row-trigger-t-1")).toBeNull();
+  expect(screen.queryByTestId("task-row-source-link-t-1")).toBeNull();
+  expect(screen.queryByTestId("task-row-source-t-1")).toBeNull();
+  expect(screen.queryByText("via PagerDuty · Triage incidents")).toBeNull();
 });
 
-it("shows no source line on a row without a trigger or link", () => {
+it("shows no source line or mark on a row without a source", () => {
   render(
     <MemoryRouter>
       <TaskRow task={task({})} onOpen={() => undefined} context={{ viewerId: ME }} />
     </MemoryRouter>,
   );
   expect(screen.queryByTestId("task-row-source-t-1")).toBeNull();
+  expect(screen.getByTestId("task-row-source-cell-t-1")).toBeEmptyDOMElement();
 });

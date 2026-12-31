@@ -213,6 +213,18 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   entries.forEach((entry, index) => {
     const card = entry.kind === "task_notice" ? entry.card : undefined;
     if (!card) return;
+    if (card.state === "done" && !card.ask) {
+      // A finished task's card stands for its New card, which folds away. A later New card
+      // for the same task then starts a fresh one, as after a reopen.
+      const newKey = `new:${card.ticketId}`;
+      const newAt = first.get(newKey);
+      if (newAt !== undefined) {
+        const head = (out ?? entries)[newAt]!;
+        if (!head.folded) (out ??= entries.slice())[newAt] = { ...head, folded: true };
+        first.delete(newKey);
+      }
+      return;
+    }
     const key = card.ask
       ? `ask:${card.ticketId}:${card.ask.key}`
       : card.state === "new"
