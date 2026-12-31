@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from sqlalchemy import LargeBinary, delete, select, type_coerce, update
+from sqlalchemy import LargeBinary, and_, delete, or_, select, type_coerce, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session
@@ -895,6 +895,34 @@ class SqlAlchemyProjectIdentityStore:
         return {
             name.casefold() for row, name in zip(rows, names, strict=True) if row[0] != exclude_id
         }
+
+    def projects_with_identity_page(
+        self, identity_id: str, *, after: tuple[int, str] | None, limit: int
+    ) -> list[tuple[int, str]]:
+        """Up to *limit* ``(workspace_id, project_id)`` pairs whose identity is *identity_id*,
+        in key order, after *after*. Keyset paging, so a server loop visits every workspace's
+        projects in bounded pages without a cursor that skips rows."""
+        with self._session("select_projects_with_identity") as session:
+            query = select(SqlProjectIdentity.workspace_id, SqlProjectIdentity.project_id).where(
+                SqlProjectIdentity.id == identity_id
+            )
+            if after is not None:
+                workspace, project_id = after
+                query = query.where(
+                    or_(
+                        SqlProjectIdentity.workspace_id > workspace,
+                        and_(
+                            SqlProjectIdentity.workspace_id == workspace,
+                            SqlProjectIdentity.project_id > project_id,
+                        ),
+                    )
+                )
+            rows = session.execute(
+                query.order_by(
+                    SqlProjectIdentity.workspace_id, SqlProjectIdentity.project_id
+                ).limit(limit)
+            )
+            return [(int(workspace), str(project_id)) for workspace, project_id in rows]
 
     def identity_exists(self, project_id: str, identity_id: str) -> bool:
         """Check the identity's primary key without opening its private role fields."""

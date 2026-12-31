@@ -1941,10 +1941,13 @@ def _doer_wake(
 
     text = (
         f"{watch_notice_header('Change of plan')}\n"
-        "The chat now shows the person the card below. It names who does the work now. "
-        "Don't hand it off or record it again, and don't repeat or acknowledge the card: "
-        "the person already sees it, and it corrects anything you said about who does the "
-        "work. End your turn without writing anything.\n\n"
+        "This note is for you only, and no reply to it is wanted. The chat already shows "
+        "the person the card below: it names who does the work now and corrects anything "
+        "you said about who does it. Don't hand it off or record it again. Don't "
+        "acknowledge the card, sum it up or promise to report back on its task: any text "
+        "about it shows as a second message repeating the card. Finish any other work you "
+        "still owe the person as usual; if there's none, end your turn with an empty "
+        "reply.\n\n"
         f"{fenced_data('CHANGE_OF_PLAN', 'Card text', line)}"
     )
     return TurnDeliveryRequest(

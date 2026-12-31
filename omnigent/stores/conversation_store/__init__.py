@@ -1300,6 +1300,21 @@ class ConversationStore(ABC):
         """
         return asyncio.create_task(coroutine, name=name)
 
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        """Whether a session on *project_id* not carrying the label *exclude* (key, value)
+        was updated at or after *since*.
+
+        A store that can't tell answers ``True``, so the caller acts rather than skips.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param since: Unix epoch seconds.
+        :param exclude: A label key and value that marks sessions not to count.
+        """
+        del project_id, since, exclude
+        return True
+
     @abstractmethod
     def create_conversation(
         self,

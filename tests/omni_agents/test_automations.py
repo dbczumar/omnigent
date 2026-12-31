@@ -2500,6 +2500,125 @@ def test_a_run_after_only_failed_runs_treats_everything_as_unreported(db_uri: st
     assert note is not None and "treat everything you find as not yet reported" in note
 
 
+def _sweep_after_outage(
+    db_uri: str, *, succeeded_at: int | None, outage_from: int, failed_runs: int
+) -> tuple[SqlAlchemyScheduledTaskStore, ScheduledTask, str]:
+    """A sweep that succeeded at *succeeded_at*, then failed *failed_runs* times, each
+    occurrence and its startup retry, from *outage_from*, then fires a new run."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Find work from connected sources",
+        "Sweep the sources.",
+        "FREQ=MINUTELY;INTERVAL=15",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    if succeeded_at is not None:
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "succeeded",
+            scheduled_at=succeeded_at,
+            fired_at=succeeded_at,
+            finished_at=succeeded_at + 120,
+            conversation_id=_conversation_with_reply(db_uri, "OUTCOME: Nothing new."),
+        )
+    for index in range(failed_runs):
+        at = outage_from + index * 450
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "failed",
+            scheduled_at=at,
+            fired_at=at,
+            finished_at=at + 180,
+            error_code="no_first_output" if index % 2 else "startup_expired",
+            conversation_id=_conversation_with_reply(db_uri, None) if index % 2 else None,
+        )
+    current = uuid.uuid4().hex
+    tasks.create_run(
+        current, task.id, "running", scheduled_at=outage_from + failed_runs * 450 + 900
+    )
+    return tasks, task, current
+
+
+def test_a_run_after_an_outage_covers_everything_since_the_last_successful_run(
+    db_uri: str,
+) -> None:
+    """Failed runs checked nothing, so however many there were, the window starts at the
+    last success, not at the previous fire."""
+    # 2026-12-30 14:45 UTC, then failures from 15:00 to past 17:30.
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=1798641900, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert note.startswith(
+        "This automation's previous run started 2026-12-30 14:45 UTC and finished "
+        '2026-12-30 14:47 UTC, so "since the previous run" means since 2026-12-30 14:45 UTC.'
+    ), note
+
+
+def test_a_run_whose_last_success_is_over_a_day_old_looks_back_only_a_day(
+    db_uri: str,
+) -> None:
+    # Succeeded at 2026-12-29 08:00 UTC; the new run is scheduled at 2026-12-30 18:15 UTC.
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=1798531200, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert "2026-12-29 08:00 UTC" not in note
+    assert "in the last 24 hours" in note and "back to 2026-12-29 18:15 UTC" in note, note
+    assert "treat everything you find as not yet reported" in note
+
+
+def test_a_run_with_no_successful_run_keeps_the_no_baseline_note(db_uri: str) -> None:
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=None, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note == automations._NO_SUCCEEDED_RUN_NOTE
+
+
+@pytest.mark.parametrize(
+    ("rrule", "gap_s", "started"),
+    [
+        # A weekly task whose runs all succeed: last week's run is the baseline.
+        ("FREQ=WEEKLY", 7 * 24 * 60 * 60, "2026-12-23 18:15 UTC"),
+        # A daily task across a clock change, 25 hours after yesterday's run.
+        ("FREQ=DAILY", 25 * 60 * 60, "2026-12-29 17:15 UTC"),
+    ],
+)
+def test_a_healthy_success_over_a_day_old_is_still_the_baseline(
+    db_uri: str, rrule: str, gap_s: int, started: str
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex, "Chat watch", "Watch the chat.", rrule, ALICE, uuid.uuid4().hex, "UTC"
+    )
+    now = 1798654500  # 2026-12-30 18:15 UTC
+    for back in (2, 1):
+        at = now - back * gap_s
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "succeeded",
+            scheduled_at=at,
+            fired_at=at,
+            finished_at=at + 120,
+            conversation_id=_conversation_with_reply(db_uri, "MATCH: the review on #12"),
+        )
+    current = uuid.uuid4().hex
+    tasks.create_run(current, task.id, "running", scheduled_at=now)
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert note.startswith(f"This automation's previous run started {started} and"), note
+    assert "  > MATCH: the review on #12\n" in note
+
+
 def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(
     db_uri: str, factory_app: Any, agent_project: Any
 ) -> None:

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from omnigent.factory.board_team import AGENT_BOARD_LEAD_TEAM_BULLET, LEAD_TEAM_BULLET
 from omnigent.factory.connection_deliveries import CONNECTION_DELIVERY_AUTHORITY
 from omnigent.factory.helper_limit import max_concurrent_helpers
-from omnigent.factory.identity_store import BACK_OFFICE_IDENTITY_UUID
+from omnigent.factory.identity_store import AUDITOR_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID
 from omnigent.factory.memory_layout import PROJECT_MEMORY_FOLDERS
 from omnigent.factory.project_settings import (
     HOME_SPACE_SETTING,
@@ -1066,6 +1066,10 @@ def for_session(
         text = (
             f"{_kind_policy_applied(TICKET_WORK_INSTRUCTIONS, settings)}\n\n{BACK_OFFICE_SECTION}"
         )
+    elif agent_board and identity.id == AUDITOR_IDENTITY_UUID and identity.id != router_id:
+        from omnigent.omni_agents.auditor import AUDITOR_SECTION
+
+        text = AUDITOR_SECTION
     elif identity.id == router_id:
         text = _kind_policy_applied(ROUTER_GUIDANCE, settings)
     else:
@@ -1074,9 +1078,11 @@ def for_session(
         text = _agent_board_handoffs(text)
         if identity.is_lead or identity.id == router_id:
             text = f"{text}\n\n{COORDINATOR_CONFLICTS_SECTION}\n\n{HANDED_OFF_SECTION}"
-        # The back office files work and changes no code, so it has no branch to keep.
+        # The back office files work and the auditor reviews it; neither changes code, so
+        # neither has a branch to keep.
         if not identity.is_lead and (
-            identity.id != BACK_OFFICE_IDENTITY_UUID or identity.id == router_id
+            identity.id not in (BACK_OFFICE_IDENTITY_UUID, AUDITOR_IDENTITY_UUID)
+            or identity.id == router_id
         ):
             text = f"{text}\n\n{WORKER_CONFLICTS_SECTION}"
     if connections_on and identity.id == router_id:
