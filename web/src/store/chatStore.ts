@@ -7502,6 +7502,7 @@ async function bindStream(
               source: "",
               code: session.lastTaskError.code,
               ...structuredErrorFields(session.lastTaskError, session.lastTaskError.agent_name),
+              fromSessionStatus: true,
             }
           : null;
       return {
@@ -10317,10 +10318,15 @@ export async function pumpStreamEvents(
         // had their preview replaced when their `text_done` committed, so
         // this is usually a no-op.
         get().blocks.forEach((candidate) => ignoreLivePreview(candidate, ignoredMessages));
+        const completed =
+          settlesTurn &&
+          block.status === "completed" &&
+          get().activeResponse?.state !== "cancelled";
         set((s) => {
-          const blocks = s.blocks.some(isLiveProvisionalBlock)
+          const live = s.blocks.some(isLiveProvisionalBlock)
             ? s.blocks.filter((b) => !isLiveProvisionalBlock(b))
             : s.blocks;
+          const blocks = (completed ? withoutStatusOnlyErrors(live) : null) ?? live;
           return {
             status: "idle",
             blocks:
@@ -11113,6 +11119,33 @@ function isSavedSend(p: PendingUserMessage): boolean {
   return p.pendingId !== undefined || p.replayed === true;
 }
 
+/**
+ * Whether a `failed` status is a terminal launch the server will retry: a harness
+ * refusal outside any turn while a sent message waits for that launch. Delivering
+ * the message starts the terminal again and stores any failure with the message,
+ * so the refusal alone is not the session's verdict.
+ */
+function launchRetriedByQueuedSend(
+  responseId: string | undefined,
+  code: string,
+  pending: readonly PendingUserMessage[],
+): boolean {
+  return (
+    responseId === undefined &&
+    code === "harness_not_configured" &&
+    pending.some((p) => p.posted === true || isSavedSend(p))
+  );
+}
+
+/**
+ * Drop cards carried only by a `failed` status once a turn completes: a reload
+ * shows none of them, as the session is no longer failed. Null when none.
+ */
+function withoutStatusOnlyErrors(blocks: AnyBlock[]): AnyBlock[] | null {
+  const kept = blocks.filter((b) => !(b.type === "error" && b.fromSessionStatus));
+  return kept.length === blocks.length ? null : kept;
+}
+
 /** Whether the server holds messages for this session that no turn has taken yet. */
 export function hasServerQueuedInputs(state: Pick<ChatState, "pendingUserMessages">): boolean {
   return state.pendingUserMessages.some(isSavedSend);
@@ -11728,7 +11761,12 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
               block.code === statusError.code &&
               block.message === statusError.message,
           );
-        if (event.status === "failed" && statusError != null && !hasMatchingStatusError) {
+        if (
+          event.status === "failed" &&
+          statusError != null &&
+          !hasMatchingStatusError &&
+          !launchRetriedByQueuedSend(event.responseId, statusError.code, s.pendingUserMessages)
+        ) {
           const responseAgents = new Set(
             s.blocks.flatMap((block) =>
               event.responseId &&
@@ -11783,6 +11821,10 @@ export function handleSessionEvent(event: StreamEvent, streamConversationId?: st
               ),
           );
           if (reachable.length !== current.length) patch.blocks = reachable;
+        }
+        if (patch.activeResponse?.state === "completed") {
+          const cleared = withoutStatusOnlyErrors(patch.blocks ?? s.blocks);
+          if (cleared !== null) patch.blocks = cleared;
         }
         return patch;
       });
