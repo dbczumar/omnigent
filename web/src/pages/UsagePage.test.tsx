@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useUsageReport } from "@/hooks/useUsageReport";
@@ -47,5 +48,40 @@ describe("UsagePage date range", () => {
     fireEvent.click(screen.getByTestId("usage-range-7d"));
     expect(screen.getByTestId("usage-range-7d")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("usage-range-30d")).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+describe("UsagePage custom date range", () => {
+  it("names the start and end date fields after keyboard activation of Custom", async () => {
+    vi.mocked(useUsageReport).mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useUsageReport>);
+    const user = userEvent.setup();
+    render(<UsagePage />);
+
+    screen.getByTestId("usage-range-custom").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("usage-range-custom")).toHaveAttribute("aria-pressed", "true");
+
+    const start = screen.getByLabelText("Start date") as HTMLInputElement;
+    const end = screen.getByLabelText("End date") as HTMLInputElement;
+    expect(start).not.toBe(end);
+    expect(start).toHaveAttribute("type", "date");
+    expect(end).toHaveAttribute("type", "date");
+    expect(start).toHaveAccessibleName("Start date");
+    expect(end).toHaveAccessibleName("End date");
+    // Defaults: the last 30 days up to today.
+    expect(start.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(end.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(start.value < end.value).toBe(true);
+
+    // Native date entry still works and keeps start <= end.
+    fireEvent.change(start, { target: { value: "2026-01-05" } });
+    fireEvent.change(end, { target: { value: "2026-01-02" } });
+    expect(screen.getByLabelText("End date")).toHaveValue("2026-01-02");
+    expect(screen.getByLabelText("Start date")).toHaveValue("2026-01-02");
   });
 });

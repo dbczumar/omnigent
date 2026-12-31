@@ -128,6 +128,7 @@ export function UsagePage() {
           <CalendarIcon className="h-4 w-4 text-muted-foreground" />
           <input
             type="date"
+            aria-label="Start date"
             value={customStart}
             max={customEnd < today ? customEnd : today}
             onChange={(e) => {
@@ -140,6 +141,7 @@ export function UsagePage() {
           <span className="text-muted-foreground">to</span>
           <input
             type="date"
+            aria-label="End date"
             value={customEnd}
             min={customStart}
             max={today}
