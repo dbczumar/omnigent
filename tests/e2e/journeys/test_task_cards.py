@@ -17,6 +17,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from tests.e2e.journeys.conftest import OWNER
@@ -65,6 +66,23 @@ def _progress(message: str) -> None:
     print(f"[journey] {message}", flush=True)
 
 
+@dataclass(frozen=True)
+class _Card:
+    """A card the task posted into the chat: its chat item id, the card and its line."""
+
+    item_id: str
+    card: dict[str, Any]
+    line: str
+
+
+@dataclass(frozen=True)
+class _Asker:
+    """Where a question the person must answer is asked: its board and ticket."""
+
+    project_id: str
+    ticket_id: str
+
+
 def _field(item: dict[str, Any], key: str) -> Any:
     """A session item's field, whether the item carries it at the top or under ``data``."""
     data = item.get("data") if isinstance(item.get("data"), dict) else {}
@@ -72,13 +90,37 @@ def _field(item: dict[str, Any], key: str) -> Any:
 
 
 def _chat_items(agent: AgentStack, chat: str) -> list[dict[str, Any]]:
-    response = agent.client(OWNER).get(f"/v1/sessions/{chat}")
-    assert response.status_code == 200, response.text
-    return list(response.json().get("items", []))
+    """Every item in the chat, oldest first, paged through the items route.
+
+    The session snapshot holds only the newest window, which shifts as items arrive, so
+    positions taken from two reads don't compare. Checks read the whole chat once and anchor
+    on item ids within that read.
+    """
+    client = agent.client(OWNER)
+    items: list[dict[str, Any]] = []
+    after: str | None = None
+    while True:
+        response = client.get(
+            f"/v1/sessions/{chat}/items",
+            params={"limit": 100, "order": "asc", **({"after": after} if after else {})},
+        )
+        assert response.status_code == 200, response.text
+        page = response.json()
+        items.extend(page.get("data", []))
+        after = page.get("last_id")
+        if not page.get("has_more") or not after:
+            return items
+
+
+def _after(items: list[dict[str, Any]], item_id: str) -> list[dict[str, Any]]:
+    """The items after the one with *item_id*, in *items*' order."""
+    ids = [str(item.get("id")) for item in items]
+    assert item_id in ids, f"item {item_id} is not in the chat"
+    return items[ids.index(item_id) + 1 :]
 
 
 def _receipts(agent: AgentStack, chat: str) -> list[dict[str, Any]]:
-    """The receipts the chat's ``omni_task_record`` calls returned, oldest first."""
+    """The receipts the chat's ``omni_task_record`` calls returned, oldest first, once each."""
     items = _chat_items(agent, chat)
     call_ids = {
         str(_field(item, "call_id"))
@@ -86,15 +128,17 @@ def _receipts(agent: AgentStack, chat: str) -> list[dict[str, Any]]:
         if item.get("type") == "function_call"
         and str(_field(item, "name") or "").endswith(_RECORD_TOOL)
     }
-    receipts = []
+    receipts: dict[str, dict[str, Any]] = {}
     for item in items:
         if (
             item.get("type") != "function_call_output"
             or str(_field(item, "call_id")) not in call_ids
         ):
             continue
-        receipts.extend(_receipt_bodies(str(_field(item, "output") or "")))
-    return receipts
+        for receipt in _receipt_bodies(str(_field(item, "output") or "")):
+            if receipt.get("id"):
+                receipts.setdefault(str(receipt["id"]), receipt)
+    return list(receipts.values())
 
 
 def _receipt_bodies(output: str) -> list[dict[str, Any]]:
@@ -133,49 +177,75 @@ def _the_receipt(agent: AgentStack, chat: str, turn_text: str) -> dict[str, Any]
     return receipts[0]
 
 
-def _parts(agent: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
+def _sub_tasks(agent: AgentStack, ticket_id: str) -> dict[str, Any]:
+    """The task's sub-tasks response, read on the agent's own board where the task is."""
     response = agent.client(OWNER).get(
         f"/v1/projects/{agent.project_id}/tickets/{ticket_id}/sub-tasks"
     )
     assert response.status_code == 200, response.text
-    return list(response.json().get("data", []))
+    return dict(response.json())
+
+
+def _parts(agent: AgentStack, ticket_id: str) -> list[dict[str, Any]]:
+    """The task's sub-task rows, each with its own ``project_id`` and ``ticket_id``."""
+    return list(_sub_tasks(agent, ticket_id).get("data", []))
+
+
+def _counted(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The parts that count toward the task, as ``SubTask.counted`` reads them."""
+    return [part for part in parts if part.get("status") not in (None, "dropped")]
 
 
 def _wait_for_parts(agent: AgentStack, ticket_id: str) -> None:
-    """Wait until every part of the task is done, or the task itself has ended."""
+    """Wait until every counted part of the task is done, or the task itself has ended."""
     deadline = time.monotonic() + TASK_TIMEOUT_S
     while time.monotonic() < deadline:
         if agent.ticket(OWNER, ticket_id).get("completed_at") is not None:
             return
-        parts = _parts(agent, ticket_id)
+        parts = _counted(_parts(agent, ticket_id))
         if parts and all(part.get("status") == "done" for part in parts):
             return
         time.sleep(_POLL_S)
     raise AssertionError(f"the parts of {ticket_id} never all finished\n{agent.stack.log_tail()}")
 
 
-def _wait_for_an_ask(agent: AgentStack, ticket_id: str) -> str:
-    """Wait for a part of the task to ask the person a question; return that part's id."""
+def _wait_for_an_ask(agent: AgentStack, chat: str, ticket_id: str) -> _Asker:
+    """Wait until a question the person must answer is open on the task; return where it's asked.
+
+    The task's Waiting card names it first. Until a card shows it, a counted part's waiting
+    row, the hand-off's ask or the task's own ask does.
+    """
     deadline = time.monotonic() + TASK_TIMEOUT_S
     while time.monotonic() < deadline:
-        for row in _parts(agent, ticket_id):
-            part = str(row["ticket_id"])
-            if agent.ticket(OWNER, part).get("ask"):
-                return part
+        for found in _cards_in(_chat_items(agent, chat), ticket_id):
+            ask = found.card.get("ask") or {}
+            if found.card.get("state") == "waiting" and ask.get("ticket_id"):
+                return _Asker(str(ask["project_id"]), str(ask["ticket_id"]))
+        body = _sub_tasks(agent, ticket_id)
+        for row in _counted(list(body.get("data", []))):
+            if not row.get("hidden") and (row.get("status") == "waiting" or row.get("question")):
+                return _Asker(str(row["project_id"]), str(row["ticket_id"]))
+        hand_off = body.get("hand_off_ask")
+        if isinstance(hand_off, dict) and hand_off.get("ticket_id"):
+            return _Asker(str(hand_off["project_id"]), str(hand_off["ticket_id"]))
+        if agent.ticket(OWNER, ticket_id).get("ask"):
+            return _Asker(agent.project_id, ticket_id)
         time.sleep(_POLL_S)
-    raise AssertionError(f"no part of {ticket_id} asked the person\n{agent.stack.log_tail()}")
+    raise AssertionError(f"no question on {ticket_id} asked the person\n{agent.stack.log_tail()}")
 
 
-def _task_cards(
-    agent: AgentStack, chat: str, ticket_id: str
-) -> list[tuple[int, dict[str, Any], str]]:
-    """The cards the task posted into *chat*, oldest first.
+def _answer(agent: AgentStack, asker: _Asker, text: str) -> None:
+    """Answer the question on *asker*'s ticket, on the board it's on, as the person does."""
+    response = agent.client(OWNER).post(
+        f"/v1/projects/{asker.project_id}/tickets/{asker.ticket_id}/comments", json={"text": text}
+    )
+    assert response.status_code in (200, 201), response.text
 
-    Each is ``(position, card, line)``: its position among the chat's items, the card the
-    server filled in, and the line the chat shows for it.
-    """
-    found: list[tuple[int, dict[str, Any], str]] = []
-    for index, item in enumerate(_chat_items(agent, chat)):
+
+def _cards_in(items: list[dict[str, Any]], ticket_id: str) -> list[_Card]:
+    """The cards the task posted among *items*, in their order."""
+    found: list[_Card] = []
+    for item in items:
         if item.get("type") != "resource_event" or _field(item, "event_type") not in _CARD_EVENTS:
             continue
         if str(_field(item, "resource_id")) != ticket_id:
@@ -183,7 +253,7 @@ def _task_cards(
         resource = _field(item, "resource")
         card = resource.get("card") if isinstance(resource, dict) else None
         if isinstance(card, dict):
-            found.append((index, dict(card), str(resource.get("text") or "")))
+            found.append(_Card(str(item.get("id")), dict(card), str(resource.get("text") or "")))
     return found
 
 
@@ -193,12 +263,12 @@ def _wait_for_card(
     ticket_id: str,
     matches: Callable[[dict[str, Any]], bool],
     what: str,
-) -> tuple[int, dict[str, Any], str]:
+) -> _Card:
     """Wait for a card of the task that *matches* to post into *chat*; return it."""
     deadline = time.monotonic() + _CARD_WAIT_S
     while time.monotonic() < deadline:
-        for found in _task_cards(agent, chat, ticket_id):
-            if matches(found[1]):
+        for found in _cards_in(_chat_items(agent, chat), ticket_id):
+            if matches(found.card):
                 return found
         time.sleep(_POLL_S)
     raise AssertionError(f"{what}\n{agent.stack.log_tail()}")
@@ -235,7 +305,7 @@ def test_each_finished_part_gets_one_card_and_the_chat_is_not_woken(agent: Agent
     ticket_id = str(_the_receipt(agent, chat, turn.text)["id"])
 
     _wait_for_parts(agent, ticket_id)
-    done_index, _, _ = _wait_for_card(
+    done_card = _wait_for_card(
         agent,
         chat,
         ticket_id,
@@ -245,28 +315,29 @@ def test_each_finished_part_gets_one_card_and_the_chat_is_not_woken(agent: Agent
     # A card the board still owes would post in this window; none should.
     time.sleep(_QUIET_S)
 
-    parts = _parts(agent, ticket_id)
+    items = _chat_items(agent, chat)
+    parts = _counted(_parts(agent, ticket_id))
     assert parts and all(part.get("status") == "done" for part in parts), parts
-    cards = _task_cards(agent, chat, ticket_id)
     progress = [
-        (index, card) for index, card, _ in cards if card.get("state") in ("progress", "done")
+        found
+        for found in _cards_in(items, ticket_id)
+        if found.card.get("state") in ("progress", "done")
     ]
     for part in parts:
-        title = str(agent.ticket(OWNER, str(part["ticket_id"])).get("title") or "")
-        listed = [card for _, card in progress if title in card.get("finished", [])]
+        part_id = str(part["ticket_id"])
+        listed = [found for found in progress if part_id in (found.card.get("finished_ids") or [])]
         assert len(listed) == 1, (
-            f"part {title!r} should be listed on exactly one card, not {len(listed)}: "
-            f"{[card.get('finished') for _, card in progress]}"
+            f"part {part.get('title')!r} should be listed on exactly one card, not {len(listed)}: "
+            f"{[found.card.get('finished_ids') for found in progress]}"
         )
 
-    done_cards = [index for index, card in progress if card.get("state") == "done"]
+    done_cards = [found for found in progress if found.card.get("state") == "done"]
     assert len(done_cards) == 1, f"expected one Done card, found {len(done_cards)}"
-    later = [index for index, _, _ in cards if index > done_index]
-    assert not later, f"cards posted after the Done card: item positions {later}"
+    later = _cards_in(_after(items, done_card.item_id), ticket_id)
+    assert not later, f"cards posted after the Done card: {[found.card for found in later]}"
 
     # D3: no card is followed by an assistant message in the chat.
-    first_card = progress[0][0]
-    said = assistant_text(_chat_items(agent, chat)[first_card:])
+    said = assistant_text(_after(items, progress[0].item_id))
     assert not said.strip(), f"the chat's agent spoke after a progress card:\n{said}"
     _progress(f"{len(parts)} parts each listed on one card, one Done card, chat silent")
 
@@ -278,43 +349,40 @@ def test_an_answered_question_is_not_asked_again_while_the_task_runs(agent: Agen
     assert turn.status == "idle", turn.text
     ticket_id = str(_the_receipt(agent, chat, turn.text)["id"])
 
-    asker = _wait_for_an_ask(agent, ticket_id)
-    _, waiting, _ = _wait_for_card(
+    asker = _wait_for_an_ask(agent, chat, ticket_id)
+    waiting = _wait_for_card(
         agent,
         chat,
         ticket_id,
         lambda card: (
-            card.get("state") == "waiting" and (card.get("ask") or {}).get("ticket_id") == asker
+            card.get("state") == "waiting"
+            and (card.get("ask") or {}).get("ticket_id") == asker.ticket_id
         ),
-        f"the question from part {asker} never got its Waiting card",
+        f"the question on {asker.ticket_id} never got its Waiting card",
     )
-    ask_key = str(waiting["ask"]["key"])
+    ask_key = str(waiting.card["ask"]["key"])
 
-    # The answer has to land while another part is still running, or the cards after it that
-    # the checks below read don't exist yet.
-    running = [
-        part
-        for part in _parts(agent, ticket_id)
-        if str(part["ticket_id"]) != asker and part.get("status") != "done"
-    ]
-    assert running, (
-        f"every other part of {ticket_id} finished before the question was raised, so the "
-        f"answer didn't land mid-task\n{agent.stack.log_tail()}"
+    # The answer has to land while the task still runs, or the cards after it that the checks
+    # below read don't exist yet.
+    task = agent.ticket(OWNER, ticket_id)
+    assert task.get("completed_at") is None, (
+        f"task {ticket_id} had finished before the answer landed\n{agent.stack.log_tail()}"
     )
-    _progress(f"answering part {asker}'s question while {len(running)} part(s) still run")
-    agent.comment(OWNER, asker, _ANSWER)
+    _progress(f"answering {asker.ticket_id}'s question while task {ticket_id} still runs")
+    _answer(agent, asker, _ANSWER)
 
-    answered_index, answered, _ = _wait_for_card(
+    answered = _wait_for_card(
         agent,
         chat,
         ticket_id,
         lambda card: (
             card.get("state") == "answered" and (card.get("ask") or {}).get("key") == ask_key
         ),
-        f"the answered card for part {asker} never posted",
+        f"the answered card for {asker.ticket_id} never posted",
     )
-    assert (answered.get("ask") or {}).get("answer") == _ANSWER, answered
+    assert (answered.card.get("ask") or {}).get("answer") == _ANSWER, answered.card
 
+    _wait_for_parts(agent, ticket_id)
     _wait_for_card(
         agent,
         chat,
@@ -324,18 +392,19 @@ def test_an_answered_question_is_not_asked_again_while_the_task_runs(agent: Agen
     )
     time.sleep(_QUIET_S)
 
-    for index, card, line in _task_cards(agent, chat, ticket_id):
-        if index <= answered_index:
-            continue
+    later = _after(_chat_items(agent, chat), answered.item_id)
+    for found in _cards_in(later, ticket_id):
+        card = found.card
         asks_again = (
             card.get("state") == "waiting" and (card.get("ask") or {}).get("key") == ask_key
         )
         assert not asks_again, f"a card after the answer asks again: {card}"
-        assert not _STILL_ASKING.search(line), (
-            f"a card after the answer says it's still open: {line}"
-        )
+        for text in (found.line, card.get("take"), card.get("next")):
+            assert not _STILL_ASKING.search(str(text or "")), (
+                f"a card after the answer says it's still open: {card}"
+            )
 
-    said = assistant_text(_chat_items(agent, chat)[answered_index:])
+    said = assistant_text(later)
     assert not _STILL_ASKING.search(said), (
         f"the chat says the answered question is still open:\n{said}"
     )
