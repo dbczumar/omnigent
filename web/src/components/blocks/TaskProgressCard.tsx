@@ -34,8 +34,8 @@ const CARD_QUERY_CLIENT = new QueryClient();
 // Phone controls meet the 44px touch floor; the desktop keeps the compact size.
 const CARD_BUTTON_CLASS = "max-md:h-11 max-md:px-4";
 
-// A long title ends at a word with "…": one line on a desktop, two on a phone. Clamping the text
-// itself, not its wrapper, keeps the "…" when the title is a button.
+// A long title ends at a word with "…": one line on a desktop, two on a phone, with the whole title
+// as its tooltip. Clamping the text itself, not its wrapper, keeps the "…" when the title is a button.
 const CARD_TITLE_CLASS = "line-clamp-2 break-words md:line-clamp-1";
 
 /** The question alone, as the Tasks row shows it: no address, lead-up or "Waiting: …". */
@@ -136,10 +136,14 @@ export function TaskProgressCard({
               ticket={{ ticketId: card.ticketId }}
               className="max-w-full text-left"
             >
-              <span className={CARD_TITLE_CLASS}>{card.title}</span>
+              <span className={CARD_TITLE_CLASS} title={card.title}>
+                {card.title}
+              </span>
             </AgentTaskLink>
           ) : (
-            <span className={cn("font-medium", CARD_TITLE_CLASS)}>{card.title}</span>
+            <span className={cn("font-medium", CARD_TITLE_CLASS)} title={card.title}>
+              {card.title}
+            </span>
           )}
         </span>
         {status && (

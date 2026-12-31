@@ -119,6 +119,26 @@ describe("TaskProgressCard", () => {
     expect(title.parentElement?.parentElement?.className).not.toContain("truncate");
   });
 
+  it.each([
+    ["in an agent's chat", true],
+    ["outside an agent's chat", false],
+  ])(
+    "keeps a long title's full text in its tooltip %s, beside a whole status and time",
+    (_, agentChat) => {
+      const title =
+        "Ship the export for every workspace and tell each owner when theirs is ready to download";
+      renderCard({ ...NEW, title, postedAt: Math.floor(Date.now() / 1000) }, { agentChat });
+      const text = screen.getByText(title);
+      // Phone clamps to two lines, desktop to one; either way the whole title is its tooltip.
+      expect(text.className).toContain("line-clamp-2");
+      expect(text.className).toContain("md:line-clamp-1");
+      expect(text.getAttribute("title")).toBe(title);
+      // Only the title shrinks: the status and time never do.
+      expect(screen.getByTestId("task-progress-status").className).toContain("shrink-0");
+      expect(screen.getByTestId("task-progress-time").className).toContain("shrink-0");
+    },
+  );
+
   it("shows a new task's planned parts and what's next", () => {
     renderCard(NEW);
     const card = screen.getByTestId("task-progress-card");
