@@ -1545,6 +1545,27 @@ describe("ProjectHomeTitle", () => {
     expect(screen.getByTestId("project-header-chips")).toHaveTextContent(/Jan 31/);
   });
 
+  it("sizes the team chips by the board's title row, not the whole header", async () => {
+    serveProject({ ownerId: "sam.lee@example.com", sharedConfig: { target_date: "2099-01-31" } });
+    mocks.factoryFeature = true;
+    mocks.factoryProjectId = "project-1";
+    renderTitle({ factoryAvailable: true });
+    await screen.findByTestId("project-header-chips");
+    expect(document.querySelector("[data-factory-project-title]")).toHaveClass(
+      "@container/project-title",
+    );
+    // Folded, the title gives way before the chips, which still clip rather than push the actions.
+    expect(screen.getByTestId("project-header-meta")).toHaveClass(
+      "min-w-0",
+      "overflow-x-clip",
+      "shrink-[1000]",
+      "@max-3xl/project-title:shrink",
+    );
+    expect(screen.getByRole("heading", { level: 1 }).parentElement).toHaveClass(
+      "@max-3xl/project-title:shrink-[1000]",
+    );
+  });
+
   it("offers the desktop Chat beside the primary New ticket, with or without a Lead session", async () => {
     const state = serveProject({ leadSession: "session-lead" });
     mocks.factoryFeature = true;

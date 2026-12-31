@@ -20,7 +20,7 @@ import { projectHomePath } from "./projectHomeNavigation";
 import { stripBasePath, withBasePath } from "@/lib/basePath";
 import { projectHrefWithoutSliceKey } from "@/lib/projectUrl";
 import { SLICE_KEY_PARAM } from "@/lib/routingKey";
-import { Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
 import {
   useLayoutEffect,
   useEffect,
@@ -646,6 +646,7 @@ function ProjectDocumentBody({
   registerLeaveGuard,
   onReadDenied,
   portalContainer,
+  mobileOverlay,
 }: {
   /** A dialog's title is Radix's, which only renders inside its Dialog. */
   inDialog: boolean;
@@ -669,6 +670,8 @@ function ProjectDocumentBody({
   toolbarTrailing?: ReactNode;
   onReadDenied: (refusedAt?: number) => void;
   registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  /** A phone's full-screen sheet, as the file viewer's own mobile overlay. */
+  mobileOverlay?: boolean;
 }) {
   const owner = useWorkspaceDraftOwner();
   const client = useQueryClient();
@@ -697,6 +700,13 @@ function ProjectDocumentBody({
       ? "md"
       : (textExtension[mime] ?? "txt");
   const renderPath = text ? `${file.id}.${extension}` : file.filename;
+  // Beside the title: the folder, plus the file name only when a title of its own hides it.
+  const headerDetail = [
+    file.folder,
+    file.title && file.title !== file.filename ? file.filename : "",
+  ]
+    .filter(Boolean)
+    .join("/");
   const scope = useMemo(
     () => ({
       projectId,
@@ -777,6 +787,40 @@ function ProjectDocumentBody({
           open
           frameless
           syncUrl={false}
+          mobileOverlayClassName="project-file-sheet"
+          footer={
+            <>
+              {manage && canManage && (
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
+                  <Input
+                    aria-label="Move to folder"
+                    value={folder}
+                    onChange={(e) => setFolder(e.target.value)}
+                    placeholder="Folder path (empty for root)"
+                    disabled={move.isPending}
+                  />
+                  <Button
+                    disabled={move.isPending || normalizeFolderPath(folder) === file.folder}
+                    onClick={() => move.mutate()}
+                  >
+                    Move
+                  </Button>
+                  <ProjectFileDelete
+                    projectId={projectId}
+                    file={file}
+                    onDeleted={onDeleted}
+                    disabled={move.isPending}
+                  />
+                </div>
+              )}
+              {moveResult && (
+                <p role="status" className="p-2 text-sm text-muted-foreground">
+                  {moveResult}
+                </p>
+              )}
+              {move.error && <FileError error={move.error} />}
+            </>
+          }
           agentId={null}
           conversationId={projectFileScopeId(projectId, file.id)}
           path={renderPath}
@@ -786,6 +830,7 @@ function ProjectDocumentBody({
           permissionLevel={level}
           linkedCommentId={search.get("comment") ?? undefined}
           registerLeaveGuard={registerLeaveGuard}
+          mobileOverlay={mobileOverlay}
           onOpenInNewTab={() => {
             const next = new URL(link);
             next.searchParams.set("full", "1");
@@ -795,12 +840,14 @@ function ProjectDocumentBody({
           onCloseTab={onClose}
           pathHeader={
             <div className="flex min-w-0 items-center gap-3">
-              <TitleTag className="truncate !min-h-0 !pr-0 text-sm font-medium">
+              <TitleTag className="min-w-0 truncate !min-h-0 !pr-0 text-sm font-medium">
                 {file.title || file.filename}
               </TitleTag>
-              <span className="truncate text-xs text-muted-foreground">
-                {[file.folder, file.filename].filter(Boolean).join("/")}
-              </span>
+              {headerDetail && (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  {headerDetail}
+                </span>
+              )}
             </div>
           }
           projectFallback={fallback ? <p className="p-4">{fallback}</p> : undefined}
@@ -822,43 +869,49 @@ function ProjectDocumentBody({
                   )}
                 </Button>
               )}
-              <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
-                <XIcon className="size-4" />
-              </Button>
+              {/* On a phone the sheet's back button is the close, and it asks before losing edits. */}
+              {!mobileOverlay && (
+                <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={onClose}>
+                  <XIcon className="size-4" />
+                </Button>
+              )}
             </>
           }
         />
-        {manage && canManage && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t p-2">
-            <Input
-              aria-label="Move to folder"
-              value={folder}
-              onChange={(e) => setFolder(e.target.value)}
-              placeholder="Folder path (empty for root)"
-              disabled={move.isPending}
-            />
-            <Button
-              disabled={move.isPending || normalizeFolderPath(folder) === file.folder}
-              onClick={() => move.mutate()}
-            >
-              Move
-            </Button>
-            <ProjectFileDelete
-              projectId={projectId}
-              file={file}
-              onDeleted={onDeleted}
-              disabled={move.isPending}
-            />
-          </div>
-        )}
-        {moveResult && (
-          <p role="status" className="p-2 text-sm text-muted-foreground">
-            {moveResult}
-          </p>
-        )}
-        {move.error && <FileError error={move.error} />}
       </ProjectFileScopeContext.Provider>
     </FileViewerContext.Provider>
+  );
+}
+
+/**
+ * The phone sheet for a project file's states the file viewer doesn't draw (loading, a failed
+ * read, a link). Its top bar's back button is the way out, as the viewer's own sheet bar is.
+ */
+function ProjectFileStateSheet({
+  mobileOverlay,
+  onClose,
+  children,
+}: {
+  mobileOverlay?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (!mobileOverlay) return children;
+  return (
+    <div className="project-file-sheet fixed inset-0 z-50 flex flex-col overflow-hidden bg-card shadow-lg">
+      <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Close file viewer"
+          onClick={onClose}
+        >
+          <ArrowLeftIcon className="size-4" />
+        </Button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
+    </div>
   );
 }
 
@@ -874,6 +927,7 @@ export function ProjectFileTabViewer({
   onClose,
   toolbarTrailing,
   registerLeaveGuard,
+  mobileOverlay,
 }: {
   projectId: string;
   fileId: string;
@@ -882,6 +936,8 @@ export function ProjectFileTabViewer({
   toolbarTrailing?: ReactNode;
   /** The host's registrar, which asks before the tab leaves unsaved edits. */
   registerLeaveGuard?: (guard: () => Promise<"leave" | "cancel">) => () => void;
+  /** On a phone, the file fills the screen as a sheet rather than sitting in the chat's column. */
+  mobileOverlay?: boolean;
 }) {
   const file = useQuery({
     queryKey: factoryKeys.file(projectId, fileId),
@@ -910,36 +966,42 @@ export function ProjectFileTabViewer({
   }, [refetch]);
   if (file.isPending)
     return (
-      <p role="status" className="p-4">
-        Loading file…
-      </p>
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <p role="status" className="p-4">
+          Loading file…
+        </p>
+      </ProjectFileStateSheet>
     );
   if (file.isError || !file.data) {
     return (
-      <div className="grid gap-3 p-4">
-        <FileError error={file.error} />
-        <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
-          Retry file
-        </Button>
-      </div>
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <div className="grid gap-3 p-4">
+          <FileError error={file.error} />
+          <Button variant="outline" disabled={file.isFetching} onClick={retryRead}>
+            Retry file
+          </Button>
+        </div>
+      </ProjectFileStateSheet>
     );
   }
   if (file.data.type === "link")
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        {toolbarTrailing && <div className="flex justify-end p-1">{toolbarTrailing}</div>}
-        <div className="p-4">
-          <FileBody
-            projectId={projectId}
-            file={file.data}
-            level={level}
-            onDeleted={onClose}
-            onReadDenied={revalidateReadDenial}
-            initialAction="view"
-            onClose={onClose}
-          />
+      <ProjectFileStateSheet mobileOverlay={mobileOverlay} onClose={onClose}>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {toolbarTrailing && <div className="flex justify-end p-1">{toolbarTrailing}</div>}
+          <div className="p-4">
+            <FileBody
+              projectId={projectId}
+              file={file.data}
+              level={level}
+              onDeleted={onClose}
+              onReadDenied={revalidateReadDenial}
+              initialAction="view"
+              onClose={onClose}
+            />
+          </div>
         </div>
-      </div>
+      </ProjectFileStateSheet>
     );
   return (
     <ProjectDocumentBody
@@ -957,6 +1019,7 @@ export function ProjectFileTabViewer({
       toolbarTrailing={toolbarTrailing}
       registerLeaveGuard={registerLeaveGuard}
       onReadDenied={revalidateReadDenial}
+      mobileOverlay={mobileOverlay}
     />
   );
 }

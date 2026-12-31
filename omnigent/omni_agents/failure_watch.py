@@ -1301,6 +1301,10 @@ class FailureWatch:
             # Sending it again meets the same error: say what it is now, not after the wait.
             await self._flag_hand_off_failed(workspace, project, ticket, agent, cause, applies)
             return
+        if started is False and stuck is not None and stuck.startswith(flag_prefix):
+            # The second note is due a window after the first; the regular pass can reach
+            # this project minutes late.
+            self.note_hand_off(workspace, project.id)
         # Once flagged Stuck, the chat that handed it off decides whether to send it again.
         # An unreadable thread isn't sent again every few seconds; the regular pass tries it.
         if started is not True and not ours and self._resume_inputs is not None:
@@ -1360,7 +1364,8 @@ class FailureWatch:
                     f"no access only {agent} has, take it on with `omni_task_record` and "
                     f"`take_over` {ticket.id}, tell {agent}'s thread {thread_id} with "
                     "`sys_session_message` that it's no longer needed, and tell the person in "
-                    f"one line, such as \"{agent} still hadn't started it, so I've taken it on.\" "
+                    f"one line, such as \"{agent} still hadn't started it, so I've taken it back "
+                    "and will tell you who's on it.\" "
                     f"Otherwise tell them in one line that it's waiting on {agent}. Ask only if "
                     "every option needs something only they can give."
                 ),
@@ -1392,7 +1397,8 @@ class FailureWatch:
                 f"on with `omni_task_record` and `take_over` {ticket.id}, then tell that thread "
                 "it's no longer needed. Then tell the person in one line what you did, such as "
                 f"\"{agent} hadn't started it, so I've sent it again.\" or \"{agent} didn't "
-                "start it, so I've taken it on.\" Ask only if every option needs something "
+                "start it, so I've taken it back and will tell you who's on it.\" Ask only if "
+                "every option needs something "
                 "only they can give."
             ),
             seed="omni-hand-off-stalled",
@@ -1477,7 +1483,8 @@ class FailureWatch:
                 f"only {agent} has, take it on with `omni_task_record` and `take_over` "
                 f"{ticket.id}, and tell {agent}'s thread {thread_id} with `sys_session_message` "
                 "that it's no longer needed, if it can be reached. Then tell them in one line, "
-                f"such as \"{agent} can't run it, so I've taken it on.\" If it does need such "
+                f"such as \"{agent} can't run it, so I've taken it back and will tell you who's "
+                'on it." If it does need such '
                 f"access, tell them in one line that it's waiting until {agent} can run again, "
                 "and why. Ask only if every option needs something only they can give."
             ),

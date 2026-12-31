@@ -612,10 +612,11 @@
   @apply mobile-touch-target;
 }
 
-/* Every control in a ticket's detail or an agent's settings is a tap target on a phone.
-   Pills and links inside text (comments, descriptions) stay inline, so lines of prose keep
-   their height. */
-:is(.factory-ticket-touch, .agent-settings-touch)
+/* Every control in a ticket's detail, an agent's settings, or a project file's phone sheet is a
+   tap target on a phone. Pills and links inside text (comments, descriptions) stay inline, so
+   lines of prose keep their height. Editor internals keep their own layout: a rich-text task
+   list's checkbox label and the code editor's find widget are sized by the editor. */
+:is(.factory-ticket-touch, .agent-settings-touch, .project-file-sheet)
   :is(
     button,
     a[href],
@@ -624,7 +625,12 @@
     textarea,
     [role="button"],
     [role="combobox"]
-  ):not(:is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *, [data-streamdown]) {
+  ):not(
+    :is(p, blockquote, h1, h2, h3, h4, h5, h6, [data-streamdown]) *,
+    [data-streamdown],
+    .ProseMirror *,
+    .monaco-editor *
+  ) {
   @apply mobile-touch-target;
 }
 
