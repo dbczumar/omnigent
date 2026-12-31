@@ -494,8 +494,10 @@ def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
 
 def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> None:
     # A scope line read as a limit makes the agent hold a direct ask on "just this once?".
-    text = flat(mandate_block("- I own KPI 1 only.", agent=True))
-    assert "one-time exception, and only to a rule that forbids something" in text
-    assert "is its standing work, not a limit on what people may ask" in text
-    assert "do a direct ask beyond it in full, routed as usual" in text
-    assert "you may ask once, without waiting, whether it should become standing work" in text
+    text = flat(mandate_block("", agent=True))
+    assert "only a Manager can make a one-time exception. They rank above" in text
+    assert 'such as "I own KPI 1 only", says what it does unasked, not what people may ask' in text
+    assert "do a direct ask beyond that work in full, routed as usual" in text
+    assert "you may ask a Manager, without waiting, whether to make it standing work" in text
+    # A real limit stays binding however it is worded.
+    assert 'is a limit, whether written with "never", "don\'t" or "only"' in text
