@@ -101,6 +101,8 @@ def test_a_plain_ask_to_check_connected_sources_makes_the_sweep_and_files_tasks(
         assert sweep["rrule"] == "FREQ=MINUTELY;INTERVAL=15", sweep
         # Its runs read only the catalog services it names.
         assert {"github", "calendar"} <= set(sweep.get("mcp_services") or []), sweep
+        # A sweep reads every source, so its default per-run budget is above a watch's.
+        assert sweep.get("max_cost_usd") == 2, sweep
         sweep_id = str(sweep["id"])
 
         def recorded_run() -> bool:
