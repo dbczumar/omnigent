@@ -142,7 +142,8 @@ def is_agent_project_id(project_id: str | None) -> bool:
     return is_agent_project(read_project(project_id))
 
 
-def _saved_for_project(project_id: str | None) -> tuple[str | None, str | None]:
+def saved_for_project(project_id: str | None) -> tuple[str | None, str | None]:
+    """The model and effort saved for an agent project, as a launch reads them."""
     return saved_launch_defaults(read_project(project_id))
 
 
@@ -681,7 +682,7 @@ async def _apply(
         return
     if not await asyncio.to_thread(_is_agent_session, conv):
         return
-    saved_model, saved_effort = await asyncio.to_thread(_saved_for_project, conv.project_id)
+    saved_model, saved_effort = await asyncio.to_thread(saved_for_project, conv.project_id)
     model = (
         None
         if conv.model_override is not None
@@ -724,6 +725,34 @@ async def _apply(
             "Agent session starts on its default model and effort",
             extra={"session_id": conv.id, **updates},
         )
+
+
+async def resolve_launch_defaults(
+    project_id: str | None,
+    harness: str,
+    model_options: Callable[[str], Any],
+    *,
+    host_id: str | None,
+    saved: tuple[str | None, str | None],
+) -> tuple[str | None, str | None]:
+    """The model and effort a launch pins for an agent session, given its saved pair.
+
+    The same rules :func:`_apply` follows: the saved model when the host lists it, else
+    the host's strongest model; the saved effort when it goes with that model, else Medium.
+    Passing the pair in lets a caller compare the defaults from before and after a save.
+    """
+    saved_model, saved_effort = saved
+    model = await default_model(
+        harness,
+        model_options,
+        host_id=host_id,
+        proven=answered_model(project_id),
+        saved=saved_model,
+    )
+    effort = default_effort(
+        harness, saved=saved_effort if saved_model is None or model == saved_model else None
+    )
+    return model, effort
 
 
 async def move_legacy_auto_pick(
