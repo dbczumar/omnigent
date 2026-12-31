@@ -385,7 +385,7 @@ it("retains the ask after a comment until the server clears it, then removes att
   );
   const rendered = render(view(question));
   fireEvent.click(screen.getByRole("button", { name: "A. Compact" }));
-  await waitFor(() => expect(post).toHaveBeenCalledWith("Decision: A. Compact", expect.anything()));
+  await waitFor(() => expect(post).toHaveBeenCalledWith("A. Compact", expect.anything()));
   await screen.findByText("Answer posted.");
   expect(screen.getByRole("region", { name: "Question for you" })).toBeInTheDocument();
   expect(screen.getByTestId("factory-card-needs-you")).toBeInTheDocument();
@@ -709,7 +709,7 @@ it("renders structured choices even when the question lists different choices", 
   expect(screen.queryByRole("button", { name: "A. Compact" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
   await waitFor(() =>
-    expect(post).toHaveBeenCalledWith("Decision: Keep current", expect.anything()),
+    expect(post).toHaveBeenCalledWith("Keep current", expect.anything()),
   );
 });
 
