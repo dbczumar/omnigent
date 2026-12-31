@@ -86,22 +86,26 @@ def short_take(text: str) -> str:
 
 def creating_thread(factory: FactoryRuntime, project: Project, task: Ticket) -> str | None:
     """The person's chat that filed *task* itself, outside its task tool, if one did."""
-    from omnigent.omni_agents.scope import is_task_worker, is_team_session
-
     first = factory.tickets.list_events(project.id, task.id, limit=1).items
     created = first[0] if first and first[0].kind == "created" else None
     session_id = created.actor.session_id if created is not None else None
     chat = factory.session_conversation(session_id) if session_id else None
-    # Only a person's own chat: not a role, its helpers, a worker, or a chat's sub-agent.
-    if (
-        chat is None
-        or chat.project_id != project.id
+    return chat.id if chat is not None and persons_chat(factory, project, chat) else None
+
+
+def persons_chat(factory: FactoryRuntime, project: Project, chat: Any) -> bool:
+    """Whether *chat* is a person's own chat on *project*.
+
+    Not a role, its helpers, a worker, or a chat's sub-agent.
+    """
+    from omnigent.omni_agents.scope import is_task_worker, is_team_session
+
+    return not (
+        chat.project_id != project.id
         or (chat.root_conversation_id or chat.id) != chat.id
         or is_team_session(factory, chat)
         or is_task_worker(factory, project.id, chat)
-    ):
-        return None
-    return chat.id
+    )
 
 
 #: Tasks whose filing chat is remembered; past it the oldest entry goes.

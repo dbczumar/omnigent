@@ -700,6 +700,13 @@ function ProjectDocumentBody({
       ? "md"
       : (textExtension[mime] ?? "txt");
   const renderPath = text ? `${file.id}.${extension}` : file.filename;
+  // Beside the title: the folder, plus the file name only when a title of its own hides it.
+  const headerDetail = [
+    file.folder,
+    file.title && file.title !== file.filename ? file.filename : "",
+  ]
+    .filter(Boolean)
+    .join("/");
   const scope = useMemo(
     () => ({
       projectId,
@@ -833,12 +840,14 @@ function ProjectDocumentBody({
           onCloseTab={onClose}
           pathHeader={
             <div className="flex min-w-0 items-center gap-3">
-              <TitleTag className="truncate !min-h-0 !pr-0 text-sm font-medium">
+              <TitleTag className="min-w-0 truncate !min-h-0 !pr-0 text-sm font-medium">
                 {file.title || file.filename}
               </TitleTag>
-              <span className="truncate text-xs text-muted-foreground">
-                {[file.folder, file.filename].filter(Boolean).join("/")}
-              </span>
+              {headerDetail && (
+                <span className="min-w-0 truncate text-xs text-muted-foreground">
+                  {headerDetail}
+                </span>
+              )}
             </div>
           }
           projectFallback={fallback ? <p className="p-4">{fallback}</p> : undefined}

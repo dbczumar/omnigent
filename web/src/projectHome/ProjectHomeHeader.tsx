@@ -317,8 +317,12 @@ export function ProjectHomeTitle({ projectName: routeName }: { projectName: stri
       {factoryProjectId !== null ? (
         <>
           {/* Shrinks far ahead of the title, so the chips and spend truncate first; clipped, so
-              chips at their narrowest never draw over the actions. The padding keeps focus rings. */}
-          <div className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3">
+              chips at their narrowest never draw over the actions. Once a narrow row has folded the
+              team and spend, the title gives way first instead. The padding keeps focus rings. */}
+          <div
+            data-testid="project-header-meta"
+            className="ml-auto flex min-w-0 shrink-[1000] items-center gap-2 overflow-x-clip py-1 pr-0.5 pl-3 @max-3xl/project-title:shrink"
+          >
             <ProjectHeaderChips
               targetDate={config?.target_date ?? sharedConfig?.target_date}
               leadId={projectLeadId(config, null) ?? projectLeadId(sharedConfig, ownerId)}
@@ -409,7 +413,8 @@ function ProjectHomeName({
       className={cn(
         "min-w-0 flex-1",
         // A board's title keeps its full width: the chips and spend beside it give way first.
-        factory && "min-w-16 flex-auto @3xl/project-header:min-w-24",
+        factory &&
+          "min-w-16 flex-auto @3xl/project-header:min-w-24 @max-3xl/project-title:shrink-[1000]",
       )}
     >
       <h1 title={savedName} className="min-w-0 truncate text-xl font-medium text-foreground">

@@ -1453,7 +1453,10 @@ class OmniTaskTools:
             "title": ticket.title,
             "reference": f"T-{ticket.number}",
             "taken_over_from": found[0],
-            "reply": f"{found[0]} {verb} it, so I've taken it on.",
+            # Its own workers choose who does it, so the reply names no doer.
+            "reply": (
+                f"{found[0]} {verb} it, so I've taken it back and will tell you who's on it."
+            ),
         }
         return {"result": {"output": json.dumps(receipt)}, "isError": False}
 

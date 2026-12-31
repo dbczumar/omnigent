@@ -1323,7 +1323,9 @@ async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isn
         )
         assert not failed, taken
         assert taken["id"] == ticket.id and taken["taken_over_from"] == "Builder"
-        assert taken["reply"] == "Builder didn't start it, so I've taken it on."
+        assert taken["reply"] == (
+            "Builder didn't start it, so I've taken it back and will tell you who's on it."
+        )
         # The same task, now its own workers', with nothing left of the hand-off or its flag.
         board = factory.tickets.list_tickets(project_id, limit=100).items
         assert sum(entry.title == "Draft the release notes" for entry in board) == 1
@@ -1372,7 +1374,9 @@ async def test_a_stalled_hand_off_taken_over_stays_one_task_and_a_late_reply_isn
             client, headers, TASK_TOOL_NAME, title="Book the venue", take_over=broken.id
         )
         assert not failed, taken
-        assert taken["reply"] == "Builder couldn't start it, so I've taken it on."
+        assert taken["reply"] == (
+            "Builder couldn't start it, so I've taken it back and will tell you who's on it."
+        )
         assert STUCK_LABEL not in labels(broken)
     finally:
         for stop in unregister:
