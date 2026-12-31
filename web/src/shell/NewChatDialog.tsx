@@ -567,6 +567,8 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
 export const SLOW_START_REASON_MS = 10_000;
 const SESSION_CONFIG_LOADING_REASON = "Loading session configuration…";
+/** Below the composer once session configuration outlasts SLOW_START_REASON_MS. */
+const SESSION_CONFIG_SLOW_NOTICE = "Still getting ready…";
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -3500,6 +3502,8 @@ function NewChatLandingContent({
   const onboardingHost = useOnboardingRunnerHost(hosts);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
+  // The host the user last picked; it stays selected even while it is offline.
+  const explicitHostIdRef = useRef<string | null>(null);
   // When the automatic pick first started waiting for a host on the server's build.
   const buildWaitStartedAtRef = useRef<number | null>(null);
   const [connectingThisMachine, setConnectingThisMachine] = useState(false);
@@ -4142,7 +4146,9 @@ function NewChatLandingContent({
       if (hostsLoading) return;
       const stored = (hosts ?? []).find((h) => h.host_id === lastChoice);
       storedYields =
-        stored?.status === "offline" && (hosts ?? []).some((h) => h.status === "online");
+        stored !== undefined &&
+        stored.status !== "online" &&
+        (hosts ?? []).some((h) => h.status === "online");
       if (stored && !storedYields && (!floating || panelAllowsHost(panelHostId, stored))) {
         autoPickedHostRef.current = null;
         setSelectedHostId(stored.host_id);
@@ -4212,6 +4218,43 @@ function NewChatLandingContent({
     workspaceFromConfigRef.current = false;
     seededHostRef.current = null;
   }, [hosts, selectedHostId, sandboxSelected, floating]);
+
+  // A host the default, a remembered pick or a saved setting chose that is listed offline gives
+  // way to the online default as soon as one exists, so a new chat never opens on an unavailable
+  // host. A host the user picked stays, and so does a fork's source host. A host missing from
+  // the list is left alone, since a reconnecting host can drop out of one fetch.
+  useEffect(() => {
+    if (selectedHostId === null || sandboxSelected || hostsLoading) return;
+    if (floating && panel.pending) return;
+    if (selectedHostId === explicitHostIdRef.current) return;
+    if (siblingSourceId && selectedHostId === siblingSource?.hostId) return;
+    const current = (hosts ?? []).find((h) => h.host_id === selectedHostId);
+    if (current === undefined || current.status === "online") return;
+    const online = (hosts ?? []).filter((h) => h.status === "online");
+    const best =
+      (floating ? online.find((h) => h.host_id === panelHostId) : undefined) ??
+      defaultOnlineHost(online);
+    if (best === undefined) return;
+    autoPickedHostRef.current = best.host_id;
+    setSelectedHostId(best.host_id);
+    seededHostRef.current = null;
+    // An agent's own folder is home-relative, so it stays put on any host.
+    if (!(workspaceFromConfigRef.current && isAgentFolder(workspace.trim()))) {
+      setWorkspace("");
+      workspaceFromConfigRef.current = false;
+    }
+  }, [
+    hosts,
+    hostsLoading,
+    selectedHostId,
+    sandboxSelected,
+    siblingSourceId,
+    siblingSource?.hostId,
+    floating,
+    panel.pending,
+    panelHostId,
+    workspace,
+  ]);
 
   // A host's reconnect is pushed only to update streams on the replica that
   // holds its tunnel, so this page may never hear of it before the slow
@@ -7292,10 +7335,9 @@ function NewChatLandingContent({
   const submitReasonNotice =
     loadingReason !== null
       ? slowLoadingReason === loadingReason
-        ? `Still ${loadingReason.charAt(0).toLowerCase()}${loadingReason.slice(1, -1)}${
-            // Its reads give up on a hung request and try again; others just wait.
-            loadingReason === SESSION_CONFIG_LOADING_REASON ? "; retrying" : ""
-          }…`
+        ? loadingReason === SESSION_CONFIG_LOADING_REASON
+          ? SESSION_CONFIG_SLOW_NOTICE
+          : `Still ${loadingReason.charAt(0).toLowerCase()}${loadingReason.slice(1)}`
         : null
       : submitDisabledReason !== null &&
           !creating &&
@@ -7306,7 +7348,7 @@ function NewChatLandingContent({
         : null;
   // Reads whose retries ran out. The composer goes on without them, so say so and
   // offer another try rather than leave the person to reload.
-  const failedConfigReads = [
+  const failedConfigReads: (() => Promise<unknown>)[] = [
     agentLaunchDefaultsFailed ? retryAgentLaunchDefaults : null,
     projectParam !== "" && projectListFailed && isRetryableRequestError(projectListError)
       ? refetchProjectList
@@ -7314,7 +7356,26 @@ function NewChatLandingContent({
     configProjectId !== null && projectConfigFailed && isRetryableRequestError(projectConfigError)
       ? refetchProjectConfig
       : null,
-  ].filter((retry): retry is () => unknown => typeof retry === "function");
+  ].filter((retry) => retry !== null);
+  // A query with no data reads as pending again while it refetches, so the error
+  // stays up until the retry settles and its button can show that it is working.
+  // Keyed to what the reads were for, so switching agent, host or project mid-retry
+  // doesn't carry the old reads' error over.
+  const configReadsKey = [
+    selectedHostId,
+    selectedNativeHarness,
+    projectParam,
+    configProjectId,
+  ].join("\u0000");
+  const [retryingConfigReadsKey, setRetryingConfigReadsKey] = useState<string | null>(null);
+  const retryingConfigReads = retryingConfigReadsKey === configReadsKey;
+  const retryConfigReads = () => {
+    const key = configReadsKey;
+    setRetryingConfigReadsKey(key);
+    void Promise.allSettled(failedConfigReads.map((retry) => retry())).finally(() =>
+      setRetryingConfigReadsKey((current) => (current === key ? null : current)),
+    );
+  };
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -7515,6 +7576,7 @@ function NewChatLandingContent({
 
   function selectHost(hostId: string) {
     autoPickedHostRef.current = null;
+    explicitHostIdRef.current = hostId;
     // Persist the explicit pick even when it matches the current selection, so
     // clicking the auto-selected host still records it as the sticky default
     // for the next visit.
@@ -10681,29 +10743,30 @@ function NewChatLandingContent({
                 {pickerSelectionError}
               </p>
             )}
-            {submitReasonNotice !== null && (
-              <p
-                className="pl-2 text-xs text-muted-foreground"
-                role="status"
-                data-testid="new-chat-landing-submit-reason"
-              >
-                {submitReasonNotice}
-              </p>
-            )}
-            {failedConfigReads.length > 0 && (
+            {submitReasonNotice !== null &&
+              // The error and its working Retry already say the composer isn't ready.
+              !(retryingConfigReads && submitReasonNotice === SESSION_CONFIG_SLOW_NOTICE) && (
+                <p
+                  className="pl-2 text-xs text-muted-foreground"
+                  role="status"
+                  data-testid="new-chat-landing-submit-reason"
+                >
+                  {submitReasonNotice}
+                </p>
+              )}
+            {(failedConfigReads.length > 0 || retryingConfigReads) && (
               <div
                 className="flex items-center gap-1 pl-2 text-xs text-destructive"
                 role="alert"
                 data-testid="new-chat-landing-config-error"
               >
-                <span>Couldn’t load session configuration.</span>
+                <span>Couldn't get this chat ready.</span>
                 <Button
                   size="sm"
                   variant="link"
                   className="h-auto p-0 text-xs"
-                  onClick={() => {
-                    for (const retry of failedConfigReads) void retry();
-                  }}
+                  loading={retryingConfigReads}
+                  onClick={retryConfigReads}
                 >
                   Retry
                 </Button>

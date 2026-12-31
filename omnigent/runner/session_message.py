@@ -171,8 +171,9 @@ async def execute_message_tool(
                         "detail": "Queued for delivery when the session reconnects",
                     }
                     # The line the sender says now, as an accepted send carries it.
-                    if isinstance(reply := detail.get("reply"), str):
-                        queued["reply"] = reply
+                    for key in ("reply", "next"):
+                        if isinstance(value := detail.get(key), str):
+                            queued[key] = value
                     return json.dumps(queued)
                 # A launch that failed before the server saved the message.
                 if message.startswith(LAUNCH_FAILED_MESSAGE_PREFIX):

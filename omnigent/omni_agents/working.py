@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from omnigent.factory.assignees import Roles, project_roles_many
-from omnigent.factory.global_tasks import list_tasks
+from omnigent.factory.global_tasks import BoardsPrefetch, list_tasks, prefetch_boards
 from omnigent.factory.ticket_card_status import _agent_state
 
 if TYPE_CHECKING:
@@ -126,6 +126,9 @@ def working(
     """
     by_project = {agent.project.id: agent for agent in agents}
     shared = _SharedReads(factory, user_id, list(by_project.values()))
+    if factory is not None:
+        # The boards this poll scans itself read their tickets, links and workers once together.
+        shared.read_boards(_unscanned(by_project.values(), user_id))
     running_agents: set[str] = set()
     try:
         ids = store.list_running_session_ids(list(by_project), limit=RUNNING_SESSIONS_MAX)
@@ -152,10 +155,24 @@ def working(
     return {"agents": sorted(running_agents), "needs_you": needs_you, "needs_you_asks": asks}
 
 
+def _unscanned(agents: Iterable[OmniAgent], user_id: str | None) -> list[OmniAgent]:
+    """The agents whose board this poll will scan itself: not answered by the cache, and not
+    being scanned by another poll."""
+    current = time.monotonic()
+    with _busy_lock:
+        found = []
+        for agent in agents:
+            key = (agent.project.id, user_id)
+            cached = _busy.get(key)
+            if (cached is None or cached[0] <= current) and key not in _scans:
+                found.append(agent)
+        return found
+
+
 class _SharedReads:
-    """What every board scan of one request reads alike: the boards the caller can see, and
-    the roles of the agents' boards. Read once, by the first scan that misses the cache, so a
-    request that hits the cache reads neither."""
+    """What every board scan of one request reads alike: the boards the caller can see, the
+    roles of the agents' boards, and the boards' tickets. The first two are read by the first
+    scan that misses the cache, so a request that hits the cache reads neither."""
 
     def __init__(
         self, factory: FactoryRuntime, user_id: str | None, agents: list[OmniAgent]
@@ -166,6 +183,18 @@ class _SharedReads:
         self._read = False
         self._visible: list[tuple[Project, int]] | None = None
         self._roles: dict[str, Roles] | None = None
+        self.boards: BoardsPrefetch | None = None
+
+    def read_boards(self, agents: list[OmniAgent]) -> None:
+        """Read the tickets, links and workers of *agents*' boards together, for their scans."""
+        if not agents:
+            return
+        try:
+            self.boards = prefetch_boards(
+                self._factory, self._user_id, [agent.project for agent in agents]
+            )
+        except Exception as exc:  # noqa: BLE001 -- each scan reads for itself instead.
+            _logger.warning("Couldn't read the agents' boards together (%s)", type(exc).__name__)
 
     def get(self) -> tuple[list[tuple[Project, int]] | None, dict[str, Roles] | None]:
         """The visible boards and roles, or ``None`` for each that failed to read, so the
@@ -265,6 +294,7 @@ def _scan_board(
             own_board=True,
             visible=visible,
             known_roles=roles,
+            prefetch=shared.boards,
         )
     except Exception as exc:  # noqa: BLE001 -- one board's read must not blank the others.
         _logger.warning("Couldn't read which tasks are in hand (%s)", type(exc).__name__)

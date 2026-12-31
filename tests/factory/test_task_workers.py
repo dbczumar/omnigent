@@ -159,17 +159,24 @@ async def test_the_worker_reads_stay_batched_as_the_list_grows(
     calls: list[str] = []
     tickets = board.factory.tickets
     links = tickets.card_session_ids
+    links_across = tickets.card_session_ids_across
     reads = sessions.get_conversations.__func__
 
     def counted_links(project_id: str, ticket_ids: Any) -> Any:
         calls.append("links")
         return links(project_id, ticket_ids)
 
+    def counted_links_across(keys: Any) -> Any:
+        # The list reads every board's links in one batch; that is still one links read.
+        calls.append("links")
+        return links_across(keys)
+
     def counted_reads(store: Any, ids: Any, **kwargs: Any) -> Any:
         calls.append("sessions")
         return reads(store, ids, **kwargs)
 
     monkeypatch.setattr(tickets, "card_session_ids", counted_links)
+    monkeypatch.setattr(tickets, "card_session_ids_across", counted_links_across)
     monkeypatch.setattr(type(board.factory.conversation_store), "get_conversations", counted_reads)
     listed = await board.client.get(
         "/v1/factory/tasks", params={"show": "all", "project": board.project}, headers=AS_ALICE

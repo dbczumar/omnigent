@@ -17,7 +17,7 @@
 
 import { ApiError, parseRetryAfterMs } from "./apiError";
 import { hostFetch } from "./host";
-import { isRetryableRequestError, queryRetryDelay, readDeadlineSignal } from "./queryRetry";
+import { isRetryableRequestError, queryRetryDelay, startReadDeadline } from "./queryRetry";
 import { isNetworkFailure, observeServerResponse } from "./serverRestart";
 import {
   effectiveQuickPickEnabled,
@@ -965,7 +965,8 @@ export const SERVER_INFO_READ_TIMEOUT_MS = 15_000;
 
 async function readServerInfo(failures: number): Promise<ServerInfo> {
   let failure: unknown;
-  const signal = readDeadlineSignal(undefined, SERVER_INFO_READ_TIMEOUT_MS);
+  const deadline = startReadDeadline(undefined, SERVER_INFO_READ_TIMEOUT_MS);
+  const { signal } = deadline;
   try {
     // Route through the host transport (`hostFetch`) so the embed hits the
     // proxied omnigent API; standalone `hostFetch` falls back to plain
@@ -1149,7 +1150,10 @@ async function readServerInfo(failures: number): Promise<ServerInfo> {
     // Network failure or unreadable body; the check below decides whether to retry.
     // A transport may reject a deadline abort with a plain AbortError, which reads
     // as lasting; the deadline's own reason keeps it retryable.
-    failure = signal.aborted ? signal.reason : error;
+    const aborted = error instanceof DOMException && error.name === "AbortError";
+    failure = signal.aborted && aborted ? signal.reason : error;
+  } finally {
+    deadline.clear();
   }
   serverInfoUpdatedAt = Date.now();
   // A failed refresh keeps the previous answer; only a boot without one retries.

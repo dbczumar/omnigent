@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
@@ -155,6 +155,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
   const {
     agentWorking: taskWorking,
     agentNeedsYou,
+    agentNeedsYouForTap,
     questionsWaiting,
   } = useOmniAgentsWorking({
     enabled: agents.length > 0,
@@ -189,11 +190,27 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
         ? (agents.find((agent) => !agent.shared && agent.name === landingProject)?.id ?? null)
         : null);
 
+  // Only the latest tap navigates: one waiting on a slow first answer must not override a
+  // later tap, or a page the viewer opened meanwhile.
+  const latestTap = useRef(0);
+  useEffect(() => {
+    latestTap.current += 1;
+  }, [location.key]);
+  useEffect(
+    () => () => {
+      latestTap.current += 1;
+    },
+    [],
+  );
+
   const open = async (agent: OmniAgent) => {
+    const tap = ++latestTap.current;
     // Its oldest task waiting on the viewer opens as a Tasks page row does: in the task's own
     // chat, else their thread, else the new chat that starts one. Once per click, so closing
     // the panel afterwards stays closed.
-    const oldestWaiting = agentNeedsYou(agent.id)[0];
+    const waitingTasks = await agentNeedsYouForTap(agent.id);
+    if (tap !== latestTap.current) return;
+    const oldestWaiting = waitingTasks[0];
     if (oldestWaiting !== undefined && canChatWithOmniAgent(agent)) {
       try {
         const found = await getTicketByNumber(agent.project_id, `T-${oldestWaiting}`);
@@ -226,7 +243,7 @@ export function AgentsSection({ onNavigate }: { onNavigate?: () => void } = {}) 
       navigate(omniAgentSettingsPath(agent.id));
       return;
     }
-    const waiting = conversationId ? agentNeedsYou(agent.id)[0] : undefined;
+    const waiting = conversationId ? waitingTasks[0] : undefined;
     navigate(
       waiting === undefined
         ? agentDestination(agent, conversationId)

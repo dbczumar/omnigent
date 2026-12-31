@@ -2384,7 +2384,8 @@ describe("NewChatLandingScreen initial picker loading", () => {
       vi.advanceTimersByTime(SLOW_START_REASON_MS);
     });
     const notice = screen.getByTestId("new-chat-landing-submit-reason");
-    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
     expect(notice.textContent).not.toMatch(/reload/i);
 
     // The hung read is given up on and retried after the first backoff step.
@@ -4473,6 +4474,56 @@ describe("NewChatLandingScreen", () => {
     expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
   });
 
+  it("moves an automatic pick to an online host when its host goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2), host("online", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+
+    mockHosts([host("offline", 1), host("online", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+  });
+
+  it("moves a remembered host restored while nothing was online once another host connects", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_2");
+    mockHosts([host("offline", 1), host("offline", 2), host("offline", 3)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Offline"));
+
+    mockHosts([host("online", 1), host("offline", 2), host("online", 3)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_2");
+  });
+
+  it("keeps a host the user picked when it goes offline", async () => {
+    mockHosts([host("online", 1), host("online", 2)]);
+    renderLanding();
+    const chip = screen.getByTestId("new-chat-landing-host-chip");
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-1, Online"));
+    fireEvent.pointerDown(chip, { button: 0 });
+    fireEvent.click(screen.getByTestId("new-chat-landing-host-host_2"));
+    await waitFor(() => expect(chip).toHaveAccessibleName("Host: machine-2, Online"));
+
+    mockHosts([host("online", 1), host("offline", 2)]);
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "rerender" },
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chip).toHaveAccessibleName("Host: machine-2, Offline");
+  });
+
   it("moves an automatic pick off a fallback-only host once an unmarked host connects", async () => {
     mockHosts([{ ...host("online", 1), fallback_only: true }, host("offline", 2)]);
     renderLanding();
@@ -4611,7 +4662,7 @@ describe("NewChatLandingScreen", () => {
     expect(menu).toHaveTextContent("No hosts online.");
   });
 
-  it.each(["offline", "missing"])(
+  it.each(["missing"])(
     "blocks creation when the selected host becomes %s and recovers when it returns",
     async (availability) => {
       localStorage.setItem("omnigent:last-host-choice", "host_1");
@@ -4637,6 +4688,24 @@ describe("NewChatLandingScreen", () => {
       );
     },
   );
+
+  it("moves a remembered host that goes offline to an online host, keeping the remembered pick", async () => {
+    localStorage.setItem("omnigent:last-host-choice", "host_1");
+    renderLanding();
+    const input = screen.getByTestId("new-chat-landing-input");
+    fireEvent.change(input, { target: { value: "Work on this repository" } });
+    const submit = screen.getByTestId("new-chat-landing-submit");
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    mockHosts([host("online", 2), host("online", 3), host("offline", 1)]);
+    fireEvent.change(input, { target: { value: "Keep working on this repository" } });
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-host-chip")).toHaveAccessibleName(
+        "Host: machine-2, Online",
+      ),
+    );
+    expect(localStorage.getItem("omnigent:last-host-choice")).toBe("host_1");
+  });
 
   it.each([
     {
@@ -6755,7 +6824,8 @@ describe("NewChatLandingScreen", () => {
 
     const notice = screen.getByTestId("new-chat-landing-submit-reason");
     // The page keeps trying by itself, so the note never sends anyone to reload.
-    expect(notice).toHaveTextContent("Still loading session configuration; retrying…");
+    expect(notice).toHaveTextContent("Still getting ready…");
+    expect(notice.textContent).not.toMatch(/retrying/i);
     expect(notice.textContent).not.toMatch(/reload/i);
   });
 

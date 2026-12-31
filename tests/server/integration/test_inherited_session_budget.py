@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,13 @@ from omnigent.runtime.agent_cache import AgentCache
 from omnigent.runtime.caps import RuntimeCaps
 from omnigent.server.app import create_app
 from omnigent.server.routes import sessions as sessions_routes
+from omnigent.server.scheduled.task_policies import COST_BUDGET_POLICY_NAME
 from omnigent.stores.agent_store.sqlalchemy_store import SqlAlchemyAgentStore
 from omnigent.stores.artifact_store.local import LocalArtifactStore
+from omnigent.stores.conversation_store import (
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
 from omnigent.stores.policy_store.sqlalchemy_store import SqlAlchemyPolicyStore
@@ -245,3 +251,65 @@ async def test_parent_tool_restriction_preserves_agent_scope(
         assert response.json()["result"] == expected, response.text
         if expected == "POLICY_ACTION_DENY":
             assert "Delegate writes to the worker." in response.json()["reason"]
+
+
+@pytest.mark.parametrize("phase", ["PHASE_REQUEST", "PHASE_TOOL_CALL"])
+async def test_an_automations_budget_deny_marks_its_runs_root_session(
+    client: httpx.AsyncClient,
+    db_uri: str,
+    interrupted_sessions: list[str],
+    phase: str,
+) -> None:
+    """Guards how a run is recorded as stopped at its budget: a deny by the automation's
+    own cost budget marks the run's root session with the run, even from a sub-agent's
+    call and on the relay's gate, since the agent words the stop in its own way. Another
+    policy's deny marks nothing."""
+    store = SqlAlchemyConversationStore(db_uri)
+    agent = await create_test_agent(client)
+    response = await client.post("/v1/sessions", json={"agent_id": agent["id"]})
+    assert response.status_code == 201, response.text
+    root_id = response.json()["id"]
+    child = store.create_conversation(agent_id=agent["id"], parent_conversation_id=root_id)
+    SqlAlchemyPolicyStore(db_uri).create(
+        policy_id=uuid.uuid4().hex,
+        session_id=root_id,
+        name=COST_BUDGET_POLICY_NAME,
+        type="python",
+        handler="omnigent.policies.builtins.cost.cost_budget",
+        factory_params={"max_cost_usd": 1.0},
+        enabled=True,
+    )
+    store.set_session_usage(root_id, {"total_cost_usd": 1.5})
+    store.set_labels(root_id, {SCHEDULED_TASK_RUN_LABEL_KEY: "run_1"})
+
+    denied = await _evaluate(client, child.id, phase)
+    assert denied["result"] == "POLICY_ACTION_DENY", denied
+    key = SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY
+    assert store.get_labels(root_id, (key,)) == {key: "run_1"}
+    assert key not in store.get_labels(child.id, (key,))
+
+    # The relay's gate (a non-native harness, or an MCP tool call) marks it too.
+    store.set_labels(root_id, {SCHEDULED_TASK_RUN_LABEL_KEY: "run_2"})
+    relayed = await client.post(
+        f"/v1/sessions/{child.id}/events",
+        json={
+            "type": "function_call",
+            "data": {
+                "evaluate_policy": True,
+                "name": "sys_os_shell",
+                "arguments": "{}",
+                "agent": "test-agent",
+                "call_id": f"call_{uuid.uuid4().hex}",
+            },
+        },
+    )
+    assert relayed.status_code < 300, relayed.text
+    assert relayed.json()["verdict"] == "deny", relayed.json()
+    assert store.get_labels(root_id, (key,)) == {key: "run_2"}
+
+    other_root, other_child, _grandchild, sibling = await _create_budget_tree(client, store)
+    store.set_labels(other_root, {SCHEDULED_TASK_RUN_LABEL_KEY: "run_3"})
+    store.set_session_usage(sibling, {"total_cost_usd": 45})
+    denied = await _evaluate(client, other_child, phase)
+    assert denied["result"] == "POLICY_ACTION_DENY", denied
+    assert key not in store.get_labels(other_root, (key,))

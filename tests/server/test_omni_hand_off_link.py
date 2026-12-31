@@ -540,7 +540,11 @@ async def test_the_receiver_finishing_marks_the_chats_ticket_done(
     assert finished is not None
     closed = _stages(db_uri, omni_id).get(finished.stage_id)
     assert closed.is_complete and closed.outcome != CANCELLED
-    assert _lines(db_uri, omni_id, hand.sender.id) == ["Builder finished it."]
+    close, report = _lines(db_uri, omni_id, hand.sender.id)
+    assert close == "Builder finished it."
+    # The receiver's result follows the close as the task's latest update, fenced as data.
+    assert "AGENT_RESULT" in report and "Ship the fixes" in report
+    assert finished.latest_update == "Builder finished it: Ship the fixes"
     assert WAITING_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
 
 
@@ -1451,7 +1455,11 @@ async def test_a_receiver_cancelled_closes_the_chats_ticket_as_cancelled(
     assert stored is not None
     closed = _stages(db_uri, omni_id).get(stored.stage_id)
     assert closed.is_complete and closed.outcome == CANCELLED
-    assert _lines(db_uri, omni_id, hand.sender.id) == ["Builder cancelled it."]
+    close, report = _lines(db_uri, omni_id, hand.sender.id)
+    assert close == "Builder cancelled it."
+    # The receiver's result follows the close as the task's latest update, fenced as data.
+    assert "AGENT_RESULT" in report and "Ship the fixes" in report
+    assert stored.latest_update == "Builder cancelled it: Ship the fixes"
     assert WAITING_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
 
 
