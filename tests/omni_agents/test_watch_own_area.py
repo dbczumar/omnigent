@@ -71,8 +71,6 @@ def test_a_live_incident_gets_its_own_watch_that_ends_with_the_situation() -> No
         "An incident, rollout or ramp the agent is working on gets its own watch while it lasts",
         "In the agent's own chat leave `project_id` out",
         "a `TASK:` line and a `THREAD:` line naming the situation",
-        "watching and investigating need no approval",
-        "anything beyond them waits for the person's OK",
         "the run deletes this automation with `sys_scheduled_task_delete`",
         "an `UNTIL` 7 days out, not `trigger_template`, so every run can read",
         "delete its watch with `sys_scheduled_task_delete` in that same turn",

@@ -6,7 +6,7 @@ import pytest
 
 from omnigent.factory.asks import Ask
 from omnigent.factory.stages import project_stages
-from omnigent.factory.sub_tasks import SubTask, brief, progress
+from omnigent.factory.sub_tasks import BRIEF_MAX_CHARS, SubTask, brief, progress
 from omnigent.factory.ticket_store import Ticket, TicketRef
 
 _STAGES = project_stages({})
@@ -107,3 +107,25 @@ def test_a_brief_counts_as_its_progress_does(
     derived = progress(_STAGES.get("done" if task_done else "in_progress"), None, sub_tasks)
     assert derived is not None
     assert brief(derived) == expected
+
+
+def test_a_long_question_brief_ends_at_a_word() -> None:
+    """A brief over its limit ends on a whole word with "…", never mid-word."""
+    long = Ask(reason="question", responders=(), question="Which " + "rollout window " * 60 + "?")
+    derived = progress(_STAGES.get("in_progress"), long, [_sub_task(0, "active")])
+    assert derived is not None
+    shown = brief(derived)
+    assert len(shown) <= BRIEF_MAX_CHARS
+    assert shown.endswith("window…")
+    assert shown.startswith("Question: Which rollout window")
+
+
+def test_a_long_question_without_spaces_keeps_its_text_in_the_brief() -> None:
+    """With no word break near the limit (CJK, a long path), the brief cuts where it is."""
+    long = Ask(reason="question", responders=(), question="要不要先变基" * 120 + "？")
+    derived = progress(_STAGES.get("in_progress"), long, [_sub_task(0, "active")])
+    assert derived is not None
+    shown = brief(derived)
+    assert len(shown) == BRIEF_MAX_CHARS
+    assert shown.startswith("Question: 要不要先变基要不要")
+    assert shown.endswith("…")

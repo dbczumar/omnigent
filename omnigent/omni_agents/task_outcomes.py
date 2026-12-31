@@ -48,6 +48,7 @@ from omnigent.omni_agents.progress_cards import (
     creating_thread,
     done_card,
     persons_chat,
+    shows_done_card,
     wake_saved,
 )
 from omnigent.omni_agents.wakes import is_agent_board
@@ -732,6 +733,24 @@ def _post_to_asker(
     board = factory.project(asker.project_id, refresh_gate=False)
     if board is None:
         return
+    if outcome == "done" and shows_done_card(store, asker.id, handed.id):
+        # The chat closed its task itself, and that Done card already says so.
+        return
+    # The chat's task reads as done by the agent that did it, on its card rather than a
+    # second line about the same result.
+    card = (
+        done_card(
+            factory,
+            board,
+            asker.id,
+            handed,
+            reason,
+            # The name the chat was shown at hand-off, which a rename since doesn't change.
+            doer=_label(handed, HANDED_OFF_LABEL) or project.name,
+        )
+        if outcome == "done"
+        else None
+    )
     _write_line(
         factory,
         board,
@@ -741,6 +760,7 @@ def _post_to_asker(
         outcome_item_id(handed.id, key),
         outcome=outcome,
         detail=detail,
+        card=card,
     )
 
 

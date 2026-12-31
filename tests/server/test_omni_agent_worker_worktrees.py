@@ -3,7 +3,8 @@
 Two tickets assigned to one role on one board start two sessions, each in a worktree of
 its own on a branch made for its ticket, never the shared checkout. The host here runs
 real git on a real repository, so the worktrees and branches are checked on disk. A
-folder that isn't a git repository can't have worktrees, so its workers start there.
+folder that isn't a git repository can't have worktrees, so a worker there works in a
+worktree of the repo its task or agent names, cloned once per host, or asks for one.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import asyncio
 import contextlib
 import subprocess
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,13 @@ import pytest
 
 from omnigent.factory import tickets
 from omnigent.factory.identity_store import SqlAlchemyProjectIdentityStore
+from omnigent.factory.ticket_store import EventActor
 from omnigent.factory.ticket_workers import TicketWorkers, open_ticket_worker
+from omnigent.factory.worker_repos import NO_REPOSITORY_ASK, stale_clone_note
 from omnigent.host.frames import (
     HOST_CAPABILITIES,
+    HostCloneRepositoryFrame,
+    HostCreateDirFrame,
     HostCreateWorktreeFrame,
     HostHelloFrame,
     HostLaunchRunnerFrame,
@@ -30,7 +35,9 @@ from omnigent.host.frames import (
     HostStatFrame,
     decode_host_frame,
 )
+from omnigent.host.git_clone import clone_repository
 from omnigent.host.git_worktree import WorktreeError, create_worktree, list_worktrees
+from omnigent.server.managed_hosts import parse_repo_workspace
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_routes import _NoSocket
@@ -67,13 +74,28 @@ def _repo(path: Path) -> Path:
     return path
 
 
+def _on_host(path: str, home: Path | None) -> str:
+    """*path* as the host sees it: ``~`` is *home*, when the host has one."""
+    if home is not None and (path == "~" or path.startswith("~/")):
+        return str(home) + path[1:]
+    return path
+
+
 @contextlib.asynccontextmanager
 async def _git_host(
-    app: Any, db_uri: str, *, answer_lists: bool = True, name: str = "alice-host"
+    app: Any,
+    db_uri: str,
+    *,
+    answer_lists: bool = True,
+    name: str = "alice-host",
+    home: Path | None = None,
+    remotes: Mapping[str, Path] | None = None,
 ) -> AsyncIterator[str]:
     """A connected host of Alice's that runs real git for worktree listings and creates.
 
-    Without *answer_lists* it never answers a listing, as a slow host doesn't.
+    Without *answer_lists* it never answers a listing, as a slow host doesn't. With a
+    *home*, paths under ``~`` are real folders there, and it clones each of *remotes*'
+    URLs from the local repo it names, as a host with access to them would.
     """
     host_id = uuid.uuid4().hex
     app.state.host_store = HostStore(db_uri)
@@ -112,10 +134,41 @@ async def _git_host(
             "branch": made.branch,
         }
 
+    def file_reply(frame: Any) -> tuple[Any, dict[str, Any]]:
+        if isinstance(frame, HostStatFrame):
+            path = Path(_on_host(frame.path, home))
+            reply = {"status": "ok", "exists": path.exists(), "error": None}
+            if path.exists():
+                reply |= {"type": "directory" if path.is_dir() else "file"}
+                reply |= {"canonical_path": str(path.resolve())}
+            return conn.pending_stats, reply
+        if isinstance(frame, HostCreateDirFrame):
+            path = Path(_on_host(frame.path, home))
+            existed = path.is_dir()
+            path.mkdir(parents=True, exist_ok=True)
+            error = "directory already exists" if existed else None
+            return conn.pending_create_dirs, {"status": "ok", "path": str(path), "error": error}
+        source = (remotes or {}).get(frame.url)
+        made = clone_repository(
+            HostCloneRepositoryFrame(
+                request_id=frame.request_id,
+                url=str(source) if source is not None else frame.url,
+                path=_on_host(frame.path, home),
+                branch=frame.branch,
+                refresh=frame.refresh,
+            )
+        )
+        reply = {key: value for key, value in vars(made).items() if key != "request_id"}
+        return conn.pending_clones, reply
+
     async def answer() -> None:
         while (queued := await conn.outbound_queue.get()) is not None:
             frame = decode_host_frame(queued.data)
-            if isinstance(frame, HostStatFrame):
+            if home is not None and isinstance(
+                frame, HostStatFrame | HostCreateDirFrame | HostCloneRepositoryFrame
+            ):
+                pending, reply = await asyncio.to_thread(file_reply, frame)
+            elif isinstance(frame, HostStatFrame):
                 pending, reply = conn.pending_stats, {"status": "ok", "exists": True}
                 reply |= {"type": "directory", "canonical_path": frame.path, "error": None}
             elif isinstance(frame, HostListWorktreesFrame) and not answer_lists:
@@ -197,45 +250,429 @@ async def test_two_workers_on_one_board_each_get_their_own_worktree_and_branch(
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 
-async def test_workers_in_a_folder_that_isnt_a_git_repo_start_there_and_say_so(
+#: The repo URL tickets and boards name; the host clones it from a local repo.
+_APP_URL = "https://git.example.com/team/app.git"
+#: The repo's GitHub page, which a person replying to the ask may paste instead.
+_APP_PAGE = "https://github.com/team/app"
+
+
+async def _workers_for(
+    client: Any,
+    db_uri: str,
+    tmp_path: Path,
+    *,
+    titles: tuple[str, ...] = ("Fix the login form", "Fix the signup form"),
+    labels: tuple[dict[str, str], ...] = (),
+    description: str = "",
+    board_repository: dict[str, str] | None = None,
+    reply: str | None = None,
+    retries: int = 0,
+    between: Callable[[Path], None] | None = None,
+    reply_from: str | None = None,
+) -> dict[str, Any]:
+    """Tickets assigned to one role on an agent's board whose folder isn't a git repo.
+
+    The host clones :data:`_APP_URL` (or :data:`_APP_PAGE`) from a real local repo. With
+    *board_repository*, the agent saves it as its default repo. With *reply*, Alice
+    answers each ticket's ask once its workers have had their start, through the comment
+    route the app's Reply uses; *retries* starts each again before that. With *between*,
+    the first ticket's worker starts before the rest are filed, and *between* gets the
+    remote repo in the meantime. With *reply_from*, that person replies instead, as a
+    comment that answers no question.
+    """
+    remote = _repo(tmp_path / "remote")
+    (tmp_path / "home").mkdir()
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    if board_repository is not None:
+        projects = SqlAlchemyProjectStore(db_uri)
+        board = projects.get(project_id, user_id=ALICE)
+        assert board is not None
+        projects.update(
+            project_id, config={**board.config, "repository": board_repository}, user_id=ALICE
+        )
+    factory = app.state.factory
+    remotes = {_APP_URL: remote, _APP_PAGE: remote}
+    async with _git_host(app, db_uri, home=tmp_path / "home", remotes=remotes) as host_id:
+        SqlAlchemyProjectIdentityStore(db_uri).update_identity(
+            project_id,
+            role_id,
+            actor_user_id=ALICE,
+            session_overrides={"host_id": host_id, "workspace": str(folder)},
+        )
+        workers = TicketWorkers(app, factory)
+        workers.start()
+        try:
+            assigned = [{"key": "assignee", "value": role_id}, *labels]
+            filed = []
+            for index, title in enumerate(titles):
+                filed.append(
+                    tickets.create_ticket(
+                        factory,
+                        _caller(app, project_id),
+                        title=title,
+                        description=description,
+                        labels=assigned,
+                    )
+                )
+                if between is not None and index == 0:
+                    await _settled(workers)
+                    between(remote)
+            await _settled(workers)
+            for _ in range(retries):
+                for ticket in filed:
+                    await workers.reconcile(project_id, ticket["id"])
+            asked = {
+                ticket["id"]: (
+                    factory.tickets.get_ticket(project_id, ticket["id"]).labels,
+                    factory.tickets.list_events(project_id, ticket["id"]).items,
+                )
+                for ticket in filed
+            }
+            if reply is not None and reply_from is not None:
+                # A person who isn't asked: their comment answers no question.
+                for ticket in filed:
+                    factory.tickets.append_event(
+                        project_id,
+                        ticket["id"],
+                        kind="comment",
+                        payload={"text": reply},
+                        actor=EventActor(user_id=reply_from),
+                    )
+                    await workers.reconcile(project_id, ticket["id"])
+                await _settled(workers)
+            elif reply is not None:
+                for ticket in filed:
+                    response = await client.post(
+                        f"/v1/projects/{project_id}/tickets/{ticket['id']}/comments",
+                        json={"text": reply},
+                        headers={"X-Forwarded-Email": ALICE},
+                    )
+                    assert response.status_code in (200, 201), response.text
+                await _settled(workers)
+        finally:
+            await workers.stop()
+    project = factory.project(project_id)
+    return {
+        "factory": factory,
+        "project_id": project_id,
+        "filed": filed,
+        "asked": asked,
+        "sessions": [
+            open_ticket_worker(factory, project, ticket["id"], role_id) for ticket in filed
+        ],
+        "kickoffs": dict(turns.sent),
+        "remote": remote,
+        "clones": tmp_path / "home" / "omni-agents" / ".repos",
+        "folder": folder,
+    }
+
+
+def _check_worktrees_of_one_clone(run: dict[str, Any]) -> None:
+    """Each worker has a branch of its own in a worktree of the one clone the host keeps."""
+    # Worktrees sit beside their clone, in its ``-worktrees`` folder.
+    clones = sorted(p for p in run["clones"].iterdir() if not p.name.endswith("-worktrees"))
+    # One clone however many workers: the second start reuses the first's.
+    assert len(clones) == 1, clones
+    [clone] = clones
+    assert _git(clone, "remote", "get-url", "origin") == str(run["remote"])
+    sessions = run["sessions"]
+    assert all(session is not None for session in sessions), run["filed"]
+    assert len({session.git_branch for session in sessions}) == len(sessions)
+    listed = {wt.branch for wt in list_worktrees(repo_path=str(clone))}
+    for ticket, session in zip(run["filed"], sessions, strict=True):
+        assert session.git_branch.startswith(f"omni/t-{ticket['number']}-")
+        assert session.git_branch in listed
+        worktree = Path(session.workspace)
+        assert worktree.is_dir() and worktree.resolve() != clone.resolve()
+        assert _git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == session.git_branch
+        # The worker can commit there.
+        (worktree / "fix.txt").write_text("fixed\n")
+        _git(worktree, "add", "fix.txt")
+        _git(worktree, "-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "Fix")
+        assert _git(worktree, "log", "-1", "--format=%s") == "Fix"
+        assert f"branch `{session.git_branch}`" in run["kickoffs"][session.id]
+        assert "You have no git worktree" not in run["kickoffs"][session.id]
+    # The agent's own folder stays a plain folder.
+    assert not (run["folder"] / ".git").exists()
+
+
+def _repo_asks(events: list[Any]) -> list[Any]:
+    return [
+        event
+        for event in events
+        if event.kind == "ask" and event.payload.get("question", "").startswith(NO_REPOSITORY_ASK)
+    ]
+
+
+def _check_asked_once(run: dict[str, Any], ticket: dict[str, Any]) -> None:
+    """The ticket asked its requester for a repo once, as a question, with no Stuck flag."""
+    labels, events = run["asked"][ticket["id"]]
+    [ask] = _repo_asks(events)
+    assert ask.payload["reason"] == "question"
+    assert ask.payload["responders"] == [ALICE]
+    assert {"key": "needs-human", "value": NO_REPOSITORY_ASK} in labels
+    assert not any(label["key"] == "stuck" for label in labels), labels
+    # A question, not a plain comment.
+    assert not any(
+        event.kind == "comment" and "Which repo" in event.payload.get("text", "")
+        for event in events
+    )
+
+
+def _caller_for(run: dict[str, Any]) -> Any:
+    from omnigent.factory.access import FactoryCaller
+    from omnigent.server.auth import LEVEL_MANAGE
+
+    return FactoryCaller(ALICE, run["factory"].project(run["project_id"]), LEVEL_MANAGE)
+
+
+async def test_a_worker_works_in_a_worktree_of_the_repo_its_task_names(
     client_for: Any,  # noqa: F811
     db_uri: str,
     tmp_path: Path,
 ) -> None:
-    folder = tmp_path / "notes"
-    folder.mkdir()
-    client = client_for("factory")
-    filed, sessions, kickoffs = await _two_workers(client, db_uri, folder)
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        labels=({"key": "repository", "value": _APP_URL},),
+        # The task's own repo wins over the agent's default.
+        board_repository={"url": "https://git.example.com/team/other.git"},
+    )
 
-    factory = client._transport.app.state.factory
-    assert len({session.id for session in sessions}) == 2
-    for ticket, session in zip(filed, sessions, strict=True):
-        assert session.git_branch is None
-        assert session.workspace == str(folder)
-        # It's told it has no worktree of its own, and not to commit in the shared folder.
-        assert "You have no git worktree of your own" in kickoffs[session.id]
-        assert "Don't commit, rebase or switch branches here" in kickoffs[session.id]
-        # Its ticket says so once, in the worker's own name, for the person to read.
-        events = factory.tickets.list_events(ticket["project_id"], ticket["id"]).items
-        notes = [
-            event
-            for event in events
-            if event.kind == "comment" and "no git worktree" in event.payload.get("text", "")
-        ]
-        assert len(notes) == 1
-        assert notes[0].actor.session_id == session.id
-        assert notes[0].payload["audience"] == "human"
-        # It names the cause, in plain words, so the board shows why without logs.
-        assert f"Why: its folder {folder} on host alice-host" in notes[0].payload["text"]
-        assert "not a git repository" in notes[0].payload["text"]
-        # A retried start that joins this worker doesn't say it again.
-        workers = TicketWorkers(client._transport.app, factory)
-        project = factory.project(ticket["project_id"])
-        workers._say_no_worktree(
-            project, factory.tickets.get_ticket(ticket["project_id"], ticket["id"]), session.id
+    _check_worktrees_of_one_clone(run)
+
+
+async def test_a_worker_works_in_a_worktree_of_the_agents_default_repo(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"), db_uri, tmp_path, board_repository={"url": _APP_URL}
+    )
+
+    _check_worktrees_of_one_clone(run)
+
+
+async def test_a_worker_with_no_repo_named_asks_for_one_and_starts_once_told(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"), db_uri, tmp_path, reply=f"Use {_APP_URL} please."
+    )
+
+    factory = run["factory"]
+    for ticket in run["filed"]:
+        _check_asked_once(run, ticket)
+        _labels, events = run["asked"][ticket["id"]]
+        assert not any("no git worktree" in event.payload.get("text", "") for event in events)
+        # The reply answered the ask.
+        current = factory.tickets.get_ticket(run["project_id"], ticket["id"])
+        assert not any(label["key"] == "needs-human" for label in current.labels)
+    _check_worktrees_of_one_clone(run)
+
+
+async def test_a_reply_with_the_repos_github_page_starts_the_worker(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        reply=f"It's {_APP_PAGE}",
+    )
+
+    _check_asked_once(run, run["filed"][0])
+    _check_worktrees_of_one_clone(run)
+
+
+async def test_a_worker_with_no_repo_named_waits_without_asking_twice(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"), db_uri, tmp_path, titles=("Fix the login form",), retries=3
+    )
+
+    factory = run["factory"]
+    [ticket] = run["filed"]
+    assert run["sessions"] == [None]
+    # Started again and again, as the failure watch retries, it still asked only once.
+    _check_asked_once(run, ticket)
+    assert len(_repo_asks(factory.tickets.list_events(run["project_id"], ticket["id"]).items)) == 1
+    # The task shows it as its open question, waiting on Alice.
+    view = tickets.get_ticket(factory, _caller_for(run), ticket["id"])
+    assert view["ask"]["question"] == NO_REPOSITORY_ASK
+    assert ALICE in view["ask"]["responders"]
+
+
+async def test_a_new_worker_starts_from_the_repos_latest_commit(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    def push(remote: Path) -> None:
+        _git(
+            remote,
+            "-c",
+            "user.email=t@e.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Later",
         )
-        events = factory.tickets.list_events(ticket["project_id"], ticket["id"]).items
-        assert sum(event.payload.get("text") == notes[0].payload["text"] for event in events) == 1
+
+    run = await _workers_for(
+        client_for("factory"), db_uri, tmp_path, board_repository={"url": _APP_URL}, between=push
+    )
+
+    first, second = run["sessions"]
+    assert _git(Path(first.workspace), "log", "-1", "--format=%s") == "start"
+    # The second worker's worktree has what reached the repo after the clone was made.
+    assert _git(Path(second.workspace), "log", "-1", "--format=%s") == "Later"
+    events = run["factory"].tickets.list_events(run["project_id"], run["filed"][1]["id"]).items
+    assert not any("may be stale" in event.payload.get("text", "") for event in events)
+
+
+async def test_a_clone_that_cant_be_fetched_still_starts_its_worker_and_says_so(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    def go_offline(remote: Path) -> None:
+        remote.rename(remote.with_name("gone"))
+
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        board_repository={"url": _APP_URL},
+        between=go_offline,
+    )
+
+    first, second = run["sessions"]
+    assert second is not None and Path(second.workspace).is_dir()
+    assert _git(Path(second.workspace), "log", "-1", "--format=%s") == "start"
+    notes = [
+        event.payload["text"]
+        for event in run["factory"]
+        .tickets.list_events(run["project_id"], run["filed"][1]["id"])
+        .items
+        if event.kind == "comment" and "may be stale" in event.payload.get("text", "")
+    ]
+    assert notes == [stale_clone_note(parse_repo_workspace(_APP_URL))]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "ext::sh -c touch% /tmp/pwned",
+        "file:///tmp/team/app.git",
+        "/tmp/team/app.git",
+        "-uhttps://git.example.com/team/app.git",
+        "git@-oProxyCommand=touch:team/app.git",
+        "https://git.example.com/team/app.git\x07",
+        "https://git.example.com/team/../app.git",
+    ],
+)
+async def test_a_task_naming_a_repo_the_host_mustnt_clone_asks_instead(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+    named: str,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": named},),
+    )
+
+    assert run["sessions"] == [None]
+    assert not run["clones"].exists()
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    [ask] = [
+        event
+        for event in events
+        if event.kind == "ask" and event.payload.get("question", "").startswith(NO_REPOSITORY_ASK)
+    ]
+    assert "repository label" in ask.payload["question"]
+
+
+async def test_a_reply_starts_the_worker_over_a_repository_label_that_wont_do(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        reply=f"Use {_APP_URL}",
+        retries=1,
+    )
+
+    _check_worktrees_of_one_clone(run)
+    ticket_id = run["filed"][0]["id"]
+    events = run["factory"].tickets.list_events(run["project_id"], ticket_id).items
+    # Asked once, saying why the label won't do; the reply then wins over the label.
+    [ask] = _repo_asks(events)
+    assert "repository label" in ask.payload["question"]
+    labels = run["factory"].tickets.get_ticket(run["project_id"], ticket_id).labels
+    assert not any(label["key"] == "needs-human" for label in labels), labels
+
+
+async def test_an_agents_default_repo_stands_in_for_a_repository_label_that_wont_do(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        labels=({"key": "repository", "value": "git.example.com/team/app"},),
+        board_repository={"url": _APP_URL},
+    )
+
+    _check_worktrees_of_one_clone(run)
+    _labels, events = run["asked"][run["filed"][0]["id"]]
+    assert _repo_asks(events) == []
+
+
+async def test_a_link_from_someone_not_asked_starts_the_worker_and_closes_the_question(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    tmp_path: Path,
+) -> None:
+    run = await _workers_for(
+        client_for("factory"),
+        db_uri,
+        tmp_path,
+        titles=("Fix the login form",),
+        reply=f"Try {_APP_URL}",
+        reply_from="bob@example.com",
+    )
+
+    _check_worktrees_of_one_clone(run)
+    labels = run["factory"].tickets.get_ticket(run["project_id"], run["filed"][0]["id"]).labels
+    assert not any(label["key"] == "needs-human" for label in labels), labels
 
 
 async def test_a_host_slow_to_answer_the_check_still_gives_each_worker_its_own_worktree(

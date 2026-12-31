@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -63,6 +64,13 @@ DROPPED_BY_LABEL = "dropped-by"
 CANCELLED_WITH_LABEL = "cancelled-with"
 STUCK_LABEL = "stuck"
 DROP_REASON_MAX = 500
+#: Longest brief, in code points; a longer one ends at a word with "…".
+BRIEF_MAX_CHARS = 500
+#: Furthest a clipped brief backs up to end at a word; text without spaces nearby
+#: (CJK, a long URL) is cut where it is instead of losing all of it.
+_WORD_BACKOFF_MAX = 40
+_LAST_BREAK = re.compile(r"\s\S*$")
+_TRAILING_BREAK = re.compile(r"[\s.,;:]+$")
 
 _logger = logging.getLogger(__name__)
 
@@ -354,6 +362,17 @@ def result_brief(progress: TaskProgress, result: str) -> str:
     return f"{result}."
 
 
+def _clipped(text: str, limit: int) -> str:
+    """*text*, or as much of it as fits before a closing "…", ending at a word when one is near."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit - 1]
+    if not text[limit - 1].isspace() and (last_break := _LAST_BREAK.search(head)):
+        if len(head) - last_break.start() <= _WORD_BACKOFF_MAX:
+            head = head[: last_break.start()]
+    return _TRAILING_BREAK.sub("", head) + "…"
+
+
 def brief(progress: TaskProgress) -> str:
     """The task's one-line brief for *progress*."""
     count = f"{progress.done} of {_sub_tasks(progress.total)} done"
@@ -363,7 +382,7 @@ def brief(progress: TaskProgress) -> str:
         # Everyone reading the task sees its brief, so it names the question, not who.
         where = f"Question on {_title(progress.waiting_on)}" if progress.waiting_on else "Question"
         question = (progress.question.question or "waiting for an answer").strip()
-        return f"{where}: {question}"[:500]
+        return _clipped(f"{where}: {question}", BRIEF_MAX_CHARS)
     if progress.state == "stuck" and progress.stuck_on is not None:
         return f"Stuck on {_title(progress.stuck_on)}. {count}."
     if progress.next_up is not None:
