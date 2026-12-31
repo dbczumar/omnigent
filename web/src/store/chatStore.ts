@@ -4600,6 +4600,9 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
       stream: state.abortController ?? null,
     });
     const owns = () => pendingInterrupts.get(sessionId)?.request === request;
+    const heldAtStop = new Set(
+      state.pendingUserMessages.filter((p) => p.posted || p.replayed).map((p) => p.tempId),
+    );
     settle({ stopRequested: true });
     const taken = () => {
       if (!owns()) return;
@@ -4609,9 +4612,10 @@ export const useChatStore = create<ChatState>((_rootSet, get) => ({
         // The turn ended on its own while the interrupt waited.
         if (!s.stopRequested) return {};
         stopped = true;
-        // Sent messages keep their bubbles: the server still saves them, and the saved
-        // item replaces each one.
         const patch: Partial<ChatState> = {
+          // The stop cancels what the server held when it was pressed. A send still on its
+          // way gets there after, so it stays live and keeps its bubble until it's saved.
+          pendingUserMessages: s.pendingUserMessages.filter((p) => !heldAtStop.has(p.tempId)),
           status: "idle",
           sessionStatus: "idle",
           backgroundTaskCount: 0,

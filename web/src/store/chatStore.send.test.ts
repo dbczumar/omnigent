@@ -2606,7 +2606,7 @@ describe("chatStore — stop", () => {
     });
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    // The server still saves a sent message, so its bubble stays until the saved item comes.
+    // A send still on its way at the stop reaches the server after it, so it stays live.
     expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
@@ -2637,7 +2637,7 @@ describe("chatStore — stop", () => {
 
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     const state = useChatStore.getState();
-    // The server still saves a sent message, so its bubble stays until the saved item comes.
+    // A send still on its way at the stop reaches the server after it, so it stays live.
     expect(state.pendingUserMessages.map((p) => p.tempId)).toEqual(["pend_1"]);
     expect(state.status).toBe("idle");
     expect(state.sessionStatus).toBe("idle");
@@ -2648,6 +2648,25 @@ describe("chatStore — stop", () => {
       error: null,
     });
     expect(readConversationRows()[0]?.status).toBe("idle");
+  });
+
+  it("clears a send the server held when the stop was pressed, and keeps one still on its way", async () => {
+    useChatStore.setState({
+      conversationId: "conv_abc",
+      pendingUserMessages: [
+        { tempId: "held", content: [{ type: "input_text", text: "held" }], posted: true },
+        { tempId: "sending", content: [{ type: "input_text", text: "sending" }] },
+      ],
+      activeResponse: { responseId: "resp_1", state: "streaming", error: null },
+      status: "streaming",
+      sessionStatus: "running",
+    });
+    seedConversationsCache([conv("conv_abc", "running")]);
+
+    useChatStore.getState().stop();
+
+    await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
+    expect(useChatStore.getState().pendingUserMessages.map((p) => p.tempId)).toEqual(["sending"]);
   });
 
   it("no-op when no session is bound", () => {

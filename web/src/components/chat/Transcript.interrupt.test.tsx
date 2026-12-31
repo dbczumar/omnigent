@@ -1,5 +1,5 @@
-// A message sent while the agent works stays on screen through an Interrupt, since the
-// server still saves it, until the saved item takes its place.
+// A message sent just before Interrupt reaches the server after the stop, so the server
+// still saves it; its bubble stays on screen until the saved item takes its place.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -10,7 +10,13 @@ import type * as IdentityModule from "@/lib/identity";
 import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
 import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
 import { handleSessionEvent, useChatStore } from "@/store/chatStore";
-import { conv, seedConversationsCache } from "@/store/chatStore.testHarness";
+import {
+  conv,
+  defaultFetchHandler,
+  fetchMock,
+  mockResponse,
+  seedConversationsCache,
+} from "@/store/chatStore.testHarness";
 
 import { Transcript } from "./Transcript";
 
@@ -57,23 +63,49 @@ function renderTranscript() {
 }
 
 describe("Transcript after an Interrupt", () => {
-  it("keeps a message sent during the turn until its saved item arrives", async () => {
+  it("keeps a message sent just before Interrupt until its saved item arrives", async () => {
     useChatStore.setState({
       conversationId: "conv_abc",
       abortController: new AbortController(),
+      isNativeTerminalSession: true,
       status: "streaming",
       sessionStatus: "running",
       activeResponse: { responseId: "resp_1", state: "streaming", error: null },
     });
     seedConversationsCache([conv("conv_abc", "running")]);
+    // The message's POST is still on its way when Interrupt is pressed.
+    let accept: () => void = () => {};
+    fetchMock.mockImplementation((input, init) => {
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (String(input).endsWith("/v1/sessions/conv_abc/events") && body.includes('"message"')) {
+        return new Promise<Response>((resolve) => {
+          accept = () => resolve(mockResponse({ queued: true, pending_id: "pending_1" }));
+        });
+      }
+      return defaultFetchHandler(input, init);
+    });
     renderTranscript();
 
-    await act(() => useChatStore.getState().send(MESSAGE, "agent_xyz"));
-    expect(screen.getByText(MESSAGE)).toBeInTheDocument();
+    let sent: Promise<void> = Promise.resolve();
+    act(() => {
+      sent = useChatStore.getState().send(MESSAGE, "agent_xyz");
+    });
+    await screen.findByText(MESSAGE);
 
     act(() => useChatStore.getState().stop());
     await vi.waitFor(() => expect(useChatStore.getState().stopRequested).toBe(false));
     expect(useChatStore.getState().activeResponse?.state).toBe("cancelled");
+    expect(screen.getByText(MESSAGE)).toBeInTheDocument();
+
+    await act(async () => {
+      accept();
+      await sent;
+    });
+    // The server then ends the turn on the stream.
+    act(() => {
+      handleSessionEvent({ type: "session_interrupted", requestedAt: Date.now() / 1000 });
+      handleSessionEvent({ type: "session_status", conversationId: "conv_abc", status: "idle" });
+    });
     expect(screen.getByText(MESSAGE)).toBeInTheDocument();
 
     act(() =>
