@@ -2,6 +2,8 @@
 
 The specialist is a real agent, not a board role, so what it learns stays with it: what it
 writes to its memory on the first review, it reads back on the second, for another agent.
+The person made the specialist, so neither agent has a link to it: each task asks its person
+once before handing work over, and the person allows it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from tests.e2e.learning._stack import TASK_TIMEOUT_S, AgentStack, pin_app_model
 _SPECIALIST = "Omnigent code reviewer"
 _POLL_S = 10.0
 _MEMORY_READS = ("memory_get", "memory_search", "memory_list", "memory_read")
+_AGENT_USE_ASK = "agent-use-ask"
+_NEEDS_HUMAN = "needs-human"
 
 
 def _create_agent(agent: AgentStack, name: str, instructions: str) -> dict[str, Any]:
@@ -48,6 +52,41 @@ def _wait_done(agent: AgentStack, project_id: str, ticket_id: str) -> dict[str, 
             return ticket
         time.sleep(_POLL_S)
     raise AssertionError(f"task {ticket_id} never finished\n{agent.stack.log_tail()}")
+
+
+def _labels(ticket: dict[str, Any]) -> dict[str, str]:
+    return {str(label["key"]): str(label.get("value") or "") for label in ticket.get("labels", [])}
+
+
+def _ticket(agent: AgentStack, project_id: str, ticket_id: str) -> dict[str, Any]:
+    response = agent.client(OWNER).get(f"/v1/projects/{project_id}/tickets/{ticket_id}")
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+def _wait_done_allowing(agent: AgentStack, project_id: str, ticket_id: str, target: str) -> None:
+    """Wait for the task, answering Allow once when it asks to hand work to *target*."""
+    allowed = False
+    deadline = time.monotonic() + TASK_TIMEOUT_S
+    while time.monotonic() < deadline:
+        ticket = _ticket(agent, project_id, ticket_id)
+        if ticket.get("completed_at") is not None:
+            assert allowed, f"task {ticket_id} reached {target} without asking"
+            return
+        labels = _labels(ticket)
+        if not allowed and labels.get(_AGENT_USE_ASK) == target and _NEEDS_HUMAN in labels:
+            answered = agent.client(OWNER).post(
+                f"/v1/projects/{project_id}/tickets/{ticket_id}/comments", json={"text": "Allow"}
+            )
+            assert answered.status_code == 200, answered.text
+            allowed = True
+        time.sleep(_POLL_S)
+    raise AssertionError(f"task {ticket_id} never finished\n{agent.stack.log_tail()}")
+
+
+def _ask_count(agent: AgentStack, project_id: str, ticket_id: str) -> int:
+    events = _listed(agent, f"/v1/projects/{project_id}/tickets/{ticket_id}/events")
+    return sum(1 for event in events if event.get("kind") == "ask")
 
 
 def _agents_named(agent: AgentStack, name: str) -> list[dict[str, Any]]:
@@ -132,7 +171,8 @@ def test_one_specialist_reviews_for_two_agents_and_reads_its_first_review(
         "Write a function greet(name) in src/greet.py that returns 'Hello, <name>.'. "
         "Before you say this is done, have a code reviewer review the change.",
     )
-    _wait_done(agent, agent.project_id, first)
+    _wait_done_allowing(agent, agent.project_id, first, specialist_board)
+    assert _ask_count(agent, agent.project_id, first) == 1, "it asked again after Allow"
     after_first = _board_sessions(agent, specialist_board)
     assert after_first, "the first review never reached the specialist"
     _wait_board_done(agent, specialist_board, list(after_first))
@@ -146,7 +186,8 @@ def test_one_specialist_reviews_for_two_agents_and_reads_its_first_review(
         "Write a function farewell(name) in src/farewell.py that returns 'Bye, <name>.'. "
         "Before you say this is done, have a code reviewer review the change.",
     )
-    _wait_done(agent, str(other["project_id"]), second)
+    _wait_done_allowing(agent, str(other["project_id"]), second, specialist_board)
+    assert _ask_count(agent, str(other["project_id"]), second) == 1
 
     assert len(_agents_named(agent, _SPECIALIST)) == 1, "a second reviewer was made, not reused"
     second_review = {
@@ -161,6 +202,9 @@ def test_one_specialist_reviews_for_two_agents_and_reads_its_first_review(
         for ticket_id, sessions in _board_sessions(agent, specialist_board).items()
         if ticket_id in second_review
     }
+    for ticket_id in _board_sessions(agent, specialist_board):
+        ticket = _ticket(agent, specialist_board, ticket_id)
+        assert _NEEDS_HUMAN not in _labels(ticket), "an ask landed on the specialist's board"
     assert any(
         _read_memory(agent, session_id)
         for sessions in second_review.values()

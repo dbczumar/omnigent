@@ -3,7 +3,8 @@
 Not the real-model check: a real server, no LLM, each session calling the Factory tool
 gateway the way its tool bridge does (as the back-office e2e runs). Omni's back office
 finds no reviewer, so it makes one and files Omni's review there. Docs' back office finds
-that reviewer, picks it so its board may file there, and files Docs' review on it. The
+that reviewer and, once its person allows it, picks it so its board may file there, and files
+Docs' review on it. The
 reviewer's worker on the first review saves what it learned to its board's memory, and
 its worker on the second reads it back.
 
@@ -138,6 +139,13 @@ def test_one_reviewer_does_two_agents_reviews_and_remembers_between_them(
     office, docs_task = _back_office_for(server, docs, "Review the docs build change")
     rows = {row["name"]: row for row in _json(_tool(server, office, "agent_list"))["data"]}
     assert rows[REVIEWER]["id"] == reviewer and rows[REVIEWER]["can_file"] is False
+    # Omni made the reviewer, not Docs, so Docs' task asks its person once first.
+    asked = _json(_tool(server, office, "omni_agent_use", agent_id=reviewer, kind="code-review"))
+    assert (asked["can_file"], asked["asked"]) == (False, True)
+    allowed = server.http.post(
+        f"/v1/projects/{docs}/tickets/{docs_task}/comments", json={"text": "Allow"}
+    )
+    assert allowed.status_code == 200, allowed.text
     picked = _json(_tool(server, office, "omni_agent_use", agent_id=reviewer, kind="code-review"))
     assert picked == {"id": reviewer, "name": REVIEWER, "kind": "code-review", "can_file": True}
     second = _json(

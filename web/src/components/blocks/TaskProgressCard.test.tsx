@@ -216,6 +216,10 @@ describe("TaskProgressCard", () => {
     expect(screen.getByTestId("task-progress-answer").textContent).toBe(
       "You answered: “Use the staging one”",
     );
+    // A settled question shows the same green check as a finished part: the accent reads as
+    // still waiting on the person.
+    const check = screen.getByTestId("task-progress-answer").querySelector("svg circle");
+    expect(check?.getAttribute("fill")).toBe("var(--status-green)");
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
   });
