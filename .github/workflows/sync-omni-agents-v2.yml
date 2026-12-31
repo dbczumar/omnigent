@@ -1,0 +1,264 @@
+name: Sync omni-agents-v2
+
+# Keeps the omni-agents-v2 integration branch current with upstream main.
+#
+# Every 6 hours (and on demand) this merges omnigent-ai/omnigent `main` into
+# `omni-agents-v2` with a merge commit (`--no-ff`). It never rebases and never
+# force-pushes: the push is a plain fast-forward, so a concurrent push to the
+# branch makes this run fail and the next scheduled run retries.
+#
+# Conflict policy: conflicts are resolved in favour of omni-agents-v2 only in
+# the CI keeper workflows listed below, which carry this branch's required
+# `push: branches: [omni-agents-v2]` triggers. A conflict anywhere else aborts
+# the sync so a human resolves it.
+#
+# Before pushing, the merge is checked: every keeper workflow still triggers on
+# omni-agents-v2, and the Alembic migrations have exactly one head.
+#
+# A failed sync opens (or comments on) a tracking issue; the next successful
+# sync closes it. The push uses the omnigent-bot GitHub App token so the push
+# re-triggers the keeper workflows; GITHUB_TOKEN pushes would not.
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-omni-agents-v2
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream main
+    if: github.repository == 'dbczumar/omnigent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    env:
+      TARGET_BRANCH: omni-agents-v2
+      UPSTREAM_URL: https://github.com/omnigent-ai/omnigent.git
+      UPSTREAM_BRANCH: main
+      ISSUE_LABEL: omni-agents-v2-sync
+      ISSUE_TITLE: "omni-agents-v2 upstream sync failed"
+    steps:
+      - name: Mint App token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.OMNIGENT_BOT_APP_ID }}
+          private-key: ${{ secrets.OMNIGENT_BOT_APP_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Check out omni-agents-v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Merge upstream main
+        id: merge
+        env:
+          KEEPERS: >-
+            .github/workflows/lint.yml
+            .github/workflows/ci.yml
+            .github/workflows/web-tests.yml
+            .github/workflows/e2e.yml
+            .github/workflows/e2e-ui.yml
+            .github/workflows/integration.yml
+            .github/workflows/ui-snapshot.yml
+        run: |
+          set -euo pipefail
+          git config user.name "omnigent-bot"
+          git config user.email "omnigent-bot@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+          if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
+            echo "$TARGET_BRANCH already contains upstream $UPSTREAM_BRANCH; nothing to merge."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if git merge --no-ff --no-commit "upstream/$UPSTREAM_BRANCH"; then
+            echo "Merged cleanly."
+          else
+            conflicted="$(git diff --name-only --diff-filter=U)"
+            outside=""
+            for path in $conflicted; do
+              case " $KEEPERS " in
+                *" $path "*) ;;
+                *) outside="$outside $path" ;;
+              esac
+            done
+            if [ -n "$outside" ]; then
+              echo "::error::Conflicts outside the CI keeper workflows, resolve by hand:$outside"
+              git merge --abort
+              exit 1
+            fi
+            # Keep omni-agents-v2's side (the lines between <<<<<<< and =======)
+            # of each conflict hunk; upstream's non-conflicting edits to the same
+            # file stay. Only keeper files reach this point.
+          python3 - $conflicted <<'PY'
+          import sys
+
+          for path in sys.argv[1:]:
+              kept, state = [], None
+              with open(path, encoding="utf-8") as handle:
+                  for line in handle:
+                      if line.startswith("<<<<<<< "):
+                          state = "ours"
+                          continue
+                      if state == "ours" and line.startswith("======="):
+                          state = "theirs"
+                          continue
+                      if state == "theirs" and line.startswith(">>>>>>> "):
+                          state = None
+                          continue
+                      if state == "theirs":
+                          continue
+                      kept.append(line)
+              with open(path, "w", encoding="utf-8") as handle:
+                  handle.writelines(kept)
+          PY
+            for path in $conflicted; do
+              echo "Kept $TARGET_BRANCH side of conflict hunks in $path"
+              git add -- "$path"
+            done
+          fi
+          git commit -m "Merge upstream $UPSTREAM_BRANCH into $TARGET_BRANCH"
+          git log -1 --oneline
+
+      - name: Verify keeper triggers and single Alembic head
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          KEEPERS: >-
+            .github/workflows/lint.yml
+            .github/workflows/ci.yml
+            .github/workflows/web-tests.yml
+            .github/workflows/e2e.yml
+            .github/workflows/e2e-ui.yml
+            .github/workflows/integration.yml
+            .github/workflows/ui-snapshot.yml
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml==6.0.2
+          python3 - <<'PY'
+          import ast
+          import os
+          import pathlib
+          import sys
+
+          import yaml
+
+          target = os.environ["TARGET_BRANCH"]
+          errors = []
+          for name in os.environ["KEEPERS"].split():
+              doc = yaml.safe_load(pathlib.Path(name).read_text(encoding="utf-8"))
+              # PyYAML (YAML 1.1) parses the bare `on:` key as boolean True.
+              triggers = doc.get("on", doc.get(True)) or {}
+              push = triggers.get("push") or {}
+              if target not in (push.get("branches") or []):
+                  errors.append(f"{name}: push.branches does not include {target}")
+          if errors:
+              print("\n".join(errors))
+              sys.exit(1)
+          print(f"All keeper workflows trigger on {target}.")
+
+          versions = pathlib.Path("omnigent/db/migrations/versions")
+          revisions, parents = set(), set()
+          for path in versions.glob("*.py"):
+              revision, down = None, None
+              for node in ast.parse(path.read_text(encoding="utf-8")).body:
+                  if isinstance(node, ast.AnnAssign):
+                      target_node, value = node.target, node.value
+                  elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+                      target_node, value = node.targets[0], node.value
+                  else:
+                      continue
+                  if not isinstance(target_node, ast.Name) or value is None:
+                      continue
+                  if target_node.id == "revision":
+                      revision = ast.literal_eval(value)
+                  elif target_node.id == "down_revision":
+                      down = ast.literal_eval(value)
+              if revision is None:
+                  continue
+              revisions.add(revision)
+              if isinstance(down, (tuple, list)):
+                  parents.update(down)
+              elif down:
+                  parents.add(down)
+          heads = sorted(revisions - parents)
+          if len(heads) != 1:
+              print(f"Expected one Alembic head, found {len(heads)}: {heads}")
+              sys.exit(1)
+          print(f"Single Alembic head: {heads[0]}")
+          PY
+
+      - name: Push merge to omni-agents-v2
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          # Fast-forward only: a rejected push means the branch moved, and the
+          # next scheduled run merges again from the new tip.
+          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+
+      - name: Open or update sync-failure issue
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const title = process.env.ISSUE_TITLE;
+            const label = process.env.ISSUE_LABEL;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", labels: label, per_page: 100,
+            });
+            const existing = open.find((issue) => issue.title === title);
+            const body = [
+              "The scheduled sync of upstream `main` into `omni-agents-v2` failed.",
+              "",
+              `Run: ${runUrl}`,
+              "",
+              "Nothing was pushed. Resolve the cause in the run log, then re-run the workflow.",
+            ].join("\n");
+            if (existing) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title, body, labels: [label] });
+            }
+
+      - name: Close sync-failure issue
+        if: success()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const title = process.env.ISSUE_TITLE;
+            const label = process.env.ISSUE_LABEL;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: "open", labels: label, per_page: 100,
+            });
+            for (const issue of open.filter((item) => item.title === title)) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: issue.number,
+                body: `Sync succeeded in ${runUrl}; closing.`,
+              });
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: "closed" });
+            }

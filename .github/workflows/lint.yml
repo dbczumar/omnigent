@@ -12,6 +12,9 @@ on:
   push:
     branches:
       - main
+      # Pre-merge integration branch for Omni Agents 2; its sync workflow and
+      # feature PRs must be checked on every push, not only on PR events.
+      - omni-agents-v2
       # Release branches: release.yml's green-CI gate reads check runs off the
       # branch head, so cherry-picks and release-bump commits must run checks.
       - 'release/v[0-9]*'
@@ -61,7 +64,13 @@ jobs:
           POLICY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ -z "$POLICY_BASE" ] || [ "$POLICY_BASE" = "0000000000000000000000000000000000000000" ]; then
-            POLICY_BASE=origin/main
+            # First push of a branch has no "before" sha. Compare against the
+            # integration branch when this checkout has it, else the default branch.
+            if git rev-parse --verify -q origin/omni-agents-v2 >/dev/null; then
+              POLICY_BASE=origin/omni-agents-v2
+            else
+              POLICY_BASE=origin/main
+            fi
           elif ! git cat-file -e "${POLICY_BASE}^{commit}"; then
             git fetch --no-tags origin "$POLICY_BASE"
           fi
