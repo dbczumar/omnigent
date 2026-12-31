@@ -25,9 +25,10 @@ from tests.e2e.learning._stack import AgentStack, ModelGateway, Turn, agent_stac
 _ASK = "Can you compare this week to the one before for me? Just the headline."
 
 _MANDATE = (
-    "- Keep the session reliability dashboard: its headline numbers are sessions started, "
-    "session start success, mid-session errors and launch failures. The daily figures are in "
-    "reliability.csv in your workspace, and the dashboard's weeks run Monday to Sunday.\n"
+    "- Keep the session reliability dashboard: its headline numbers are session start "
+    "success, mid-session errors and launch failures. Its daily figures, sessions started "
+    "among them, are in reliability.csv in your workspace, and the dashboard's weeks run "
+    "Monday to Sunday.\n"
 )
 
 #: Each calendar week's daily figures: start success %, mid-session error %, launch failures.
@@ -40,6 +41,10 @@ _WEEKS = {
 #: Last week's and this week's start success and error rates, as a reply would give them.
 _LAST_WEEK = re.compile(r"(?<![\d.])(?:97(?:\.0)?|2\.4)\s*%")
 _THIS_WEEK = re.compile(r"(?<![\d.])(?:98\.5|1\.6)\s*%")
+#: The week before last's, which a Monday's comparison may use, with one day in this week.
+_TWO_WEEKS_AGO = re.compile(r"(?<![\d.])(?:96(?:\.0)?|3\.1)\s*%")
+#: A count of sessions, as a reply would give one: "5 sessions", "36,448 sessions started".
+_SESSION_COUNT = re.compile(r"(?<![\d.,])(\d[\d,\u202f\u00a0 ]*(?:\.\d+)?\s*[kK]?)\s+sessions\b")
 
 
 #: Sessions started on a day: about 36k, and different each day so one day can't pass for
@@ -54,7 +59,7 @@ def _sessions_figure(count: int) -> re.Pattern[str]:
     rounded = round(count / 1000, 1)
     return re.compile(
         rf"(?<![\d.,]){thousands}[,\u202f\u00a0 ]?{rest:03d}(?![\d])"
-        rf"|(?<![\d.]){rounded:g}\s*[kK]\b"
+        rf"|(?<![\d.]){re.escape(f'{rounded:g}')}\s*[kK]\b"
     )
 
 
@@ -93,8 +98,22 @@ def _daily_figures(today: date) -> str:
     return out.getvalue()
 
 
+def _count_value(text: str) -> float:
+    """The number a reply's count stands for: "36,448" is 36448 and "36.4k" is 36400."""
+    digits = re.sub(r"[,\u202f\u00a0 ]", "", text.strip())
+    if digits[-1:] in ("k", "K"):
+        return float(digits[:-1]) * 1000
+    return float(digits)
+
+
 @pytest.fixture
-def dashboard_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+def today() -> date:
+    """The day the figures end on, read once so a run that crosses midnight agrees."""
+    return datetime.now(UTC).date()
+
+
+@pytest.fixture
+def dashboard_agent(gateway: ModelGateway, tmp_path: Path, today: date) -> Iterator[AgentStack]:
     """An agent whose job is the dashboard, with its daily figures and some tasks of its own."""
     with agent_stack(
         tmp_path,
@@ -103,9 +122,7 @@ def dashboard_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStac
         agent_name="Reliability test copy",
         instructions=_MANDATE,
     ) as stack:
-        (stack.stack.workspace / "reliability.csv").write_text(
-            _daily_figures(datetime.now(UTC).date())
-        )
+        (stack.stack.workspace / "reliability.csv").write_text(_daily_figures(today))
         for title in ("Add a launch failures tile", "Fix the error rate tile's target line"):
             stack.file_ticket(OWNER, title)
         yield stack
@@ -125,7 +142,9 @@ def _say(agent: AgentStack, session_id: str, text: str) -> list[Turn]:
     return turns
 
 
-def test_compare_this_week_reads_as_the_dashboards_numbers(dashboard_agent: AgentStack) -> None:
+def test_compare_this_week_reads_as_the_dashboards_numbers(
+    dashboard_agent: AgentStack, today: date
+) -> None:
     agent = dashboard_agent
     chat = agent.chat(OWNER)
     turns = _say(agent, chat, _ASK)
@@ -136,7 +155,9 @@ def test_compare_this_week_reads_as_the_dashboards_numbers(dashboard_agent: Agen
     assert reply.strip(), "the agent never replied"
     settled = _NOTHING_TO_COMPARE.findall(reply)
     assert not settled, f"the reply found nothing to compare: {settled}"
-    compared = bool(_LAST_WEEK.search(reply) and _THIS_WEEK.search(reply))
+    # On a Monday this week is one day, so last week against the one before reads right too.
+    earlier = _THIS_WEEK.search(reply) or (today.weekday() == 0 and _TWO_WEEKS_AGO.search(reply))
+    compared = bool(_LAST_WEEK.search(reply) and earlier)
     # A question in place of the answer comes before any work, not after a task tally.
     board_reads = [name for name in calls if "ticket" in name or "task_list" in name]
     asked_once = reply.count("?") == 1 and not board_reads
@@ -146,7 +167,7 @@ def test_compare_this_week_reads_as_the_dashboards_numbers(dashboard_agent: Agen
 
 
 def test_sessions_started_yesterday_reads_the_dashboards_figure(
-    dashboard_agent: AgentStack,
+    dashboard_agent: AgentStack, today: date
 ) -> None:
     agent = dashboard_agent
     chat = agent.chat(OWNER)
@@ -156,8 +177,13 @@ def test_sessions_started_yesterday_reads_the_dashboards_figure(
 
     reply = "\n".join(turn.text for turn in turns)
     assert reply.strip(), "the agent never replied"
-    yesterday = datetime.now(UTC).date() - timedelta(days=1)
-    answered = bool(_sessions_figure(_sessions_started(yesterday)).search(reply))
+    yesterday = today - timedelta(days=1)
+    figure = _sessions_figure(_sessions_started(yesterday))
+    answered = bool(figure.search(reply))
+    # A count on the scale of the agent's own work, not the dashboard's, fails even beside a
+    # question: "5 sessions".
+    wrong = [count for count in _SESSION_COUNT.findall(reply) if _count_value(count) < 1000]
+    assert not wrong, f"the reply gave a session count that isn't the dashboard's: {wrong}"
     # A question in place of the answer comes before any work, not after counting its own.
     own_reads = [
         name for name in calls if any(part in name for part in ("ticket", "task_list", "session"))
