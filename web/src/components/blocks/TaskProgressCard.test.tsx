@@ -109,7 +109,26 @@ describe("taskProgressStatus", () => {
   });
 });
 
+describe("taskProgressStatus from the task's own state", () => {
+  it("doesn't call a planned task new once it's being worked on, and says when it's stuck", () => {
+    expect(taskProgressStatus({ ...NEW, taskState: "in_progress" })).toBe("0 of 2 done");
+    expect(taskProgressStatus({ ...PART, taskState: "stuck" })).toBe("Stuck · 1 of 2 done");
+    expect(taskProgressStatus({ ...DONE, taskState: "done" })).toBe("Done");
+  });
+});
+
 describe("TaskProgressCard", () => {
+  it("leads with what changed, under the title", () => {
+    renderCard({ ...NEW, change: "Started: Merge the fix", taskState: "in_progress" });
+    expect(screen.getByTestId("task-progress-change").textContent).toBe("Started: Merge the fix");
+    expect(screen.getByTestId("task-progress-status").textContent).toBe("· 0 of 2 done");
+  });
+
+  it("shows no change line on a card from before cards said one", () => {
+    renderCard(NEW);
+    expect(screen.queryByTestId("task-progress-change")).toBeNull();
+  });
+
   it("says a task chat's head waits on the person, with its count and plan", () => {
     renderCard({ ...NEW, waitingOnYou: true });
     const status = screen.getByTestId("task-progress-status");
