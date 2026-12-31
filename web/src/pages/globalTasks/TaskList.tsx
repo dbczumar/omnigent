@@ -138,17 +138,18 @@ export function TaskList({
     }),
     [hostContext, groups.recoveries],
   );
-  // Only a list with rows reads their boards' stages, not a hook that just counts tasks.
-  usePrefetchTaskRowMoves([
-    ...groups.needsYou,
-    ...groups.active.flatMap((group) => group.tasks),
-    ...groups.done,
-  ]);
   const [ownDoneOpen, setOwnDoneOpen] = useState(false);
   const { open: doneOpen, onOpenChange: setDoneOpen } = doneFold ?? {
     open: ownDoneOpen,
     onOpenChange: setOwnDoneOpen,
   };
+  // Only the rows on show read their boards' stages: not a hook that just counts tasks, nor a
+  // folded Done.
+  usePrefetchTaskRowMoves([
+    ...groups.needsYou,
+    ...groups.active.flatMap((group) => group.tasks),
+    ...(doneOpen ? groups.done : []),
+  ]);
   // Canceled tasks fold in with Done but weren't done, so the count leaves them out.
   const doneCount = groups.done.filter((task) => !task.canceled).length;
   return (

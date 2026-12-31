@@ -159,7 +159,10 @@ function TaskRowMoves({
   viewerId: string | null;
   onCancel: (stageId: string) => void;
 }) {
-  const settings = useQuery(settingsQuery(task.project_id));
+  const settings = useQuery({
+    ...settingsQuery(task.project_id),
+    staleTime: BOARD_STAGES_FRESH_MS,
+  });
   const stateMove = useTicketStateMove(task.project_id, task.id);
   // The row's stage only catches up after the write, so the moves wait for it.
   const writing =
@@ -197,10 +200,13 @@ function TaskRowMoves({
   }
 
   if (writing) return <DropdownMenuItem disabled>Saving…</DropdownMenuItem>;
-  // A read that failed ahead of the tap is tried again here, so it shows as loading till then.
-  if (settings.isPending || (settings.isError && settings.isFetching))
+  // Stages already read still give the moves, even if a later read failed. A read that failed
+  // ahead of the tap is tried again here, so it shows as loading till then.
+  if (!settings.data) {
+    if (settings.isError && !settings.isFetching)
+      return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
     return <DropdownMenuItem disabled>Loading…</DropdownMenuItem>;
-  if (settings.isError) return <DropdownMenuItem disabled>Couldn’t load moves</DropdownMenuItem>;
+  }
   if (moves.length === 0) return <DropdownMenuItem disabled>No moves for you</DropdownMenuItem>;
   return (
     <>

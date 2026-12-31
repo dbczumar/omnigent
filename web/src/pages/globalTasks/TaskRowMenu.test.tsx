@@ -9,8 +9,9 @@ import type * as FactoryApi from "@/lib/factoryApi";
 import { type FactoryStage, factoryKeys } from "@/lib/factoryApi";
 import type { GlobalTask } from "@/lib/globalTasksApi";
 
-import { TaskRow } from "./TaskList";
+import { TaskList, TaskRow } from "./TaskList";
 import { usePrefetchTaskRowMoves } from "./TaskRowMenu";
+import { groupTasks } from "./taskGrouping";
 
 const { getFactorySettings, updateTicket, toast } = vi.hoisted(() => ({
   getFactorySettings: vi.fn(),
@@ -142,27 +143,88 @@ describe("TaskRowMenu", () => {
   });
 
   it("opens with its moves on the first tap once the list has read its boards", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const row = task();
-    function ListedRow() {
-      usePrefetchTaskRowMoves([row, task({ id: "t-2" })]);
-      return <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const row = task();
+      function ListedRow() {
+        usePrefetchTaskRowMoves([row, task({ id: "t-2" })]);
+        return <TaskRow task={row} onOpen={() => undefined} context={{ viewerId: ME }} />;
+      }
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <ListedRow />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      // One read for the board both rows are on, before anyone taps.
+      await waitFor(() => expect(getFactorySettings).toHaveBeenCalledTimes(1));
+      // Past react-query's default 30 s staleness, a tap still reads nothing new.
+      await vi.advanceTimersByTimeAsync(31_000);
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(screen.getByRole("button", { name: `Actions for ${row.title}` }));
+      expect(screen.queryByRole("menuitem", { name: /Loading/ })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getFactorySettings).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
+  });
+
+  it("reads a done-only board's stages only once Done is open", async () => {
+    const doneOnly = task({
+      id: "t-done",
+      project_id: "p-done",
+      title: "Booked the hotel",
+      state: "done",
+      stage: { id: "done", name: "Done", is_complete: true, outcome: "done" },
+    });
     render(
-      <QueryClientProvider client={client}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
         <MemoryRouter>
-          <ListedRow />
+          <TaskList
+            groups={groupTasks([task(), doneOnly], "state")}
+            grouping="state"
+            onOpen={() => undefined}
+            context={{ viewerId: ME }}
+          />
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    // One read for the board both rows are on, before anyone taps.
-    await waitFor(() => expect(getFactorySettings).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getFactorySettings).toHaveBeenCalledWith("p-1"));
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
-    await openMenu(row);
+    expect(getFactorySettings).not.toHaveBeenCalledWith("p-done");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Done, / }));
+    await waitFor(() => expect(getFactorySettings).toHaveBeenCalledWith("p-done"));
+  });
+
+  it("keeps the moves it read when a later read of the board fails", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(factoryKeys.settings("p-1"), settings(EDIT));
+    getFactorySettings.mockRejectedValue(new Error("offline"));
+    await client.refetchQueries({ queryKey: factoryKeys.settings("p-1") });
+    const state = client.getQueryState(factoryKeys.settings("p-1"));
+    expect(state?.status).toBe("error");
+    expect(state?.data).toBeDefined();
+
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <TaskRow task={task()} onOpen={() => undefined} context={{ viewerId: ME }} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await openMenu(task());
+    expect(await screen.findByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Couldn’t load moves/ })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Loading/ })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: /Mark done/ })).toBeInTheDocument();
   });
 
   it("still opens with its moves after the cache would have dropped an unwatched read", async () => {
