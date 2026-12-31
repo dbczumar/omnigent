@@ -422,6 +422,11 @@ const READ_ONLY_LINE =
   "reply, message, issue or pull request) only if the person asked for that post. " +
   "Otherwise leave it out, and if a post would help, ask the owner one plain question in " +
   "your reply.\n";
+// Briefs stored before this line lack it.
+const ACT_ONLY_WHEN_ASKED_LINE =
+  "Beyond reading and reporting, act (a rollback, a restart, a change to a ticket or a " +
+  "flag) only where the person asked for that work. Otherwise ask the owner one plain " +
+  "question in your reply.\n";
 const TOOL_SEARCH_LINE =
   "Before you conclude that a service has no tools here, search for them with tool search " +
   "if your harness has it. If its MCP server is still connecting, wait and check again, for " +
@@ -535,7 +540,7 @@ function escapeRegExp(text: string): string {
 // The whole brief must end the message; a lookalike block with any other line stays visible.
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
-    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
+    `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(ACT_ONLY_WHEN_ASKED_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
     `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*(?:${escapeRegExp(PREVIOUS_HANDLED_HEAD)}(?:  - [^\\n]*\\n)+)?${escapeRegExp(PREVIOUS_TAIL)})?` +
     `(?:${escapeRegExp(SWEEP_LINE)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +

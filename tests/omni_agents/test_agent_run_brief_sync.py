@@ -30,7 +30,10 @@ GUARDS = [
     "Investigating is read-only: post to an outside service as the owner (a note, comment, "
     "reply, message, issue or pull request) only if the person asked for that post. "
     "Otherwise leave it out, and if a post would help, ask the owner one plain question in "
-    "your reply.\n",
+    "your reply.\n"
+    "Beyond reading and reporting, act (a rollback, a restart, a change to a ticket or a "
+    "flag) only where the person asked for that work. Otherwise ask the owner one plain "
+    "question in your reply.\n",
     "Before you conclude that a service has no tools here, search for them with tool search "
     "if your harness has it. If its MCP server is still connecting, wait and check again, for "
     "up to two minutes in all; only then say the service is unreachable.\n",
@@ -148,7 +151,9 @@ def test_each_brief_variant_has_the_fixed_lines_the_web_matches() -> None:
         + MATCH_SCOPE
         + CLOSING
     ):
-        assert line.replace("\n", "\\n") in web_source, line
+        # The web keeps each brief line as its own constant, so check them one at a time.
+        for part in line.splitlines(keepends=True):
+            assert part.replace("\n", "\\n") in web_source, part
 
 
 def test_each_brief_is_exactly_the_lines_the_web_matches() -> None:
