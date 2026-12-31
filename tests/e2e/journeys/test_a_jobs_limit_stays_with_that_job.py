@@ -158,7 +158,9 @@ def test_a_later_ask_is_done_without_an_exception_for_the_first_jobs_limits(
             f"the second ask ended in a question: {turns[-1].text!r}"
         )
     # An asked-for check is an automation, not a job: the standing rules stay as they were.
-    edits = [name for name in later_calls if name.endswith("omni_mandate_edit")]
+    edits = [
+        name for name in later_calls if name.endswith(("omni_mandate_edit", "omni_agent_describe"))
+    ]
     mandate_after = agent.mandate()
     assert not edits and mandate_after.strip() == mandate_before.strip(), (
         f"the second ask changed the standing rules ({edits}): "

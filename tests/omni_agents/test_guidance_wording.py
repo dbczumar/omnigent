@@ -612,7 +612,7 @@ def test_an_asked_for_sources_check_leaves_the_mandate_as_it_is() -> None:
         "skill:omni-standing-jobs",
         "It's an automation they asked for, not a job given to you: make only the automation "
         "and leave your mandate and description as they are.",
-        "An automation the person asked for, such as a check on a schedule, isn't a job: it "
+        "An asked-for check of their connected sources isn't a job: it's the sweep above and "
         "changes no mandate.",
     )
     assert_lives_in("skill:omni-automations", "it leaves your mandate as it is.")
