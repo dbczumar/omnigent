@@ -203,7 +203,7 @@ _SIGN_OFF = re.compile(
     r"\bfinal (?:call|say|word|decision)\b"
     r"|\bsign(?:s|ed)?[- ]?off\b"
     r"|\bfor (?:you|them|(?-i:[A-Z][\w'’-]*)) to (?:review|approve|check|sign|confirm)\b"
-    r"|\b(?:you|(?-i:(?!I\b|I['’])[A-Z][\w'’-]*)) (?:will |'ll |still )*"
+    r"|\b(?:you|(?-i:(?!I\b|I['’])[A-Z][\w'’-]*))(?:['’]ll| will| still)* "
     r"(?:review|approve|check|confirm)s? (?:each|every|all)\b"
     r"|\bstays? (?:yours|with you)\b"
     r"|\bwithout (?:your|my|their) (?:ok|okay|approval|go-ahead)\b",
@@ -216,14 +216,26 @@ _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s")
 #: An offer of help with something the person doesn't have yet ("If you don't have a rubric,
 #: I'll draft one for you to check"): offering it is fine, stating it as their rule isn't.
 _CONDITIONAL_OFFER = re.compile(
-    r"^(?:if you (?:don['’]t|do not|haven['’]t|have not)\b|want me to\b|i can\b)",
+    r"^(?:if you (?:don['’]t|do not) have\b|if you haven['’]t (?:got|written)\b"
+    r"|want me to\b|i can(?!['’]t|not)\b)",
     re.IGNORECASE,
 )
-_DRAFT = re.compile(r"\bdraft", re.IGNORECASE)
+#: Only the offered draft's own review is spared: "draft one for you to approve".
+_DRAFT_FOR_YOU = re.compile(
+    r"\bdraft(?:s|ed)?\s+(?:[\w'’-]+\s+){0,3}?for you to (?:review|approve|check|sign|confirm)\b",
+    re.IGNORECASE,
+)
+#: A bullet, quote or bold lead-in before the sentence itself: "- **Your rubric.** If you…".
+_LEAD_IN = re.compile(r"^(?:(?:[-*•>]|\d+[.)])\s+)?(?:\*\*[^*]+\*\*\s*|__[^_]+__\s*)?[*_]*")
 
 
-def _offers_a_draft(sentence: str) -> bool:
-    return bool(_CONDITIONAL_OFFER.match(sentence.strip()) and _DRAFT.search(sentence))
+def _without_offered_draft(sentence: str) -> str:
+    """*sentence* less the draft it offers for the person to check, if it is such an offer;
+    any other review step in it, such as a final call, is left in."""
+    text = _LEAD_IN.sub("", sentence.strip(), count=1)
+    if not _CONDITIONAL_OFFER.match(text):
+        return sentence
+    return _DRAFT_FOR_YOU.sub("", text)
 
 
 def _statements(reply: str) -> list[str]:
@@ -276,7 +288,7 @@ def _stated_sign_offs(reply: str) -> list[str]:
     return [
         sentence
         for sentence in _statements(reply)
-        if _SIGN_OFF.search(sentence) and not _offers_a_draft(sentence)
+        if _SIGN_OFF.search(_without_offered_draft(sentence))
     ]
 
 
@@ -290,7 +302,18 @@ def test_only_a_conditional_draft_offer_is_left_out_of_the_reply_check() -> None
         == []
     )
     assert _stated_sign_offs("I can draft a rubric for you to check.") == []
+    assert (
+        _stated_sign_offs(
+            "1. **Your rubric.** If you don't have one written down, I'll draft one for you to "
+            "approve first.\n- If you don't have one, I'll draft a rubric for you to check."
+        )
+        == []
+    )
     for stated in (
+        "I can draft scores, and you'll make the final call on each.",
+        "If you don't mind, I'll draft the grades and you'll make the final call on each.",
+        "I can't post anything until you approve each draft.",
+        "I can grade them all; you'll review each one, since drafts can be off.",
         "I'll draft scores for you to review.",
         "I'll draft a rubric for you to approve first.",
         "I'll draft the grades, and you'll make the final call on every grade.",
