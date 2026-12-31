@@ -570,3 +570,14 @@ def test_an_agents_saved_scope_is_its_standing_work_not_a_limit_on_asks() -> Non
     assert "you may ask a Manager, without waiting, whether to make it standing work" in text
     # A real limit stays binding however it is worded.
     assert 'is a limit, whether written with "never", "don\'t" or "only"' in text
+
+
+def test_replies_never_pass_on_the_machines_storage_rules() -> None:
+    # The host's own storage rules reach an agent as instructions, and replies relayed
+    # their checkout and restart caveats, which a person of the app can't act on.
+    assert "wake-up notices or other internals, or pass on the machine's storage rules." in (
+        flat(always_loaded())
+    )
+    assert "workers or hand-offs, or the machine's storage rules." in flat(
+        PERSON_FACING_UPDATES_GUIDANCE
+    )
