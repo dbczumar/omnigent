@@ -130,9 +130,18 @@ def outcome_line(
 _CLIP = "…"
 
 
-def moved_line(reference: str, agent: str, replacement: str) -> str:
-    """The chat's line for a task *reference* cancelled for its task *replacement*, for *agent*."""
-    return f"{reference} moved to {_one_line(agent)} ({replacement})."
+def moved_line(reference: str, agent: str, replacement: str | None = None) -> str:
+    """The chat's line for a task *reference* cancelled for *agent* to do instead.
+
+    With the *replacement* task when it was recorded first; a move recorded after the
+    cancel has no task to name yet.
+    """
+    to = _one_line(agent)
+    return (
+        f"{reference} moved to {to} ({replacement})."
+        if replacement
+        else f"{reference} moved to {to}."
+    )
 
 
 def duplicate_line(reference: str, original: str) -> str:
@@ -575,21 +584,35 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         if outcome == "cancelled" and part_of is None
         else None
     )
-    replacement = (
-        _replacement(factory, project, ticket, chat_id, event.created_at)
+    closing = (
+        [_name_key(words) for words in _closing_comments(factory, project, ticket, chat_id)]
         if outcome == "cancelled" and part_of is None and original is None
-        else None
+        else []
     )
-    if replacement is not None:
+    said = " ".join(closing)
+    replacement = (
+        _replacement(factory, project, ticket, said, chat_id, event.created_at) if said else None
+    )
+    # The chat often closes the task first and hands it on after: then its words alone say
+    # where it went.
+    moved_to_agent = (
+        replacement[1]
+        if replacement is not None
+        else _named_move(factory, project, ticket, closing[0] if closing else "")
+    )
+    if moved_to_agent is not None:
         # A move, not a failure, in the chat that made it. The asker still hears as
         # before: the replacement may answer another asker, or none.
-        moved_to, agent = replacement
         _write_line(
             factory,
             project,
             chat_id,
             ticket,
-            moved_line(f"T-{ticket.number}", agent, f"T-{moved_to.number}"),
+            moved_line(
+                f"T-{ticket.number}",
+                moved_to_agent,
+                f"T-{replacement[0].number}" if replacement is not None else None,
+            ),
             outcome_item_id(ticket.id, key),
             outcome="rerouted",
         )
@@ -647,8 +670,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
 _CLOSING_EVENTS = 10
 
 
-def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket, chat_id: str) -> str:
-    """What *chat_id* itself wrote on *ticket* since it was last reopened.
+def _closing_comments(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, chat_id: str
+) -> list[str]:
+    """What *chat_id* itself wrote on *ticket* since it was last reopened, newest first.
 
     Only the chat's own words say where it moved the task: a worker's or a person's
     comment naming another task may be about anything. The latest update is left out:
@@ -657,13 +682,13 @@ def _closing_words(factory: FactoryRuntime, project: Project, ticket: Ticket, ch
     events = factory.tickets.list_events(
         project.id, ticket.id, newest_first=True, limit=_CLOSING_EVENTS
     ).items
-    return " ".join(
+    return [
         str(event.payload.get("text") or "")
         for event in _since_reopened(events)
         if event.kind == "comment"
         and event.actor.session_id == chat_id
         and not event.payload.get("system_actor")
-    )
+    ]
 
 
 def _names(text: str, words: str) -> bool:
@@ -675,22 +700,67 @@ def _names(text: str, words: str) -> bool:
 _REPLACEMENT_PAGES = 2
 
 
+def _moves_to(said: str, name: str) -> bool:
+    """Whether a closing comment *said* gives the task to *name*: moved to it, or it does
+    the work instead. Bare "instead" or "moving on" may be about anything."""
+    to = re.escape(name)
+    return (
+        re.search(
+            r"\b(mov(e|ed|ing)|re-?assign(ed|ing)?|re-?rout(e|ed|ing)|switch(ed|ing)?"
+            r"|pass(ed|ing)?|g(ave|iven|oing|oes)|hand(ed|ing)?( it| this)?( off| over| on)?)"
+            rf"( it| this)?( over| off| on)? to (the )?{to}(?!\w)",
+            said,
+        )
+        is not None
+        or re.search(rf"(?<!\w){to} (will|is going to|should|can) [^.;!?]*\binstead\b", said)
+        is not None
+    )
+
+
+def _named_move(
+    factory: FactoryRuntime, project: Project, ticket: Ticket, closing: str
+) -> str | None:
+    """The other agent the chat's own *closing* comment says it moved the cancelled
+    *ticket* to: the one agent of the owner's it names, named as where the work went.
+    Naming an agent alone may say why the task ended, not where it went.
+    """
+    store = factory.project_store
+    if not closing or store is None:
+        return None
+    named = {
+        _name_key(board.name): board.name
+        for board in store.list(user_id=project.user_id)
+        if is_agent_board(board)
+        and board.id != project.id
+        and _names(closing, _name_key(board.name))
+    }
+    # "Helper" inside a named "Docs Helper" isn't named itself.
+    named = {
+        key: name
+        for key, name in named.items()
+        if not any(key != other and _names(other, key) for other in named)
+    }
+    if len(named) != 1:
+        return None
+    key, name = next(iter(named.items()))
+    was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
+    return name if key != was and _moves_to(closing, key) else None
+
+
 def _replacement(
     factory: FactoryRuntime,
     project: Project,
     ticket: Ticket,
+    said: str,
     chat_id: str,
     cancelled_at: int,
 ) -> tuple[Ticket, str] | None:
     """The task *chat_id* recorded for another agent in place of the cancelled *ticket*.
 
     Recorded after *ticket* and before its cancel, not cancelled itself, and named by the
-    chat's own closing words, by its agent or its reference: a later hand-off alone may be
-    other work. The newest such, with its agent's name.
+    chat's own closing words *said*, by its agent or its reference: a later hand-off alone
+    may be other work. The newest such, with its agent's name.
     """
-    said = _name_key(_closing_words(factory, project, ticket, chat_id))
-    if not said:
-        return None
     was = _name_key(_label(ticket, HANDED_OFF_LABEL) or "")
     stages = project_stages(factory_settings(project.config))
     after: str | None = f"{cancelled_at + 1}:{'0' * 32}"

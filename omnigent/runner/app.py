@@ -4066,6 +4066,7 @@ def create_runner_app(
 
         raw_id = body.get("session_id")
         set_current_session_id(raw_id if isinstance(raw_id, str) else None)
+        init_started = time.monotonic()
         _logger.info(
             "Runner session initialization started",
             extra=debug_event("runner_session_init_started", stage="session_init"),
@@ -5007,6 +5008,7 @@ def create_runner_app(
                 session_id=session_id,
                 stage="session_init",
                 status_code=201,
+                duration_ms=round((time.monotonic() - init_started) * 1000),
                 harness=harness_name,
                 status=status,
                 recovery_turn=recovery_turn,
@@ -7470,10 +7472,22 @@ def create_runner_app(
         if session_id in _claude_connect_waited and _claude_connect_waited[session_id] == started:
             return
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + CLAUDE_MCP_CONNECT_WAIT_S
+        waited_from = loop.time()
+        deadline = waited_from + CLAUDE_MCP_CONNECT_WAIT_S
         while loop.time() < deadline and not claude_connected_to_bridge(bridge_dir):
             await asyncio.sleep(_CLAUDE_MCP_CONNECT_POLL_S)
         _claude_connect_waited[session_id] = serve_mcp_started_ns(bridge_dir)
+        # The turn sat here, so a slow first reply shows whether Claude's tools were the wait.
+        _logger.info(
+            "Waited for Claude to connect to its tools",
+            extra=debug_event(
+                "claude_mcp_connect_waited",
+                session_id=session_id,
+                stage="turn_start",
+                timed_out=loop.time() >= deadline,
+                duration_ms=round((loop.time() - waited_from) * 1000),
+            ),
+        )
 
     async def _ensure_comment_relay_started(
         session_id: str,

@@ -728,6 +728,15 @@ def item_link(item: str | None) -> str | None:
     return link if 0 < len(link) <= _LABEL_VALUE_MAX_CHARS else None
 
 
+# A linked item's quoted title, as in `<link> "Fix the retry", opened today on main`: the
+# quote ends the words or is followed by what describes the item, never by more of its name.
+_LEADING_QUOTED_TITLE = re.compile(
+    r'^(?:"([^"]+)"|“([^”]+)”)\s*(?:$|[,;(—–-]|(?:by|opened|on|in|from)\b)'
+)
+
+_OPENING_QUOTE = re.compile(r'^(?:"[^"]+"|“[^”]+”)')
+
+
 def item_words(item: str | None) -> str:
     """The item's words without the links it names, trimmed of the punctuation they leave."""
     words = " ".join(_ITEM_LINK.sub(" ", item or "").split())
@@ -735,8 +744,21 @@ def item_words(item: str | None) -> str:
 
 
 def item_title(item: str | None) -> str | None:
-    """The item's own title: its words without the link, or the link when it has no words."""
-    words = item_words(item)
+    """The item's own title: its words without the link, or the link when it has no words.
+
+    When a linked item's words open with a quoted title, only the quote is the title: what
+    follows it describes the item (when and where it was opened), and isn't its name.
+    """
+    unlinked = " ".join(_ITEM_LINK.sub(" ", item or "").split()).lstrip(" -–—:|()[]<>*`.,")
+    quoted = _LEADING_QUOTED_TITLE.match(unlinked) if item_link(item) else None
+    quote = (quoted.group(1) or quoted.group(2)).strip() if quoted is not None else ""
+    if quote:
+        return quote[:_TITLE_MAX_CHARS]
+    # Trimming quotes would leave an opening quote's partner unpaired.
+    if _OPENING_QUOTE.match(unlinked):
+        words = unlinked.rstrip(" -–—:|()[]<>*`.,")
+    else:
+        words = item_words(item)
     if words:
         return words[:_TITLE_MAX_CHARS]
     return item_link(item)

@@ -97,6 +97,14 @@ def _calendar_service() -> FakeMcpService:
     )
 
 
+def _chat_agent_id(stack: AgentStack) -> str:
+    """The agent the owner's chat with the Omni Agent runs as, which its automations name."""
+    chat = stack.chat(OWNER)
+    response = stack.client(OWNER).get(f"/v1/sessions/{chat}")
+    assert response.status_code == 200, response.text
+    return str(response.json()["agent_id"])
+
+
 def _wait(check: Callable[[], Any], timeout: float, what: str) -> Any:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -117,6 +125,7 @@ def _make_sweep(stack: AgentStack, *, max_cost_usd: float) -> str:
             "prompt": SWEEP_PROMPT,
             "rrule": SWEEP_RRULE,
             "omni_agent_id": stack.agent_id,
+            "agent_id": _chat_agent_id(stack),
             "host_id": host_id,
             "workspace": str(stack.stack.workspace),
             "session_mode": "new",
