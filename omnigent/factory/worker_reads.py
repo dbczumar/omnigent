@@ -191,7 +191,7 @@ def answers_own_ticket_prompt(
     if fields is None or not isinstance(tool_input, dict) or not set(tool_input) <= fields:
         return False
     # A final update speaks for the ticket to the human; another session's link isn't its own.
-    if tool_input.get("final") not in (None, False):
+    if (final := tool_input.get("final")) is not None and final is not False:
         return False
     if tool_input.get("session_id") not in (None, conversation.id):
         return False

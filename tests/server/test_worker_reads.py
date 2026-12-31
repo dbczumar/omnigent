@@ -230,6 +230,7 @@ async def test_a_standing_jobs_worker_keeps_its_own_ticket_up_without_asking(
             ("ticket_update", {"ticket_id": ticket_id, "title": "Something else"}),
             ("ticket_update", {"ticket_id": ticket_id, "stage_id": "done"}),
             ("ticket_update", {"ticket_id": ticket_id, "comment": "Done.", "final": True}),
+            ("ticket_update", {"ticket_id": ticket_id, "comment": "Done.", "final": 0}),
             ("ticket_comment", {"ticket_id": ticket_id, "text": "All done.", "final": True}),
             ("ticket_link_session", {"ticket_id": ticket_id, "session_id": "a-persons-chat"}),
             ("omni_agent_create", {"name": "Code Review"}),
