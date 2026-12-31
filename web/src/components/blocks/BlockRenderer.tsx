@@ -225,7 +225,7 @@ export function isTurnPossiblyLive(
 
 /** Hide bubble actions only when settled work is its sole visible content. */
 export function rendersOnlyWorkedFold(inputs: FoldInputs): boolean {
-  if (inputs.defaultExpanded) return false;
+  if (inputs.defaultExpanded || isSetupOnlyTurn(inputs.items)) return false;
   const { isOwnTurnLive, possiblyLive } = turnLiveness(inputs);
   if (isOwnTurnLive || possiblyLive) return false;
   const partition = partitionTurn(
@@ -243,7 +243,7 @@ export function rendersOnlyWorkedFold(inputs: FoldInputs): boolean {
 }
 
 export function BlockRenderer({
-  items,
+  items: turnItems,
   sessionStatus,
   turnLifecycle,
   workedForS,
@@ -257,6 +257,8 @@ export function BlockRenderer({
   conversationOnly = false,
   onRetryError,
 }: BlockRendererProps) {
+  const setupOnly = isSetupOnlyTurn(turnItems);
+  const items = setupOnly ? turnItems.filter((item) => !isSetupItem(item)) : turnItems;
   const { isOwnTurnLive, possiblyLive, isTurnLive } = turnLiveness({
     sessionStatus,
     turnLifecycle,
@@ -305,7 +307,7 @@ export function BlockRenderer({
     foldsNarration({
       items,
       turnLifecycle: markedHandoff ? "completed" : turnLifecycle,
-      foldNarration,
+      foldNarration: foldNarration && !setupOnly,
       conversationOnly,
     }),
     continued,
@@ -321,6 +323,7 @@ export function BlockRenderer({
   // again (a revive) clears the latch and re-expands the trace.
   const foldLatchedRef = useRef(false);
   const foldEligible =
+    !setupOnly &&
     !isOwnTurnLive &&
     // Never fold a possibly-live bubble whose fold hasn't shown yet:
     // the terminal status edge is what folds it (see possiblyLive).
@@ -342,7 +345,8 @@ export function BlockRenderer({
     lastActivityAtS !== undefined &&
     Date.now() / 1000 - lastActivityAtS < RECENT_ACTIVITY_WINDOW_S;
   const [settledFold, setShowFold] = useState(foldEligible && !mountedOverRecentActivity);
-  const showFold = settledFold || (markedHandoff && hasFoldableShape(items, partition));
+  const showFold =
+    !setupOnly && (settledFold || (markedHandoff && hasFoldableShape(items, partition)));
   const debounceMsRef = useRef(
     mountedOverRecentActivity ? FOLD_RECENT_MOUNT_DEBOUNCE_MS : FOLD_SETTLE_DEBOUNCE_MS,
   );
@@ -869,6 +873,40 @@ function isPersistentToolCard(item: RenderItem): boolean {
 
 function isToolItem(item: RenderItem): boolean {
   return item.kind === "tool" || item.kind === "native_tool";
+}
+
+// The agent's own setup: picking its name and look, and keeping its notes.
+const SETUP_TOOL_NAMES = new Set([
+  "omni_agent_introduce",
+  "memory_write",
+  "sys_journal_write_plan",
+  "sys_journal_write_status",
+  "sys_journal_write_note",
+]);
+
+// A failed or unfinished setup call stays visible: it explains what went wrong.
+function isSetupItem(item: RenderItem): boolean {
+  if (item.kind !== "tool" || item.state !== "output-available") return false;
+  const name = item.execution.name;
+  if (!name.startsWith("mcp__omnigent_") && name.includes("__")) return false;
+  return SETUP_TOOL_NAMES.has(name.slice(name.lastIndexOf("__") + 2));
+}
+
+/**
+ * A reply whose only steps are setup reads as one message: a hello shouldn't fold
+ * its first line behind "Worked for".
+ */
+function isSetupOnlyTurn(items: RenderItem[]): boolean {
+  return (
+    items.some(isSetupItem) &&
+    items.some((item) => item.kind === "text" && item.text.trim() !== "") &&
+    // Thinking is work the fold keeps, as in any other turn.
+    items.every(
+      (item) =>
+        item.kind !== "reasoning" &&
+        (!isToolItem(item) || isSetupItem(item) || isPlumbingItem(item)),
+    )
+  );
 }
 
 /** A tool lookup or skill load: hidden from the steps and left out of their count. */

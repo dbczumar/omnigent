@@ -57,6 +57,13 @@ export interface TaskProgressAsk {
 
 const CARD_STATES = ["new", "progress", "done", "waiting", "answered", "retired"] as const;
 
+const TASK_CARD_STATES = ["in_progress", "waiting", "stuck", "done"] as const;
+
+export type TaskCardState = (typeof TASK_CARD_STATES)[number];
+
+const isTaskCardState = (value: unknown): value is TaskCardState =>
+  (TASK_CARD_STATES as readonly unknown[]).includes(value);
+
 const isCardState = (value: unknown): value is (typeof CARD_STATES)[number] =>
   (CARD_STATES as readonly unknown[]).includes(value);
 
@@ -77,6 +84,10 @@ export interface TaskProgressCard {
   next: string | null;
   /** Questions waiting on the person. */
   questions: number;
+  /** What happened since the chat's last card for the task, its first line. */
+  change?: string;
+  /** The task's own state, which its status shows; absent on a card from before it was kept. */
+  taskState?: TaskCardState;
   /** A task chat's head: the task waits on the person now, so its status says so. */
   waitingOnYou?: boolean;
   /** A question's card's question: waiting, answered, or no longer needed. */
@@ -97,6 +108,8 @@ export interface TaskNoticeFields {
   /** The card that shows in place of the line. */
   card?: TaskProgressCard;
   recording?: TaskRecording;
+  /** The task's Done again, in its agent's own final words. */
+  rewrites?: true;
 }
 
 const strings = (value: unknown): string[] =>
@@ -126,6 +139,8 @@ export function readTaskProgressCard(value: unknown): TaskProgressCard | undefin
     take: typeof card.take === "string" ? card.take : "",
     next: typeof card.next === "string" && card.next.trim() ? card.next : null,
     questions: typeof card.questions === "number" ? card.questions : 0,
+    ...(typeof card.change === "string" && card.change.trim() ? { change: card.change } : {}),
+    ...(isTaskCardState(card.task_state) ? { taskState: card.task_state } : {}),
     ...(ask ? { ask } : {}),
     ...(typeof card.doer === "string" && card.doer.trim() ? { doer: card.doer } : {}),
     postedAt: typeof card.posted_at === "number" ? card.posted_at : null,
@@ -178,7 +193,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
     };
   }
   if (!NOTICE_EVENT_TYPES.includes(item.event_type)) return null;
-  const { text, outcome, detail, card } = resource as Record<string, unknown>;
+  const { text, outcome, detail, card, rewrites } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
   if (item.event_type === TASK_RECORDING_EVENT_TYPE) {
@@ -195,6 +210,7 @@ export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields 
       notice.ticketId = item.resource_id;
     }
     if (typeof detail === "string" && detail.trim()) notice.detail = detail;
+    if (outcome === "done" && rewrites === true) notice.rewrites = true;
   }
   return notice;
 }
@@ -231,6 +247,47 @@ export function resolveStuckNotices<T extends ResolvableNotice>(entries: T[]): T
     out ??= entries.slice();
     out[i] = { ...entry, resolved };
   }
+  return out ?? entries;
+}
+
+interface RewritableNotice {
+  kind: string;
+  outcome?: string;
+  ticketId?: string;
+  // Optional so non-notice bubbles pass through; only task notices are rewritten.
+  text?: string;
+  detail?: string;
+  card?: TaskProgressCard;
+  rewrites?: true;
+  folded?: boolean;
+}
+
+/**
+ * Show a task's Done in its agent's own final words, where the Done was first posted: the
+ * agent's final update took the place of the server's copy of its result. The rewriting
+ * line folds away; one whose Done isn't loaded shows as is. Run before
+ * {@link foldAnsweredCards}, which reads the Done card in its place. Returns the same array
+ * when nothing changes; changed entries are copies.
+ */
+export function foldRewrittenOutcomes<T extends RewritableNotice>(entries: T[]): T[] {
+  const doneAt = new Map<string, number>();
+  let out: T[] | null = null;
+  entries.forEach((entry, index) => {
+    if (entry.kind !== "task_notice" || entry.outcome !== "done" || !entry.ticketId) return;
+    const at = doneAt.get(entry.ticketId);
+    if (!entry.rewrites) {
+      doneAt.set(entry.ticketId, index);
+      return;
+    }
+    if (at === undefined) return;
+    const head = (out ?? entries)[at]!;
+    // The card keeps the time it was first posted, as an updated card does.
+    const card =
+      entry.card && head.card ? { ...entry.card, postedAt: head.card.postedAt } : entry.card;
+    out ??= entries.slice();
+    out[at] = { ...head, text: entry.text, detail: entry.detail, card: card ?? head.card };
+    out[index] = { ...entry, folded: true };
+  });
   return out ?? entries;
 }
 

@@ -77,6 +77,10 @@ BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 # The run fails with one of these codes, and the owner hears once per automation a day.
 SOURCE_UNREACHABLE_ERROR_CODE = "source_unreachable"
 CHECK_STEP_FAILED_ERROR_CODE = "check_step_failed"
+# A continued session's turn that failed before answering its run, which was marked
+# succeeded when its prompt was delivered.
+TURN_FAILED_ERROR_CODE = "turn_failed"
+TURN_FAILED_REASON = "It stopped with an error before it answered, so it checked nothing."
 UNCHECKED_NOTICE_LABEL_PREFIX = "omni_agent.unchecked_notice:"
 # A run its automation's cost cap stopped. It fails with this code, saying what it filed,
 # and the owner hears once per automation a day.
@@ -177,7 +181,6 @@ def note_agent_run(
     project: Project | None,
     task: ScheduledTask,
     *,
-    can_report: bool = True,
     previous: str | None = None,
 ) -> None:
     """Have this fire's prompt carry the agent brief when *project* is an agent's.
@@ -186,19 +189,21 @@ def note_agent_run(
     """
     slot = AGENT_RUN_BRIEF.get()
     if slot is not None and not slot and is_agent_project(project):
-        slot.append(
-            agent_run_brief(
-                task, match=AGENT_RUN_MATCH.get(), can_report=can_report, previous=previous
-            )
-        )
+        slot.append(agent_run_brief(task, match=AGENT_RUN_MATCH.get(), previous=previous))
 
 
 _NO_SUCCEEDED_RUN_NOTE = (
     "None of this automation's earlier runs finished its check, so treat everything you "
     "find as not yet reported.\n"
 )
-# Runs whose session never started are skipped, so this bounds the read, not the answer.
-_PREVIOUS_RUN_SCAN = 20
+# Runs are read a page at a time back to the last success, as an outage's failed runs and
+# their retries can outnumber any one page; the read stops after this many runs or days.
+_PREVIOUS_RUN_SCAN = 100
+_PREVIOUS_RUN_READ_MAX = 1000
+_PREVIOUS_RUN_READ_S = 30 * 24 * 60 * 60
+# After an outage, a run checks back to its last success but no further than this. A
+# success with no failed run after it is the baseline however old, as for a weekly task.
+_PREVIOUS_RUN_LOOKBACK_S = 24 * 60 * 60
 _PREVIOUS_REPLY_MAX_CHARS = 2500
 # Items finished by earlier runs are skipped for this many runs back. A fresh run's note names
 # at most _HANDLED_ITEMS_MAX of them, newest first, to keep the brief small.
@@ -229,27 +234,48 @@ def previous_run_note(
     if AGENT_RUN_MATCH.get() is not None:
         return None
     try:
-        runs, _ = task_store.list_runs(task.id, limit=_PREVIOUS_RUN_SCAN)
-        previous = next(
-            (
-                run
-                for run in runs
+        runs: list[ScheduledTaskRun] = []
+        previous: ScheduledTaskRun | None = None
+        newest: int | None = None
+        cursor: str | None = None
+        while previous is None and len(runs) < _PREVIOUS_RUN_READ_MAX:
+            page, cursor = task_store.list_runs(task.id, limit=_PREVIOUS_RUN_SCAN, after_id=cursor)
+            for run in page:
+                if newest is None:
+                    # The newest run, normally this one, so the bounds don't move with the clock.
+                    newest = run.scheduled_at
+                if run.scheduled_at < newest - _PREVIOUS_RUN_READ_S:
+                    cursor = None
+                    break
+                runs.append(run)
                 # A run that failed may not have checked, so what it saw isn't a baseline.
                 # An item run handled one thing its check listed; the check's list is the
                 # baseline.
-                if run.id != current_run_id
-                and match_source(run.trigger_key) is None
-                and run.status == "succeeded"
-                and run.conversation_id is not None
-                and run.finished_at is not None
-            ),
-            None,
-        )
+                if (
+                    run.id != current_run_id
+                    and match_source(run.trigger_key) is None
+                    and run.status == "succeeded"
+                    and run.conversation_id is not None
+                    and run.finished_at is not None
+                ):
+                    previous = run
+                    break
+            if cursor is None:
+                break
         if previous is None:
             return (
                 "This is this automation's first run: no earlier run of it has finished.\n"
                 if not any(run.id != current_run_id for run in runs)
                 else _NO_SUCCEEDED_RUN_NOTE
+            )
+        cutoff = (newest or previous.scheduled_at) - _PREVIOUS_RUN_LOOKBACK_S
+        if previous.scheduled_at < cutoff and any(
+            run.status == "failed" and match_source(run.trigger_key) is None for run in runs
+        ):
+            return (
+                "None of this automation's runs in the last 24 hours finished its check, "
+                f"so check back to {_utc_text(cutoff)} and no further, and treat everything "
+                "you find as not yet reported.\n"
             )
         reply = _final_reply(conversation_store, previous.conversation_id) or ""
         handled = earlier_handled_items(task_store, conversation_store, task, current_run_id)
@@ -576,6 +602,38 @@ def is_sweep(task: ScheduledTask) -> bool:
     return task.name.strip().casefold() == SWEEP_AUTOMATION_NAME.casefold()
 
 
+def _spoken_list(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def sweep_announcement(task: ScheduledTask, app_state: Any) -> str:
+    """The one line a new sweep is announced with: what it reads, how often, how to stop it.
+
+    The model wrote this line itself and split it, or named a guess at the sources, so the
+    line comes from the saved automation instead.
+    """
+    registry = getattr(app_state, "mcp_registry", None)
+    services = getattr(registry, "services", None) or {}
+    titles = {str(entry.id): str(entry.title or entry.id) for entry in services.values()}
+    names = list(dict.fromkeys(titles.get(service, service) for service in task.mcp_services))
+    sources = f"your {_spoken_list(names)}" if names else "your connected sources"
+    rule = (task.rrule or "").upper()
+    interval = re.search(r"INTERVAL=(\d+)", rule)
+    count = int(interval.group(1)) if interval else 1
+    unit = "minute" if "FREQ=MINUTELY" in rule else "hour" if "FREQ=HOURLY" in rule else None
+    when = (
+        f"Every {count} {unit}s"
+        if unit and count > 1
+        else f"Every {unit}"
+        if unit
+        else "On its schedule"
+    )
+    return (
+        f"{when} I'll check {sources} for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
+
+
 def lists_items(task: ScheduledTask) -> bool:
     """Whether a run of *task* may list the items it found, so each runs on its own."""
     return is_trigger_automation(task) or is_sweep(task)
@@ -585,15 +643,13 @@ def agent_run_brief(
     task: ScheduledTask,
     *,
     match: str | None = None,
-    can_report: bool = True,
     previous: str | None = None,
 ) -> str:
     """How an agent run reports what it did, appended to the automation's prompt.
 
     A trigger check may instead list the items it found, so each runs on its own; the
-    run for one of them, *match*, is told to handle only it. Without *can_report* (a run
-    that continues a session, saved once its prompt is in), it isn't told to report a
-    job it couldn't do. *previous* says what the automation's previous run found.
+    run for one of them, *match*, is told to handle only it. *previous* says what the
+    automation's previous run found.
     """
     if match is not None:
         scope = (
@@ -616,8 +672,6 @@ def agent_run_brief(
         "unreadable or unreachable), first report the run with sys_scheduled_run_report, "
         "blocked or failed with a one-line reason, then end with an OUTCOME line saying what "
         "stopped you.\n"
-        if can_report
-        else ""
     )
     return (
         f"{AGENT_RUN_BRIEF_MARKER}\n"
@@ -1439,15 +1493,17 @@ def _fail_unchecked_run(
     project: Project,
     error_code: str,
     reason: str,
-) -> None:
+) -> bool:
     """Fail a run that couldn't do its check, and tell the agent's owner once a day.
 
     Its status was ``succeeded`` once its turn ended, so the flip starts from there. It
     runs before the outcome label is set, so a flip that raises is retried; the owner
     hears only of a run this call failed, or one its agent already reported it couldn't do.
+
+    :returns: Whether the run is now failed by this call or by its agent's own report.
     """
     if task_store is None:
-        return
+        return False
     flipped = task_store.update_run(
         run.id,
         status="failed",
@@ -1459,24 +1515,25 @@ def _fail_unchecked_run(
     if flipped is None:
         current = task_store.get_run(run.id)
         if current is None or current.error_code not in AGENT_REPORTED_ERROR_CODES.values():
-            return
+            return False
     from omnigent.omni_agents.notice import record_budget_stop_notice, unchecked_notice_text
     from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
 
     agent = OmniAgent.from_project(project)
     if factory is None or agent is None or not project.user_id:
-        return
+        return True
     thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
         project.user_id, agent
     )
     if thread_id is None:
-        return
+        return True
     day = time.strftime("%Y-%m-%d", time.gmtime())
     key_source = f"{task.id}:{day}".encode()
     label_key = UNCHECKED_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
     record_budget_stop_notice(
         conversation_store, thread_id, label_key, unchecked_notice_text(task.name, reason)
     )
+    return True
 
 
 def resolve_run_outcome(
@@ -1491,6 +1548,7 @@ def resolve_run_outcome(
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
     require_outcome_line: bool = False,
+    turn_failed: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
@@ -1501,6 +1559,8 @@ def resolve_run_outcome(
     :param task_store: Where a run the budget ended is marked failed.
     :param require_outcome_line: Record nothing until the reply carries the line the brief
         asks for, so a turn still running isn't closed on an intermediate message.
+    :param turn_failed: The run's turn ended with an error. Without an outcome line, a run
+        marked succeeded at delivery then fails with a plain reason.
     :returns: Whether this call recorded the outcome.
     """
     return _record_run_outcome(
@@ -1514,6 +1574,7 @@ def resolve_run_outcome(
         error_code=error_code,
         task_store=task_store,
         require_outcome_line=require_outcome_line,
+        turn_failed=turn_failed,
     )
 
 
@@ -1529,6 +1590,7 @@ def _record_run_outcome(
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
     require_outcome_line: bool = False,
+    turn_failed: bool = False,
 ) -> bool:
     """The outcome recording itself; see :func:`resolve_run_outcome`."""
     conversation_id = run.conversation_id
@@ -1575,10 +1637,22 @@ def _record_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
-        source = match_source(run.trigger_key)
         cap = _cost_cap_reached(task, reply)
         if cap is None:
             cap = _budget_denied(task, run, conversation_store, conversation_id)
+        # A run its cost budget stopped is recorded at its cap, whatever error ended it.
+        if turn_failed and cap is None and not has_outcome_line(reply):
+            return _fail_failed_turn(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                outcome_key=outcome_key,
+                resolving_key=resolving_key,
+            )
+        source = match_source(run.trigger_key)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -1788,6 +1862,44 @@ def _record_run_outcome(
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
         conversation_store.delete_label(conversation_id, resolving_key)
         return False
+
+
+def _fail_failed_turn(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    outcome_key: str,
+    resolving_key: str,
+) -> bool:
+    """Fail a run whose turn ended with an error before it answered, under its claim.
+
+    A session still running, or on a person's own turn, has a turn yet to end or not the
+    run's, so the claim is released and the run left alone.
+    """
+    conversation_id = run.conversation_id
+    assert conversation_id is not None
+    if (
+        conversation_store.get_session_live_status(conversation_id) == "running"
+        or not is_agent_run_turn(conversation_store, conversation_id)
+        or not _fail_unchecked_run(
+            task=task,
+            run=run,
+            conversation_store=conversation_store,
+            task_store=task_store,
+            factory=factory,
+            project=project,
+            error_code=TURN_FAILED_ERROR_CODE,
+            reason=TURN_FAILED_REASON,
+        )
+    ):
+        conversation_store.delete_label(conversation_id, resolving_key)
+        return False
+    conversation_store.set_labels(conversation_id, {outcome_key: TURN_FAILED_REASON})
+    return True
 
 
 def _find_open_task(
@@ -2239,8 +2351,8 @@ def turn_ended_hook(
     """Build the hook that records a continued session's run when the session's turn ends.
 
     Such a run succeeds once its prompt is delivered, so the run-completion path never
-    sees its end. The session names its newest run in a label. A failed turn is recorded
-    only when the model's budget refused it.
+    sees its end. The session names its newest run in a label. A failed turn that never
+    answered fails its run with a plain reason.
     """
     from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
@@ -2261,6 +2373,17 @@ def turn_ended_hook(
         # A run its agent reported ends its turn as failed, with the turn's own code.
         if run_status == "failed":
             if error_code != BUDGET_ERROR_CODE and not _agent_reported(run):
+                if run.status == "succeeded":
+                    _record_in_background(
+                        run,
+                        get_task=get_task,
+                        conversation_store=conversation_store,
+                        factory=factory_getter(),
+                        require_reply=False,
+                        error_code=error_code,
+                        task_store=task_store,
+                        turn_failed=True,
+                    )
                 return
         elif run.status != "succeeded" and not _agent_reported(run):
             return
@@ -2286,6 +2409,7 @@ def _record_in_background(
     require_reply: bool,
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
+    turn_failed: bool = False,
 ) -> None:
     """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
     task = get_task(run.scheduled_task_id)
@@ -2312,6 +2436,7 @@ def _record_in_background(
                 require_reply=require_reply,
                 error_code=error_code,
                 task_store=task_store,
+                turn_failed=turn_failed,
             ),
         ),
         name=f"omni-agent-outcome-{run.id}",

@@ -22,6 +22,7 @@ from omnigent.omni_agents.guidance import (
     HERE_OVERRIDE,
     INTRODUCE_TOOL_NAME,
     KEEP_GOING_GUIDANCE,
+    LEAD_OMNI_GUIDANCE,
     NEW_AGENT_GUIDANCE,
     OMNI_GUIDANCE,
     PERSON_FACING_UPDATES_GUIDANCE,
@@ -46,8 +47,8 @@ from tests._helpers.omni_guidance import (
 
 @pytest.mark.parametrize(
     "guidance",
-    [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE, REQUESTER_STEPS_GUIDANCE],
-    ids=["front-desk", "role", "requester-steps"],
+    [OMNI_GUIDANCE, ROLE_OMNI_GUIDANCE, LEAD_OMNI_GUIDANCE, REQUESTER_STEPS_GUIDANCE],
+    ids=["front-desk", "role", "lead", "requester-steps"],
 )
 def test_guidance_calls_a_tasks_children_sub_tasks(guidance: str) -> None:
     # The agent repeats its guidance's words to people, who only ever see sub-tasks.
@@ -627,11 +628,50 @@ def test_a_job_of_reaching_out_to_people_waits_for_who_and_the_persons_yes() -> 
     # and wrote itself a rule to answer people in the person's name.
     assert_lives_in(
         "skill:omni-standing-jobs",
-        "then pause each one right away with `sys_scheduled_task_update` (`state` `paused`), "
-        "and run no first pass.",
+        "set up its automations already paused (pass `state` `paused` to "
+        "`sys_scheduled_task_create`, so none is ever on), and run no first pass.",
         "ask one question, in one sentence: who the people are, where their replies or "
         "submissions show up, and whether messages go out in the person's name.",
         "set each automation's `state` back to `active`, and run the first pass.",
         "never write it, or any rule to answer or reply for them, into your mandate or an "
         "automation's prompt.",
+    )
+    # A held chase job also got a sweep of every source nobody asked for.
+    assert_lives_in(
+        "skill:omni-new-agent",
+        "A job of reaching out to people for the person, such as chasing them, gets none of "
+        "these either",
+    )
+
+
+def test_a_sweep_is_announced_with_its_real_sources_and_how_to_stop_it() -> None:
+    # A step line guessed "email and calendar" before the check, and the sweep also read
+    # Slack; the reply never said how to turn it off, or split that over several lines.
+    for skill in ("skill:omni-standing-jobs", "skill:omni-new-agent"):
+        assert_lives_in(skill, "no source beyond the ones the person named")
+        assert_lives_in(skill, "end with the sweep's `announcement` from its create result, as is")
+
+
+def test_a_sweeps_announcement_names_what_it_reads_how_often_and_how_to_stop_it() -> None:
+    from types import SimpleNamespace
+
+    from omnigent.omni_agents.automations import sweep_announcement
+
+    registry = SimpleNamespace(
+        services={
+            "gmail": SimpleNamespace(id="gmail", title="Gmail"),
+            "slack": SimpleNamespace(id="slack", title="Slack"),
+        }
+    )
+    state = SimpleNamespace(mcp_registry=registry)
+    task = SimpleNamespace(
+        mcp_services=("gmail", "calendar", "slack"), rrule="FREQ=MINUTELY;INTERVAL=15"
+    )
+    assert sweep_announcement(task, state) == (  # type: ignore[arg-type]
+        "Every 15 minutes I'll check your Gmail, calendar and Slack for new work. "
+        "To stop, tell me, or pause it with Edit on its chip."
+    )
+    hourly = SimpleNamespace(mcp_services=(), rrule="FREQ=HOURLY")
+    assert sweep_announcement(hourly, SimpleNamespace()).startswith(  # type: ignore[arg-type]
+        "Every hour I'll check your connected sources for new work."
     )

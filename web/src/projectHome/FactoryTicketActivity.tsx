@@ -199,22 +199,37 @@ export function FactoryTicketActivity({
   const [shownEntries, commentAt] = useMemo(() => {
     const folded = new Set<string>();
     const at = new Map<number, number>();
-    const progressPosts: number[] = [];
+    const hiddenPositions: number[] = [];
     for (const entry of entries) {
       // A task's progress already shows as its latest update and its sub-task count, and the
-      // board's own bookkeeping isn't news to the person reading an agent's task.
-      if (isTaskProgressPost(entry) || (boardAgent && isWatchBookkeeping(entry))) {
+      // board's own bookkeeping and the agent's notes to its team aren't for the person
+      // reading an agent's task. A result another board sends back has no session, and stays.
+      if (
+        isTaskProgressPost(entry) ||
+        (boardAgent &&
+          (isWatchBookkeeping(entry) || (isAgentNote(entry) && entry.session_id !== null)))
+      ) {
         folded.add(entry.id);
-        progressPosts.push(entry.position);
+        hiddenPositions.push(entry.position);
       }
       const ask = askFor.get(entry.id);
       if (ask === undefined) continue;
       folded.add(ask.id);
       at.set(ask.position, entry.position);
     }
+    // An agent's own final update takes the place of the server's copy of its result, even
+    // when the copy was loaded before the update arrived.
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    for (const entry of entries) {
+      const replaced = entry.kind === "comment" ? entry.payload.replaces : undefined;
+      const copy = typeof replaced === "string" ? byId.get(replaced) : undefined;
+      if (copy === undefined) continue;
+      folded.add(copy.id);
+      at.set(copy.position, entry.position);
+    }
     const shown = entries.filter((entry) => !folded.has(entry.id));
-    // A link or the unread boundary at a hidden progress post lands on the entry after it.
-    for (const position of progressPosts) {
+    // A link or the unread boundary at a hidden entry lands on the entry after it.
+    for (const position of hiddenPositions) {
       const next = shown.find((entry) => entry.position > position);
       if (next !== undefined) at.set(position, at.get(next.position) ?? next.position);
     }
@@ -468,7 +483,7 @@ export function FactoryTicketActivity({
           ];
           if (Array.isArray(group)) {
             if (isAgentNote(firstEvent) && boardAgent) {
-              // In a task's detail the agent's notes read as its other updates do, with no fold.
+              // In a task's detail a result sent back reads as its other updates do, with no fold.
               rows.push(...group.map((note) => renderEntry(note, undefined, `note:${note.id}`)));
             } else if (isAgentNote(firstEvent)) {
               rows.push(

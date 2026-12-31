@@ -4484,6 +4484,32 @@ describe("buildBubbles — workedForS turn duration", () => {
     ).toBeUndefined();
   });
 
+  it("keeps the turn's length when a later model switch echoes into it", () => {
+    // A session restarted to switch models ten minutes after the turn ended.
+    const echo: AnyBlock = {
+      type: "slash_command",
+      ctx: ctx({ itemId: "sc_model", responseId: "resp_switch", createdAtS: 1_753_900_598 }),
+      kind: "command",
+      name: "model",
+      arguments: "workspace.default.claude-opus-5-5",
+      output: null,
+    };
+    const bubbles = buildBubbles(
+      [
+        textDone("a1", "Hi!", { createdAtS: 1_753_900_000 }),
+        textDone("a2", "All set.", { createdAtS: 1_753_900_006 }),
+        echo,
+      ],
+      null,
+    );
+    const turn = bubbles.find(
+      (bubble): bubble is Extract<Bubble, { kind: "assistant" }> =>
+        bubble.kind === "assistant" && bubble.items.some((item) => item.kind === "text"),
+    );
+    expect(turn?.workedForS).toBe(6);
+    expect(turn?.lastActivityAtS).toBe(1_753_900_006);
+  });
+
   it("spans live blocks that also carry client-epoch stamps via the page clock", () => {
     // Pure-live turn post-timestamp-feature: every block has a
     // clientCreatedAtS, but the page-relative branch still decides.

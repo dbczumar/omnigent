@@ -800,13 +800,15 @@ def register_hooks_routes(
                     media_type="application/json",
                 )
 
+        from omnigent.db.db_models import current_workspace_id
+
         failure_watch = getattr(request.app.state, "failure_watch", None)
         if failure_watch is not None and conv.project_id:
-            from omnigent.db.db_models import current_workspace_id
-
             # A person must answer it, and the watch's rotation may not reach this board
             # for many minutes, so its next pass looks here first.
             failure_watch.note_prompt(current_workspace_id(), conv.project_id)
+        else:
+            failure_watch = None
         try:
             preview_str = json.dumps(tool_input or {}, ensure_ascii=False)
         except (TypeError, ValueError):
@@ -951,6 +953,10 @@ def register_hooks_routes(
             if is_claude and tool_name == "AskUserQuestion"
             else None,
         )
+        if failure_watch is not None:
+            # Once it's answered, the watch's question about it is stale, and the rotation may
+            # not come back to this board for many minutes.
+            failure_watch.note_prompt(current_workspace_id(), conv.project_id)
         if config_edit and result is not None and elicitation_id is not None:
             _forget_config_edit_card_deadline(session_id, elicitation_id)
         if (

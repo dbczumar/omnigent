@@ -2348,3 +2348,15 @@ def test_stage_timings_split_wall_time_into_marked_stages() -> None:
     timings.mark("config")
 
     assert timings.attributes() == {"config_ms": 60, "catalog_ms": 240, "total_ms": 400}
+
+
+def test_stage_timings_summary_lists_each_stage_for_the_log_message() -> None:
+    moments = iter([0.0, 0.010, 0.250, 0.300])
+    timings = dl.StageTimings(clock=lambda: next(moments))
+
+    timings.mark("config")
+    timings.mark("catalog")
+
+    assert (
+        dl.StageTimings.summary(timings.attributes()) == "config_ms=10 catalog_ms=240 total_ms=300"
+    )

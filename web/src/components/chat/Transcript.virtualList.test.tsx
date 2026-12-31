@@ -12,6 +12,7 @@ import {
   isNativeFindShortcut,
   type TranscriptGeometry,
   VirtualBubbleList,
+  changeOfPlanReplyIds,
   visibleTranscriptBubbles,
 } from "./Transcript";
 
@@ -959,4 +960,151 @@ it("leaves a stalled hand-off's status line to the task's stuck line", () => {
     typed,
     bubble,
   ]);
+});
+
+it("leaves a change of plan to its card, not a second status line", () => {
+  const note = (origin?: string): Bubble => ({
+    kind: "user",
+    itemId: `change-of-plan-${origin ?? "typed"}`,
+    ...(origin ? { origin } : {}),
+    content: [
+      {
+        type: "input_text",
+        text: '[System: Change of plan]\nThe chat now shows the person: "Change of plan: Code Helper is doing "Write the note" now."',
+      },
+    ],
+  });
+  const wake = note("failure_watch");
+  const typed = note();
+
+  expect(visibleTranscriptBubbles([wake, typed, bubble])).toEqual([typed, bubble]);
+});
+
+it("keeps an agent's plain answer to a change of plan out of view, but not its tool calls", () => {
+  const notice = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    origin: "failure_watch",
+    content: [{ type: "input_text", text }],
+  });
+  const answer = (id: string, items: Extract<Bubble, { kind: "assistant" }>["items"]): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items,
+  });
+  const said = (id: string, text: string) =>
+    answer(id, [{ kind: "text", itemId: id, text, final: true }]);
+  const wake = notice(
+    "change-of-plan",
+    "[System: Change of plan]\nThe chat now shows the card below.",
+  );
+  const late = notice("late", "[System: Hand-off answered]\nNotes Helper replied.");
+  const filler = said("r-filler", "Anything else I can help with?");
+  const reply = said("r-late", "Notes Helper wrote back.");
+  const asks = answer("r-asks", [
+    { kind: "text", itemId: "t-asks", text: "One thing first:", final: false },
+    {
+      kind: "tool",
+      itemId: "fc_ask",
+      execution: {
+        name: "ask_user",
+        arguments: {},
+        argsSummary: "",
+        callId: "c_ask",
+        agentName: "omni",
+        executedBy: "server",
+        output: "ok",
+      },
+      output: "ok",
+      state: "output-available",
+      startedAt: null,
+      duration: undefined,
+    },
+  ]);
+
+  // The answer only repeats the card; the next wake's turn is its own and still shows.
+  expect([...changeOfPlanReplyIds([wake, filler, late, reply])]).toEqual(["r-filler"]);
+  // The stop lookup still sees the reply, so a Stop on it isn't read against an older one.
+  expect(visibleTranscriptBubbles([wake, filler, late, reply])).toEqual([filler, late, reply]);
+  // A turn that asks the person something, or does any work, shows whole.
+  expect(changeOfPlanReplyIds([wake, asks]).size).toBe(0);
+});
+
+test("still shows an answer the person is owed when a change of plan wakes the agent", () => {
+  const notice = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    origin: "failure_watch",
+    content: [{ type: "input_text", text }],
+  });
+  const person = (itemId: string, text: string): Bubble => ({
+    kind: "user",
+    itemId,
+    content: [{ type: "input_text", text }],
+  });
+  const said = (id: string, text: string): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items: [{ kind: "text", itemId: id, text, final: true }],
+  });
+  const wake = notice("change-of-plan", "[System: Change of plan]\nThe chat now shows the card.");
+  const asked = person("u-asked", "When does the release go out?");
+  const answer = said("r-answer", "The release goes out Friday.");
+
+  // The person asked after the last reply they saw, so the wake turn's text answers them.
+  expect(changeOfPlanReplyIds([asked, wake, answer]).size).toBe(0);
+  // Once a reply they can see has answered them, a later wake's filler hides again.
+  const earlier = said("r-earlier", "Friday, most likely.");
+  const filler = said("r-filler", "Release Crew has it now.");
+  expect([...changeOfPlanReplyIds([asked, earlier, wake, filler])]).toEqual(["r-filler"]);
+  // A `!` command gets its output, not a reply, so it leaves no answer owed.
+  const command: Bubble = {
+    kind: "user",
+    itemId: "u-command",
+    shellCommand: "git status",
+    content: [{ type: "input_text", text: "!git status" }],
+  };
+  expect([...changeOfPlanReplyIds([command, wake, filler])]).toEqual(["r-filler"]);
+});
+
+test("shows a change of plan reply that asks the person something specific", () => {
+  const wake: Bubble = {
+    kind: "user",
+    itemId: "change-of-plan",
+    origin: "failure_watch",
+    content: [
+      { type: "input_text", text: "[System: Change of plan]\nThe chat now shows the card." },
+    ],
+  };
+  const said = (id: string, text: string): Bubble => ({
+    kind: "assistant",
+    responseId: id,
+    stableId: id,
+    lifecycle: "completed",
+    error: null,
+    items: [{ kind: "text", itemId: id, text, final: true }],
+  });
+  const question = said("r-question", "Release Crew has it. Should I cancel the old draft?");
+  const closer = said("r-closer", "Release Crew has it. Anything else I can help with?");
+  const letMeKnow = said("r-know", "Let me know if you need more?");
+
+  expect(changeOfPlanReplyIds([wake, question]).size).toBe(0);
+  // A closer's words inside a longer, specific question still ask the person something.
+  for (const text of [
+    "Could you let me know if the deploy key was rotated?",
+    "Is there anything else in the diff you want me to revert before I merge?",
+    "Should I ship the fix in app.py now?",
+  ]) {
+    expect(changeOfPlanReplyIds([wake, said("r-specific", text)]).size).toBe(0);
+  }
+  expect([
+    ...changeOfPlanReplyIds([wake, said("r-py", "Anything else to fix in app.py?")]),
+  ]).toEqual(["r-py"]);
+  expect([...changeOfPlanReplyIds([wake, closer, letMeKnow])]).toEqual(["r-closer", "r-know"]);
 });

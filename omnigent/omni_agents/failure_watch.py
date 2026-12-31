@@ -134,6 +134,7 @@ from omnigent.omni_agents.launch_defaults import refused_budget, undo_budget_fal
 from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.omni_agents.task_outcomes import post_paused, task_chat_or
 from omnigent.omni_agents.wakes import is_urgent_ticket
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.planes.api import TurnDelivery, TurnDeliveryRequest
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -506,8 +507,16 @@ def _lower_first(text: str) -> str:
 
 
 def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
-    """A hand-off's Stuck reason for the receiving *agent*'s task *theirs*, stuck for *reason*."""
-    return f"{agent}'s {_reference(theirs)} is stuck: {_lower_first(reason)}"
+    """A task's Stuck reason for its sub-task *theirs* on *agent*'s board, stuck for *reason*.
+
+    The task's own line says it's stuck, and both boards number from T-1, so the sub-task is
+    named by its agent and doesn't say "is stuck" again.
+    """
+    reference = f"{agent}'s {_reference(theirs)}"
+    own = "Work on it "
+    if reason.startswith(own):
+        return f"Work on {reference} {reason[len(own) :]}"
+    return f"waiting on {reference}: {_lower_first(reason)}"
 
 
 def _sub_task_reason(reference: str, reason: str) -> str:
@@ -836,6 +845,10 @@ class FailureWatch:
         self._prompted: dict[tuple[int, str], None] = {}
         self._task: asyncio.Task[None] | None = None
         self._hot_task: asyncio.Task[None] | None = None
+        from omnigent.omni_agents.own_failures import OwnFailureWatch
+
+        # An agent's own chat and standing jobs, which fail outside any task.
+        self._own_failures = OwnFailureWatch(factory, conversations, self._flag_stuck, clock)
 
     def note_hand_off(self, workspace: int, project_id: str) -> None:
         """Look at *project_id*'s hand-offs every few seconds until they've started."""
@@ -1018,6 +1031,10 @@ class FailureWatch:
             if not await asyncio.to_thread(self._factory.project_active, project):
                 return
             await self._hand_offs(workspace, project)
+            try:
+                await self._own_failures.check(project)
+            except Exception:
+                _logger.warning("Failure watch skipped an agent's own chat", exc_info=True)
             # An agent at its monthly limit keeps its work paused; a new month resumes it.
             if (
                 self._budget is not None
@@ -1705,7 +1722,18 @@ class FailureWatch:
             if child is None or reason is None:
                 continue
             if label_value(child, STUCK_VIA_LABEL) is None:
-                reason = _sub_task_reason(_reference(child), reason)
+                board = (
+                    await asyncio.to_thread(
+                        self._factory.project, child.project_id, refresh_gate=False
+                    )
+                    if child.project_id != project.id
+                    else None
+                )
+                reason = (
+                    _their_reason(board.name, child, reason)
+                    if board is not None
+                    else _sub_task_reason(_reference(child), reason)
+                )
             await self._roll_up(project, ticket, f"{child.project_id}:{child.id}", reason)
             return True
         if via is not None:
@@ -2061,6 +2089,20 @@ class FailureWatch:
             or await asyncio.to_thread(worker_set_aside, self._factory, project, ticket.id, role)
         )
         on_state = "stranded" if stranded else "on" if on else "off"
+        # A live worker that never wrote and isn't at work lost its first turn, and nothing
+        # else gives it another, so it hasn't picked the ticket up either. A dead one is the
+        # usual checks' to restart.
+        now = self._clock()
+        idle = (
+            on
+            and not stranded
+            and worker is not None
+            and now - worker.created_at >= _CHECK_SECONDS
+            and assess_worker(worker, now=now, last_progress=now, stall_seconds=math.inf).health
+            == "ok"
+            and _agent_state(worker, int(now)) not in ("running", "waiting")
+            and await asyncio.to_thread(worker_started, self._conversations, worker.id) is False
+        )
         stuck = label_value(ticket, STUCK_LABEL)
         ours = stuck is not None and is_role_unstarted_reason(stuck)
         name = roles.names.get(role) or "Its role"
@@ -2089,7 +2131,7 @@ class FailureWatch:
             # Unplaced, or flagged by a person or another check: that flag says why.
             self._unstarted_retried_at.pop(key, None)
             return on_state
-        if on and not stranded:
+        if on and not stranded and not idle:
             self._unstarted_retried_at.pop(key, None)
             if ours:
                 await self._lift_unpicked(workspace, project, ticket)
@@ -2131,12 +2173,19 @@ class FailureWatch:
                 ),
                 seed="omni-role-not-picked-up",
             )
-            if flagged:
-                # The flag's write starts the worker too, so it's this window's try.
+            if flagged and not idle:
+                # The flag's write starts the worker too, so it's this window's try; it keeps
+                # an idle one as it is.
                 self._unstarted_retried_at[key] = self._clock()
         # The write's own start gets a pass first, then a try every stall window. A worker
         # that can't run is the usual checks' to restart.
         last = self._unstarted_retried_at.get(key)
+        if idle and worker is not None:
+            # Starting it again keeps the worker it has, so the worker is given its turn.
+            if last is None or self._clock() - last >= HAND_OFF_STALL_SECONDS:
+                self._unstarted_retried_at[key] = self._clock()
+                await self._kick_idle_worker(workspace, project, ticket, worker)
+            return on_state
         if (
             not stranded
             and under_way is None
@@ -2147,6 +2196,46 @@ class FailureWatch:
         ):
             self._unstarted_retried_at[key] = self._clock()
         return on_state
+
+    async def _kick_idle_worker(
+        self, workspace: int, project: Project, ticket: Ticket, worker: Conversation
+    ) -> None:
+        """Give a worker that never began its ticket a turn to begin it, and say so on it."""
+        reference = _reference(ticket)
+        title = defuse_tags(ticket.title or "Untitled", WRAPPER_TAGS)
+        window = int(self._clock() // HAND_OFF_STALL_SECONDS)
+        try:
+            await self._delivery.deliver(
+                worker.id,
+                TurnDeliveryRequest(
+                    workspace_id=workspace,
+                    project_id=project.id,
+                    user_id=project.user_id,
+                    stable_id=hashlib.sha256(
+                        f"failure-watch-idle-worker-v1:{project.id}:{ticket.id}:{worker.id}:"
+                        f"{window}".encode()
+                    ).hexdigest()[:32],
+                    text=(
+                        f"{watch_notice_header('Task not started')}\n"
+                        f"You were started on {reference} but haven't begun it. Read its "
+                        f"activity log and do it now.\n\n"
+                        f"{fenced_data('IDLE_WORKER', 'Ticket title', title)}"
+                    ),
+                    automatic=FAILURE_WATCH_ORIGIN,
+                    label_keys=(PROJECT_IDENTITY_LABEL_KEY, CLOSED_LABEL_KEY),
+                ),
+            )
+        except Exception:
+            _logger.warning("Failure watch could not give an idle worker its turn", exc_info=True)
+            return
+        await self._record(
+            ticket,
+            Cycle("unstarted"),
+            f"idle-worker:{worker.id}:{window}",
+            "Its worker hadn't begun, so it was given its turn again.",
+            EventActor(user_id=project.user_id, agent_id=FAILURE_WATCH_AGENT_ID),
+            marker={"kind": "idle_worker_kicked", "session_id": worker.id},
+        )
 
     async def _lift_unpicked(
         self,
@@ -2588,8 +2677,8 @@ class FailureWatch:
             return
         if found.health == "prompt":
             assert worker is not None
+            action = _prompt_action(worker.id)
             if cycle.prompt_session != worker.id:
-                action = _prompt_action(worker.id)
                 paused = await self._record_event(
                     ticket,
                     cycle,
@@ -2600,6 +2689,10 @@ class FailureWatch:
                 )
                 if paused is not None:
                     await self._ask_for_prompt(project, ticket, worker.id, paused, action, actor)
+            elif action and asks_only_for_prompt(ticket.labels):
+                # Answering one prompt can raise the next before any pass sees the worker
+                # past it, so the question may still name the prompt already answered.
+                await self._reword_prompt_ask(project, ticket, action, actor)
             return
         if cycle.tries and now - cycle.last_try_at < RESTART_COOLDOWN_S:
             return
@@ -2911,20 +3004,31 @@ class FailureWatch:
         )
         if initial is not None:
             self._board_open[project.id] = (initial, list(page.items))
-        if not page.items:
+        # The watch's own notices about the agent's chat or jobs are not work for its roles.
+        open_work = [ticket for ticket in page.items if not is_watch_flag(ticket)]
+        if not open_work:
             return roles
-        anchor = _anchor_ticket(page.items)
-        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in page.items):
+        anchor = _anchor_ticket(open_work)
+        if all(has_label(t, STUCK_LABEL) or has_label(t, NEEDS_HUMAN_LABEL) for t in open_work):
             _logger.warning(
                 "Every open ticket on %s is flagged, so a board role's line goes on the oldest",
                 project.id,
             )
         revived = False
+        # A task handed to another agent is that agent's to work, so it gives this board's
+        # back office nothing to do and no reason to start one.
         back_office = [
             role
             for role in roles.names
             if role not in roles.retired and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
         ]
+        if all(label_value(t, HANDED_OFF_LABEL) is not None for t in open_work):
+            # Nothing to do is as good as running: a flag it raised before the hand-off lifts.
+            for role in back_office:
+                self._gave_up.discard((project.id, role))
+                self._no_host_asked.discard((project.id, role))
+                await self._clear_board_flag(project, role, "back office", page.items)
+            back_office = []
         board_roles = [
             (roles.router, "coordinator"),
             *((role, "back office") for role in back_office),
@@ -3844,18 +3948,41 @@ class FailureWatch:
         """Ask a person to answer the worker's permission prompt, marked as the watch's own.
 
         The marker names the worker and the paused line, so taking it back later leaves any
-        other question alone. A question already open stands, and none is added.
+        other question alone. Someone else's open question stands, and none is added; the
+        watch's own ask about an earlier prompt is replaced.
         """
-        question = f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
+        question = _prompt_ask_question(action)
 
         def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-            if needs_human(locked.labels) is not None:
+            if needs_human(locked.labels) is not None and not asks_only_for_prompt(locked.labels):
                 return TicketChange()
             return TicketChange(
                 labels=[
-                    *(label for label in locked.labels if label.get("key") != PROMPT_ASK_LABEL),
+                    *(label for label in locked.labels if not _prompt_ask_label(label)),
                     {"key": NEEDS_HUMAN_LABEL, "value": question[:200]},
                     {"key": PROMPT_ASK_LABEL, "value": f"{worker_id}:{paused.position}"},
+                ],
+            )
+
+        written = await asyncio.to_thread(
+            self._factory.tickets.edit_ticket, project.id, ticket.id, actor=actor, edit=edit
+        )
+        if written is not None and written[1]:
+            self._factory.ticket_events_written(written[0], written[1])
+
+    async def _reword_prompt_ask(
+        self, project: Project, ticket: Ticket, action: str, actor: EventActor
+    ) -> None:
+        """Make the watch's own ask name the prompt the worker is waiting on now."""
+        question = _prompt_ask_question(action)[:200]
+
+        def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
+            if not asks_only_for_prompt(locked.labels) or needs_human(locked.labels) == question:
+                return TicketChange()
+            return TicketChange(
+                labels=[
+                    *(label for label in locked.labels if label.get("key") != NEEDS_HUMAN_LABEL),
+                    {"key": NEEDS_HUMAN_LABEL, "value": question},
                 ],
             )
 
@@ -4307,6 +4434,10 @@ def _prompt_action(worker_id: str) -> str:
 
     pending = pending_elicitations.snapshot_for(worker_id)
     return f" to {approval_action(pending[0])}" if pending else ""
+
+
+def _prompt_ask_question(action: str) -> str:
+    return f"{_PROMPT_ASK_QUESTION}{action}. Approve or decline it under Needs you."
 
 
 def _prompt_line(action: str) -> str:

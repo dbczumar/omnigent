@@ -47,6 +47,7 @@ import { readTaskActivity, repeatsTaskMarker } from "./taskActivity";
 import {
   foldAnsweredCards,
   foldRecordingLines,
+  foldRewrittenOutcomes,
   resolveStuckNotices,
   type TaskProgressCard,
   type TaskRecording,
@@ -314,6 +315,8 @@ export type Bubble =
       detail?: string;
       card?: TaskProgressCard;
       recording?: TaskRecording;
+      /** The task's Done again, in its agent's own final words. */
+      rewrites?: true;
       /** Set when a later line settles this one, e.g. a stuck task found paused. */
       resolved?: string;
       /** Set on the item that marks a Waiting card answered, which shows on that card. */
@@ -489,19 +492,21 @@ export function buildBubbles(
   if (cache === undefined) {
     return markContinuedTurns(
       foldAnsweredCards(
-        foldRecordingLines(
-          resolveStuckNotices(
-            hideAgentRunTrailers(
-              walkBubbles(
-                blocks,
-                activeResponse,
-                interruptedResponses,
-                0,
-                [],
-                new Map(),
-                supersededRoutingChips(blocks),
-                liveTurnId,
-              ).bubbles,
+        foldRewrittenOutcomes(
+          foldRecordingLines(
+            resolveStuckNotices(
+              hideAgentRunTrailers(
+                walkBubbles(
+                  blocks,
+                  activeResponse,
+                  interruptedResponses,
+                  0,
+                  [],
+                  new Map(),
+                  supersededRoutingChips(blocks),
+                  liveTurnId,
+                ).bubbles,
+              ),
             ),
           ),
         ),
@@ -561,7 +566,9 @@ export function buildBubbles(
     cache.liveTurnId = liveTurnId;
     cache.bubbles = markContinuedTurns(
       foldAnsweredCards(
-        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+        foldRewrittenOutcomes(
+          foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(rest.bubbles))),
+        ),
       ),
       activeResponse,
     );
@@ -587,7 +594,11 @@ export function buildBubbles(
   cache.interruptedResponseIds = interruptedResponseIds;
   cache.liveTurnId = liveTurnId;
   cache.bubbles = markContinuedTurns(
-    foldAnsweredCards(foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles)))),
+    foldAnsweredCards(
+      foldRewrittenOutcomes(
+        foldRecordingLines(resolveStuckNotices(hideAgentRunTrailers(full.bubbles))),
+      ),
+    ),
     activeResponse,
   );
   cache.lastBubbleStart = full.lastBubbleStart;
@@ -1166,6 +1177,7 @@ function walkBubbles(
         detail: b.detail,
         card: b.card,
         recording: b.recording,
+        ...(b.rewrites ? { rewrites: true } : {}),
       });
       i += 1;
       continue;
@@ -1293,6 +1305,7 @@ function walkBubbles(
           detail: nb.detail,
           card: nb.card,
           recording: nb.recording,
+          ...(nb.rewrites ? { rewrites: true } : {}),
         });
       }
     }
@@ -1344,8 +1357,11 @@ function walkBubbles(
 
     lastBubbleStart = groupStart;
     lastBubbleCount = 1 + noticeBubbles.length;
-    // A notice is stamped when the sub-agent reported, not when this turn worked.
-    const workBlocks = groupBlocks.filter((bk) => !isSubagentActivityBlock(bk));
+    // A notice is stamped when the sub-agent reported, not when this turn worked, and a
+    // setting echo when a later model switch restarted the session.
+    const workBlocks = groupBlocks.filter(
+      (bk) => !isSubagentActivityBlock(bk) && !isSettingEcho(bk),
+    );
     const workedForS = turnWorkedForS(workBlocks);
     const lastActivityAtS = turnLastActivityAtS(workBlocks);
     // Freshest stamp in the group — server stamp on cold load, client
@@ -1636,6 +1652,16 @@ function sameRoutingVerdict(a: RoutingDecisionBlock, b: RoutingDecisionBlock): b
 /** Lifecycle markers that produce no bubble of their own. */
 /** Claude Code commands that only echo a setting the composer chip shows. */
 const SETTING_ECHO_COMMANDS: ReadonlySet<string> = new Set(["model", "effort"]);
+
+/** A `/model` or `/effort` echo the chat hides; it says nothing about the turn's work. */
+function isSettingEcho(b: AnyBlock): boolean {
+  return (
+    b.type === "slash_command" &&
+    b.kind === "command" &&
+    SETTING_ECHO_COMMANDS.has(b.name) &&
+    !b.output
+  );
+}
 
 function isNonRenderingBlock(b: AnyBlock): boolean {
   return b.type === "response_start" || b.type === "response_end";
@@ -2021,7 +2047,7 @@ function buildAssistantItems(
       // The composer chip already shows a model or effort change; its
       // `/model <id>` echo would only repeat it as a raw id.
       // A failed `/model` keeps its row: its output is the only feedback.
-      if (b.kind === "command" && SETTING_ECHO_COMMANDS.has(b.name) && !b.output) {
+      if (isSettingEcho(b)) {
         i += 1;
         continue;
       }

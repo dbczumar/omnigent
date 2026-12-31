@@ -11357,7 +11357,9 @@ async def test_patch_model_override_surfaces_a_refused_native_forward(
         f"/v1/sessions/{session['id']}",
         json={"model_override": "opus"},
     )
-    assert patch.status_code == 200, patch.text
+    # A refused switch restores the running model and fails the PATCH.
+    assert patch.status_code == 503, patch.text
+    assert "did not apply the model change" in patch.text
     errors = [
         event
         for _sid, event in published

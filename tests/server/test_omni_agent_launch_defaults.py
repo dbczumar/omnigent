@@ -139,8 +139,10 @@ class TestBudgetExhaustedSkip:
     @pytest.fixture(autouse=True)
     def _forget(self) -> Any:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         yield
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
     def test_an_exhausted_newer_model_changes_nothing(self) -> None:
         skip = frozenset({NEWER_OPUS})
@@ -617,6 +619,7 @@ class TestMoveSessionsOffBudgetExhaustedModels:
         # A refusal that didn't name the model leaves the host unmarked, so the
         # host's default is still the default; the refused session moves anyway.
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         store = _Store(_Conv(model_override=DEFAULT_OPUS))
         assert await _sweep([store], {DEFAULT_OPUS}) == (1, True)
         assert store.conv.model_override == STANDARD_FALLBACK
@@ -1262,6 +1265,7 @@ async def test_a_restarted_host_picks_a_working_default_when_its_default_ran_out
             },
         )
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         sweep = (host_id, store, app.state.host_registry)
         assert await move_host_sessions_off_budget_exhausted_models(*sweep) == 1
 
@@ -1279,6 +1283,7 @@ def test_a_budget_failure_expires_on_its_own_clock_not_on_the_reconnect() -> Non
     original = ld.time.monotonic
     ld.time.monotonic = lambda: clock[0]  # type: ignore[assignment]
     ld._budget_exhausted.clear()
+    ld._agent_spent.clear()
     try:
         host = uuid.uuid4().hex
         ld.note_budget_exhausted(
@@ -1290,6 +1295,7 @@ def test_a_budget_failure_expires_on_its_own_clock_not_on_the_reconnect() -> Non
     finally:
         ld.time.monotonic = original  # type: ignore[assignment]
         ld._budget_exhausted.clear()
+        ld._agent_spent.clear()
 
 
 def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> None:
@@ -1303,6 +1309,7 @@ def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> N
     )
 
     launch_defaults._budget_exhausted.clear()
+    launch_defaults._agent_spent.clear()
     host = uuid.uuid4().hex
 
     def failed(model: str, at: float, *, certain: bool = True) -> Any:
@@ -1336,6 +1343,7 @@ def test_only_budget_failures_inside_the_skip_window_are_noted_on_connect() -> N
         )
     finally:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
 
 async def test_a_session_whose_turn_ran_out_of_budget_moves_before_its_next_message(
@@ -1411,6 +1419,7 @@ async def test_a_session_the_gateway_refused_one_model_moves_and_its_host_passes
             assert launch_defaults.is_budget_exhausted(host_id, "claude-native", DEFAULT_OPUS)
     finally:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
 
 async def test_a_recorded_model_refusal_passes_that_model_over_for_new_picks(
@@ -1447,6 +1456,7 @@ async def test_a_recorded_model_refusal_passes_that_model_over_for_new_picks(
             )
     finally:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
 
 async def test_a_session_out_of_budget_on_the_model_it_fell_back_to_moves_again(
@@ -1570,8 +1580,10 @@ class TestBudgetFallback:
     @pytest.fixture(autouse=True)
     def _forget(self) -> Any:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         yield
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
     async def test_a_session_out_of_budget_moves_once_and_its_next_message_switches(
         self,
@@ -1670,6 +1682,7 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
     launch_defaults._budget_exhausted.clear()
+    launch_defaults._agent_spent.clear()
     published: list[dict[str, Any]] = []
     monkeypatch.setattr(session_stream, "publish", lambda _sid, event: published.append(event))
     # Nothing may start a turn for the person: they choose Retry on the new model.
@@ -1769,6 +1782,7 @@ async def test_a_budget_refusal_moves_the_chat_and_leaves_the_next_turn_to_the_p
         again = store.get_conversation(conv.id)
         assert again is not None and again.model_override == STANDARD_FALLBACK
     launch_defaults._budget_exhausted.clear()
+    launch_defaults._agent_spent.clear()
 
 
 # A host whose "opus" alias runs a newer Opus that may not answer, beside the
@@ -1888,6 +1902,7 @@ class TestAnsweredModel:
             assert run.conv.model_override == "opus"
         finally:
             launch_defaults._budget_exhausted.clear()
+            launch_defaults._agent_spent.clear()
 
     async def test_an_alias_row_that_runs_the_answered_model_counts(self) -> None:
         launch_defaults.note_model_answered("agent", "claude-opus-5-5")
@@ -2128,8 +2143,10 @@ class TestUncertainBudgetRefusal:
     @pytest.fixture(autouse=True)
     def _forget(self) -> Any:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         yield
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
     async def test_a_refusal_of_another_budget_moves_only_its_own_session(self) -> None:
         refused = _Store(_on(DEFAULT_OPUS))
@@ -2158,6 +2175,18 @@ class TestUncertainBudgetRefusal:
         assert await _fall_back(store, _rows, _refusal_naming("claude-opus-5-5")) == "sonnet"
         assert launch_defaults.is_budget_exhausted("host", "claude-native", "opus")
 
+    def test_a_refusal_before_the_pane_switches_marks_the_model_it_moved_off(self) -> None:
+        moving = _on(
+            STANDARD_FALLBACK,
+            **{
+                BUDGET_MOVED_FROM_LABEL_KEY: DEFAULT_OPUS,
+                BUDGET_MOVED_MODEL_LABEL_KEY: STANDARD_FALLBACK,
+            },
+        )
+        text = "API Error: 403 Budget 'shared-experimental' has reached its limit of $1000"
+        launch_defaults.note_budget_refusal(moving, None, "claude-native", text)
+        assert launch_defaults.agent_spent_models("agent") == frozenset({DEFAULT_OPUS})
+
     def test_an_answer_clears_only_its_own_catalogs_route(self) -> None:
         launch_defaults.note_budget_exhausted(
             "host", "claude-native", "team_a.default.claude-opus-5-5"
@@ -2183,8 +2212,10 @@ class TestClaudeStartsOnClaude:
     @pytest.fixture(autouse=True)
     def _forget(self) -> Any:
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
         yield
         launch_defaults._budget_exhausted.clear()
+        launch_defaults._agent_spent.clear()
 
     def test_a_spent_default_falls_back_to_a_claude_model_with_budget(self) -> None:
         assert pick_default_model("claude-native", OTHER_VENDOR_ROWS) == DEFAULT_OPUS

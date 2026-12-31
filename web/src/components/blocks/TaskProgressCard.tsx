@@ -2,12 +2,7 @@
 // the agent's take, and what's next, or the question it waits on the person for. The server
 // fills in everything but the take.
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import {
-  CircleCheckIcon,
-  CircleIcon,
-  ListTodoIcon,
-  MessageCircleQuestionMarkIcon,
-} from "lucide-react";
+import { CircleIcon, ListTodoIcon, MessageCircleQuestionMarkIcon } from "lucide-react";
 import { useContext, useId, useState } from "react";
 import { useScopedConversationId } from "@/components/chat/conversationScope";
 import { Button } from "@/components/ui/button";
@@ -51,8 +46,10 @@ export function taskProgressStatus(card: TaskProgressCardFields): string {
   if (card.state === "retired") return "No longer needed";
   const count = card.total > 0 ? `${card.done} of ${card.total} done` : "";
   if (card.waitingOnYou) return count ? `Waiting on you · ${count}` : "Waiting on you";
-  if (card.state === "new") return count ? `New · ${count}` : "New";
-  return count;
+  // The task's own state: a planned task already being worked on isn't new.
+  const head =
+    card.taskState === "stuck" ? "Stuck" : card.taskState ? "" : card.state === "new" ? "New" : "";
+  return [head, count].filter(Boolean).join(" · ");
 }
 
 interface CardChat {
@@ -161,6 +158,11 @@ export function TaskProgressCard({
           </time>
         )}
       </div>
+      {card.change && (
+        <p className="m-0 min-w-0 pl-5 break-words" data-testid="task-progress-change">
+          {card.change}
+        </p>
+      )}
       {card.state === "done" && card.doer && (
         <div className="min-w-0 pl-5 text-muted-foreground" data-testid="task-progress-doer">
           Done by {card.doer}
@@ -220,7 +222,7 @@ export function TaskProgressCard({
               className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
               data-testid="task-progress-answer"
             >
-              <CircleCheckIcon className="size-3.5 shrink-0 text-brand-accent" aria-hidden />
+              <TaskStateIcon state="done" className="size-3.5" decorative />
               <span className="min-w-0 truncate">
                 {ask.answer
                   ? `${ask.answeredByYou ? "You answered" : "Answered"}: “${ask.answer}”`

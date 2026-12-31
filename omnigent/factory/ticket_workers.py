@@ -60,6 +60,7 @@ from omnigent.factory.worker_repos import (
 )
 from omnigent.factory.worker_shipping import ships_prs as project_ships_prs
 from omnigent.omni_agents.categories import board_categories, category_ask, ticket_category
+from omnigent.omni_agents.watch_flags import is_watch_flag
 from omnigent.stores.conversation_store import (
     PROJECT_IDENTITY_LABEL_KEY,
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
@@ -139,17 +140,24 @@ def _workers(
     for link in page.items:
         # A full read: a caller's bounded label projection would hide the worker labels.
         session = sessions.get_conversation(link.session_id)
-        if (
-            session is not None
-            and parse_id(session.project_id) == parse_id(project.id)
-            and session.labels.get(TICKET_WORKER_LABEL_KEY) == ticket_id
-            and (
-                factory._session_owner is None
-                or factory.works_for_project(project, factory._session_owner(session), session)
-            )
-        ):
+        if session is not None and _works_ticket(factory, project, ticket_id, session):
             workers.append((session, link.involvement))
     return workers
+
+
+def _works_ticket(
+    factory: FactoryRuntime, project: Project, ticket_id: str, session: Conversation | None
+) -> bool:
+    """Whether *session*, linked to the ticket, is one the server started for it."""
+    return (
+        session is not None
+        and parse_id(session.project_id) == parse_id(project.id)
+        and session.labels.get(TICKET_WORKER_LABEL_KEY) == ticket_id
+        and (
+            factory._session_owner is None
+            or factory.works_for_project(project, factory._session_owner(session), session)
+        )
+    )
 
 
 def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str) -> set[str]:
@@ -158,6 +166,38 @@ def ticket_session_ids(factory: FactoryRuntime, project: Project, ticket_id: str
     Unlike a ticket link or a hand-off label, nobody but the server can make one.
     """
     return {session.id for session, _involvement in _workers(factory, project, ticket_id)}
+
+
+def tickets_session_ids(
+    factory: FactoryRuntime, tickets: Mapping[tuple[str, str], Project]
+) -> dict[tuple[str, str], set[str]]:
+    """:func:`ticket_session_ids` for each ``(board id, ticket id)`` of *tickets*, whose
+    board it is, from one read of their links and one of the linked sessions."""
+    from omnigent.factory.ticket_store import TICKET_PAGE_MAX
+
+    keys = list(tickets)
+    links: dict[tuple[str, str], list[Any]] = {}
+    for start in range(0, len(keys), TICKET_PAGE_MAX):
+        links.update(
+            factory.tickets.ticket_sessions_across(
+                keys[start : start + TICKET_PAGE_MAX], limit=_LINK_PAGE
+            )
+        )
+    sessions = factory._sessions
+    if sessions is None:
+        return {key: set() for key in keys}
+    ids = sorted({link.session_id for found in links.values() for link in found})
+    # Full reads, as each ticket's own read makes them.
+    read = sessions.get_conversations(ids) if ids else {}
+    return {
+        key: {
+            session.id
+            for link in links.get(key, [])
+            if (session := read.get(parse_id(link.session_id) or "")) is not None
+            and _works_ticket(factory, project, key[1], session)
+        }
+        for key, project in tickets.items()
+    }
 
 
 def first_worker_at(factory: FactoryRuntime, project: Project, ticket_id: str) -> float | None:
@@ -1146,9 +1186,12 @@ class TicketWorkers:
             or not await asyncio.to_thread(factory.project_active, project)
         ):
             return None
+        ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
+        # The failure watch's notice about an agent's own chat or job is nobody's work.
+        if ticket is not None and is_watch_flag(ticket):
+            return None
         # On its own task, so the ticket's worker never waits on the coordinator's start.
         self._schedule_coordinator(project, ticket_id)
-        ticket = await asyncio.to_thread(factory.tickets.get_ticket, project.id, ticket_id)
         if ticket is None:
             return None
         role_id = _assigned_role(ticket)

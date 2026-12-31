@@ -19808,6 +19808,116 @@ describe("chatStore — a send across a server outage", () => {
     expect(useChatStore.getState().failedSendDraft).toBeNull();
   });
 
+  it("resends a mid-reply send the restarting server dropped, without waiting for the reply to end", async () => {
+    conversationRegistry.acquire("conv_midturn");
+    useChatStore.setState({
+      conversationId: "conv_midturn",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      sessionStatus: "running",
+    });
+    let posts = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_midturn/events") && init?.method === "POST") {
+        posts += 1;
+        if (posts === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse({ queued: false, item_id: "item_3" }, { ok: true, status: 202 });
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("stop and summarize", "agent_xyz");
+    expect(useChatStore.getState().queuedMessages).toMatchObject([
+      { conversationId: "conv_midturn", serverOutage: true, waitingForHost: true },
+    ]);
+    // The page last heard "running"; the restart cut its stream before the reply's end.
+    useChatStore.setState({ sessionStatus: "running" });
+
+    // The host health poll answering in the meantime leaves it to the outage retry.
+    useChatStore.getState().releaseHostHeldMessages("conv_midturn");
+    expect(useChatStore.getState().queuedMessages).toMatchObject([{ waitingForHost: true }]);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(posts).toBe(2);
+    expect(new Set(stableIdsPosted("conv_midturn")).size).toBe(1);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
+    expect(useChatStore.getState().failedSendDraft).toBeNull();
+  });
+
+  it("leaves a held send the server refuses on its resend for the user's Retry", async () => {
+    conversationRegistry.acquire("conv_refused_resend");
+    useChatStore.setState({
+      conversationId: "conv_refused_resend",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+      sessionStatus: "running",
+    });
+    let posts = 0;
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        String(input).endsWith("/v1/sessions/conv_refused_resend/events") &&
+        init?.method === "POST"
+      ) {
+        posts += 1;
+        if (posts === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return mockResponse(
+          {
+            error: { code: "harness_check_timed_out", message: "The host didn't answer in time." },
+          },
+          { ok: false, status: 503 },
+        );
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("stop after the restart", "agent_xyz");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.waitFor(() => expect(posts).toBe(2));
+    await vi.advanceTimersByTimeAsync(6_000);
+
+    expect(posts).toBe(2);
+    const [left] = useChatStore.getState().queuedMessages;
+    expect(left).toMatchObject({ text: "stop after the restart", requiresRetry: true });
+    expect(left?.waitingForHost).toBeFalsy();
+    expect(left?.serverOutage).toBeUndefined();
+    expect(useChatStore.getState().blocks.some(isServerOutageNotice)).toBe(false);
+  });
+
+  it("gives a send refused by a host too busy to start the agent back to the composer", async () => {
+    conversationRegistry.acquire("conv_busy_host");
+    useChatStore.setState({
+      conversationId: "conv_busy_host",
+      boundAgentId: "agent_xyz",
+      abortController: new AbortController(),
+    });
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/sessions/conv_busy_host/events") && init?.method === "POST") {
+        return mockResponse(
+          {
+            error: { code: "harness_check_timed_out", message: "The host didn't answer in time." },
+          },
+          { ok: false, status: 503 },
+        );
+      }
+      return defaultFetchHandler(input, init);
+    });
+
+    await useChatStore.getState().send("rerun after the deploy", "agent_xyz");
+
+    expect(useChatStore.getState().failedSendDraft).toMatchObject({
+      conversationId: "conv_busy_host",
+      text: "rerun after the deploy",
+    });
+    expect(useChatStore.getState().blocks.filter((b) => b.type === "error")).toMatchObject([
+      { code: "harness_check_timed_out" },
+    ]);
+    expect(useChatStore.getState().queuedMessages).toEqual([]);
+  });
+
   it("ends the waiting line when its held send is removed from the queue", async () => {
     conversationRegistry.acquire("conv_removed");
     useChatStore.setState({

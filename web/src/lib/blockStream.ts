@@ -862,6 +862,7 @@ function* processEvent(state: ReducerState, event: StreamEvent): Generator<AnyBl
         detail: event.detail,
         card: event.card,
         recording: event.recording,
+        ...(event.rewrites ? { rewrites: true } : {}),
       } satisfies TaskNoticeBlock;
       return;
     }

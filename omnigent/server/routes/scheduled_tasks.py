@@ -45,6 +45,7 @@ from omnigent.automation_permissions import (
 from omnigent.db.account_authority import account_generation, current_account_user
 from omnigent.entities import Agent, Conversation, Project, ScheduledTask, ScheduledTaskRun
 from omnigent.entities.scheduled_task import (
+    AGENT_REPORTED_ERROR_CODES,
     AGENT_REPORTED_REASON_MAX_CHARS,
     DEFAULT_AUTOMATION_PROJECT_NAME,
     DEFAULT_SCHEDULED_TASK_RETRIES,
@@ -409,6 +410,8 @@ class CreateScheduledTaskRequest(BaseModel):
     # Left out, the task runs as the agent of the session that asks for it, and from an
     # Omni Agent's chat as that Omni Agent (see ``_target_calling_agent``).
     agent_id: str | None = Field(default=None, min_length=1)
+    # "paused" stores the task held from the start, so it never fires until resumed.
+    state: Literal["active", "paused"] = "active"
     # Only explicit null opts into the owner's recorded zone; omission stays UTC.
     timezone: str | None = "UTC"
     model_override: str | None = None
@@ -1330,6 +1333,18 @@ def _inbox_cursor_task_id(task_id: str) -> str:
         return uuid.UUID(task_id).hex
     except ValueError:
         return task_id
+
+
+def _host_busy_retries_on(request: Request) -> bool:
+    """Whether a busy-host failure is shown in the inbox, as it is while it's retried.
+
+    A flag that can't be read counts as off, the failure's plain pre-change listing.
+    """
+    try:
+        return bool(request.app.state.feature_flags.enabled(Feature.AUTOMATION_HOST_BUSY_RETRIES))
+    except Exception:
+        _logger.exception("reading the host-busy retry flag failed; the inbox leaves those out")
+        return False
 
 
 def _timestamp_cursor(value: str | None, detail: str) -> tuple[int, str] | None:
@@ -3183,7 +3198,8 @@ def create_scheduled_tasks_router(
                         # A clone of a paused automation stays paused, so it can't run unasked.
                         state=(
                             "paused"
-                            if cloned_from is not None and cloned_from.state == "paused"
+                            if body.state == "paused"
+                            or (cloned_from is not None and cloned_from.state == "paused")
                             else "active"
                         ),
                         # An interval schedule's phase follows the creation time, so a
@@ -3261,6 +3277,15 @@ def create_scheduled_tasks_router(
                 next_run_at=_next_run_at(task, request),
             )
             await _with_agent_fields(request, [(task, created)])
+            # A paused sweep checks nothing yet, so it isn't announced as checking. The task is
+            # saved by now, so a line that can't be worded mustn't read as a failed create.
+            if omni_agent_automations.is_sweep(task) and task.state == "active":
+                try:
+                    created["announcement"] = omni_agent_automations.sweep_announcement(
+                        task, request.app.state
+                    )
+                except Exception:
+                    _logger.exception("could not word the announcement for sweep %s", task.id)
             return created
         finally:
             if registration is not None:
@@ -3390,6 +3415,7 @@ def create_scheduled_tasks_router(
             after=cursor,
             limit=limit,
             exclude_agent_ids=PROACTIVE_AGENT_IDS,
+            include_host_busy=_host_busy_retries_on(request),
         )
         return AutomationFailurePage(
             data=failures,
@@ -5301,6 +5327,33 @@ def create_scheduled_tasks_router(
         task = store.get(run.scheduled_task_id)
         return task is not None and task.continues_session
 
+    def _fail_continued_run(
+        run: ScheduledTaskRun, conv: Conversation, outcome: str, reason: str
+    ) -> ScheduledTaskRun | None:
+        """Fail a continuing run its agent reported, or ``None`` once its turn is recorded.
+
+        A later report in the same turn replaces the earlier one's reason.
+        """
+        recorded_key = omni_agent_automations.OUTCOME_LABEL_PREFIX + run.id
+        if conversation_store.get_labels(conv.id, (recorded_key,)):
+            # The run's turn has ended, so this report comes from a later turn.
+            return None
+        reported_codes = AGENT_REPORTED_ERROR_CODES.values()
+        if run.status == "failed" and run.error_code in reported_codes:
+            from_status = "failed"
+        elif run.status == "succeeded":
+            from_status = "succeeded"
+        else:
+            return None
+        return store.update_run(
+            run.id,
+            status="failed",
+            finished_at=run.finished_at or int(time.time()),
+            error=reason,
+            error_code=AGENT_REPORTED_ERROR_CODES[outcome],
+            from_status=from_status,
+        )
+
     # Called by the runner's sys_scheduled_run_report tool.
     @timers.post("/sessions/{session_id}/scheduled-run-outcome", include_in_schema=False)
     async def report_scheduled_run_outcome(
@@ -5309,12 +5362,14 @@ def create_scheduled_tasks_router(
         """Record the outcome the session's running scheduled run reports.
 
         The run's end then saves it as failed with this reason, so it shows in the Inbox.
-        Reports aren't supported for a run that continues a session: that run ends
-        when its prompt is delivered, before its agent can report.
+        A run that continues a session was saved as succeeded once its prompt was
+        delivered, so its agent's report fails it there and then, until its turn's
+        outcome is recorded.
 
         :returns: ``{"recorded": true, "run_id": ...}``, or ``{"recorded": false,
-            "reason": ...}`` with ``"continued_session_not_supported"`` for such a
-            run, else ``"no_running_run"`` outside a scheduled run.
+            "reason": ...}`` with ``"continued_session_not_supported"`` for a continuing
+            run whose prompt is still going in, else ``"no_running_run"`` outside a
+            scheduled run.
         """
         label_keys = (SCHEDULED_TASK_RUN_LABEL_KEY, SCHEDULED_TASK_INITIAL_RUN_LABEL_KEY)
         _, conv = await _timer_session(request, session_id, label_keys=label_keys)
@@ -5327,7 +5382,11 @@ def create_scheduled_tasks_router(
             if last_run is not None and await asyncio.to_thread(
                 _continues_session, last_run, conv
             ):
-                return unsupported
+                failed = await asyncio.to_thread(
+                    _fail_continued_run, last_run, conv, body.outcome, body.reason.strip()
+                )
+                if failed is not None:
+                    return {"recorded": True, "run_id": failed.id}
             return {"recorded": False, "reason": "no_running_run"}
         if await asyncio.to_thread(_continues_session, run, conv):
             return unsupported

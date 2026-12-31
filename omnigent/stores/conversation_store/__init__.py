@@ -1175,6 +1175,20 @@ class ConversationStore(ABC):
         """Page the sessions assigned to a host, including not-yet-launched sessions."""
         return []
 
+    def list_host_open_recovery_ids(
+        self,
+        host_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 32,
+    ) -> list[str]:
+        """Page the host's sessions whose interrupted turn still awaits its resume.
+
+        A store without a cheaper index falls back to the full host listing, which
+        keeps the caller correct at the cost of its ordering benefit.
+        """
+        return self.list_host_conversation_ids(host_id, after=after, limit=limit)
+
     def count_active_sessions_by_host(self, host_ids: Collection[str]) -> dict[str, int]:  # noqa: ARG002
         """Count each host's running or waiting sessions; a store without them reports none."""
         return {}
@@ -1285,6 +1299,21 @@ class ConversationStore(ABC):
         :returns: The started task.
         """
         return asyncio.create_task(coroutine, name=name)
+
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        """Whether a session on *project_id* not carrying the label *exclude* (key, value)
+        was updated at or after *since*.
+
+        A store that can't tell answers ``True``, so the caller acts rather than skips.
+
+        :param project_id: The project's id, e.g. ``"proj_abc123"``.
+        :param since: Unix epoch seconds.
+        :param exclude: A label key and value that marks sessions not to count.
+        """
+        del project_id, since, exclude
+        return True
 
     @abstractmethod
     def create_conversation(

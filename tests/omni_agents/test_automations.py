@@ -21,6 +21,8 @@ from omnigent.omni_agents.automations import (
     AGENT_RUN_MATCH,
     MATCH_TRIGGER_PREFIX,
     RESOLVING_CLAIM_STALE_S,
+    TURN_FAILED_ERROR_CODE,
+    TURN_FAILED_REASON,
     AgentOutcome,
     OutcomeSweep,
     agent_run_brief,
@@ -58,7 +60,10 @@ from omnigent.server.scheduled.session_triggers import (
     TICKET_EVENT_TYPES,
     SessionEvent,
 )
-from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
+from omnigent.stores.conversation_store import (
+    SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY,
+    SCHEDULED_TASK_RUN_LABEL_KEY,
+)
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
@@ -638,15 +643,20 @@ def test_a_person_turn_that_runs_out_of_budget_leaves_the_run_alone(
     assert _outcome(store, conversation_id, run.id) == {}
 
 
-def test_a_failure_that_isnt_the_budget_leaves_a_continued_run_unrecorded(
-    db_uri: str, factory_app: Any, agent_project: Any
-) -> None:
-    store = SqlAlchemyConversationStore(db_uri)
-    tasks = _BudgetTaskStore()
-    conversation_id = _automation_session(db_uri)
-    run = _run(conversation_id)
-    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
-    hook = turn_ended_hook(
+def _failed_turn_hook(
+    store: SqlAlchemyConversationStore,
+    tasks: _BudgetTaskStore,
+    factory_app: Any,
+    agent_project: Any,
+    run: ScheduledTaskRun,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    # A failed turn waits for a reply that may still be on its way; these sessions have
+    # theirs already, so the wait is cut short.
+    monkeypatch.setattr(automations, "_TRANSCRIPT_WAIT_S", 0.2)
+    assert run.conversation_id is not None
+    store.set_labels(run.conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    return turn_ended_hook(
         get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id),
         get_run=lambda _: run,
         conversation_store=store,
@@ -654,7 +664,172 @@ def test_a_failure_that_isnt_the_budget_leaves_a_continued_run_unrecorded(
         task_store=tasks,
     )
 
+
+def test_a_continued_run_whose_turn_failed_fails_with_a_plain_reason(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Marked succeeded when its prompt was delivered, a run whose turn then failed never
+    answered, so it fails saying so rather than staying succeeded with no outcome."""
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    thread_id = _owner_thread(db_uri, agent_project)
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
     hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == [(run.id, "failed", TURN_FAILED_ERROR_CODE, "succeeded")]
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: TURN_FAILED_REASON
+    }
+    assert len(_budget_notices(db_uri, thread_id)) == 1
+    # A second failed edge for the same run changes nothing.
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+    assert len(tasks.updates) == 1
+
+
+def test_a_failed_turn_that_answered_records_its_outcome(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "Checked the queue.\n\nOUTCOME: Nothing new.")
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == []
+    assert _outcome(store, conversation_id, run.id) == {
+        outcome_label_keys(run.id)[0]: "Nothing new. No task"
+    }
+
+
+def test_a_failed_turn_its_cost_budget_stopped_fails_at_its_cap(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deny names the run, so a turn that errored after its cost budget denied a call
+    is recorded at the cap, not as one that checked nothing."""
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", "I can't spend more on this run.")
+    run = _run(conversation_id)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY: run.id})
+    monkeypatch.setattr(automations, "_TRANSCRIPT_WAIT_S", 0.2)
+    store.set_labels(conversation_id, {SCHEDULED_TASK_RUN_LABEL_KEY: run.id})
+    hook = turn_ended_hook(
+        get_task=lambda _: _task(user_id=ALICE, project_id=agent_project.id, max_cost_usd=2.0),
+        get_run=lambda _: run,
+        conversation_store=store,
+        factory_getter=lambda: factory_app.state.factory,
+        task_store=tasks,
+    )
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert [code for _, _, code, _ in tasks.updates] == [automations.COST_CAP_ERROR_CODE]
+    outcome = _outcome(store, conversation_id, run.id)[outcome_label_keys(run.id)[0]]
+    assert outcome.startswith("Stopped at its $2.00 cost budget.")
+
+
+def test_a_failed_turn_whose_model_budget_ran_out_stops_for_the_budget(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "assistant", BUDGET_LINE)
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == [(run.id, "failed", "budget_exhausted", "succeeded")]
+
+
+def test_a_failed_edge_while_the_session_still_runs_leaves_the_run_alone(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    store.set_session_live_status(conversation_id, "running")
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == []
+    assert _outcome(store, conversation_id, run.id) == {}
+    # Its claim is released, so the turn's own end can still record it.
+    assert store.get_labels(conversation_id, (outcome_label_keys(run.id)[2],)) == {}
+
+
+def test_a_failed_turn_leaves_a_run_another_recorder_has_claimed(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    resolving_key = outcome_label_keys(run.id)[2]
+    store.set_labels(conversation_id, {resolving_key: str(int(time.time()))})
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert tasks.updates == []
+    assert _outcome(store, conversation_id, run.id) == {}
+
+
+def test_a_failed_turn_whose_run_isnt_flipped_records_no_outcome(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that something else already ended keeps its own status and no false outcome."""
+
+    class _AlreadyEnded(_BudgetTaskStore):
+        def update_run(self, run_id: str, **kwargs: Any) -> object | None:
+            super().update_run(run_id, **kwargs)
+            return None
+
+        def get_run(self, run_id: str) -> ScheduledTaskRun | None:
+            return None
+
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _AlreadyEnded()
+    conversation_id = _automation_session(db_uri)
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
+
+    assert _outcome(store, conversation_id, run.id) == {}
+    assert store.get_labels(conversation_id, (outcome_label_keys(run.id)[2],)) == {}
+
+
+def test_a_persons_own_failed_turn_leaves_a_continued_run_unrecorded(
+    db_uri: str, factory_app: Any, agent_project: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqlAlchemyConversationStore(db_uri)
+    tasks = _BudgetTaskStore()
+    conversation_id = _automation_session(db_uri)
+    _say(db_uri, conversation_id, "user", "What did you find?")
+    run = _run(conversation_id)
+    hook = _failed_turn_hook(store, tasks, factory_app, agent_project, run, monkeypatch)
+
+    hook(conversation_id, "failed", "runner_disconnected")
+    _join_outcomes(run.id)
 
     assert tasks.updates == []
     assert _outcome(store, conversation_id, run.id) == {}
@@ -1898,8 +2073,6 @@ def test_a_run_that_could_not_do_its_job_is_told_to_report_it_as_failed() -> Non
     assert brief.index("sys_scheduled_run_report") < brief.index("Finish your final reply")
     # Native runs get the tool without the brief having to load it.
     assert "sys_scheduled_run_report" in UNPROMPTED_OMNIGENT_TOOLS
-    # A run that continues a session is saved once its prompt is in; it can't report.
-    assert "sys_scheduled_run_report" not in agent_run_brief(_task(), can_report=False)
 
 
 def test_a_task_without_a_thread_adds_to_the_open_task_with_its_title(
@@ -2325,6 +2498,125 @@ def test_a_run_after_only_failed_runs_treats_everything_as_unreported(db_uri: st
     )
     note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, None)
     assert note is not None and "treat everything you find as not yet reported" in note
+
+
+def _sweep_after_outage(
+    db_uri: str, *, succeeded_at: int | None, outage_from: int, failed_runs: int
+) -> tuple[SqlAlchemyScheduledTaskStore, ScheduledTask, str]:
+    """A sweep that succeeded at *succeeded_at*, then failed *failed_runs* times, each
+    occurrence and its startup retry, from *outage_from*, then fires a new run."""
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex,
+        "Find work from connected sources",
+        "Sweep the sources.",
+        "FREQ=MINUTELY;INTERVAL=15",
+        ALICE,
+        uuid.uuid4().hex,
+        "UTC",
+    )
+    if succeeded_at is not None:
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "succeeded",
+            scheduled_at=succeeded_at,
+            fired_at=succeeded_at,
+            finished_at=succeeded_at + 120,
+            conversation_id=_conversation_with_reply(db_uri, "OUTCOME: Nothing new."),
+        )
+    for index in range(failed_runs):
+        at = outage_from + index * 450
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "failed",
+            scheduled_at=at,
+            fired_at=at,
+            finished_at=at + 180,
+            error_code="no_first_output" if index % 2 else "startup_expired",
+            conversation_id=_conversation_with_reply(db_uri, None) if index % 2 else None,
+        )
+    current = uuid.uuid4().hex
+    tasks.create_run(
+        current, task.id, "running", scheduled_at=outage_from + failed_runs * 450 + 900
+    )
+    return tasks, task, current
+
+
+def test_a_run_after_an_outage_covers_everything_since_the_last_successful_run(
+    db_uri: str,
+) -> None:
+    """Failed runs checked nothing, so however many there were, the window starts at the
+    last success, not at the previous fire."""
+    # 2026-12-30 14:45 UTC, then failures from 15:00 to past 17:30.
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=1798641900, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert note.startswith(
+        "This automation's previous run started 2026-12-30 14:45 UTC and finished "
+        '2026-12-30 14:47 UTC, so "since the previous run" means since 2026-12-30 14:45 UTC.'
+    ), note
+
+
+def test_a_run_whose_last_success_is_over_a_day_old_looks_back_only_a_day(
+    db_uri: str,
+) -> None:
+    # Succeeded at 2026-12-29 08:00 UTC; the new run is scheduled at 2026-12-30 18:15 UTC.
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=1798531200, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert "2026-12-29 08:00 UTC" not in note
+    assert "in the last 24 hours" in note and "back to 2026-12-29 18:15 UTC" in note, note
+    assert "treat everything you find as not yet reported" in note
+
+
+def test_a_run_with_no_successful_run_keeps_the_no_baseline_note(db_uri: str) -> None:
+    tasks, task, current = _sweep_after_outage(
+        db_uri, succeeded_at=None, outage_from=1798642800, failed_runs=24
+    )
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note == automations._NO_SUCCEEDED_RUN_NOTE
+
+
+@pytest.mark.parametrize(
+    ("rrule", "gap_s", "started"),
+    [
+        # A weekly task whose runs all succeed: last week's run is the baseline.
+        ("FREQ=WEEKLY", 7 * 24 * 60 * 60, "2026-12-23 18:15 UTC"),
+        # A daily task across a clock change, 25 hours after yesterday's run.
+        ("FREQ=DAILY", 25 * 60 * 60, "2026-12-29 17:15 UTC"),
+    ],
+)
+def test_a_healthy_success_over_a_day_old_is_still_the_baseline(
+    db_uri: str, rrule: str, gap_s: int, started: str
+) -> None:
+    tasks = SqlAlchemyScheduledTaskStore(db_uri)
+    task = tasks.create(
+        uuid.uuid4().hex, "Chat watch", "Watch the chat.", rrule, ALICE, uuid.uuid4().hex, "UTC"
+    )
+    now = 1798654500  # 2026-12-30 18:15 UTC
+    for back in (2, 1):
+        at = now - back * gap_s
+        tasks.create_run(
+            uuid.uuid4().hex,
+            task.id,
+            "succeeded",
+            scheduled_at=at,
+            fired_at=at,
+            finished_at=at + 120,
+            conversation_id=_conversation_with_reply(db_uri, "MATCH: the review on #12"),
+        )
+    current = uuid.uuid4().hex
+    tasks.create_run(current, task.id, "running", scheduled_at=now)
+    note = previous_run_note(tasks, SqlAlchemyConversationStore(db_uri), task, current)
+    assert note is not None
+    assert note.startswith(f"This automation's previous run started {started} and"), note
+    assert "  > MATCH: the review on #12\n" in note
 
 
 def test_a_sweep_in_its_own_session_lists_each_source_item_to_run_on_its_own(

@@ -372,6 +372,7 @@ class ScheduledTaskStore(ABC):
         after: tuple[int, str] | None = None,
         limit: int = 50,
         exclude_agent_ids: frozenset[str] = frozenset(),
+        include_host_busy: bool = False,
     ) -> tuple[builtins.list[AutomationFailure], tuple[int, str] | None]:
         """Page owned tasks and return their latest failures without a session.
 
@@ -382,6 +383,7 @@ class ScheduledTaskStore(ABC):
         Tasks bound to ``exclude_agent_ids`` are left out.
         """
         del owner_user_id, generation, check_generation, after, limit, exclude_agent_ids
+        del include_host_busy
         return [], None
 
     def list_for_agent(
@@ -790,6 +792,7 @@ class ScheduledTaskStore(ABC):
         error: str | None = None,
         error_code: str | None = None,
         from_status: str = "running",
+        retry_host_busy: bool = False,
     ) -> ScheduledTaskRun | None:
         """
         Transition a run in status *from_status* to a terminal status.
@@ -811,6 +814,10 @@ class ScheduledTaskStore(ABC):
         :param from_status: The status the run must be in. A continued session's
             run is already ``succeeded`` once its prompt is delivered, so a budget
             refusal of its turn flips it from there.
+        :param retry_host_busy: The host was too busy to finish checking the agent's
+            settings before the prompt was sent (``harness_check_timed_out``). Retry
+            the run in the same write: the first try's retry is free, and later
+            tries follow the task's ``max_retries``.
         :returns: The updated :class:`ScheduledTaskRun` if a run in *from_status*
             was transitioned; ``None`` if no matching run existed (not found, or
             not in *from_status*).

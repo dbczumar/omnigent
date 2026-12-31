@@ -12632,21 +12632,23 @@ async def _auto_create_claude_terminal(
     terminal_metadata = terminal_payload.get("metadata")
     if not isinstance(terminal_metadata, dict):
         terminal_metadata = {}
+    launch_timings = timings.attributes()
     _logger.info(
         "Claude terminal tmux launch returned: session=%s terminal_id=%s running=%s "
-        "tmux_socket=%s tmux_target=%s elapsed_ms=%.0f",
+        "tmux_socket=%s tmux_target=%s elapsed_ms=%.0f %s",
         session_id,
         terminal_payload.get("id"),
         terminal_metadata.get("running"),
         terminal_metadata.get("tmux_socket"),
         terminal_metadata.get("tmux_target"),
         (time.monotonic() - started_at) * 1000,
+        StageTimings.summary(launch_timings),
         # Stage split of this launch, to find which step dominates startup.
         extra=debug_event(
             "claude_terminal_launched",
             session_id=session_id,
             terminal_id=terminal_payload.get("id"),
-            **timings.attributes(),
+            **launch_timings,
         ),
     )
 

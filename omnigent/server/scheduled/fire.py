@@ -111,7 +111,11 @@ from omnigent.native.permission_modes import (
     genie_session_permission_mode,
 )
 from omnigent.omni_agents import automations as omni_agent_automations
-from omnigent.omni_agents.launch_defaults import note_model_unresponsive
+from omnigent.omni_agents.launch_defaults import (
+    budget_refused_at,
+    note_model_unresponsive,
+)
+from omnigent.runner.launch_failure import budget_exhausted_message
 from omnigent.scheduled_context import current_scheduled_run
 from omnigent.server.auth import (
     LEVEL_EDIT,
@@ -1894,10 +1898,7 @@ async def _continue_session(
         host_registry=deps.host_registry,
     )
     # A run as an agent ends with the outcome line its run history shows.
-    # This run is saved once its prompt is in, so it can't report a job it couldn't do.
-    omni_agent_automations.note_agent_run(
-        await _continued_agent_project(deps, task), task, can_report=False
-    )
+    omni_agent_automations.note_agent_run(await _continued_agent_project(deps, task), task)
     if is_trigger_automation(task):
         # The prompt starts the check; the session's turn is what keeps the automation
         # "checking" until it ends, so the session is registered before the prompt goes in.
@@ -3055,9 +3056,42 @@ async def _resolve_agent_folder(deps: FireDeps, host_id: str, folder: str) -> st
             host_registry=deps.host_registry, host_conn=host_conn, folder=folder
         )
     except ValueError as exc:
+        retry_conn = await _reconnected_host(deps, host_id, host_conn)
+        if retry_conn is None:
+            raise _CannotLaunchScheduledFire(
+                str(exc), error_code="default_workspace_unresolved"
+            ) from exc
+    try:
+        return await materialize_agent_folder(
+            host_registry=deps.host_registry, host_conn=retry_conn, folder=folder
+        )
+    except ValueError as exc:
         raise _CannotLaunchScheduledFire(
             str(exc), error_code="default_workspace_unresolved"
         ) from exc
+
+
+# How long a fire whose host dropped mid-request waits for it to reconnect. Hosts and the
+# app restart for updates, and are back within seconds.
+_HOST_RECONNECT_WAIT_S = 30.0
+
+
+async def _reconnected_host(deps: FireDeps, host_id: str, lost: Any) -> Any | None:
+    """The host's new connection, when *lost* dropped and the host came back in time.
+
+    :returns: ``None`` when *lost* is still the host's connection, so the failure was the
+        host's own answer, or when the host isn't back within ``_HOST_RECONNECT_WAIT_S``.
+    """
+    from omnigent.server.routes._sessions.orchestration import _wait_for_host_reconnect
+
+    registry = deps.host_registry
+    if registry is None or registry.get(host_id) is lost:
+        return None
+    _logger.info("Host %s dropped during a scheduled run's workspace check; waiting", host_id)
+    back = await _wait_for_host_reconnect(
+        host_id, registry, None, runner_id=None, timeout_s=_HOST_RECONNECT_WAIT_S
+    )
+    return back if back is not lost else None
 
 
 async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:
@@ -3094,10 +3128,23 @@ async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:
             path=_DEFAULT_WORKSPACE,
         )
     except WorkspaceValidationError as exc:
-        raise _CannotLaunchScheduledFire(
-            f"could not resolve a default workspace on host {host_id!r}: {exc}",
-            error_code="default_workspace_unresolved",
-        ) from exc
+        retry_conn = await _reconnected_host(deps, host_id, host_conn)
+        if retry_conn is None:
+            raise _CannotLaunchScheduledFire(
+                f"could not resolve a default workspace on host {host_id!r}: {exc}",
+                error_code="default_workspace_unresolved",
+            ) from exc
+        try:
+            stat = await _ask_host_stat(
+                host_registry=deps.host_registry,
+                host_conn=retry_conn,
+                path=_DEFAULT_WORKSPACE,
+            )
+        except WorkspaceValidationError as retry_exc:
+            raise _CannotLaunchScheduledFire(
+                f"could not resolve a default workspace on host {host_id!r}: {retry_exc}",
+                error_code="default_workspace_unresolved",
+            ) from retry_exc
     canonical = stat.get("canonical_path")
     if not stat.get("exists") or not isinstance(canonical, str):
         raise _CannotLaunchScheduledFire(
@@ -3203,14 +3250,15 @@ async def _unpinned_run_model(
     """The model to pin an unpinned run to, or ``None`` to leave it unpinned.
 
     A run starts on the model a new session would, so it is pinned only when that
-    model is known out of budget or unresponsive on its host. Nothing recorded for
-    the host means no host round-trip.
+    model is known out of budget or unresponsive on its host, or its agent's sessions
+    were just refused on it for budget. Nothing recorded means no host round-trip.
 
     :param agent_model: The agent spec's ``executor.model``, which an unpinned run
         starts on unless the conversation pins another.
     """
     from omnigent.harness_aliases import canonicalize_harness
     from omnigent.omni_agents.launch_defaults import (
+        agent_spent_models,
         answered_model,
         default_model,
         is_model_spent,
@@ -3225,7 +3273,8 @@ async def _unpinned_run_model(
     if host_conn is None:
         return None
     canonical = canonicalize_harness(harness) or harness
-    skip = skipped_models(task.host_id, canonical)
+    spent_by_agent = agent_spent_models(project.id if project else None)
+    skip = skipped_models(task.host_id, canonical) | spent_by_agent
     if not skip:
         return None
     base_options = host_model_options(
@@ -3260,7 +3309,12 @@ async def _unpinned_run_model(
         saved_model if saved_model and not is_model_spent(rows, saved_model, skip) else None
     )
     return await default_model(
-        canonical, options, host_id=task.host_id, proven=proven, saved=working_saved
+        canonical,
+        options,
+        host_id=task.host_id,
+        proven=proven,
+        saved=working_saved,
+        avoid=spent_by_agent,
     )
 
 
@@ -5231,6 +5285,7 @@ FIRST_OUTPUT_TIMEOUT_S = 180.0
 #: How often a first-output watch looks at its session.
 FIRST_OUTPUT_CHECK_INTERVAL_S = 5.0
 _NO_FIRST_OUTPUT_ERROR_CODE = "no_first_output"
+_BUDGET_EXHAUSTED_ERROR_CODE = "budget_exhausted"
 # Strong references to in-flight watches, as _PENDING_FIRES does for fires.
 # custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
 _FIRST_OUTPUT_WATCHES: set[asyncio.Task[None]] = set()
@@ -5328,6 +5383,22 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
     error = (
         f"{model or 'its model'} didn't respond within {minutes} minutes, so the run was stopped."
     )
+    error_code = _NO_FIRST_OUTPUT_ERROR_CODE
+    names = {conv.model_override, conv.reported_model} - {None}
+    # The pick, not the reported model: the pane can still report the model it moved off.
+    refused_at = budget_refused_at(conv.host_id, harness, conv.project_id, conv.model_override)
+    if refused_at is not None:
+        try:
+            run = await asyncio.to_thread(deps.scheduled_task_store.get_run, run_id)
+        except Exception:
+            _logger.warning("scheduled run %s: could not read the run", run_id, exc_info=True)
+            run = None
+        fired_at = run.fired_at if run is not None else None
+        # A mark older than the run says nothing about why this run went silent.
+        if fired_at is None or refused_at >= fired_at:
+            # A model out of budget can leave its turn retrying without output.
+            error = budget_exhausted_message(conv.model_override, None)
+            error_code = _BUDGET_EXHAUSTED_ERROR_CODE
     _logger.warning(
         "scheduled run %s: no output within %s seconds on session %s",
         run_id,
@@ -5341,7 +5412,7 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
             status="failed",
             finished_at=int(time.time()),
             error=error,
-            error_code=_NO_FIRST_OUTPUT_ERROR_CODE,
+            error_code=error_code,
         )
     except Exception:
         _logger.exception("scheduled run %s: could not fail the run", run_id)
@@ -5353,14 +5424,14 @@ async def _fail_without_first_output(deps: FireDeps, run_id: str, conversation_i
     try:
         await _persist_session_status_error_labels(
             conversation_id,
-            ErrorDetail(code=_NO_FIRST_OUTPUT_ERROR_CODE, message=error),
+            ErrorDetail(code=error_code, message=error),
             deps.conversation_store,
             owner_runner_id=conv.runner_id,
         )
     except Exception:
         _logger.exception("scheduled run %s: could not record the session's error", run_id)
     # The pick may be an alias of the reported model; skip whichever names it.
-    for name in {conv.model_override, conv.reported_model} - {None}:
+    for name in names:
         note_model_unresponsive(conv.host_id, harness, name)
 
 

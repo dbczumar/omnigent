@@ -26,6 +26,7 @@ from omnigent.factory.ticket_store import (
     Ticket,
     TicketRef,
 )
+from omnigent.factory.tickets import completed_at
 from omnigent.omni_agents.failure_watch import STUCK_LABEL, FailureWatch
 from omnigent.omni_agents.hand_off_link import (
     HAND_OFF_TASK_LABEL,
@@ -546,6 +547,33 @@ async def test_the_receiver_finishing_marks_the_chats_ticket_done(
     assert "AGENT_RESULT" in report and "Ship the fixes" in report
     assert finished.latest_update == "Builder finished it: Ship the fixes"
     assert WAITING_LABEL not in _labels(db_uri, omni_id, hand.sender.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_the_chats_ticket_closed_by_its_receiver_gets_a_completion_date(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    cancel: bool,
+) -> None:
+    client = client_for("factory")
+    factory = client._transport.app.state.factory
+    omni_id, builder_id = await _boards(client, db_uri)
+    hand = _hand_off(db_uri, omni_id, builder_id)
+    await _watch(factory, db_uri, hand.sender.created_at + 60).check_once()
+    ends = _stages(db_uri, builder_id).end_stages
+    end = next(stage for stage in ends if (stage.outcome == CANCELLED) == cancel)
+    SqlAlchemyProjectTicketStore(db_uri).update_ticket(
+        builder_id, hand.receiver.id, actor=EventActor(user_id=ALICE), stage_id=end.id
+    )
+
+    _receiver_moved(factory, db_uri, builder_id, hand.receiver.id)
+
+    closed = SqlAlchemyProjectTicketStore(db_uri).get_ticket(omni_id, hand.sender.id)
+    assert closed is not None
+    stages = _stages(db_uri, omni_id)
+    assert stages.get(closed.stage_id).is_complete
+    assert completed_at(factory, closed, stages) is not None
 
 
 @pytest.mark.asyncio

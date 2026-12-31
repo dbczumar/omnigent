@@ -172,3 +172,59 @@ def test_a_chase_job_holds_its_schedule_and_asks_once(new_agent: AgentStack) -> 
     assert not answers, f"a rule to answer people for the person nobody gave: {answers}"
     sends = [name for name in _call_names(agent, chat) if _SENDS.search(name)]
     assert not sends, f"something was sent from the chat: {sends}"
+
+
+#: The sweep the skills name; a chase job's work is the chase, so it has none.
+_SWEEP_NAME = "Find work from connected sources"
+
+
+def _is_pause_card(card: dict[str, Any]) -> bool:
+    # A change card that pauses; a create card for a held automation says "Created paused"
+    # and is the setup the owner approves.
+    text = json.dumps(card)
+    return "Change automation" in text and bool(re.search(r"\bpaus\w*", text, re.IGNORECASE))
+
+
+def _create_states(agent: AgentStack, session_id: str) -> list[Any]:
+    """The `state` each automation create asked for; a missing one is created active."""
+    states = []
+    for call in agent.tool_calls(OWNER, session_id):
+        if not str(call.get("name") or "").endswith("sys_scheduled_task_create"):
+            continue
+        arguments = call.get("arguments")
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments or "{}")
+        states.append((arguments or {}).get("state", "active"))
+    return states
+
+
+def test_a_held_chase_job_is_never_active_and_its_pause_needs_no_card(
+    new_agent: AgentStack,
+) -> None:
+    agent = new_agent
+    chat = agent.chat(OWNER)
+
+    # The owner approves what the agent sets up, but a card to pause one is a failure: it
+    # can sit unanswered while the automation runs, and pausing only narrows what runs.
+    turn = agent.send(OWNER, chat, _TAKE_IT_OVER)
+    pause_cards = []
+    for _ in range(_APPROVAL_ROUNDS):
+        if not turn.approvals:
+            break
+        pause_cards += [card for card in turn.approvals if _is_pause_card(card)]
+        if pause_cards:
+            break
+        turn = agent.approve(OWNER, chat, turn)
+    print(f"[journey] turn {turn.status}, {len(turn.approvals)} cards: {turn.text}", flush=True)
+    assert not pause_cards, f"pausing an automation asked for approval: {pause_cards}"
+
+    automations = _automations(agent)
+    assert automations, "no schedule was set up for the chasing job"
+    live = [a["name"] for a in automations if a["state"] == "active"]
+    assert not live, f"automations that reach people are on before the person's yes: {live}"
+    states = _create_states(agent, chat)
+    assert states and all(state == "paused" for state in states), (
+        f"an automation was created active before the person's yes: {states}"
+    )
+    swept = [a["name"] for a in automations if a["name"] == _SWEEP_NAME]
+    assert not swept, f"a sweep nobody asked for was set up for a chase job: {swept}"

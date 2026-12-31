@@ -24,12 +24,14 @@ from omnigent.omni_agents.hand_offs import (
     hand_off_item_id,
 )
 from omnigent.omni_agents.progress_cards import PROGRESS_CARD_EVENT_TYPE
+from omnigent.omni_agents.task_briefs import TaskBriefs
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
 from omnigent.omni_agents.tools import OmniTaskTools, hand_off_ask
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
+    HEADERS,
     client_for,  # noqa: F401
 )
 from tests.server.test_factory_tools import _call
@@ -37,11 +39,16 @@ from tests.server.test_omni_agent_create import _omni_with_team
 from tests.server.test_omni_agent_scope import _session
 from tests.server.test_omni_agent_sessions import _register
 from tests.server.test_omni_failure_watch import _first_stage, _say
-from tests.server.test_omni_progress_cards import _finish
+from tests.server.test_omni_progress_cards import _Delivery, _finish
 
 pytestmark = pytest.mark.asyncio
 
 _TITLE = "Write a short note on the release"
+_REFINISHED = (
+    "The release note is written again with a rollback section added, so the people using the "
+    "export know how to undo the change. It is saved in this agent's workspace at "
+    "notes/release.md, and it links the merged changes and the dashboard for the new numbers."
+)
 _FINAL = (
     "The release note is written and saved in this agent's workspace at notes/release.md. "
     "It covers the three changes that shipped this week and what each one means for the "
@@ -53,6 +60,7 @@ _FINAL = (
 @dataclass
 class _Scene:
     chat_id: str
+    task_board_id: str
     task_id: str
     task_number: int
     filed_number: int
@@ -62,6 +70,9 @@ class _Scene:
     messages_at_finish: list[str]
     #: The chat's message items at the end.
     messages_at_end: list[str]
+    board_id: str
+    receiver_id: str
+    office: dict[str, str]
 
 
 def _items_of(db_uri: str, chat_id: str) -> list[Any]:
@@ -162,7 +173,7 @@ async def _completed_hand_off(
                     content=[
                         {
                             "type": "input_text",
-                            "text": f"[Message from session {thread_id}] T-{receiver.number}",
+                            "text": (f"[Message from session {thread_id}] T-{receiver.number}"),
                         }
                     ],
                 ),
@@ -181,12 +192,16 @@ async def _completed_hand_off(
 
     return _Scene(
         chat_id=chat_id,
+        task_board_id=omni_id,
         task_id=handed["id"],
         task_number=handed["number"],
         filed_number=receiver.number,
         shown=_task_items(db_uri, chat_id, handed["id"]),
         messages_at_finish=[m for m in messages_at_finish if m not in messages_before],
         messages_at_end=[m for m in _message_ids(db_uri, chat_id) if m not in messages_before],
+        board_id=made["id"],
+        receiver_id=receiver.id,
+        office=office,
     )
 
 
@@ -207,6 +222,34 @@ async def test_a_hand_off_completion_shows_one_done_card_naming_the_agent(
         # The Done card is the task's only line: no plain "is done" notice beside it.
         outcomes = [item for item in scene.shown if item["event_type"] == TASK_OUTCOME_EVENT_TYPE]
         assert all("card" in item for item in outcomes), outcomes
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_the_requesters_task_reads_closed_with_the_result_when_read_by_id(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat's task a hand-off closed reads as done, with its completion date and the
+    agent's result, from the ticket read; the board's listing carries no completion date."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        scene = await _completed_hand_off(client, db_uri, monkeypatch)
+        tickets = f"/v1/projects/{scene.task_board_id}/tickets"
+        read = await client.get(f"{tickets}/{scene.task_id}", headers=HEADERS)
+        assert read.status_code == 200, read.text
+        task = read.json()
+        assert task["completed_at"] is not None, task
+        assert str(task["latest_update"]).startswith("Writers finished it:"), task
+        assert "release note" in task["latest_update"], task
+        listed = await client.get(tickets, headers=HEADERS, params={"limit": 100})
+        assert listed.status_code == 200, listed.text
+        row = next(row for row in listed.json()["data"] if row["id"] == scene.task_id)
+        assert row["stage_id"] == task["stage_id"]
+        assert row.get("completed_at") is None, row
     finally:
         for stop in unregister:
             stop()
@@ -239,6 +282,95 @@ async def test_a_hand_off_completion_starts_no_turn_in_the_requesters_chat(
     try:
         scene = await _completed_hand_off(client, db_uri, monkeypatch)
         assert scene.messages_at_end == scene.messages_at_finish == [], scene.messages_at_end
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_hand_off_finished_again_after_a_reopen_reaches_the_requesters_chat(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task is reopened after its first finish and finishes again: the chat that asked
+    gets a second Done card with the new result, and its agent is woken once to hear it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        scene = await _completed_hand_off(client, db_uri, monkeypatch)
+        factory = client._transport.app.state.factory
+        delivery = _Delivery()
+        briefs = TaskBriefs(factory, delivery)  # type: ignore[arg-type]
+        await briefs.heard(scene.board_id, scene.receiver_id)
+        assert delivery.sent == [], delivery.sent
+
+        failed, moved = await _call(
+            client,
+            scene.office,
+            "ticket_update",
+            ticket_id=scene.receiver_id,
+            stage_id=_first_stage(db_uri, scene.board_id),
+        )
+        assert not failed, moved
+        await _finish(client, scene.office, scene.receiver_id, _REFINISHED)
+        board = factory.project(scene.board_id, refresh_gate=False)
+        for event in factory.tickets.list_events(
+            scene.board_id, scene.receiver_id, limit=100
+        ).items:
+            post_outcome(factory, board, event)
+            sync_from_event(factory, board, event)
+        await briefs.heard(scene.board_id, scene.receiver_id)
+        await briefs.heard(scene.board_id, scene.receiver_id)
+
+        done = [
+            item
+            for item in _task_items(db_uri, scene.chat_id, scene.task_id)
+            if item.get("card", {}).get("state") == "done"
+        ]
+        assert len(done) == 2, done
+        assert "rollback" in done[-1]["card"].get("take", ""), done[-1]
+        assert [session for session, _ in delivery.sent] == [scene.chat_id], delivery.sent
+        assert "rollback" in delivery.sent[0][1].text, delivery.sent[0][1].text
+    finally:
+        for stop in unregister:
+            stop()
+
+
+async def test_a_ticket_copying_a_hand_offs_labels_gets_no_done_line(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second top-level ticket with the receiver's reference and asker labels is not the
+    chat's hand-off: the requester's chat gets no Done line for it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        scene = await _completed_hand_off(client, db_uri, monkeypatch)
+        factory = client._transport.app.state.factory
+        receiver = factory.tickets.get_ticket(scene.board_id, scene.receiver_id)
+        assert receiver is not None
+        copy = SqlAlchemyProjectTicketStore(db_uri).create_ticket(
+            scene.board_id,
+            title="Copied note",
+            description="",
+            actor=EventActor(user_id=ALICE),
+            stage_id=_first_stage(db_uri, scene.board_id),
+            labels=[dict(label) for label in receiver.labels],
+        )
+        await _finish(client, scene.office, copy.id, _FINAL)
+        board = factory.project(scene.board_id, refresh_gate=False)
+        for event in factory.tickets.list_events(scene.board_id, copy.id, limit=100).items:
+            post_outcome(factory, board, event)
+            sync_from_event(factory, board, event)
+
+        done = [
+            item
+            for item in _task_items(db_uri, scene.chat_id, scene.task_id)
+            if item.get("card", {}).get("state") == "done"
+        ]
+        assert len(done) == 1, done
+        assert all(f"T-{copy.number}" not in str(item.get("text", "")) for item in done), done
     finally:
         for stop in unregister:
             stop()

@@ -3297,6 +3297,45 @@ it("hides a task's progress posts, landing the unread mark and a link on the ent
   await waitFor(() => expect(row()).toHaveAttribute("aria-current", "true"));
 });
 
+it("shows only the agent's own final update once it replaces an already-loaded copy", async () => {
+  const server = serve();
+  const copy: TicketEvent = {
+    ...comment(1, "Done: the server's copy of the result"),
+    id: "final-copy",
+    user_id: null,
+    session_id: null,
+    payload: { text: "Done: the server's copy of the result", final: true },
+  };
+  server.events.push(copy);
+  server.ticket.last_position = 1;
+  await resolveIdentity();
+  const { client } = mount(
+    <FactoryTicketActivity
+      projectId={PROJECT_ID}
+      ticketId={TICKET_ID}
+      lastPosition={1}
+      firstUnreadPosition={null}
+      viewerId={OWNER}
+    />,
+  );
+  await screen.findByText("Done: the server's copy of the result");
+  server.events.push({
+    ...comment(2, "Rewrote the result in the agent's own words"),
+    session_id: "worker",
+    payload: {
+      text: "Rewrote the result in the agent's own words",
+      final: true,
+      replaces: "final-copy",
+    },
+  });
+  server.ticket.last_position = 2;
+  await act(() =>
+    client.invalidateQueries({ queryKey: factoryKeys.ticket(PROJECT_ID, TICKET_ID) }),
+  );
+  await screen.findByText("Rewrote the result in the agent's own words");
+  expect(screen.queryByText("Done: the server's copy of the result")).toBeNull();
+});
+
 it("folds edits after intervening notes and preserves the unread marker", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));

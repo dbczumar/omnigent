@@ -65,6 +65,7 @@ class Feature(StrEnum):
     ONE_TIME_AUTOMATIONS = "one_time_automations"
     AUTOMATION_RETRIES = "automation_retries"
     AUTOMATION_DEFERRED_STARTS = "automation_deferred_starts"
+    AUTOMATION_HOST_BUSY_RETRIES = "automation_host_busy_retries"
     AUTOMATION_OVERLAP_MODE = "automation_overlap_mode"
     AUTOMATION_OVERLAP_QUEUE = "automation_overlap_queue"
     AUTOMATION_POLICIES = "automation_policies"
@@ -350,6 +351,20 @@ FEATURE_DEFINITIONS: tuple[FeatureDefinition, ...] = (
         review_by_release="0.32.0",
         frontend_visible=False,
         follows=Feature.SERVING_CAPACITY,
+    ),
+    FeatureDefinition(
+        feature=Feature.AUTOMATION_HOST_BUSY_RETRIES,
+        description=(
+            "Retry an automation run a minute later when its host was too busy to finish "
+            "checking the agent's settings before the prompt was sent. The first failure's "
+            "retry doesn't use up max_retries, so it applies even when the automation has "
+            "none; later ones follow max_retries. Off, such a run fails with the host's plain "
+            "reason and isn't retried"
+        ),
+        owner="server",
+        review_by_release="0.34.0",
+        frontend_visible=False,
+        default_enabled=True,
     ),
     FeatureDefinition(
         feature=Feature.AUTOMATION_FAILURE_BACKOFF,

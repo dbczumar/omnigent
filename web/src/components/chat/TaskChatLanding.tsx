@@ -40,6 +40,8 @@ export function taskChatCard(
   const state = ticket.completed_at ? "done" : done.length === 0 ? "new" : "progress";
   const upcoming = titles(open)[0] ?? (state === "new" ? ticket.title : null);
   const questions = counted.filter((subtask) => subtask.needs_you).length;
+  const started = titles(counted.filter((subtask) => subtask.status === "in_progress"))[0];
+  const taskState = state === "done" ? "done" : subtasks?.progress?.state;
   return {
     ticketId: ticket.id,
     number: ticket.number ?? null,
@@ -52,9 +54,26 @@ export function taskChatCard(
     take: "",
     next: state === "done" ? null : upcoming,
     questions,
+    ...taskChatChange(state, counted.length, done.length, started),
+    ...(taskState ? { taskState } : {}),
     waitingOnYou: state !== "done" && (questions > 0 || askNeedsViewer(ticket.ask, viewerId)),
     postedAt: null,
   };
+}
+
+const steps = (count: number) => (count === 1 ? "1 step" : `${count} steps`);
+
+/** The head's first line: the task's latest change, as a posted card names its own. */
+function taskChatChange(
+  state: TaskProgressCardFields["state"],
+  total: number,
+  done: number,
+  started: string | undefined,
+): { change?: string } {
+  if (state === "done") return { change: "Finished the task" };
+  if (done > 0) return { change: `Finished ${steps(done)}` };
+  if (started) return { change: `Started: ${started}` };
+  return total > 0 ? { change: `Planned ${steps(total)}` } : {};
 }
 
 /** The task's card, once its ticket is read; nothing before, so no blank landing flashes. */

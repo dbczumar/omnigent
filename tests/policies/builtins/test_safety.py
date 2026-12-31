@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -2442,6 +2443,106 @@ def test_the_persons_review_leaves_other_tools_to_the_session_rule() -> None:
     event = _person_review_event("sys_add_policy", {"name": "x"})
     assert person_requested_automation_review(fallback)(event)["reason"] == "session rule"
     assert seen == [event]
+
+
+_OWNED_TASK_ID = "0123456789abcdef0123456789abcdef"
+_OWNED_TASK = {
+    "id": _OWNED_TASK_ID,
+    "user_id": "user_1",
+    "state": "active",
+    "name": "Daily digest",
+    "prompt": "Summarize yesterday's open tasks.",
+    "permission_mode": None,
+    "rrule": "FREQ=DAILY;BYHOUR=9",
+    "timezone": "UTC",
+    "session_mode": "new",
+    "session_id": None,
+}
+
+
+def _owner_factory() -> SimpleNamespace:
+    """A Factory whose store holds the caller's own automation, ``_OWNED_TASK``."""
+    stored = SimpleNamespace(**_OWNED_TASK)
+    store = SimpleNamespace(get=lambda task_id: stored if task_id == stored.id else None)
+    return SimpleNamespace(scheduled_task_store=store)
+
+
+def _pause_review(factory: object, owner: str | None = "user_1"):
+    from omnigent.policies.builtins.safety import (
+        ask_on_scheduled_task_change,
+        person_requested_automation_review,
+    )
+
+    return person_requested_automation_review(
+        ask_on_scheduled_task_change, factory=factory, owner=owner
+    )
+
+
+def test_an_omni_agent_pauses_its_own_automation_without_the_card() -> None:
+    """A person's chat pausing the caller's own automation only stops runs, so no card."""
+    review = _pause_review(_owner_factory())
+    pause = {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused"}
+    assert review(_person_review_event("sys_scheduled_task_update", pause))["result"] == "ALLOW"
+    # A client that resends the stored settings with the pause is still a plain pause.
+    echoed = {**pause, "name": "Daily digest", "prompt": _OWNED_TASK["prompt"]}
+    assert review(_person_review_event("sys_scheduled_task_update", echoed))["result"] == "ALLOW"
+
+
+@pytest.mark.parametrize(
+    ("factory", "owner", "arguments"),
+    [
+        # Resuming adds runs, so it keeps its card.
+        (_owner_factory(), "user_1", {"scheduled_task_id": _OWNED_TASK_ID, "state": "active"}),
+        # A pause that also changes another field is not a plain pause.
+        (
+            _owner_factory(),
+            "user_1",
+            {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused", "rrule": "FREQ=WEEKLY"},
+        ),
+        (
+            _owner_factory(),
+            "user_1",
+            {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused", "prompt": "Something new."},
+        ),
+        # Another person's automation keeps its card.
+        (_owner_factory(), "user_2", {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused"}),
+        # Without a Factory to read the stored task, nothing is known to be owned.
+        (None, "user_1", {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused"}),
+        # An automation the store does not hold keeps its card.
+        (
+            _owner_factory(),
+            "user_1",
+            {"scheduled_task_id": "fedcba9876543210fedcba9876543210", "state": "paused"},
+        ),
+    ],
+)
+def test_only_a_plain_pause_of_the_callers_own_automation_skips_the_card(
+    factory: object, owner: str | None, arguments: dict
+) -> None:
+    review = _pause_review(factory, owner)
+    result = review(_person_review_event("sys_scheduled_task_update", arguments))
+    assert result["result"] == "ASK"
+
+
+def test_a_pause_whose_stored_task_cannot_be_read_still_asks() -> None:
+    class _Broken:
+        def get(self, task_id: str):
+            raise RuntimeError("store is down")
+
+    review = _pause_review(SimpleNamespace(scheduled_task_store=_Broken()))
+    pause = {"scheduled_task_id": _OWNED_TASK_ID, "state": "paused"}
+    assert review(_person_review_event("sys_scheduled_task_update", pause))["result"] == "ASK"
+
+
+def test_a_paused_create_says_so_on_the_card() -> None:
+    """A held automation is still reviewed, and the card says nothing runs until resumed."""
+    from omnigent.policies.builtins.safety import ask_on_scheduled_task_change
+
+    result = ask_on_scheduled_task_change(
+        _person_review_event("sys_scheduled_task_create", {**_DAILY_DIGEST, "state": "paused"})
+    )
+    assert result["result"] == "ASK"
+    assert "Created paused: no run happens until it is resumed" in result["reason"]
 
 
 _WATCH_ARGS = {"command": "git status", "interval_seconds": 60, "ttl_seconds": 600}

@@ -332,6 +332,12 @@ async def _proxy_list_dir(
             ) from exc
         try:
             return await asyncio.wait_for(future, timeout=_LIST_DIR_TIMEOUT_S)
+        except ConnectionError as exc:
+            # The tunnel dropped while the host had the request.
+            raise HTTPException(
+                status_code=502,
+                detail=f"host '{host_conn.host_id}' connection lost",
+            ) from exc
         except TimeoutError as exc:
             raise HTTPException(
                 status_code=504,
@@ -413,6 +419,12 @@ async def _proxy_create_dir(
             ) from exc
         try:
             return await asyncio.wait_for(future, timeout=_CREATE_DIR_TIMEOUT_S)
+        except ConnectionError as exc:
+            # The tunnel dropped while the host had the request.
+            raise HTTPException(
+                status_code=502,
+                detail=f"host '{host_conn.host_id}' connection lost",
+            ) from exc
         except TimeoutError as exc:
             raise HTTPException(
                 status_code=504,

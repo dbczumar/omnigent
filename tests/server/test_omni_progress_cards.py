@@ -31,7 +31,11 @@ from omnigent.omni_agents.progress_cards import (
     sync_task_cards,
 )
 from omnigent.omni_agents.task_briefs import MARKER_KEY, TaskBriefs
-from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE, post_outcome
+from omnigent.omni_agents.task_outcomes import (
+    TASK_OUTCOME_EVENT_TYPE,
+    post_outcome,
+    task_result,
+)
 from omnigent.planes.project_records import EventActor, factory_settings
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -68,6 +72,17 @@ _SECOND_NOTE = (
     "Wrote the second note to fe6-d3-two.md. It lists the rollback steps in the order to run "
     "them, with the command for each step and where its output is kept for the on-call person."
 )
+
+
+_START_NOTE = (
+    "I've started on the first note. When it's done, I'll ask you which color the second "
+    "note should use, and I won't pick one for you."
+)
+_CLOSING_NOTE = (
+    "Both notes are written, and the rollback steps are the ones to check first. Tell me if "
+    "anything in them needs changing."
+)
+_GREETED_SECOND_NOTE = f"Thanks, Sam! {_SECOND_NOTE}"
 
 
 class _Delivery:
@@ -167,6 +182,11 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert new["card"]["state"] == "new"
         assert (new["card"]["done"], new["card"]["total"]) == (0, 2)
         assert new["card"]["next"] == "Merge the ramp to 0%"
+        # Each card leads with what changed, and its state is the task's own.
+        assert (new["card"]["change"], new["card"]["task_state"]) == (
+            "Planned 2 steps",
+            "in_progress",
+        )
         assert new["card"]["number"] == receipt["number"]
         assert isinstance(new["card"]["posted_at"], int)
         assert new["text"] == card_line(new["card"])
@@ -206,6 +226,7 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         # The part's own result, from its final update, is the card's take.
         assert progress["take"] == "The export is at 0% (merged at 11:43 AM)"
         assert progress["questions"] == 0
+        assert progress["change"] == "Finished 1 step"
         assert progress["planned"] == []
         assert len(_cards(db_uri, chat_id)) == 2
         # Heard again, it isn't posted twice.
@@ -253,6 +274,10 @@ async def test_a_task_posts_its_new_card_a_card_per_completion_and_its_done_card
         assert (done["card"]["done"], done["card"]["total"]) == (2, 2)
         assert done["card"]["finished"] == ["Check new exports skip the old queue"]
         assert done["card"]["next"] is None
+        assert (done["card"]["change"], done["card"]["task_state"]) == (
+            "Finished the task",
+            "done",
+        )
         assert done["card"]["take"]
         failed, finished = await _call(
             client,
@@ -386,7 +411,12 @@ async def test_a_question_posts_its_waiting_card_and_its_answer_marks_it_answere
         planned = cards[-1]["card"]
         assert (planned["done"], planned["total"]) == (0, 2)
         assert planned["planned"] == ["Write the notes", "Tag the release"]
-        assert cards[-1]["text"].startswith(f"T-{receipt['number']}: New, 0 of 2 done.")
+        # The task is being worked on, so the line says what happened, not "New".
+        assert planned["task_state"] == "in_progress"
+        assert planned["change"] == "Planned 2 steps"
+        assert cards[-1]["text"].startswith(
+            f"T-{receipt['number']}: 0 of 2 done. Planned 2 steps."
+        )
 
         failed, asked = await _call(
             client,
@@ -479,7 +509,8 @@ async def test_a_task_opened_in_its_own_chat_gets_its_waiting_card_there(
         )
         assert not failed, asked
         await briefs.heard(board, notes)
-        assert [entry["card"]["state"] for entry in _cards(db_uri, own_id)] == ["new", "waiting"]
+        # The task's own chat opens on its live card, so its plan gets no New card there.
+        assert [entry["card"]["state"] for entry in _cards(db_uri, own_id)] == ["waiting"]
     finally:
         for remove in unregister:
             remove()
@@ -828,6 +859,148 @@ async def test_a_done_take_is_the_agents_own_final_update_when_it_wrote_one(
             remove()
 
 
+def _closing_event(factory: Any, board: str, task: str) -> Any:
+    """The event that moved *task* to done."""
+    return next(
+        event
+        for event in factory.tickets.list_events(board, task, newest_first=True).items
+        if event.kind == "updated"
+        and (event.payload.get("changes") or {}).get("stage_id") == "done"
+    )
+
+
+async def test_a_note_the_agent_left_when_it_started_is_not_the_done_result(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a promise the agent left the person before any work started isn't appended
+    to the result of a task its parts closed: only what it said after the work is."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, started = await _call(
+            client, office, "ticket_update", ticket_id=task, comment=_START_NOTE, audience="human"
+        )
+        assert not failed, started
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _SECOND_NOTE)
+        await briefs.heard(board, second)
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, task)
+        assert ticket is not None
+        assert ticket.stage_id == "done", "the parts should have closed the task"
+        result = task_result(factory, project, ticket, "done")
+        assert _START_NOTE not in result, result
+        assert result == f"{_FIRST_NOTE}\n\n{_SECOND_NOTE}", result
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_note_the_agent_left_after_the_parts_finished_is_the_done_result(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a note the agent leaves once its parts are done still follows their results
+    in the Done result, and that the start note before the work stays out of it."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, _chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        failed, started = await _call(
+            client, office, "ticket_update", ticket_id=task, comment=_START_NOTE, audience="human"
+        )
+        assert not failed, started
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _SECOND_NOTE)
+        await briefs.heard(board, second)
+        failed, closing = await _call(
+            client,
+            office,
+            "ticket_update",
+            ticket_id=task,
+            comment=_CLOSING_NOTE,
+            audience="human",
+        )
+        assert not failed, closing
+        project = factory.project(board, refresh_gate=False)
+        ticket = factory.tickets.get_ticket(board, task)
+        assert ticket is not None
+        result = task_result(factory, project, ticket, "done")
+        assert _START_NOTE not in result, result
+        delivered = f"{_FIRST_NOTE}\n\n{_SECOND_NOTE}"
+        assert result == f"{delivered}\n\n{_CLOSING_NOTE}", result
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_part_update_opening_with_a_greeting_gives_its_delivered_sentence_as_the_take(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a part whose update opens with a greeting to the person gives the sentence
+    saying what it delivered as the Done take, not the greeting."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Write two notes")
+        factory = client._transport.app.state.factory
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        task = receipt["id"]
+        first = await _sub_task(client, office, board, task, "Write test note fe6-d3-one")
+        second = await _sub_task(client, office, board, task, "Write test note fe6-d3-two")
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        await _finish(client, office, first, _FIRST_NOTE)
+        await briefs.heard(board, first)
+        await _finish(client, office, second, _GREETED_SECOND_NOTE)
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=task, stage_id="done"
+        )
+        assert not failed, moved
+        project = factory.project(board, refresh_gate=False)
+        closed = _closing_event(factory, board, task)
+        post_outcome(factory, project, closed)
+        done = _cards(db_uri, chat_id)[-1]["card"]
+        assert done["state"] == "done"
+        assert done["take"] == (
+            "Wrote the first note to fe6-d3-one.md; Wrote the second note to fe6-d3-two.md"
+        ), done["take"]
+    finally:
+        for remove in unregister:
+            remove()
+
+
+@pytest.mark.parametrize(
+    ("update", "take"),
+    [
+        ("Thanks, Sam! Wrote the note to fe6-d3-one.md.", "Wrote the note to fe6-d3-one.md"),
+        (
+            "Thanks, Sam! Wrote the note. It has three lines.",
+            "Wrote the note",
+        ),
+    ],
+)
+def test_a_greeting_before_the_delivered_sentence_is_skipped(update: str, take: str) -> None:
+    """Guards that the delivered sentence is the take even when it's the update's last one."""
+    from omnigent.omni_agents.task_briefs import _first_sentence
+
+    assert _first_sentence(update) == take
+
+
 async def test_a_part_whose_result_lands_after_a_later_parts_card_still_gets_its_own(
     client_for: Any,  # noqa: F811
     db_uri: str,
@@ -994,6 +1167,49 @@ async def test_a_plan_that_goes_back_to_an_earlier_one_still_updates_the_new_car
         assert news[-1]["planned"] == ["Write the notes", "Tag the release"]
         await briefs.sync_cards(board, task)
         assert len(_cards(db_uri, chat_id)) == 3
+    finally:
+        for remove in unregister:
+            remove()
+
+
+async def test_a_plan_that_reads_the_same_posts_no_second_card_and_a_started_step_says_so(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    """Guards that a card is posted only for a change the person can read, and that a plan
+    whose first step is already underway says it started rather than that it's new."""
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board, chat, office, receipt = await _task_chat(client, db_uri, "Ship the release")
+        chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+        factory = client._transport.app.state.factory
+        task = receipt["id"]
+        briefs = TaskBriefs(factory, _Delivery())  # type: ignore[arg-type]
+        notes = await _sub_task(client, office, board, task, "Write the notes")
+        tag = await _sub_task(client, office, board, task, "Tag the release")
+        await briefs.sync_cards(board, task)
+        assert [card["card"]["change"] for card in _cards(db_uri, chat_id)] == ["Planned 2 steps"]
+        # The same step filed again: the plan's ids change, but nothing the card says does.
+        removed = await client.delete(
+            f"/v1/projects/{board}/tickets/{task}/children/{tag}", headers=HEADERS
+        )
+        assert removed.status_code == 200, removed.text
+        await _sub_task(client, office, board, task, "Tag the release")
+        await briefs.sync_cards(board, task)
+        assert len(_cards(db_uri, chat_id)) == 1
+
+        failed, moved = await _call(
+            client, office, "ticket_update", ticket_id=notes, stage_id="in_progress"
+        )
+        assert not failed, moved
+        project = factory.project(board, refresh_gate=False)
+        started = build_card(factory, project, factory.tickets.get_ticket(board, task), "new")
+        assert (started["change"], started["task_state"]) == (
+            "Started: Write the notes",
+            "in_progress",
+        )
+        assert "New" not in card_line(started)
     finally:
         for remove in unregister:
             remove()
@@ -1925,3 +2141,25 @@ def test_a_take_clipped_inside_a_code_span_drops_the_open_tick() -> None:
     assert take.endswith("…")
     assert "`" not in take
     assert take.startswith("Wrote the note to ww")
+
+
+def test_a_take_clipped_inside_a_file_link_drops_the_partial_link() -> None:
+    """Guards that a take clipped in the middle of a markdown link to a file it made doesn't
+    show the link's raw brackets or a cut path: the words before it stay, the link goes."""
+    lead = "Wrote the second note, " + "w" * (DONE_TAKE_MAX_CHARS - 50)
+    take = short_take(f"{lead} [fe6-two.md](/v1/projects/p/files/f/content) and more.")
+    assert take.endswith("…")
+    assert "[" not in take and "](" not in take
+    assert take.startswith("Wrote the second note, ww")
+    # A whole link before the cut is kept.
+    kept = short_take("See [a.md](/v1/x) then " + "w" * DONE_TAKE_MAX_CHARS)
+    assert "[a.md](/v1/x)" in kept
+
+
+def test_a_clipped_link_goes_whole_even_with_brackets_in_its_name_or_path() -> None:
+    """Guards that a cut through a link whose name or path holds brackets, or between its name
+    and path, still drops the whole link rather than leaving a stray bracket."""
+    assert progress_cards.closed_link("see [notes [draft].md](/v1/p") == "see"
+    assert progress_cards.closed_link("see [a.md]") == "see"
+    assert progress_cards.closed_link("see [a.md](/v1/p[1") == "see"
+    assert progress_cards.closed_link("- [x] done, a[0] kept") == "- [x] done, a[0] kept"

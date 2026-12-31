@@ -129,6 +129,7 @@ from omnigent.server.feature_flags import bounded_store_reads_enabled
 from omnigent.session_import.models import IMPORT_SOURCE_LABEL_KEY
 from omnigent.session_level_cap import FORWARDED_INPUT_CAP_LABEL
 from omnigent.session_recovery import (
+    OPEN_RECOVERY_PHASES,
     RECOVERY_LABEL_PREFIX,
     RECOVERY_NOTICE,
     SessionRecovery,
@@ -307,6 +308,10 @@ _RECOVERY_LABEL_KEYS = tuple(
 
 _SESSION_TODOS_STATE_KEY = "_omnigent_native_plan_snapshot_v1"
 _RUNNER_BINDING_LIMIT = 200
+# Open recovery labels read per window when listing a host's candidates.
+_RECOVERY_CANDIDATE_WINDOW = 500
+# Ids per host-filter query, leaving room for the workspace and host binds.
+_RECOVERY_HOST_FILTER_CHUNK = 90
 _RUNNER_HOST_LOOKUP_LIMIT = 10_000
 _RUNNER_HOST_PAGE_SIZE = 500
 
@@ -5554,6 +5559,76 @@ class SqlAlchemyConversationStore(ConversationStore):
         with self._session("list_host_conversations") as session:
             return list(session.scalars(query.order_by(SqlConversationMetadata.id).limit(limit)))
 
+    def list_host_open_recovery_ids(
+        self,
+        host_id: str,
+        *,
+        after: str | None = None,
+        limit: int = 32,
+    ) -> list[str]:
+        """
+        Page the host's sessions whose interrupted turn still awaits its resume.
+
+        The recovery phase is a label in the conversations database, while the host
+        is a metadata column, so the two are read separately: labels in windows in id
+        order, then each window's ids filtered to the host. Windows repeat until
+        *limit* matches are found or the labels run out.
+        """
+        if (
+            getattr(self.list_host_conversation_ids, "__func__", None)
+            is not SqlAlchemyConversationStore._startup_work_listing
+            and getattr(self.list_host_open_recovery_ids, "__func__", None)
+            is SqlAlchemyConversationStore._open_recovery_listing
+        ):
+            # A host listing this filter doesn't know would disagree with it.
+            return super().list_host_open_recovery_ids(host_id, after=after, limit=limit)
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        phase_key = RECOVERY_LABEL_PREFIX + "phase"
+        open_values = [json.dumps(phase) for phase in OPEN_RECOVERY_PHASES]
+        found: list[str] = []
+        cursor = after
+        while len(found) < limit:
+            with self._conv_session("list_host_open_recovery_labels") as session:
+                query = select(SqlConversationLabel.conversation_id).where(
+                    SqlConversationLabel.workspace_id == current_workspace_id(),
+                    SqlConversationLabel.key == phase_key,
+                    SqlConversationLabel.value.in_(open_values),
+                )
+                if cursor is not None:
+                    query = query.where(SqlConversationLabel.conversation_id > cursor)
+                window = list(
+                    session.scalars(
+                        query.order_by(SqlConversationLabel.conversation_id).limit(
+                            _RECOVERY_CANDIDATE_WINDOW
+                        )
+                    )
+                )
+            if not window:
+                break
+            cursor = window[-1]
+            with self._session("list_host_open_recovery_ids") as session:
+                # Chunked under D1's bind cap; the window itself is larger.
+                for start in range(0, len(window), _RECOVERY_HOST_FILTER_CHUNK):
+                    found.extend(
+                        session.scalars(
+                            select(SqlConversationMetadata.id)
+                            .where(
+                                SqlConversationMetadata.workspace_id == current_workspace_id(),
+                                SqlConversationMetadata.host_id == host_id,
+                                SqlConversationMetadata.id.in_(
+                                    window[start : start + _RECOVERY_HOST_FILTER_CHUNK]
+                                ),
+                            )
+                            .order_by(SqlConversationMetadata.id)
+                        )
+                    )
+            if len(window) < _RECOVERY_CANDIDATE_WINDOW:
+                break
+        return found[:limit]
+
+    _open_recovery_listing = list_host_open_recovery_ids
+
     # The host listing list_host_startup_work_page filters; an override or a replacement
     # of the method no longer matches it.
     _startup_work_listing = list_host_conversation_ids
@@ -9326,6 +9401,46 @@ class SqlAlchemyConversationStore(ConversationStore):
             )
 
         run_write_transaction(self._session_immediate, "set_pending_elicitation_count", write)
+
+    def project_sessions_updated_since(
+        self, project_id: str, since: int, *, exclude: tuple[str, str]
+    ) -> bool:
+        """Whether a session on *project_id* not carrying the label *exclude* was updated at
+        or after *since*. One EXISTS probe, on the project's metadata index."""
+        if self._conv_engine is not self._engine:
+            # The sessions and their labels live in another database, which this query can't
+            # join; scheduled passes then run as they did before this check.
+            return True
+        key, value = exclude
+        excluded = (
+            select(SqlConversationLabel.conversation_id)
+            .where(
+                SqlConversationLabel.workspace_id == SqlConversation.workspace_id,
+                SqlConversationLabel.conversation_id == SqlConversation.id,
+                SqlConversationLabel.key == key,
+                SqlConversationLabel.value == value,
+            )
+            .exists()
+        )
+        with self._session("select_project_sessions_updated_since") as session:
+            found = session.execute(
+                select(SqlConversation.id)
+                .join(
+                    SqlConversationMetadata,
+                    and_(
+                        SqlConversationMetadata.workspace_id == SqlConversation.workspace_id,
+                        SqlConversationMetadata.id == SqlConversation.id,
+                    ),
+                )
+                .where(
+                    SqlConversation.workspace_id == current_workspace_id(),
+                    SqlConversationMetadata.project_id == project_id,
+                    SqlConversation.updated_at >= since,
+                    ~excluded,
+                )
+                .limit(1)
+            ).first()
+        return found is not None
 
     def list_stored_waiting_session_ids(self, project_id: str, limit: int = 500) -> list[str]:
         """

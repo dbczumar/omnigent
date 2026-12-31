@@ -128,8 +128,8 @@ from omnigent.factory.stages import (
 from omnigent.factory.stall import (
     WAITING_LABEL,
     check_wait_value,
+    closing_labels,
     wait_ticket_number,
-    without_wait,
 )
 from omnigent.factory.system_actors import SYSTEM_WRITER_AGENT_IDS
 from omnigent.factory.ticket_outputs import (
@@ -1744,11 +1744,12 @@ def update_ticket(
             and settled.previous is not None
             and settled.previous.reason == QUESTION
         )
-        # A wait the closing edit sets itself is the one it means to keep.
+        # A wait or question the closing edit sets itself is the one it means to keep.
         sets_wait = any(label["key"] == WAITING_LABEL for label in added)
+        asks = any(label["key"] == NEEDS_HUMAN_LABEL for label in added)
         after = (
-            without_wait(settled.labels)
-            if moved_to is not None and moved_to.is_complete and not sets_wait
+            closing_labels(settled.labels, asks=asks, keeps_wait=sets_wait)
+            if moved_to is not None and moved_to.is_complete
             else settled.labels
         )
         labels = after if after != ticket.labels else None
@@ -1945,6 +1946,13 @@ def comment_on_ticket(
     default = _agent_default(factory, caller, audience, final=final, answering=answering)
     text = _text(text, "comment", COMMENT_MAX_CHARS)
     posted = _comment(caller, text, audience or default, final)
+    if final and caller.source_session_id is not None:
+        from omnigent.omni_agents.task_outcomes import REPLACES_KEY, final_copy_to_replace
+
+        # An agent's own words take the place of the server's copy of its task's result.
+        found = _found(factory, caller, ticket_id)
+        if (copy_id := final_copy_to_replace(factory, caller.project.id, found.id)) is not None:
+            posted[REPLACES_KEY] = copy_id
 
     # The rule-conflict answer this comment settles, set by the edit that runs once.
     decided: list[Ask] = []
@@ -2949,8 +2957,13 @@ def list_events(
             limit=_page(limit),
             newest_first=newest_first,
         )
+    from omnigent.omni_agents.task_outcomes import replaced_copies
+
+    # A copy of the result that the agent's own final update replaced isn't shown at all.
+    hidden = replaced_copies(factory, caller.project.id, page.items)
+    shown = [event for event in page.items if event.id not in hidden]
     return {
-        "data": _event_views(factory, caller, ticket, page.items),
+        "data": _event_views(factory, caller, ticket, shown),
         "next_cursor": page.next_cursor,
     }
 

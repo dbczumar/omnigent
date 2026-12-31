@@ -139,7 +139,7 @@ async def test_a_taken_over_task_routed_to_a_new_agent_tells_the_chat_once(
         )
         assert not failed, placed
         await briefs.heard(kpi, piece)
-        reference = f"T-{sent['number']}"
+        reference = '"Fix the dashboard"'
         [line] = _lines(db_uri, chat_id)
         assert line["ticket"] == sent["id"]
         assert line["text"] == f"Change of plan: KPI Dashboards is doing {reference} now."
@@ -147,6 +147,9 @@ async def test_a_taken_over_task_routed_to_a_new_agent_tells_the_chat_once(
         assert woken == chat_id
         assert request.text.startswith("[System: Change of plan]\n")
         assert line["text"] in request.text and "Don't hand it off" in request.text
+        assert "promise to report back on its task" in request.text
+        assert "end your turn with an empty reply" in request.text
+        assert "<<<CHANGE_OF_PLAN" in request.text
 
         # Heard again, from either ticket, nothing more is said.
         await briefs.heard(omni_id, sent["id"])
@@ -403,7 +406,7 @@ async def test_a_hand_off_re_assigned_on_the_board_tells_the_chat(
         tickets.update_ticket(omni_id, sent["id"], actor=EventActor(user_id=ALICE), labels=labels)
         await briefs.heard(omni_id, sent["id"])
         [line] = _lines(db_uri, chat_id)
-        assert line["text"] == f"Change of plan: Release Crew is doing T-{sent['number']} now."
+        assert line["text"] == 'Change of plan: Release Crew is doing "Ship the build" now.'
         assert len(delivery.sent) == 1
         await briefs.heard(omni_id, sent["id"])
         assert len(_lines(db_uri, chat_id)) == 1 and len(delivery.sent) == 1

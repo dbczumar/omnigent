@@ -35,8 +35,8 @@ from omnigent.factory.stages import CANCELLED, DONE, project_stages
 from omnigent.factory.stall import (
     HANDED_OFF_LABEL,
     NEEDS_HUMAN_LABEL,
+    closing_labels,
     system_event,
-    without_wait,
 )
 from omnigent.factory.sub_tasks import STUCK_LABEL, readable_level, task_ask
 from omnigent.omni_agents.hand_offs import (
@@ -157,6 +157,31 @@ def _references(receiver: Ticket, sender: Ticket, chat_id: str, board_id: str) -
         and _value(receiver, ASKED_BY_LABEL) == chat_id
         and receiver.created_at >= sender.created_at
     )
+
+
+def sender_of(factory: FactoryRuntime, receiver: Ticket) -> Ticket | None:
+    """The chat's ticket *receiver* was filed for, when the link holds both ways.
+
+    Works after that ticket has closed with the receiver's first finish, which the open
+    checks can't see. Both labels are writable from the board, so the hand-off the server
+    sent into the thread is the proof, as for the open hand-offs.
+    """
+    ref = reference_of(receiver)
+    if ref is None:
+        return None
+    sender = factory.tickets.get_ticket(ref[0], ref[1])
+    if sender is None:
+        return None
+    hand_off = _hand_off_of(factory, sender)
+    if hand_off is None or not _is_receiver(receiver, *hand_off):
+        return None
+    if not _references(receiver, sender, hand_off[0], hand_off[2]):
+        return None
+    # A sender linked to another receiver belongs to that one, as link_by_reference holds.
+    current = _linked(factory, sender)
+    if current is not None and current.id != receiver.id:
+        return None
+    return sender
 
 
 def _named(factory: FactoryRuntime, sender: Ticket) -> Ticket | None:
@@ -447,7 +472,7 @@ def linked_item_refs(sender: Ticket) -> list[tuple[str, str]]:
 
 
 #: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.
-_ASKING_SUB_TASKS = 20
+ASKING_SUB_TASKS = 20
 
 
 def _open_ask_ref(factory: FactoryRuntime, ticket: Ticket) -> dict[str, str] | None:
@@ -475,7 +500,7 @@ def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | Non
     family = factory.tickets.get_family(receiver.project_id, receiver.id)
     if family is None:
         return None
-    for ref in family.children[:_ASKING_SUB_TASKS]:
+    for ref in family.children[:ASKING_SUB_TASKS]:
         child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
         asking = _open_ask_ref(factory, child) if child is not None else None
         if asking is not None:
@@ -691,7 +716,14 @@ def _sync(
             payload["text"] = text
         labels = _without(locked, STUCK_LABEL) if clear_stuck else None
         if close is not None:
-            labels = without_wait(labels if labels is not None else locked.labels)
+            # The close drops the flag with its question, whether or not a start cleared it.
+            labels = closing_labels(locked.labels)
+            closing = sender_stages.get(close)
+            if closing is not None:
+                # Recorded as a move, so the task gets its completion date and reads as closed.
+                payload["changes"] = {"stage_id": close}
+                payload["stage"] = closing.snapshot()
+                payload["previous_stage"] = current.snapshot()
         return TicketChange(
             stage_id=close,
             labels=labels,

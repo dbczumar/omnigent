@@ -3,7 +3,8 @@
 Nobody watches a standing job's run, so the worker on a task it files asks before it changes
 anything. Its reads and its notes on its own ticket don't ask. The board moves the task to its
 one working stage as the worker starts. So the worker's first move isn't a stage move and a
-category label, and the first card a person sees is the one for the task's final move.
+category label, and the first card a person sees is the one for the task's final move. The
+category the server then asks for lands with no card after it.
 
 The task is filed on the board the way a standing job's run files one: with its ``source``
 label reading "via …" and assigned to a role already on the board. The model is real and never
@@ -113,14 +114,10 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
 
 
 def _opening_move(name: str, arguments: dict[str, Any]) -> bool:
-    """A ticket update, short of the final move, that moves the task to its working stage or
-    adds a category label."""
+    """A ticket update, short of the final move, that moves the task to its working stage."""
     if not name.endswith("ticket_update") or _final_move(name, arguments):
         return False
-    labels = arguments.get("add_labels") or []
-    return arguments.get("stage_id") == _WORKING_STAGE or any(
-        isinstance(label, dict) and label.get("key") == "category" for label in labels
-    )
+    return arguments.get("stage_id") == _WORKING_STAGE
 
 
 def _final_move(name: str, arguments: dict[str, Any]) -> bool:
@@ -134,14 +131,26 @@ def _final_move(name: str, arguments: dict[str, Any]) -> bool:
 
 
 def _finished(ticket: dict[str, Any]) -> bool:
-    return ticket.get("completed_at") is not None or ticket.get("stage_id") not in (
+    finished = ticket.get("completed_at") is not None or ticket.get("stage_id") not in (
         _OPENING_STAGE,
         _WORKING_STAGE,
+    )
+    return finished and _category(ticket) is not None
+
+
+def _category(ticket: dict[str, Any]) -> str | None:
+    return next(
+        (
+            str(label.get("value"))
+            for label in ticket.get("labels") or []
+            if label.get("key") == "category" and label.get("value")
+        ),
+        None,
     )
 
 
 @pytest.mark.timeout(int(TASK_TIMEOUT_S) + 300)
-def test_a_standing_jobs_worker_reaches_its_result_with_no_card_before_the_final_move(
+def test_a_standing_jobs_worker_names_its_category_with_no_card_after_the_final_move(
     gateway: ModelGateway, tmp_path: Path
 ) -> None:
     with agent_stack(
@@ -170,7 +179,7 @@ def test_a_standing_jobs_worker_reaches_its_result_with_no_card_before_the_final
                     cards.append((name, tool_input))
                     print(f"[journey] card: {name} {tool_input}", flush=True)
                     assert _final_move(name, tool_input), (
-                        f"a card before the final move: {name} {tool_input}; "
+                        f"a card other than the final move: {name} {tool_input}; "
                         f"calls so far: {[c.get('name') for c in stack.tool_calls(OWNER, worker)]}"
                     )
                     resolved = stack.client(OWNER).post(
@@ -182,7 +191,7 @@ def test_a_standing_jobs_worker_reaches_its_result_with_no_card_before_the_final
             time.sleep(_POLL_S)
         else:
             raise AssertionError(
-                f"the task never reached its result: stage={ticket.get('stage_id')}, "
+                f"the task never reached its result and category: stage={ticket.get('stage_id')}, "
                 f"cards={cards}\n{stack.stack.log_tail()}"
             )
 
@@ -195,4 +204,16 @@ def test_a_standing_jobs_worker_reaches_its_result_with_no_card_before_the_final
             if _opening_move(str(call.get("name") or ""), _arguments(call))
         ]
         assert not opening, f"the worker made its own opening move: {opening}"
+        naming = [
+            name
+            for name, arguments in ((str(c.get("name") or ""), _arguments(c)) for c in calls)
+            if name.endswith("ticket_update")
+            and not _final_move(name, arguments)
+            and any(
+                isinstance(label, dict) and label.get("key") == "category"
+                for label in arguments.get("add_labels") or []
+            )
+        ]
+        assert naming, f"the worker named the category only in a carded move: {cards}"
+        assert cards, "the final move raised no card"
         print(f"[journey] cards: {cards}; final stage: {ticket.get('stage_id')}", flush=True)

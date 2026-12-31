@@ -29,7 +29,7 @@ from omnigent.factory.asks import ASK_EVENT, QUESTION, needs_human
 from omnigent.factory.background import background_scope
 from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL
 from omnigent.factory.stages import DONE, Stages, project_stages
-from omnigent.factory.stall import without_wait
+from omnigent.factory.stall import closing_labels
 from omnigent.factory.sub_tasks import (
     SubTask,
     TaskProgress,
@@ -98,6 +98,9 @@ _ABBREVIATIONS = frozenset(
 )
 #: Initials and dotted abbreviations such as "U.S.".
 _DOTTED = re.compile(r"^(?:[A-Za-z]\.)+$")
+#: A sentence that only greets the person by name, such as "Thanks, Sam!": it says nothing
+#: about what was delivered, so a take skips it.
+_GREETING_SENTENCE = re.compile(r"^[A-Z][a-z]+,\s+[A-Z][\w'’-]*[.!?]$")
 #: A line that only titles what follows: a markdown heading, or bold words alone.
 _HEADING_LINE = re.compile(r"^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|__[^_]+__:?)\s*$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -299,6 +302,7 @@ def _first_sentence(text: str, *, keep_code: bool = False) -> str:
         if _LIST_ITEM.match(line):
             break
     flat = _DONE_PREFIX.sub("", _flat("\n".join(first), keep_code=keep_code))
+    stops: list[int] = []
     for end in _SENTENCE_END.finditer(flat):
         head = flat[: end.start() + 1]
         # A stop inside a code span is part of the file or command it names.
@@ -306,9 +310,21 @@ def _first_sentence(text: str, *, keep_code: bool = False) -> str:
             continue
         word = head.rsplit(None, 1)[-1].lstrip('("“')
         if word.lower() not in _ABBREVIATIONS and not _DOTTED.match(word):
-            flat = flat[: end.start() + 1]
-            break
+            stops.append(end.start() + 1)
+    if stops:
+        flat = _delivering_sentence(flat, stops)
     return _clip(flat.rstrip(" ."), _RESULT_CHARS)
+
+
+def _delivering_sentence(flat: str, stops: list[int]) -> str:
+    """The first sentence of *flat* that isn't a greeting to the person, else its first one."""
+    begin = 0
+    # The text after the last stop is a sentence too.
+    for stop in [*stops, len(flat)]:
+        if flat[begin:stop].strip() and not _GREETING_SENTENCE.match(flat[begin:stop].strip()):
+            return flat[begin:stop].lstrip()
+        begin = stop
+    return flat[: stops[0]]
 
 
 def _visible(sub_task: SubTask) -> bool:
@@ -462,6 +478,7 @@ class TaskBriefs:
             if family.parent is not None:
                 tasks.append((family.parent, None))
             await self._tell_doer_changes(tasks, workspace)
+            await self._tell_finished_again(project_id, ticket_id, workspace)
             # A question on the task, or on one of its sub-tasks, is the task's to show.
             asking = family.parent or TicketRef(project_id, ticket_id)
             await self.sync_cards(asking.project_id, asking.ticket_id, workspace_id=workspace)
@@ -498,6 +515,20 @@ class TaskBriefs:
                         self._doers_told[request.stable_id] = None
                         while len(self._doers_told) > _DOERS_TOLD_MAX:
                             self._doers_told.popitem(last=False)
+
+    async def _tell_finished_again(self, project_id: str, ticket_id: str, workspace: int) -> None:
+        """Tell the chat that asked for *ticket_id* when it finishes again after a reopen."""
+        from omnigent.omni_agents.task_outcomes import finish_wakes
+
+        with background_scope(workspace):
+            wakes = await asyncio.to_thread(
+                finish_wakes, self._factory, project_id, ticket_id, workspace
+            )
+        for chat_id, request in wakes:
+            if request.stable_id not in self._doers_told and await self._wake(chat_id, request):
+                self._doers_told[request.stable_id] = None
+                while len(self._doers_told) > _DOERS_TOLD_MAX:
+                    self._doers_told.popitem(last=False)
 
     async def reconcile(
         self, project_id: str, ticket_id: str, *, workspace_id: int | None = None
@@ -925,7 +956,7 @@ class TaskBriefs:
             if current is not None:
                 payload["previous_stage"] = current.snapshot()
             # The dropped wait stays out of payload changes: the close line already says why.
-            labels = without_wait(locked.labels)
+            labels = closing_labels(locked.labels)
             return TicketChange(
                 stage_id=done.id,
                 labels=labels if labels != locked.labels else None,

@@ -479,6 +479,7 @@ function itemToBlock(item: ConversationItem, agentName?: string | null): AnyBloc
       detail: taskNotice.detail,
       card: taskNotice.card,
       recording: taskNotice.recording,
+      ...(taskNotice.rewrites ? { rewrites: true } : {}),
     } satisfies TaskNoticeBlock;
   }
   // Task markers place and fold like sub-agent markers, so they share the notice kind.
