@@ -109,7 +109,6 @@ from omnigent.native.permission_modes import (
     genie_session_permission_mode,
 )
 from omnigent.omni_agents import automations as omni_agent_automations
-from omnigent.omni_agents import task_check_ins
 from omnigent.omni_agents.launch_defaults import note_model_unresponsive
 from omnigent.scheduled_context import current_scheduled_run
 from omnigent.server.auth import (
@@ -1208,8 +1207,6 @@ async def _run_fire_for_task_body(
             _logger.info("scheduled fire: proactive task %s skipped: %s", task.id, skip)
             await recorder.finish("skipped", error=skip, error_code="proactive_agent_off")
             return
-    if await task_check_ins.fire(deps.app_state, task, recorder):
-        return
     managed = task.execution_target == "managed_sandbox"
     if not managed and task.execution_target != "connected_host":
         _logger.info(

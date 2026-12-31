@@ -26,7 +26,6 @@ from omnigent.omni_agents.tools import TASK_LABEL_KEY, hand_off_line
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.server.session_instructions import current_session_instructions
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
-from omnigent.stores.scheduled_task_store.sqlalchemy_store import SqlAlchemyScheduledTaskStore
 from tests._helpers.omni_guidance import assert_lives_in, flat, skill_text
 from tests.server.routes.test_factory_identity_sessions import (
     HEADERS,
@@ -54,7 +53,7 @@ def test_guidance_names_both_modes_and_what_sends_work_to_each() -> None:
         assert kind in hand_off
     assert f"Record it first with `{TASK_TOOL_NAME}`" in hand_off
     assert "only once its number is back" not in hand_off
-    assert "`reply`" in hand_off and "progress is otherwise only as cards" in hand_off
+    assert "`reply`" in hand_off and "progress only as cards" in hand_off
 
 
 def test_guidance_lets_the_person_override_the_mode() -> None:
@@ -120,7 +119,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    client = client_for("factory", scheduled_tasks=SqlAlchemyScheduledTaskStore(db_uri))
+    client = client_for("factory")
     unregister = _register(client)
     try:
         project_id = _agent_project(db_uri)
@@ -158,7 +157,7 @@ async def test_lookup_stays_in_the_chat_and_a_pr_request_is_handed_off(
         assert recorded[0].title == "Open a PR for the session export fix"
         assert receipt["reply"] == (
             'I\'ve added "Open a PR for the session export fix" to your tasks. '
-            "I'll check in every 15 minutes with what's new."
+            "I'll post an update here as parts of it finish."
         )
         assert "\n" not in receipt["reply"]
     finally:

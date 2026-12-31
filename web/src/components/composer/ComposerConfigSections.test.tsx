@@ -358,14 +358,44 @@ describe("model catalog browsing", () => {
     expect(modelRow("GPT-5.5")).toBeNull();
   });
 
-  it("scrolls the selected model into view once when the menu opens", () => {
+  it("keeps a long catalog's heading, search and four rows when Effort shares the menu", () => {
+    renderSections({
+      models: catalogSection(MIXED_CATALOG, "openai/gpt-5.5"),
+      efforts: {
+        testId: "efforts",
+        header: "Effort",
+        choices: [{ key: "high", label: "High", checked: true, onSelect: vi.fn() }],
+      },
+    });
+
+    // Phones: 16rem holds the 28px heading, the 44px search and four 44px rows.
+    // Desktop's menu is shorter, so its floor is 10rem: heading, search and about three 32px rows.
+    expect(screen.getByTestId("models")).toHaveClass("min-h-40", "max-md:min-h-64");
+    expect(screen.getByTestId("efforts")).toHaveClass("shrink-0");
+  });
+
+  it("never squeezes a short model list, so the menu scrolls instead", () => {
+    renderSections({
+      models: modelsSection("models"),
+      efforts: {
+        testId: "efforts",
+        header: "Effort",
+        choices: [{ key: "high", label: "High", checked: true, onSelect: vi.fn() }],
+      },
+    });
+
+    expect(screen.getByTestId("models")).toHaveClass("shrink-0");
+    expect(screen.getByTestId("models")).not.toHaveClass("min-h-40", "max-md:min-h-64");
+  });
+
+  it("reveals the selected model by scrolling its list, never the menu, once when the menu opens", () => {
+    // jsdom has no layout, so the list's scrollTop is not asserted; the browser checks it.
     const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
     try {
       const { rerender } = renderSections({
         models: catalogSection(MIXED_CATALOG, "omnigent/databricks-kimi-k2-7-code"),
       });
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
-      expect(scrollIntoView.mock.contexts[0]).toBe(modelRow("Kimi K2.7 Code"));
+      expect(scrollIntoView).not.toHaveBeenCalled();
       rerender(
         <DropdownMenu open>
           <DropdownMenuContent>
@@ -373,7 +403,7 @@ describe("model catalog browsing", () => {
           </DropdownMenuContent>
         </DropdownMenu>,
       );
-      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       scrollIntoView.mockRestore();
     }
