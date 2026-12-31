@@ -100,14 +100,15 @@ export function AutomationRunLine({
   prompt: string;
   createdAtS?: number;
 }) {
-  const parts = [name ? `Automation run · ${name}` : "Automation run"];
-  if (createdAtS !== undefined && Number.isFinite(createdAtS)) {
-    parts.push(formatMessageTimestamp(createdAtS));
-  }
+  const time =
+    createdAtS !== undefined && Number.isFinite(createdAtS)
+      ? formatMessageTimestamp(createdAtS)
+      : undefined;
   return (
     <SystemRow
       icon={RepeatIcon}
-      label={parts.join(" · ")}
+      label={name ? `Automation run · ${name}` : "Automation run"}
+      trailing={time}
       body={prompt}
       testId="automation-run-line"
       truncateLabel
@@ -123,6 +124,7 @@ function SystemRow({
   testId,
   kind,
   truncateLabel = false,
+  trailing,
 }: {
   icon: LucideIcon;
   label: ReactNode;
@@ -131,15 +133,24 @@ function SystemRow({
   kind?: SystemMessageKind;
   /** Keep the label on one line; its full text shows on hover. Only for a string label. */
   truncateLabel?: boolean;
+  /** Text after the label that a clipped label never cuts, such as its time. */
+  trailing?: string;
 }) {
   const [open, setOpen] = useState(false);
   const hasBody = body.trim().length > 0;
-  const labelText = truncateLabel ? (
-    <span className="min-w-0 truncate" title={typeof label === "string" ? label : undefined}>
-      {label}
-    </span>
-  ) : (
-    <span>{label}</span>
+  const fullLabel =
+    typeof label === "string" ? [label, trailing].filter(Boolean).join(" · ") : undefined;
+  const labelText = (
+    <>
+      {truncateLabel ? (
+        <span className="min-w-0 truncate" title={fullLabel}>
+          {label}
+        </span>
+      ) : (
+        <span>{label}</span>
+      )}
+      {trailing && <span className="shrink-0">· {trailing}</span>}
+    </>
   );
   return (
     <div
