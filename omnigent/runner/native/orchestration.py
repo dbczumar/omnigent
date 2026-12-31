@@ -10132,6 +10132,11 @@ def _is_rate_limited(exc: BaseException) -> TypeGuard[OmnigentError]:
     return isinstance(exc, OmnigentError) and exc.code == ErrorCode.RATE_LIMITED
 
 
+def _is_host_check_timed_out(exc: BaseException) -> TypeGuard[OmnigentError]:
+    """Whether *exc* is a settings check that ran out of time on a busy host."""
+    return isinstance(exc, OmnigentError) and exc.code == ErrorCode.HARNESS_CHECK_TIMED_OUT
+
+
 def _native_terminal_start_error_payload(
     exc: BaseException, runtime_name: str, *, session_id: str
 ) -> dict[str, str]:
@@ -10153,6 +10158,7 @@ def _native_terminal_start_error_payload(
         else None
     )
     configuration_message = _native_terminal_configuration_message(exc)
+    host_busy = _is_host_check_timed_out(exc)
     os_error = _os_error_with_errno(exc)
     extra = debug_event(
         "native_terminal_start_failed",
@@ -10161,7 +10167,10 @@ def _native_terminal_start_error_payload(
         runtime=runtime_name,
         code=ErrorCode.HARNESS_NOT_CONFIGURED
         if configuration_message is not None
-        else lifecycle_code or _NATIVE_TERMINAL_START_FAILED_CODE,
+        else lifecycle_code
+        or (
+            ErrorCode.HARNESS_CHECK_TIMED_OUT if host_busy else _NATIVE_TERMINAL_START_FAILED_CODE
+        ),
         exception_type=type(exc).__name__,
         exception_cause_type=type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
         cause_code=exc.code if isinstance(exc, OmnigentError) else None,
@@ -10180,10 +10189,10 @@ def _native_terminal_start_error_payload(
         if configuration_message is not None
         else (
             exc.category.value
-            if isinstance(exc, OmnigentError) and lifecycle_code is not None
+            if isinstance(exc, OmnigentError) and (lifecycle_code is not None or host_busy)
             else None
         ),
-        error_impact=ErrorImpact.BLOCKING.value,
+        error_impact=(ErrorImpact.TRANSIENT if host_busy else ErrorImpact.BLOCKING).value,
     )
     if configuration_message is not None:
         _logger.warning(
@@ -10242,6 +10251,19 @@ def _native_terminal_start_error_payload(
             "code": ErrorCode.SESSION_AGENT_MISSING,
             "error_id": error_id,
             "message": f"{SESSION_AGENT_MISSING_MESSAGE} Error ID: {error_id}.",
+        }
+    if host_busy:
+        _logger.warning(
+            "Native %s terminal start skipped the settings check on a busy host; error_id=%s: %s",
+            runtime_name,
+            error_id,
+            exc,
+            extra=extra,
+        )
+        return {
+            "code": ErrorCode.HARNESS_CHECK_TIMED_OUT,
+            "error_id": error_id,
+            "message": f"{exc.message} Error ID: {error_id}.",
         }
     if _is_rate_limited(exc):
         _logger.warning(
@@ -10404,14 +10426,17 @@ def _native_terminal_start_error_response(
     :param runtime_name: Human-readable runtime name, e.g. ``"Codex"``.
     :param session_id: Session whose terminal ensure failed.
     :returns: HTTP 412 for configuration errors, the lifecycle status for a removed
-        agent or workspace, 429 for a rate limit, else 500,
+        agent or workspace, 429 for a rate limit, 503 for a busy host's timed-out
+        settings check, else 500,
         with an ``error`` object carrying the real failure message.
     """
     status_code = 500
     if _native_terminal_configuration_message(exc) is not None:
         status_code = 412
-    elif _is_rate_limited(exc) or (
-        isinstance(exc, OmnigentError) and exc.code in _NATIVE_TERMINAL_LIFECYCLE_ERROR_CODES
+    elif (
+        _is_rate_limited(exc)
+        or _is_host_check_timed_out(exc)
+        or (isinstance(exc, OmnigentError) and exc.code in _NATIVE_TERMINAL_LIFECYCLE_ERROR_CODES)
     ):
         status_code = exc.http_status
     error = _native_terminal_start_error_payload(exc, runtime_name, session_id=session_id)
@@ -13552,7 +13577,10 @@ async def _launch_native_terminal(
             )
             return True
         except Exception as exc:
-            if _native_terminal_configuration_message(exc) is None:
+            # A busy host's timed-out settings check is logged as a warning by the error payload.
+            if _native_terminal_configuration_message(
+                exc
+            ) is None and not _is_host_check_timed_out(exc):
                 _logger.exception(
                     "Failed to auto-create %s terminal for %s",
                     agent.terminal_name,
@@ -13715,9 +13743,13 @@ async def _ensure_native_terminal(
                     exc,
                     extra={"session_id": ctx.session_id},
                 )
-            elif _native_terminal_configuration_message(exc) is None and not _is_rate_limited(exc):
-                # A configuration error or a rate limit isn't an ensure defect; the
-                # error response below logs it without a stack.
+            elif (
+                _native_terminal_configuration_message(exc) is None
+                and not _is_rate_limited(exc)
+                and not _is_host_check_timed_out(exc)
+            ):
+                # A configuration error, a rate limit or a busy host's timed-out settings
+                # check isn't an ensure defect; the error response below logs it without a stack.
                 _logger.exception(
                     "%s terminal ensure failed for session=%s",
                     agent.display_name,

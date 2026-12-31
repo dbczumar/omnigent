@@ -179,17 +179,19 @@ async def test_validator_requires_complete_controls_and_keeps_the_full_document(
         )
         assert documents == [{}, {"hooks": {"PreToolUse": [None]}}, settings]
     else:
-        expected = "Claude rejected" if fault == "rejected" else "Cannot validate"
+        expected = {
+            "rejected": "Claude rejected",
+            "timeout": "too busy to check",
+        }.get(fault, "Cannot validate")
         with pytest.raises(validation.CallerSettingsError, match=expected) as error:
             await asyncio.wait_for(
                 validation.validate_caller_settings(instance, settings, wrapper_prefix=[]),
                 timeout=1,
             )
-        assert error.value.reason is (
-            validation.CallerSettingsErrorReason.INVALID_SETTINGS
-            if fault == "rejected"
-            else validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE
-        )
+        assert error.value.reason is {
+            "rejected": validation.CallerSettingsErrorReason.INVALID_SETTINGS,
+            "timeout": validation.CallerSettingsErrorReason.VALIDATION_TIMED_OUT,
+        }.get(fault, validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE)
         assert secret not in str(error.value)
         assert error.value.__suppress_context__
         if fault == "timeout":
@@ -780,3 +782,16 @@ async def test_validator_closes_process_tree_on_completion_or_failure(
         if descendant is not None:
             with contextlib.suppress(psutil.NoSuchProcess):
                 descendant.kill()
+
+
+def test_caller_settings_timeout_is_retryable_busy_host_not_missing_harness() -> None:
+    from omnigent.errors import ErrorCode
+
+    busy = validation.CallerSettingsError(
+        validation.CallerSettingsErrorReason.VALIDATION_TIMED_OUT
+    )
+    unavailable = validation.CallerSettingsError(
+        validation.CallerSettingsErrorReason.VALIDATION_UNAVAILABLE
+    )
+    assert busy.code is ErrorCode.HARNESS_CHECK_TIMED_OUT
+    assert unavailable.code is ErrorCode.HARNESS_NOT_CONFIGURED
