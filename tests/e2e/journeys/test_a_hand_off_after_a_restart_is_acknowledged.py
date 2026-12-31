@@ -13,9 +13,11 @@ shows: the helper's board and the messages that reach the chat, never the model'
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
+from omnigent.omni_agents.hand_offs import HAND_OFF_CHAT_LABEL, HAND_OFF_THREAD_LABEL
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack, pin_app_model
 
@@ -24,7 +26,7 @@ _POLL_S = 5.0
 _APPROVAL_ROUNDS = 3
 #: The helper's reply reaches the chat after the chat's own turn has ended.
 _ACK_S = TURN_TIMEOUT_S
-_PEER_PREFIX = "[Message from session "
+_PEER_SENDER = re.compile(r"\[Message from session ([^\]\s]+)")
 
 
 def _helper(agent: AgentStack) -> str:
@@ -55,8 +57,22 @@ def _listed(agent: AgentStack, path: str) -> list[dict[str, Any]]:
             return rows
 
 
-def _board(agent: AgentStack, board: str) -> list[str]:
-    return [str(ticket["id"]) for ticket in _listed(agent, f"/v1/projects/{board}/tickets")]
+def _board(agent: AgentStack, board: str) -> list[dict[str, Any]]:
+    return _listed(agent, f"/v1/projects/{board}/tickets")
+
+
+def _labels(ticket: dict[str, Any]) -> dict[str, str]:
+    return {str(label["key"]): str(label.get("value") or "") for label in ticket["labels"]}
+
+
+def _threads(agent: AgentStack, chat: str) -> set[str]:
+    """The helper threads *chat* handed its tasks to, from its hand-off tasks."""
+    return {
+        labels[HAND_OFF_THREAD_LABEL]
+        for ticket in _board(agent, agent.project_id)
+        if (labels := _labels(ticket)).get(HAND_OFF_CHAT_LABEL) == chat
+        and labels.get(HAND_OFF_THREAD_LABEL)
+    }
 
 
 def _items(agent: AgentStack, session_id: str) -> list[dict[str, Any]]:
@@ -65,14 +81,14 @@ def _items(agent: AgentStack, session_id: str) -> list[dict[str, Any]]:
     return list(response.json().get("items", []))
 
 
-def _peer_messages(agent: AgentStack, session_id: str) -> int:
-    """How many messages another session sent the chat."""
-    return sum(
-        1
+def _senders(agent: AgentStack, session_id: str) -> list[str]:
+    """The session behind each message another session sent the chat, oldest first."""
+    return [
+        match.group(1)
         for item in _items(agent, session_id)
         if item.get("type") == "message"
-        and _PEER_PREFIX in json.dumps((item.get("data") or {}).get("content"))
-    )
+        and (match := _PEER_SENDER.search(json.dumps((item.get("data") or {}).get("content"))))
+    ]
 
 
 def _say(agent: AgentStack, session_id: str, text: str) -> str:
@@ -88,17 +104,18 @@ def _say(agent: AgentStack, session_id: str, text: str) -> str:
     return "\n".join(replies)
 
 
-def _hand_off(agent: AgentStack, chat: str, board: str, what: str) -> str:
-    """Hand *what* to the helper; wait for its task and its reply. Returns the new task."""
-    before = set(_board(agent, board))
-    acks = _peer_messages(agent, chat)
+def _hand_off(agent: AgentStack, chat: str, board: str, what: str) -> None:
+    """Hand *what* to the helper; wait for its task and its thread's reply to the chat."""
+    before = {str(ticket["id"]) for ticket in _board(agent, board)}
+    heard = len(_senders(agent, chat))
     said = _say(agent, chat, f"Hand this to {_HELPER}: {what} Don't write it yourself.")
     deadline = time.monotonic() + _ACK_S
-    new: set[str] = set()
+    new: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
-        new = set(_board(agent, board)) - before
-        if new and _peer_messages(agent, chat) > acks:
-            return sorted(new)[0]
+        new = [ticket for ticket in _board(agent, board) if str(ticket["id"]) not in before]
+        # Only the thread this chat handed to answers for this hand-off, not a late report.
+        if new and set(_senders(agent, chat)[heard:]) & _threads(agent, chat):
+            return
         time.sleep(_POLL_S)
     raise AssertionError(
         f"the helper {'never replied' if new else 'recorded no task'}\nThe chat said:\n{said}\n"
@@ -106,22 +123,19 @@ def _hand_off(agent: AgentStack, chat: str, board: str, what: str) -> str:
     )
 
 
-def _close_claude(agent: AgentStack, board: str, ticket_id: str) -> None:
-    """Close the Claude terminals of the helper's session on *ticket_id*; its runner stays."""
+def _close_claude(agent: AgentStack, chat: str) -> None:
+    """Close the Claude terminals of the helper threads *chat* handed to; runners stay."""
     client = agent.client(OWNER)
-    sessions = [
-        str(link["session_id"])
-        for link in _listed(agent, f"/v1/projects/{board}/tickets/{ticket_id}/sessions")
-    ]
+    threads = _threads(agent, chat)
     closed = 0
-    for session_id in sessions:
+    for session_id in threads:
         for terminal in _listed(agent, f"/v1/sessions/{session_id}/resources/terminals"):
             response = client.delete(
                 f"/v1/sessions/{session_id}/resources/terminals/{terminal['id']}"
             )
             assert response.status_code in (200, 204), response.text
             closed += 1
-    assert closed, f"the helper's sessions {sessions} had no Claude terminal to close"
+    assert closed, f"the helper threads {threads} had no Claude terminal to close"
 
 
 def test_a_hand_off_after_the_helpers_claude_restarts_is_still_acknowledged(
@@ -130,10 +144,10 @@ def test_a_hand_off_after_the_helpers_claude_restarts_is_still_acknowledged(
     board = _helper(agent)
     chat = agent.chat(OWNER)
 
-    first = _hand_off(
+    _hand_off(
         agent, chat, board, "write a three-line release note for version 2.4 of the export tool."
     )
-    _close_claude(agent, board, first)
+    _close_claude(agent, chat)
     _hand_off(
         agent, chat, board, "write a three-line release note for version 2.5 of the export tool."
     )
