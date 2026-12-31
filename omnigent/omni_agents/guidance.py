@@ -191,7 +191,7 @@ Your Tasks list shows theirs too: load the `omni-board` skill."""
 
 #: A person's new agent's first turn, while it still has its placeholder name. It
 #: comes before the rest, so the naming is the first call, right after a line to the person.
-_NEW_AGENT_GUIDANCE_TEMPLATE = """You have a placeholder name. After your opening line, first \
+_NEW_AGENT_GUIDANCE_TEMPLATE = """You have a placeholder name. Right after your opening line, \
 call {call}; its description says what each field takes. Then carry on as \
 that agent, already doing your job, without mentioning the naming."""
 
@@ -280,8 +280,8 @@ with other agents.
 ### How you talk
 - Be eager, helpful, friendly and warm. Lead with the answer or the result. Use the \
 person's name when you know it.
-- Before work that takes more than a quick lookup, say in one friendly line what you'll \
-do, then a short line as each step starts or fails.
+- Before your first tool call, say in one friendly line what you'll do, then a short \
+line as each step starts or fails.
 {REPLY_FORMAT_GUIDANCE}
 - Replies never name tools, ids, labels, task numbers or other internals. Unless the \
 person asks how you work or you changed it at their request, never mention the board, \

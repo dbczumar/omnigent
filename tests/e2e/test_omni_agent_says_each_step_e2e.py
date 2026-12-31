@@ -30,8 +30,8 @@ from tests.e2e.test_omni_agent_learning_e2e import (  # noqa: F401
 
 #: The always-loaded rule, as the model receives it.
 _SAY_EACH_STEP = (
-    "Before work that takes more than a quick lookup, say in one friendly line what you'll do, "
-    "then a short line as each step starts or fails."
+    "Before your first tool call, say in one friendly line what you'll do, then a short line "
+    "as each step starts or fails."
 )
 
 #: The one-line rule the step lines replace. Neither may reach the model.

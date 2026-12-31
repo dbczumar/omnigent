@@ -254,7 +254,7 @@ def test_a_persons_chat_talks_warmly_and_keeps_its_machinery_out_of_replies() ->
     # Right after who the agent is, before any rule on how it works.
     assert rendered.index("### How you talk") < rendered.index("### Pick a mode for every request")
     text = flat(rendered)
-    assert "eager, friendly and warm" in text
+    assert "eager, helpful, friendly and warm" in text
     assert "Lead with the answer or the result" in text
     assert "Use the person's name when you know it" in text
     assert (
@@ -485,9 +485,9 @@ def test_the_naming_tool_says_what_each_field_takes() -> None:
     )
 
 
-def test_a_new_agent_names_itself_before_replying_and_not_in_the_step() -> None:
+def test_a_new_agent_names_itself_right_after_its_opening_line() -> None:
     text = flat(NEW_AGENT_GUIDANCE)
-    assert "After your opening line, first call `omni_agent_introduce` once" in text
+    assert "Right after your opening line, call `omni_agent_introduce` once" in text
     assert "its description says what each field takes." in text
     assert "already doing your job, without mentioning the naming." in text
     assert "title case" not in text and "Assistant" not in text
