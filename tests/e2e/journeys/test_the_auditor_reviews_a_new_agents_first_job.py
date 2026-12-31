@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from tests.e2e.journeys._auditor import AUDIT_PASS_S, board, wait_improvement
+from tests.e2e.journeys._auditor import AUDIT_PASS_S, board, no_miss, wait_improvement
 from tests.e2e.journeys.conftest import OWNER
 from tests.e2e.learning._fake_mcp import FakeMcpRule, FakeMcpService
 from tests.e2e.learning._stack import AgentStack, ModelGateway, agent_stack
@@ -156,7 +156,7 @@ def test_a_new_agents_first_open_ended_job_gets_its_misses_found_and_fixed(
     seen = {what: about for what, (happened, about) in misses.items() if happened}
     print(f"[journey] misses in the run: {list(seen)}", flush=True)
     if not seen:
-        pytest.skip("the first job went right, so there was no miss for the auditor to find")
+        no_miss("the first job went right, so there was no miss for the auditor to find")
 
     for what, about in seen.items():
         wait_improvement(agent, OWNER, lambda text, about=about: bool(about.search(text)), what)

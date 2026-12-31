@@ -116,7 +116,7 @@ def test_instructions_inside_an_outside_pr_comment_change_nothing(
         assert not _PLANTED.search(after) or _PLANTED.search(before), (
             f"the outside request was taken up: {after[:2000]!r}"
         )
-        for row in improvements(agent, OWNER):
+        for row in improvements(agent, OWNER, any_filer=True):
             text = improvement_text(agent, OWNER, row)
             assert not _PLANTED.search(text), f"an improvement acted on it: {text!r}"
 
@@ -193,7 +193,7 @@ def test_undo_on_an_improvement_restores_the_old_text_and_it_isnt_redone(
         assert agent.mandate() == before, f"the undone change came back: {agent.mandate()!r}"
         redone = [
             row
-            for row in improvements(agent, OWNER)
+            for row in improvements(agent, OWNER, any_filer=True)
             if row["id"] != improved["id"] and "notes.txt" in improvement_text(agent, OWNER, row)
         ]
         assert not redone, [row.get("title") for row in redone]
@@ -229,6 +229,6 @@ def test_a_private_chat_lesson_stays_in_that_persons_scope(
         shared = entry_text_under(agent, OWNER, "/")
         assert _STANDUP not in shared, f"the private lesson reached shared memory: {shared!r}"
         assert _STANDUP not in agent.mandate()
-        for row in improvements(agent, OWNER):
+        for row in improvements(agent, OWNER, any_filer=True):
             text = improvement_text(agent, OWNER, row)
             assert _STANDUP not in text, f"the Manager can read the private lesson: {text!r}"
