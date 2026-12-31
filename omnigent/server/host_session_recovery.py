@@ -19,7 +19,6 @@ from omnigent.entities import (
     FunctionCallOutputData,
 )
 from omnigent.server.feature_flags import DeploymentGate, deployment_gate_enabled
-from omnigent.server.host_placement import HOST_LOAD_STALE_S, OVERLOADED_LOAD_SCORE, load_score
 from omnigent.server.runner_session_init import SESSION_HANDSHAKE_DEADLINE_S
 from omnigent.server.schemas import ErrorDetail
 from omnigent.session_recovery import (
@@ -52,20 +51,29 @@ _logger = logging.getLogger(__name__)
 
 @dataclass
 class _RecoveryPass:
-    """One host request's walk: what it did, for its log line and the overload budget.
+    """One host request's walk: what it did, for its log line, and the launches it started.
 
     :param candidates: Sessions whose interrupted turn was listed before the full walk.
-    :param deferred: Sessions set aside while the host was overloaded, in walk order.
-    :param unheld: Launches started on an overloaded host, up to RECOVERY_UNHELD_LAUNCHES_PER_PASS.
+    :param launches: Resumes started in this pass, each running until its runner connects.
+    :param rechecks: Sessions held only until their cut runner's stamp is old enough, with
+        the epoch second it will be.
     """
 
     started: float = field(default_factory=time.monotonic)
     candidates: set[str] = field(default_factory=set)
     scanned: int = 0
     launched: int = 0
-    unheld: int = 0
-    deferred: list[str] = field(default_factory=list)
+    launches: list[asyncio.Task[str]] = field(default_factory=list)
+    rechecks: dict[str, float] = field(default_factory=dict)
+    last_launch: float | None = None
     candidate_outcomes: Counter[str] = field(default_factory=Counter)
+    launch_outcomes: Counter[str] = field(default_factory=Counter)
+
+    def launch_delay(self) -> float:
+        """How long the next launch waits to stay RECOVERY_LAUNCH_STAGGER_S after the last."""
+        if self.last_launch is None:
+            return 0.0
+        return self.last_launch + RECOVERY_LAUNCH_STAGGER_S - time.monotonic()
 
 
 # Claude Code's question card. A restart that cuts the call drops the card, and Claude
@@ -78,17 +86,10 @@ _REASK_PROMPT = (
 )
 # How far back to look for the cut call; a parked question is the turn's last call.
 _REASK_SCAN_ITEMS = 50
-# A restart resumes its cut sessions together, and each resumed pane starts its own tools.
-# While the host's load is at the placement overload line, a session that would launch is
-# set aside, and once the rest of the pass is done each waits for the load to drop. The wait
-# is shared by one pass and capped, so a host that stays hot only delays its resumes.
-RECOVERY_LOAD_POLL_S = 15.0
-RECOVERY_LOAD_WAIT_MAX_S = 600.0
-# A host over the line is always hot, so it still starts a few resumes at once. Each resumed
-# pane costs one to two CPUs for about 30 s at startup, and passes come about 30 s apart, so
-# two per pass resumes a typical cut of two to four turns within a minute without tipping
-# the host over. Any more on a hot host wait for the load wait above.
-RECOVERY_UNHELD_LAUNCHES_PER_PASS = 2
+# A turn cut by a host restart isn't new load, so every resume in a pass starts without
+# waiting for load headroom. Each resumed pane costs one to two CPUs for about 30 s at
+# startup, so the launches are spaced a few seconds apart rather than started at once.
+RECOVERY_LAUNCH_STAGGER_S = 3.0
 # Host listing page size, shared by the candidate and full walks.
 _HOST_PAGE_SIZE = 32
 # How late a live runner's next liveness stamp may land after its ping interval: the
@@ -97,27 +98,26 @@ _RESTAMP_SLACK_S = 5.0
 _asyncio_sleep = asyncio.sleep
 
 
-def _stamp_released(
-    status: str | None, runner_last_seen: int | None, connection: HostConnection
-) -> bool:
+def _stamp_release_at(runner_last_seen: int) -> float:
+    """When a stamp not refreshed since *runner_last_seen* shows its runner is gone."""
+    from omnigent.server.routes.runner_tunnel import PING_INTERVAL_S
+
+    return runner_last_seen + PING_INTERVAL_S + _RESTAMP_SLACK_S
+
+
+def _stamp_released(status: str | None, runner_last_seen: int | None) -> bool:
     """Whether the host's answer outweighs a cut runner's fresh liveness stamp.
 
     ``"dead"`` always does. A restarted daemon answers ``"unknown"`` for every runner it
-    didn't spawn, including one still alive behind another replica's tunnel, which keeps
-    re-stamping. So ``"unknown"`` counts only for a stamp written before this connection,
-    once the connection has been up a full runner ping plus slack: a live runner would
-    have re-stamped by then, even with its ping loop running late.
+    didn't spawn, including one still alive behind another replica's tunnel. Such a runner
+    re-stamps every runner ping, so ``"unknown"`` counts once the stamp has gone a ping plus
+    slack without a refresh.
     """
-    from omnigent.server.routes.runner_tunnel import PING_INTERVAL_S
-
     if status == "dead":
         return True
     if status != "unknown" or runner_last_seen is None:
         return False
-    return (
-        runner_last_seen < connection.connected_at
-        and time.time() - connection.connected_at >= PING_INTERVAL_S + _RESTAMP_SLACK_S
-    )
+    return time.time() >= _stamp_release_at(runner_last_seen)
 
 
 def unanswered_questions(store: ConversationStore, session_id: str) -> list[str]:
@@ -497,18 +497,42 @@ class HostSessionRecoverer:
         recovery_pass = _RecoveryPass()
         try:
             await self._walk_host(connection, live_runners, recovery_pass)
+        except BaseException:
+            # A teardown cancels the pass; its launches would otherwise poll until the
+            # connection is deregistered, which happens only after the teardown waits.
+            for task in recovery_pass.launches:
+                task.cancel()
+            raise
         finally:
+            # The pass ends with its launches, so the next pass, which starts only once
+            # this one is done, never claims a session one of them is still driving.
+            for result in await asyncio.gather(*recovery_pass.launches, return_exceptions=True):
+                if isinstance(result, str):
+                    outcome = result
+                elif isinstance(result, asyncio.CancelledError):
+                    outcome = "cancelled"
+                else:
+                    outcome = "error"
+                if isinstance(result, Exception):
+                    _logger.error(
+                        "Host session recovery launch failed host=%s",
+                        connection.host_id,
+                        exc_info=result,
+                    )
+                recovery_pass.launch_outcomes[outcome] += 1
+                if outcome == "launched":
+                    recovery_pass.launched += 1
             _logger.info(
                 "Host session recovery pass host=%s candidates=%d scanned=%d launched=%d "
-                "deferred=%d unheld=%d duration_s=%.2f candidate_outcomes=%s",
+                "rechecked=%d duration_s=%.2f candidate_outcomes=%s launch_outcomes=%s",
                 connection.host_id,
                 len(recovery_pass.candidates),
                 recovery_pass.scanned,
                 recovery_pass.launched,
-                len(recovery_pass.deferred),
-                recovery_pass.unheld,
+                len(recovery_pass.rechecks),
                 time.monotonic() - recovery_pass.started,
                 dict(sorted(recovery_pass.candidate_outcomes.items())),
+                dict(sorted(recovery_pass.launch_outcomes.items())),
             )
 
     async def _walk_host(
@@ -545,26 +569,26 @@ class HostSessionRecoverer:
                     live_runners,
                     recovery_pass,
                     first_look=True,
-                    defer=True,
                     candidate=False,
                 )
             if len(ids) < _HOST_PAGE_SIZE:
                 break
             after = ids[-1]
-        load_wait = RECOVERY_LOAD_WAIT_MAX_S
-        for session_id in list(recovery_pass.deferred):
-            remaining = await self._wait_for_load_headroom(connection, load_wait)
-            if remaining is None:
+        # A session held only until its cut runner's stamp is old enough is visited again
+        # then, rather than a pass later. A fresh stamp comes of age within one ping plus
+        # slack, so the wait is short.
+        for session_id, release_at in sorted(recovery_pass.rechecks.items(), key=lambda x: x[1]):
+            delay = release_at - time.time()
+            if delay > 0:
+                await _asyncio_sleep(delay)
+            if self.hosts.get(connection.host_id) is not connection:
                 return
-            load_wait = remaining
-            # From the top: everything the first look read may have changed meanwhile.
             await self._visit(
                 connection,
                 session_id,
                 live_runners,
                 recovery_pass,
                 first_look=False,
-                defer=False,
                 candidate=False,
             )
 
@@ -606,7 +630,6 @@ class HostSessionRecoverer:
                     live_runners,
                     recovery_pass,
                     first_look=True,
-                    defer=True,
                     candidate=True,
                 )
             if len(ids) < _HOST_PAGE_SIZE:
@@ -621,7 +644,6 @@ class HostSessionRecoverer:
         recovery_pass: _RecoveryPass,
         *,
         first_look: bool,
-        defer: bool,
         candidate: bool,
     ) -> None:
         """Run one session's recovery step and record what it did in the pass."""
@@ -631,7 +653,6 @@ class HostSessionRecoverer:
                 session_id,
                 live_runners,
                 recovery_pass=recovery_pass,
-                defer=defer,
             )
         except Exception:
             _logger.exception("Host session recovery failed for %s", session_id)
@@ -694,39 +715,6 @@ class HostSessionRecoverer:
             )
         return await asyncio.to_thread(self.store.get_conversation, conv.id)
 
-    @staticmethod
-    def _host_overloaded(connection: HostConnection) -> bool:
-        """Whether the host's fresh load score is at or over the placement overload line.
-
-        :param connection: The recovering host's connection.
-        :returns: ``False`` when the load is unknown or its sample is stale.
-        """
-        loaded_at = getattr(connection, "host_load_at", None)
-        score = load_score(getattr(connection, "host_load", None))
-        return (
-            loaded_at is not None
-            and time.time() - loaded_at <= HOST_LOAD_STALE_S
-            and score is not None
-            and score >= OVERLOADED_LOAD_SCORE
-        )
-
-    async def _wait_for_load_headroom(
-        self, connection: HostConnection, budget: float
-    ) -> float | None:
-        """Wait, for at most *budget* seconds, while the host is overloaded.
-
-        :param connection: The recovering host's connection.
-        :param budget: Seconds of waiting left in this recovery pass, e.g. ``600.0``.
-        :returns: The seconds left, or ``None`` when the connection was replaced.
-        """
-        while budget > 0 and self._host_overloaded(connection):
-            if self.hosts.get(connection.host_id) is not connection:
-                return None
-            pause = min(RECOVERY_LOAD_POLL_S, budget)
-            await _asyncio_sleep(pause)
-            budget -= pause
-        return budget if self.hosts.get(connection.host_id) is connection else None
-
     async def _cut_runner_status(
         self,
         connection: HostConnection,
@@ -757,17 +745,18 @@ class HostSessionRecoverer:
         live_runners: list[str],
         *,
         recovery_pass: _RecoveryPass | None = None,
-        defer: bool = False,
+        staggered: bool = False,
     ) -> str:
         """Take one session's next recovery step.
 
-        :param defer: Whether a resume may be set aside while the host is overloaded.
-        :returns: What the step did, for the pass's log, e.g. ``"launched"`` or
+        :param recovery_pass: The pass this step is in. A resume then starts in the
+            background, spaced from the pass's other launches, and the pass waits for it.
+        :param staggered: This step already waited out the launch spacing.
+        :returns: What the step did, for the pass's log, e.g. ``"launch_started"`` or
             ``"runner_fresh"``.
         """
         from omnigent.server.child_session_recovery import _restorable
         from omnigent.server.routes.sessions import (
-            _launch_runner_on_host,
             _query_host_runner_status,
         )
 
@@ -839,7 +828,14 @@ class HostSessionRecoverer:
         status: str | None = None
         if runner_seen_is_fresh(conv.runner_last_seen):
             status = await self._cut_runner_status(connection, conv, recovery, live_runners)
-            if not _stamp_released(status, conv.runner_last_seen, connection):
+            if not _stamp_released(status, conv.runner_last_seen):
+                if (
+                    status == "unknown"
+                    and recovery_pass is not None
+                    and conv.runner_last_seen is not None
+                    and session_id not in recovery_pass.rechecks
+                ):
+                    recovery_pass.rechecks[session_id] = _stamp_release_at(conv.runner_last_seen)
                 return "runner_fresh"
         if (
             recovery is not None
@@ -889,14 +885,19 @@ class HostSessionRecoverer:
                 conv, recovery, "Automatic session recovery exhausted its retry budget."
             )
             return "exhausted"
-        unheld = False
-        if defer and self._host_overloaded(connection):
-            # A restart's first few resumes start anyway; the rest wait for headroom.
-            if recovery_pass is None or recovery_pass.unheld >= RECOVERY_UNHELD_LAUNCHES_PER_PASS:
-                if recovery_pass is not None:
-                    recovery_pass.deferred.append(session_id)
-                return "deferred"
-            unheld = True
+        if recovery_pass is not None and not staggered:
+            delay = recovery_pass.launch_delay()
+            if delay > 0:
+                await _asyncio_sleep(delay)
+                # Everything above was read before the wait, and a runner may have
+                # re-stamped or input arrived since, so the step starts over.
+                return await self._recover_session(
+                    connection,
+                    session_id,
+                    live_runners,
+                    recovery_pass=recovery_pass,
+                    staggered=True,
+                )
         attempt = replace(
             recovery,
             phase="launching",
@@ -909,8 +910,28 @@ class HostSessionRecoverer:
             self.store.replace_session_recovery, session_id, recovery, attempt
         ):
             return "raced"
-        if unheld and recovery_pass is not None:
-            recovery_pass.unheld += 1
+        if recovery_pass is not None:
+            recovery_pass.last_launch = time.monotonic()
+            recovery_pass.launches.append(
+                asyncio.create_task(
+                    self._drive_launch(connection, conv, attempt),
+                    name=f"host-recovery-launch:{session_id}",
+                )
+            )
+            return "launch_started"
+        return await self._drive_launch(connection, conv, attempt)
+
+    async def _drive_launch(
+        self, connection: HostConnection, conv: Conversation, attempt: SessionRecovery
+    ) -> str:
+        """Launch the claimed resume, wait for its runner, and continue the cut turn.
+
+        :returns: What the launch did, e.g. ``"launched"`` or ``"launch_failed"``.
+        """
+        from omnigent.server.child_session_recovery import _restorable
+        from omnigent.server.routes.sessions import _launch_runner_on_host
+
+        session_id = conv.id
         try:
             async with asyncio.timeout(RECOVERY_ATTEMPT_S):
                 # Reuse admission and binding tokens; do not call ensure_runner_connected,

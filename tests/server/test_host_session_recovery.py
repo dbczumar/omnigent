@@ -69,8 +69,6 @@ def recovery(db_uri: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         owner="owner",
         hello=SimpleNamespace(recover_interrupted_sessions=True),
         registered_with_managed_token=False,
-        # Up longer than a runner ping, so an "unknown" answer about a stamp written before
-        # the connection can count.
         connected_at=time.time() - 40,
     )
     hosts = Mock(get=lambda _: connection)
@@ -389,6 +387,11 @@ async def test_ineligible_session_is_not_restarted(
             "omnigent.server.routes.sessions._query_host_runner_status",
             AsyncMock(return_value="unknown"),
         )
+
+        async def restamped(_seconds: float) -> None:
+            recovery.store.touch_runner_liveness(["old"], now_epoch())
+
+        monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", restamped)
     elif reason == "other_owner":
         recovery.store.get_session_owner = Mock(return_value="someone-else")
     await recovery.service.recover(recovery.connection, [])
@@ -1367,6 +1370,31 @@ def _overloaded(connection: Any, load1: float, *, at: float | None = None) -> No
     connection.host_load_at = time.time() if at is None else at
 
 
+def _unknown_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "omnigent.server.routes.sessions._query_host_runner_status",
+        AsyncMock(return_value="unknown"),
+    )
+
+
+def _advancing_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Make the recovery module's sleeps move its wall clock; returns the sleeps."""
+    offset = [0.0]
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        offset[0] += seconds
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
+    monkeypatch.setattr(
+        host_session_recovery,
+        "time",
+        SimpleNamespace(time=lambda: time.time() + offset[0], monotonic=time.monotonic),
+    )
+    return pauses
+
+
 def cut_session(recovery: Any) -> str:
     """Another session on the fixture's host, cut by the same daemon as the fixture's."""
     store = recovery.store
@@ -1382,49 +1410,11 @@ def cut_session(recovery: Any) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_restart_starts_a_few_resumes_at_once_on_an_overloaded_host(
+async def test_a_restart_starts_every_resume_in_one_pass_on_an_overloaded_host(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Resumes up to the per-pass budget launch while the host is over the line; the rest wait."""
-    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
-    for _ in range(budget):
-        cut_session(recovery)
-    _overloaded(recovery.connection, 40.0)
-    launched_before_wait: list[int] = []
-    pauses: list[float] = []
-
-    async def pause(seconds: float) -> None:
-        pauses.append(seconds)
-        launched_before_wait.append(recovery.launch.await_count)
-        _overloaded(recovery.connection, 8.0)
-
-    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
-    await recovery.service.recover(recovery.connection, [])
-    # The fixture's session and budget-many others: one more than the budget, so one waits.
-    assert launched_before_wait == [budget]
-    assert pauses == [host_session_recovery.RECOVERY_LOAD_POLL_S]
-    assert recovery.launch.await_count == budget + 1
-
-
-@pytest.mark.asyncio
-async def test_a_single_resume_is_not_held_by_an_overloaded_host(
-    recovery: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A restart's first resumes are within the budget, so one session never waits on load."""
-    _overloaded(recovery.connection, 40.0)
-    sleep = AsyncMock()
-    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
-    await recovery.service.recover(recovery.connection, [])
-    sleep.assert_not_awaited()
-    recovery.launch.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_a_host_that_stays_hot_only_delays_its_resumes(
-    recovery: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
-    for _ in range(budget):
+    """A turn cut by a restart isn't new load: every resume starts, a stagger apart."""
+    for _ in range(5):
         cut_session(recovery)
     _overloaded(recovery.connection, 40.0)
     pauses: list[float] = []
@@ -1434,32 +1424,101 @@ async def test_a_host_that_stays_hot_only_delays_its_resumes(
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await recovery.service.recover(recovery.connection, [])
-    assert sum(pauses) == host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
-    assert recovery.launch.await_count == budget + 1
+    assert recovery.launch.await_count == 6
+    assert len(pauses) == 5
+    assert all(0 < p <= host_session_recovery.RECOVERY_LAUNCH_STAGGER_S for p in pauses)
 
 
 @pytest.mark.asyncio
-async def test_the_load_wait_is_capped_and_spent_budget_never_waits_again(
+async def test_a_pass_does_not_wait_for_one_runner_before_launching_the_next(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _overloaded(recovery.connection, 40.0)
-    sleep = AsyncMock()
-    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
-    cap = host_session_recovery.RECOVERY_LOAD_WAIT_MAX_S
-    assert await recovery.service._wait_for_load_headroom(recovery.connection, cap) == 0.0
-    assert sleep.await_count == int(cap / host_session_recovery.RECOVERY_LOAD_POLL_S)
-    assert await recovery.service._wait_for_load_headroom(recovery.connection, 0.0) == 0.0
-    assert sleep.await_count == int(cap / host_session_recovery.RECOVERY_LOAD_POLL_S)
+    """Each launch finishes only once all have started, so a serial pass would never end."""
+    cut_session(recovery)
+    cut_session(recovery)
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", AsyncMock())
+    started: list[str] = []
+    all_started = asyncio.Event()
+    launch = recovery.launch.side_effect
+
+    async def launch_after_all_started(launched: Any, *args: Any, **kwargs: Any) -> Any:
+        started.append(launched.id)
+        if len(started) == 3:
+            all_started.set()
+        await all_started.wait()
+        return await launch(launched, *args, **kwargs)
+
+    recovery.launch.side_effect = launch_after_all_started
+    await asyncio.wait_for(recovery.service.recover(recovery.connection, []), timeout=10)
+    assert len(set(started)) == 3
 
 
 @pytest.mark.asyncio
-async def test_a_deferred_resume_rereads_the_session_after_the_wait(
+async def test_a_restamp_during_the_stagger_holds_that_resume(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Input sent while resumes wait on load wins: the held ones start over from fresh reads."""
-    budget = host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
-    cut_ids = [recovery.conv.id, *(cut_session(recovery) for _ in range(budget))]
-    _overloaded(recovery.connection, 40.0)
+    """The step after the stagger reads the session again, so a live runner's new stamp
+    counts even though the host answered "unknown" before the wait.
+    """
+    from omnigent.db.utils import now_epoch
+
+    cut_session(recovery)
+    recovery.store.touch_runner_liveness(["old"], now_epoch() - 60)
+    _unknown_host(monkeypatch)
+
+    async def restamped(_seconds: float) -> None:
+        recovery.store.touch_runner_liveness(["old"], now_epoch())
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", restamped)
+    await recovery.service.recover(recovery.connection, [])
+    # Both sessions share the cut runner; the first launches, the second sees the restamp.
+    assert recovery.launch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_pass_cancels_its_launches(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host teardown cancels the pass; the launches it started must not outlive it."""
+    cut_session(recovery)
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", AsyncMock())
+    launches_started = asyncio.Event()
+    never = asyncio.Event()
+    cancelled: list[str] = []
+    launched = 0
+
+    async def hang(conv: Any, *_args: Any, **_kwargs: Any) -> Any:
+        nonlocal launched
+        launched += 1
+        if launched == 2:
+            launches_started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.append(conv.id)
+            raise
+
+    recovery.launch.side_effect = hang
+    walk = recovery.service._walk_host
+
+    async def walk_then_hang(*args: Any) -> None:
+        await walk(*args)
+        await never.wait()
+
+    monkeypatch.setattr(recovery.service, "_walk_host", walk_then_hang)
+    task = asyncio.create_task(recovery.service.recover(recovery.connection, []))
+    await asyncio.wait_for(launches_started.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    assert len(cancelled) == 2
+
+
+@pytest.mark.asyncio
+async def test_input_sent_during_the_stagger_wins_over_the_resume(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cut_ids = [recovery.conv.id, cut_session(recovery), cut_session(recovery)]
 
     def launched_ids() -> set[str]:
         return {call.args[0].id for call in recovery.launch.await_args_list}
@@ -1468,37 +1527,18 @@ async def test_a_deferred_resume_rereads_the_session_after_the_wait(
         for session_id in cut_ids:
             if session_id not in launched_ids():
                 user_input(recovery.store, session_id)
-        _overloaded(recovery.connection, 8.0)
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await recovery.service.recover(recovery.connection, [])
-    assert recovery.launch.await_count == budget
-    assert len(launched_ids()) == budget
+    assert recovery.launch.await_count == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["stale", "unknown", "under_the_line"])
-async def test_a_resume_does_not_wait_without_a_fresh_overload(
-    recovery: Any, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    if case == "stale":
-        _overloaded(recovery.connection, 40.0, at=1.0)
-    elif case == "under_the_line":
-        _overloaded(recovery.connection, 15.9)
-    sleep = AsyncMock()
-    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
-    await recovery.service.recover(recovery.connection, [])
-    sleep.assert_not_awaited()
-    recovery.launch.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_a_replaced_connection_ends_the_load_wait(
+async def test_a_replaced_connection_ends_the_staggered_launches(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for _ in range(host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS):
-        cut_session(recovery)
-    _overloaded(recovery.connection, 40.0)
+    cut_session(recovery)
+    cut_session(recovery)
     service = recovery.service
 
     async def pause(_seconds: float) -> None:
@@ -1506,8 +1546,7 @@ async def test_a_replaced_connection_ends_the_load_wait(
 
     monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", pause)
     await service.recover(recovery.connection, [])
-    # The budget's resumes start before the wait; the held one never starts once replaced.
-    assert recovery.launch.await_count == host_session_recovery.RECOVERY_UNHELD_LAUNCHES_PER_PASS
+    assert recovery.launch.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -1537,64 +1576,59 @@ async def test_a_fresh_stamp_does_not_hold_a_resume_once_the_host_lost_the_runne
 
 
 @pytest.mark.asyncio
-async def test_unknown_does_not_release_a_stamp_written_on_this_connection(
-    recovery: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("stamp_age", [0, 20, 32])
+async def test_unknown_holds_a_stamp_its_runner_keeps_refreshing(
+    recovery: Any, monkeypatch: pytest.MonkeyPatch, stamp_age: int
 ) -> None:
-    """A daemon that restarted can answer "unknown" for a runner it did not spawn, still alive.
-
-    The stamp came from this connection, so another replica holding the tunnel is the likelier
-    reading, and nothing launches.
+    """A daemon that restarted answers "unknown" for a runner still alive behind another
+    replica's tunnel; that runner re-stamps every ping, so nothing launches.
     """
-    import time
+    recovery.store.touch_runner_liveness(["old"], int(time.time()) - stamp_age)
+    _unknown_host(monkeypatch)
+    pauses: list[float] = []
 
-    recovery.store.touch_runner_liveness(["old"], int(time.time()))
-    monkeypatch.setattr(
-        "omnigent.server.routes.sessions._query_host_runner_status",
-        AsyncMock(return_value="unknown"),
-    )
+    async def restamped(seconds: float) -> None:
+        pauses.append(seconds)
+        recovery.store.touch_runner_liveness(["old"], int(time.time()))
+
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", restamped)
     await recovery.service.recover(recovery.connection, [])
     recovery.launch.assert_not_awaited()
     recovery.initializer.initialize.assert_not_awaited()
     assert recovery.store.get_session_recovery(recovery.conv.id).phase == "active"
+    # One wait, for the stamp to come of age, inside the same pass.
+    assert len(pauses) == 1
 
 
 @pytest.mark.asyncio
-async def test_unknown_waits_for_a_runner_ping_on_a_new_connection(
+async def test_unknown_resumes_in_the_same_pass_once_the_stamp_goes_a_ping_unrefreshed(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A stamp from before the connection holds until a runner ping could reach the runner."""
-    import time
+    from omnigent.server.routes.runner_tunnel import PING_INTERVAL_S
 
-    recovery.connection.connected_at = time.time() - 5
-    recovery.store.touch_runner_liveness(["old"], int(time.time()) - 70)
-    monkeypatch.setattr(
-        "omnigent.server.routes.sessions._query_host_runner_status",
-        AsyncMock(return_value="unknown"),
-    )
+    recovery.store.touch_runner_liveness(["old"], int(time.time()))
+    _unknown_host(monkeypatch)
+    pauses = _advancing_clock(monkeypatch)
     await recovery.service.recover(recovery.connection, [])
-    recovery.launch.assert_not_awaited()
+    recovery.launch.assert_awaited_once()
+    recovery.initializer.initialize.assert_awaited_once()
+    assert len(pauses) == 1
+    assert PING_INTERVAL_S < pauses[0] <= PING_INTERVAL_S + 6
 
 
 @pytest.mark.asyncio
-async def test_unknown_waits_out_a_late_restamp_after_one_ping(
+async def test_unknown_releases_an_old_stamp_on_a_new_connection_at_once(
     recovery: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A live runner stamped just before the connection may restamp a little after one ping.
-
-    Up one ping and a second, the connection hasn't yet seen that late stamp, so the
-    earlier one still holds.
-    """
-    import time
-
-    now = time.time()
-    recovery.connection.connected_at = now - 31
-    recovery.store.touch_runner_liveness(["old"], int(now - 32))
-    monkeypatch.setattr(
-        "omnigent.server.routes.sessions._query_host_runner_status",
-        AsyncMock(return_value="unknown"),
-    )
+    """The gate is the stamp's age, so a host that just reconnected doesn't wait a ping."""
+    recovery.connection.connected_at = time.time() - 1
+    recovery.store.touch_runner_liveness(["old"], int(time.time()) - 40)
+    _unknown_host(monkeypatch)
+    sleep = AsyncMock()
+    monkeypatch.setattr(host_session_recovery, "_asyncio_sleep", sleep)
     await recovery.service.recover(recovery.connection, [])
-    recovery.launch.assert_not_awaited()
+    sleep.assert_not_awaited()
+    recovery.launch.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1655,7 +1689,9 @@ async def test_a_restart_resumes_its_open_episodes_before_walking_older_sessions
     original = recovery.service._recover_session
 
     async def spy(connection: Any, session_id: str, live_runners: list[str], **kwargs: Any) -> str:
-        visits.append(session_id)
+        # A step that waited out the launch stagger starts over; that is the same visit.
+        if not kwargs.get("staggered"):
+            visits.append(session_id)
         return await original(connection, session_id, live_runners, **kwargs)
 
     monkeypatch.setattr(recovery.service, "_recover_session", spy)
@@ -1684,7 +1720,9 @@ async def test_each_pass_logs_one_summary_line(
     assert f"host={recovery.connection.host_id}" in line
     assert "candidates=1" in line
     assert "launched=1" in line
-    assert "candidate_outcomes={'launched': 1}" in line
+    assert "rechecked=0" in line
+    assert "candidate_outcomes={'launch_started': 1}" in line
+    assert "launch_outcomes={'launched': 1}" in line
 
 
 def test_the_base_store_lists_open_episodes_from_the_host_listing() -> None:
