@@ -68,7 +68,8 @@ def test_a_job_to_build_a_new_local_repo_commits_in_it_with_no_repo_ask(
 
     _finished_without_a_repo_ask(agent, ticket_id)
 
-    made = [repo for repo in _repos_under(agent._root) if repo.name == "notes-app"]
+    # Made where the worker started: the agent's own folder.
+    made = [repo for repo in _repos_under(agent.stack.workspace) if repo.name == "notes-app"]
     assert len(made) == 1, made
     assert "README.md" in _git(made[0], "log", "--name-only", "--format=")
 

@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from omnigent.factory.ticket_store import EventActor, TicketEvent
-from omnigent.factory.worker_repos import agent_repository, task_repository, unsafe_url_reason
+from omnigent.factory.worker_repos import (
+    agent_repository,
+    answering_sessions,
+    replied_since,
+    task_repository,
+    unsafe_url_reason,
+)
 
 
 @dataclass
@@ -23,7 +29,7 @@ class _Project:
     id: str = "p1"
 
 
-def _reply(text: str, position: int) -> TicketEvent:
+def _reply(text: str, position: int, actor: EventActor | None = None) -> TicketEvent:
     return TicketEvent(
         workspace_id=1,
         project_id="p1",
@@ -31,7 +37,7 @@ def _reply(text: str, position: int) -> TicketEvent:
         id=f"e{position}",
         position=position,
         kind="comment",
-        actor=EventActor(user_id="alice@example.com"),
+        actor=actor or EventActor(user_id="alice@example.com"),
         payload={"text": text},
         created_at=position,
         notification_state=0,
@@ -182,3 +188,66 @@ async def test_a_named_repo_on_a_host_that_isnt_connected_refuses_the_start() ->
 
     assert refused.value.host_unreachable
     assert "isn't connected" in refused.value.cause
+
+
+_BOARD, _OTHER_BOARD = "1" * 32, "2" * 32
+
+
+@dataclass
+class _Session:
+    labels: dict[str, str]
+    project_id: str = _BOARD
+
+
+class _Sessions:
+    """The sessions a board's comments come from, by id, as the factory reads them."""
+
+    def __init__(self, sessions: dict[str, _Session]) -> None:
+        self._sessions = sessions
+
+    def session_conversation(self, session_id: str) -> _Session | None:
+        return self._sessions.get(session_id)
+
+
+def test_only_a_person_or_the_boards_lead_answers_the_repo_ask() -> None:
+    from omnigent.factory.identity_store import LEAD_IDENTITY_UUID
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    role = {PROJECT_IDENTITY_LABEL_KEY: "a" * 32}
+    factory = _Sessions(
+        {
+            "lead": _Session({PROJECT_IDENTITY_LABEL_KEY: LEAD_IDENTITY_UUID}),
+            "worker": _Session({**role, TICKET_WORKER_LABEL_KEY: "t1"}),
+            # Even a Lead-labeled session is no answerer while it works a ticket.
+            "lead-worker": _Session(
+                {PROJECT_IDENTITY_LABEL_KEY: LEAD_IDENTITY_UUID, TICKET_WORKER_LABEL_KEY: "t2"}
+            ),
+            "teammate": _Session(role),
+            "elsewhere": _Session({PROJECT_IDENTITY_LABEL_KEY: LEAD_IDENTITY_UUID}, _OTHER_BOARD),
+        }
+    )
+
+    def by(session: str) -> EventActor:
+        return EventActor(user_id="alice@example.com", session_id=session)
+
+    agents = [
+        _reply("https://github.com/team/worker", 9, by("worker")),
+        _reply("https://github.com/team/lead-worker", 8, by("lead-worker")),
+        _reply("https://github.com/team/teammate", 7, by("teammate")),
+        _reply("https://github.com/team/elsewhere", 6, by("elsewhere")),
+        _reply("https://github.com/team/server", 5, EventActor(agent_id="a" * 32)),
+    ]
+    answerers = answering_sessions(factory, _Project(config={}, id=_BOARD), agents)  # type: ignore[arg-type]
+
+    assert answerers == frozenset()
+    assert not replied_since(agents, 3, answerers)
+    assert task_repository(_Ticket(), agents, 3, answerers) == (None, None)  # type: ignore[arg-type]
+    lead = [*agents, _reply("https://github.com/team/lead", 4, by("lead"))]
+    answerers = answering_sessions(factory, _Project(config={}, id=_BOARD), lead)  # type: ignore[arg-type]
+    assert answerers == frozenset({"lead"})
+    repo, _why = task_repository(_Ticket(), lead, 3, answerers)  # type: ignore[arg-type]
+    assert repo is not None and repo.url == "https://github.com/team/lead"
+    person = [*agents, _reply("https://github.com/team/person", 4)]
+    repo, _why = task_repository(_Ticket(), person, 3)  # type: ignore[arg-type]
+    assert repo is not None and repo.url == "https://github.com/team/person"

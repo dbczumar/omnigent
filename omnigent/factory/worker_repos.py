@@ -10,7 +10,7 @@ and attaches it with :func:`attach_repository`, asking only when it still can't 
 
 A task only asks before its worker starts when the repo it names won't do. Any answer
 to that ask starts the worker: a repo link, a folder inside the agent's own folder, or
-none, from a person or an agent alike.
+none, from a person or the board's Lead alike, never from a worker.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -119,14 +119,51 @@ def _label(labels: Iterable[Mapping[str, Any]]) -> str | None:
     return None
 
 
-def _answers(event: TicketEvent) -> bool:
-    """Whether *event*, a comment, can answer the repo ask: anyone's but the server's own.
-
-    A board's Lead or another agent clears an ask as a person does, so its reply counts.
+def _answers(event: TicketEvent, orchestrators: Collection[str] = ()) -> bool:
+    """Whether *event*, a comment, can answer the repo ask: a person's, or one from a
+    session in *orchestrators*, the board's Lead or another orchestration role, which
+    clears an ask as a person does. Never a worker's, nor the server's own.
     """
-    from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
+    if event.actor.agent_id is not None or event.payload.get("system_actor"):
+        return False
+    return event.actor.session_id is None or event.actor.session_id in orchestrators
 
-    return event.actor.agent_id != WORKER_REPO_AGENT_ID and not event.payload.get("system_actor")
+
+def answering_sessions(
+    factory: FactoryRuntime, project: Project, comments: Sequence[TicketEvent]
+) -> frozenset[str]:
+    """The sessions among *comments*' authors whose reply answers the repo ask: the
+    board's Lead, back office or router, never a ticket's worker."""
+    from omnigent.factory.identity_store import (
+        BACK_OFFICE_IDENTITY_UUID,
+        LEAD_IDENTITY_UUID,
+        ROUTER_SETTING,
+        identity_key,
+    )
+    from omnigent.factory.project_settings import factory_settings
+    from omnigent.factory.ticket_store import parse_id
+    from omnigent.factory.ticket_workers import TICKET_WORKER_LABEL_KEY
+    from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
+
+    roles = {LEAD_IDENTITY_UUID, BACK_OFFICE_IDENTITY_UUID}
+    router = factory_settings(project.config).get(ROUTER_SETTING)
+    if isinstance(router, str) and (router_key := identity_key(router)) is not None:
+        roles.add(router_key)
+    found = set()
+    for session_id in {event.actor.session_id for event in comments if event.actor.session_id}:
+        try:
+            session = factory.session_conversation(session_id)
+        except Exception:
+            _logger.warning("Couldn't read session %s", session_id, exc_info=True)
+            continue
+        if session is None or parse_id(session.project_id or "") != parse_id(project.id):
+            continue
+        labels = session.labels or {}
+        if TICKET_WORKER_LABEL_KEY in labels:
+            continue
+        if identity_key(labels.get(PROJECT_IDENTITY_LABEL_KEY)) in roles:
+            found.add(session_id)
+    return frozenset(found)
 
 
 def repository_asked_at(asks: Sequence[TicketEvent]) -> int | None:
@@ -143,21 +180,41 @@ def repository_asked_at(asks: Sequence[TicketEvent]) -> int | None:
     return max(positions) if positions else None
 
 
-def replied_since(comments: Sequence[TicketEvent], asked_at: int | None) -> bool:
+def replied_since(
+    comments: Sequence[TicketEvent], asked_at: int | None, orchestrators: Collection[str] = ()
+) -> bool:
     """Whether someone answered on the task after the ask at *asked_at*, or it was never
-    asked, so asking (again) is due."""
+    asked, so asking (again) is due. *orchestrators* are the sessions whose replies count,
+    as :func:`answering_sessions` finds them."""
     return asked_at is None or any(
-        _answers(event) and event.position > asked_at for event in comments
+        _answers(event, orchestrators) and event.position > asked_at for event in comments
     )
 
 
+def answered_at(
+    comments: Sequence[TicketEvent], asked_at: int | None, orchestrators: Collection[str] = ()
+) -> int | None:
+    """Where the newest answer to the repo ask at *asked_at* sits, or ``None``."""
+    if asked_at is None:
+        return None
+    positions = [
+        event.position
+        for event in comments
+        if event.position > asked_at and _answers(event, orchestrators)
+    ]
+    return max(positions) if positions else None
+
+
 def repository_ask_answered(
-    labels: Iterable[Mapping[str, Any]], comments: Sequence[TicketEvent], asked_at: int | None
+    labels: Iterable[Mapping[str, Any]],
+    comments: Sequence[TicketEvent],
+    asked_at: int | None,
+    orchestrators: Collection[str] = (),
 ) -> bool:
     """Whether the repo ask at *asked_at* was answered: by a reply after it, or by being
     cleared, as a Lead clears an ask with a note. Never, when it wasn't asked."""
     return asked_at is not None and (
-        replied_since(comments, asked_at) or not waits_for_repository(labels)
+        replied_since(comments, asked_at, orchestrators) or not waits_for_repository(labels)
     )
 
 
@@ -171,7 +228,9 @@ def _local_path_candidates(text: str) -> list[str]:
     return found
 
 
-def replied_folder(comments: Sequence[TicketEvent], asked_at: int | None) -> str | None:
+def replied_folder(
+    comments: Sequence[TicketEvent], asked_at: int | None, orchestrators: Collection[str] = ()
+) -> str | None:
     """The local folder the newest answer to the repo ask at *asked_at* names, if any.
 
     Checked against the agent's own folder only on the host, by
@@ -180,7 +239,7 @@ def replied_folder(comments: Sequence[TicketEvent], asked_at: int | None) -> str
     if asked_at is None:
         return None
     for event in comments:
-        if event.position <= asked_at or not _answers(event):
+        if event.position <= asked_at or not _answers(event, orchestrators):
             continue
         for word in _local_path_candidates(str(event.payload.get("text") or "")):
             return word
@@ -188,7 +247,10 @@ def replied_folder(comments: Sequence[TicketEvent], asked_at: int | None) -> str
 
 
 def task_repository(
-    ticket: Ticket, comments: Sequence[TicketEvent], asked_at: int | None = None
+    ticket: Ticket,
+    comments: Sequence[TicketEvent],
+    asked_at: int | None = None,
+    orchestrators: Collection[str] = (),
 ) -> tuple[RepoWorkspace | None, str | None]:
     """The repo *ticket* names, and why a named one can't be used.
 
@@ -206,7 +268,7 @@ def task_repository(
         unusable = f"its repository label: {reason}"
     if asked_at is not None:
         for event in comments:
-            if event.position <= asked_at or not _answers(event):
+            if event.position <= asked_at or not _answers(event, orchestrators):
                 continue
             for word in _clone_url_candidates(str(event.payload.get("text") or "")):
                 if (repo := _parse(word)[0]) is not None:
@@ -382,15 +444,27 @@ def note_on_task(factory: FactoryRuntime, project: Project, ticket_id: str, text
 
 
 def ask_for_repository(
-    factory: FactoryRuntime, project: Project, ticket: Ticket, cause: str | None = None
+    factory: FactoryRuntime,
+    project: Project,
+    ticket: Ticket,
+    cause: str | None = None,
+    *,
+    follow_up: bool = False,
 ) -> bool:
     """Ask *ticket*'s requester which repo its new worker should work in.
 
     It's the task's usual question: ``needs-human`` with an ``ask`` event, so the task
     waits on them under Needs you until they reply. A task with an open ask already
-    isn't asked again. Returns whether this raised it.
+    isn't asked again, unless with *follow_up* it's the repo ask an answer that won't do
+    left open: that one is asked again with why, so the answer it had is used up.
+    Returns whether this raised it.
     """
-    from omnigent.factory.asks import ASK_QUESTION_MAX_CHARS, ASK_RESPONDERS_MAX, QUESTION
+    from omnigent.factory.asks import (
+        ASK_QUESTION_MAX_CHARS,
+        ASK_RESPONDERS_MAX,
+        QUESTION,
+        without_needs_human,
+    )
     from omnigent.factory.signoffs import NEEDS_HUMAN_LABEL
     from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
     from omnigent.factory.ticket_store import EventActor, TicketChange
@@ -401,14 +475,17 @@ def ask_for_repository(
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
         nonlocal raised
+        kept = locked.labels
         if any(label.get("key") == NEEDS_HUMAN_LABEL for label in locked.labels):
-            return TicketChange()
+            if not (follow_up and waits_for_repository(locked.labels)):
+                return TicketChange()
+            kept = without_needs_human(locked.labels)
         raised = True
         responders = [
             user for user in dict.fromkeys([locked.requested_by, project.user_id]) if user
         ]
         return TicketChange(
-            labels=[*locked.labels, {"key": NEEDS_HUMAN_LABEL, "value": question[:200]}],
+            labels=[*kept, {"key": NEEDS_HUMAN_LABEL, "value": question[:200]}],
             events=[
                 (
                     "ask",
@@ -590,6 +667,58 @@ async def cloned_on_host(host_registry: Any, host_conn: Any, spec: str) -> bool 
     return bool(stat.get("exists"))
 
 
+def _repo_shaped(spec: str) -> bool:
+    """Whether *spec* reads as a repo link of any transport, never a local folder."""
+    return "://" in spec or spec.startswith(("git@", "http:", "https:", "file:"))
+
+
+async def _is_git_repo(host_registry: Any, host_conn: Any, folder: str) -> bool:
+    import posixpath
+
+    return bool(
+        (await _local_stat(host_registry, host_conn, posixpath.join(folder, ".git"))).get("exists")
+    )
+
+
+async def _worktree_of(
+    host_registry: Any, host_conn: Any, repo_path: str, ticket: Ticket, base_branch: str | None
+) -> Any:
+    """A fresh worktree of the host repo at *repo_path* on a branch of *ticket*'s own."""
+    from omnigent.factory.ticket_workers import ticket_branch_name
+    from omnigent.server.routes._host_worktree import (
+        WorktreeHostUnavailableError,
+        WorktreeProxyError,
+        create_worktree_on_host,
+    )
+
+    try:
+        return await create_worktree_on_host(
+            host_registry=host_registry,
+            host_conn=host_conn,
+            repo_path=repo_path,
+            branch_name=ticket_branch_name(ticket.number),
+            base_branch=base_branch,
+        )
+    except (WorktreeHostUnavailableError, WorktreeProxyError) as exc:
+        raise ValueError(f"couldn't make a worktree of it: {exc}") from exc
+
+
+def _record_worktree(
+    factory: FactoryRuntime, session_id: str | None, host_id: str, path: str, branch: str
+) -> None:
+    """Note the attached worktree and branch on the worker's session, so a restart of it
+    works there again rather than in the folder it started in."""
+    sessions = factory.conversation_store
+    if session_id is None or sessions is None:
+        return
+    try:
+        sessions.set_host_id(
+            session_id, host_id, workspace=path, git_branch=branch, expected_host_id=host_id
+        )
+    except Exception:
+        _logger.warning("Couldn't record session %s's new branch", session_id, exc_info=True)
+
+
 async def attach_repository(
     *,
     host_registry: Any,
@@ -599,46 +728,58 @@ async def attach_repository(
     ticket: Ticket,
     spec: str,
     root: str,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Give *ticket*'s running worker the repo *spec* names, mid-task.
+    """Give *ticket*'s running worker, session *session_id*, the repo *spec* names, mid-task.
 
     A repo link gets a fresh worktree of the host's clone on a branch of its own, and
-    becomes the task's ``repository``, so later work finds it. A folder inside *root*, the
-    worker's own folder, is made if it's missing, for a new repo, with no clone.
+    becomes the task's ``repository`` when it names none, so later work finds it; a task
+    that names another repo keeps it, and the attach is refused. A folder inside *root*,
+    the worker's own folder, is made if it's missing, for a new repo, with no clone; one
+    that's already a git repo gets a worktree of its own instead, never used in place. The
+    worktree and branch are recorded on the session, so a restart works there too.
 
     :raises ValueError: When *spec* won't do, with why in plain words.
     """
-    from omnigent.factory.ticket_workers import ticket_branch_name
-    from omnigent.server.routes._host_worktree import (
-        WorktreeHostUnavailableError,
-        WorktreeProxyError,
-        create_worktree_on_host,
-    )
-
     spec = spec.strip()
-    if not _clone_url_candidates(spec):
+    if not _repo_shaped(spec):
         folder = await resolve_local_folder(
             host_registry=host_registry, host_conn=host_conn, root=root, path=spec
         )
+        attached: dict[str, Any] = {"path": folder, "branch": None, "repository": None}
+        if await _is_git_repo(host_registry, host_conn, folder):
+            made = await _worktree_of(host_registry, host_conn, folder, ticket, None)
+            _record_worktree(
+                factory, session_id, host_conn.host_id, made.worktree_path, made.branch
+            )
+            attached |= {"path": made.worktree_path, "branch": made.branch}
         clear_repository_ask(factory, project, ticket.id)
-        return {"path": folder, "branch": None, "repository": None}
+        return attached
     repo, reason = _parse(spec)
     if repo is None:
         raise ValueError(f"won't use that repo: {reason}")
+    labeled = _label(ticket.labels)
+    named = _parse(labeled)[0] if labeled is not None else None
+    if named is not None and _spec(named) != _spec(repo):
+        raise ValueError(
+            f"the task already names {_spec(named)}; work in that one, or ask its person "
+            "to change the task's repository"
+        )
     clone, current = await cached_clone(
         host_registry=host_registry, host_conn=host_conn, repo=repo
     )
-    try:
-        made = await create_worktree_on_host(
-            host_registry=host_registry,
-            host_conn=host_conn,
-            repo_path=clone,
-            branch_name=ticket_branch_name(ticket.number),
-            base_branch=f"origin/{repo.branch}" if repo.branch else "origin/HEAD",
-        )
-    except (WorktreeHostUnavailableError, WorktreeProxyError) as exc:
-        raise ValueError(f"couldn't make a worktree of {repo.url}: {exc}") from exc
-    _label_repository(factory, project, ticket.id, _spec(repo))
+    made = await _worktree_of(
+        host_registry,
+        host_conn,
+        clone,
+        ticket,
+        f"origin/{repo.branch}" if repo.branch else "origin/HEAD",
+    )
+    _record_worktree(factory, session_id, host_conn.host_id, made.worktree_path, made.branch)
+    if labeled is None:
+        _label_repository(factory, project, ticket.id, _spec(repo))
+    if not current:
+        note_on_task(factory, project, ticket.id, stale_clone_note(repo))
     clear_repository_ask(factory, project, ticket.id)
     return {
         "path": made.worktree_path,
@@ -651,15 +792,16 @@ async def attach_repository(
 def _label_repository(
     factory: FactoryRuntime, project: Project, ticket_id: str, spec: str
 ) -> None:
-    """Set *ticket_id*'s ``repository`` label to *spec*, as the server's own write."""
+    """Label *ticket_id*'s ``repository`` as *spec*, as the server's own write, when it
+    has none."""
     from omnigent.factory.system_actors import WORKER_REPO_AGENT_ID
     from omnigent.factory.ticket_store import EventActor, TicketChange
 
     def edit(_project: Any, locked: Ticket, _latest: Any) -> TicketChange:
-        if _label(locked.labels) == spec:
+        # One a person set meanwhile stays.
+        if any(label.get("key") == REPOSITORY_LABEL for label in locked.labels):
             return TicketChange()
-        kept = [label for label in locked.labels if label.get("key") != REPOSITORY_LABEL]
-        return TicketChange(labels=[*kept, {"key": REPOSITORY_LABEL, "value": spec}])
+        return TicketChange(labels=[*locked.labels, {"key": REPOSITORY_LABEL, "value": spec}])
 
     try:
         written = factory.tickets.edit_ticket(

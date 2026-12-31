@@ -1028,6 +1028,7 @@ async def _worker_repo(call: _Call, arguments: BaseModel) -> dict[str, Any]:
             ticket=ticket,
             spec=arguments.repository,
             root=conversation.workspace,
+            session_id=conversation.id,
         )
     except ValueError as exc:
         raise OmnigentError(
