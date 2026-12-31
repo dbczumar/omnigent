@@ -4058,7 +4058,7 @@ def create_app(
             TicketWorkers(app, app.state.factory) if app.state.factory is not None else None
         )
         if ticket_workers is not None:
-            ticket_workers.start()
+            ticket_workers.start(owned_projects=factory_owned_projects)
         app.state.ticket_workers = ticket_workers
         from omnigent.omni_agents.task_briefs import TaskBriefs
 

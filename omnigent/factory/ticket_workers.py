@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from omnigent.db.db_models import current_workspace_id
 from omnigent.factory.assignees import ASSIGNEE_LABEL, assigned_identity
-from omnigent.factory.background import background_scope
+from omnigent.factory.background import OwnedProjects, background_scope
 from omnigent.factory.identity_store import (
     BACK_OFFICE_IDENTITY_UUID,
     LEAD_IDENTITY_UUID,
@@ -1050,6 +1050,9 @@ COORDINATOR_RESTART_TEXT = (
 COORDINATOR_RETRY_SECONDS = 300.0
 #: Waits before each re-send of a turn no host could take, before the task is flagged Stuck.
 KICKOFF_RETRY_SECONDS = (5.0, 15.0, 40.0)
+#: How long after the server starts its open tickets are reconciled, so hosts reconnect first.
+BOOT_SWEEP_DELAY_SECONDS = 30.0
+_BOOT_SWEEP_PROJECTS_PER_PAGE = 20
 #: Who a no-host Stuck flag's activity line is from.
 KICKOFF_ACTOR_NAME = "task-start"
 
@@ -1075,6 +1078,7 @@ class TicketWorkers:
         self._coordinator_checks: set[tuple[int, str]] = set()
         self._coordinator_retry_at: dict[tuple[int, str], float] = {}
         self._remove: Callable[[], None] | None = None
+        self._boot_task: asyncio.Task[None] | None = None
         self._stopped = False
         #: When this process placed a worker, by host, so the next pick counts it. Placement
         #: runs in worker threads too, hence the lock.
@@ -1087,10 +1091,82 @@ class TicketWorkers:
             tuple[str, str], tuple[tuple[int | None, int | None] | None, str | None]
         ] = {}
 
-    def start(self) -> None:
-        """Listen for ticket writes; call on the server's loop."""
+    def start(self, *, owned_projects: OwnedProjects | None = None) -> None:
+        """Listen for ticket writes, and reconcile open tickets once; call on the server's loop.
+
+        A start that was in memory when the last server stopped was lost with it, and only a
+        ticket write starts one again, so each open ticket is reconciled once after boot.
+        *owned_projects* keeps that to the projects this replica owns.
+        """
         self._loop = asyncio.get_running_loop()
         self._remove = self._factory.on_ticket_events(self._heard)
+        # Apart from the reconciles in flight, which callers wait on to settle.
+        self._boot_task = self._loop.create_task(
+            self._boot_sweep(owned_projects), context=contextvars.Context()
+        )
+
+    async def _boot_sweep(self, owned_projects: OwnedProjects | None) -> None:
+        await asyncio.sleep(BOOT_SWEEP_DELAY_SECONDS)
+        tickets = self._factory.tickets
+        after: tuple[int, str] | None = None
+        reconciled = 0
+        while not self._stopped and self._factory.background_enabled():
+            keys = await asyncio.to_thread(
+                tickets.scan_project_keys, after, _BOOT_SWEEP_PROJECTS_PER_PAGE
+            )
+            if not keys:
+                break
+            after = keys[-1]
+            owned = (
+                set(await owned_projects([project_id for _, project_id in keys]))
+                if owned_projects is not None
+                else None
+            )
+            for workspace, project_id in keys:
+                if self._stopped:
+                    return
+                if owned is not None and project_id not in owned:
+                    continue
+                try:
+                    with background_scope(workspace):
+                        reconciled += await self._sweep_project(workspace, project_id)
+                except Exception:
+                    _logger.warning("Boot sweep skipped project %s", project_id, exc_info=True)
+            if len(keys) < _BOOT_SWEEP_PROJECTS_PER_PAGE:
+                break
+        _logger.info("Boot sweep reconciled %d open ticket(s)", reconciled)
+
+    async def _sweep_project(self, workspace: int, project_id: str) -> int:
+        """Reconcile each of the project's open tickets that a role has, one at a time."""
+        factory = self._factory
+        project = await asyncio.to_thread(factory.project, project_id, refresh_gate=False)
+        if (
+            project is None
+            or not ticket_workers_on(project.config)
+            or not await asyncio.to_thread(factory.project_active, project)
+        ):
+            return 0
+        settings = await asyncio.to_thread(factory_settings, project.config)
+        stages = [stage.id for stage in project_stages(settings).stages if not stage.is_complete]
+        if not stages:
+            return 0
+        count = 0
+        cursor: str | None = None
+        while not self._stopped:
+            page = await asyncio.to_thread(
+                factory.tickets.scan_ticket_page, project.id, stages, after=cursor
+            )
+            for ticket in page.items:
+                if self._stopped:
+                    return count
+                if _assigned_role(ticket) is None:
+                    continue
+                await self.reconcile(project.id, ticket.id, workspace_id=workspace)
+                count += 1
+            cursor = page.next_cursor
+            if cursor is None:
+                return count
+        return count
 
     async def stop(self) -> None:
         """Stop listening and wait for reconciles in flight."""
@@ -1099,6 +1175,8 @@ class TicketWorkers:
             self._remove()
             self._remove = None
         tasks = list(self._tasks)
+        if self._boot_task is not None:
+            tasks.append(self._boot_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

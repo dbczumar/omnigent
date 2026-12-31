@@ -999,3 +999,48 @@ async def test_a_role_with_its_own_host_or_a_running_session_is_never_refused_fo
     )
     _failed, said = await _call(client, lead, "identity_session", identity_id=role_id)
     assert _NO_HOST_REFUSAL not in str(said), said
+
+
+async def test_a_ticket_assigned_while_no_server_listened_gets_its_worker_after_boot(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omnigent.factory import ticket_workers as ticket_workers_module
+
+    monkeypatch.setattr(ticket_workers_module, "BOOT_SWEEP_DELAY_SECONDS", 0.0)
+    client = client_for("factory")
+    app, project_id, role_id, turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    assigned = [{"key": "assignee", "value": role_id}]
+    # Filed while no one listened, as when the last server stopped before its start ran.
+    lost = tickets.create_ticket(
+        factory, _caller(app, project_id), title="Renew the cert", labels=assigned
+    )
+    unassigned = tickets.create_ticket(factory, _caller(app, project_id), title="Book the room")
+    project = factory.project(project_id)
+    assert open_ticket_worker(factory, project, lost["id"], role_id) is None
+
+    async def none_owned(project_ids: Any) -> set[str]:
+        return set()
+
+    elsewhere = TicketWorkers(app, factory)
+    elsewhere.start(owned_projects=none_owned)
+    assert elsewhere._boot_task is not None
+    await elsewhere._boot_task
+    await elsewhere.stop()
+    # Another replica owns the project, so it's left to that one.
+    assert open_ticket_worker(factory, project, lost["id"], role_id) is None
+
+    workers = TicketWorkers(app, factory)
+    workers.start()
+    try:
+        assert workers._boot_task is not None
+        await workers._boot_task
+        await _settled(workers)
+        worker = open_ticket_worker(factory, project, lost["id"], role_id)
+        assert worker is not None
+        assert [session for session, _ in turns.sent if session == worker.id]
+        assert factory.tickets.ticket_sessions(project_id, unassigned["id"]).items == []
+    finally:
+        await workers.stop()
