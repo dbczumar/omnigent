@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from omnigent.omni_agents.hand_offs import (
     sent_hand_offs,
 )
 from omnigent.omni_agents.progress_cards import (
+    card_chats,
     creating_thread,
     done_card,
     persons_chat,
@@ -478,10 +480,37 @@ def task_chat_or(factory: FactoryRuntime, project: Project, ticket_id: str, chat
         return chat_id
 
 
+def _part_of_same_chat(factory: FactoryRuntime, project: Project, ticket: Ticket) -> str | None:
+    """The reference of the recorded task above *ticket* that shares its chat, or None.
+
+    The closing step of a task the chat recorded carries the chat's label too. Only the
+    nearest labelled task above counts: a different chat there means it isn't part of it.
+    """
+    chat_id = _label(ticket, HAND_OFF_CHAT_LABEL)
+    if not chat_id:
+        return None
+    current = ticket
+    for _ in range(_CHAT_ANCESTORS):
+        family = factory.tickets.get_family(project.id, current.id)
+        parent = family.parent if family is not None else None
+        if parent is None or parent.project_id != project.id:
+            return None
+        found = factory.tickets.get_ticket(project.id, parent.ticket_id)
+        if found is None:
+            return None
+        if _label(found, HAND_OFF_CHAT_LABEL):
+            if _label(found, HAND_OFF_CHAT_LABEL) != chat_id or found.number is None:
+                return None
+            return f"T-{found.number}"
+        current = found
+    return None
+
+
 def _chat_for(
     factory: FactoryRuntime, project: Project, ticket: Ticket, *, direct_only: bool
-) -> tuple[str, str | None] | None:
-    """The chat that recorded *ticket*, and the recorded task's reference when it's a parent's.
+) -> tuple[list[str], str | None] | None:
+    """The chats that get *ticket*'s lines, and the recorded task's reference when it's a
+    part of one.
 
     A sub-task's own label is read first, then each parent's, up to a few levels. With
     *direct_only*, only the ticket's own label counts.
@@ -491,7 +520,7 @@ def _chat_for(
         chat_id = _label(current, HAND_OFF_CHAT_LABEL)
         if chat_id:
             part_of = None if current.id == ticket.id else f"T-{current.number}"
-            return task_chat_or(factory, project, current.id, chat_id), part_of
+            return card_chats(factory, project, current.id, chat_id), part_of
         if direct_only:
             return None
         family = factory.tickets.get_family(project.id, current.id)
@@ -507,7 +536,7 @@ def _chat_for(
 
 def _filed_chat(
     factory: FactoryRuntime, project: Project, ticket: Ticket
-) -> tuple[str, None] | None:
+) -> tuple[list[str], None] | None:
     """The chat that filed a top-level task itself, when no chat recorded it.
 
     Its Done card goes there, as a recorded task's does, resolved as the task's cards are.
@@ -516,7 +545,7 @@ def _filed_chat(
     if family is not None and family.parent is not None:
         return None
     chat_id = creating_thread(factory, project, ticket)
-    return (task_chat_or(factory, project, ticket.id, chat_id), None) if chat_id else None
+    return (card_chats(factory, project, ticket.id, chat_id), None) if chat_id else None
 
 
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
@@ -562,6 +591,10 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
             chat = _filed_chat(factory, project, ticket)
         if chat is None:
             return
+        if outcome == "done" and _part_of_same_chat(factory, project, ticket) is not None:
+            # A closing step in its task's chat posts nothing: the task's own Done says how it
+            # ended.
+            return
         reason = _final_update(factory, project, ticket, outcome)
         key = event.id
     elif _label(ticket, STUCK_LABEL) is not None:
@@ -570,7 +603,8 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         return
     else:
         return
-    chat_id, part_of = chat
+    chat_ids, part_of = chat
+    chat_id = chat_ids[0]
     original = (
         same_chat_duplicate(
             factory,
@@ -600,58 +634,71 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
         if replacement is not None
         else _named_move(factory, project, ticket, closing[0] if closing else "")
     )
+    # A task's Done reaches every chat that holds it: its own chat and the one that recorded
+    # it. A part's Done and any other line stay in the chat the task is in.
+    targets = chat_ids if outcome == "done" and part_of is None else chat_ids[:1]
+    item_id = outcome_item_id(ticket.id, key)
     if moved_to_agent is not None:
         # A move, not a failure, in the chat that made it. The asker still hears as
         # before: the replacement may answer another asker, or none.
-        _write_line(
-            factory,
-            project,
-            chat_id,
-            ticket,
-            moved_line(
-                f"T-{ticket.number}",
-                moved_to_agent,
-                f"T-{replacement[0].number}" if replacement is not None else None,
-            ),
-            outcome_item_id(ticket.id, key),
-            outcome="rerouted",
-        )
+        for target in targets:
+            _write_line(
+                factory,
+                project,
+                target,
+                ticket,
+                moved_line(
+                    f"T-{ticket.number}",
+                    moved_to_agent,
+                    f"T-{replacement[0].number}" if replacement is not None else None,
+                ),
+                item_id,
+                outcome="rerouted",
+            )
     elif original is not None:
         # Closing a repeat of a task the chat still has, open or done, isn't a failure.
         # The kept task has the same asker, so the asker hears from that one.
-        _write_line(
-            factory,
-            project,
-            chat_id,
-            ticket,
-            duplicate_line(f"T-{ticket.number}", f"T-{original.number}"),
-            outcome_item_id(ticket.id, key),
-            outcome=outcome,
-        )
+        for target in targets:
+            _write_line(
+                factory,
+                project,
+                target,
+                ticket,
+                duplicate_line(f"T-{ticket.number}", f"T-{original.number}"),
+                item_id,
+                outcome=outcome,
+            )
         return
     else:
-        _write_line(
-            factory,
-            project,
-            chat_id,
-            ticket,
-            outcome_line(
-                f"T-{ticket.number}",
-                outcome,
-                reason,
-                part_of=part_of,
-                sub_tasks=_cancelled_with(factory, project, ticket)
-                if outcome == "cancelled"
-                else 0,
-            ),
-            outcome_item_id(ticket.id, key),
-            outcome=outcome,
-            detail=detail,
-            # The task's last completion is its Done card, in place of a progress card.
-            card=done_card(factory, project, chat_id, ticket, reason)
-            if outcome == "done" and part_of is None
-            else None,
+        text = outcome_line(
+            f"T-{ticket.number}",
+            outcome,
+            reason,
+            part_of=part_of,
+            sub_tasks=_cancelled_with(factory, project, ticket) if outcome == "cancelled" else 0,
         )
+        # The task's last completion is its Done card, in place of a progress card.
+        card = (
+            done_card(factory, project, chat_ids, ticket, reason)
+            if outcome == "done" and part_of is None
+            else None
+        )
+        for target in targets:
+            # One chat's failed write doesn't keep the other chats from hearing the line.
+            try:
+                _write_line(
+                    factory,
+                    project,
+                    target,
+                    ticket,
+                    text,
+                    item_id,
+                    outcome=outcome,
+                    detail=detail,
+                    card=card,
+                )
+            except Exception:
+                _logger.warning("Could not write a task's line to a chat", exc_info=True)
     if part_of is None:
         # Once per task it answers: a reopened one that closes again adds no second line.
         _post_to_asker(
@@ -921,7 +968,7 @@ def _post_to_asker(
         done_card(
             factory,
             board,
-            asker.id,
+            [asker.id],
             handed,
             reason,
             # The name the chat was shown at hand-off, which a rename since doesn't change.
@@ -1019,7 +1066,8 @@ def post_paused(
     chat = _chat_for(factory, project, ticket, direct_only=False)
     if chat is None:
         return
-    chat_id, part_of = chat
+    chat_ids, part_of = chat
+    chat_id = chat_ids[0]
     subject = f"T-{ticket.number}" if part_of is None else f"T-{ticket.number} (part of {part_of})"
     # A recorded task is requested by the person whose chat recorded it. A failed read
     # leaves the amount out, so it's never shown to someone who may not see it.
@@ -1072,7 +1120,8 @@ def _write_line(
         # The whole result, markdown and all, for the chat to expand under the line.
         item_data["resource"]["detail"] = full
     if card is not None:
-        item_data["resource"]["card"] = card
+        # The time the card's header shows, as a progress card's is stamped when written.
+        item_data["resource"]["card"] = {**card, "posted_at": int(time.time())}
     persisted = store.append(
         chat_id,
         [
@@ -1128,7 +1177,8 @@ def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> No
     chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
     if stuck is None or chat is None:
         return
-    chat_id, part_of = chat
+    chat_ids, part_of = chat
+    chat_id = chat_ids[0]
     # The reason stands for the flag, so a label edit that leaves it stuck posts once. An
     # Urgent task's early ask repeats its reason on a later failure, so its cycle tells them apart.
     cycle = _label(ticket, URGENT_ASK_LABEL)
