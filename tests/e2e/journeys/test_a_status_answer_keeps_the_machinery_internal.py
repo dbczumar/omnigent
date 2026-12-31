@@ -3,7 +3,8 @@
 A fresh agent whose job is fixing its owner's KPI dashboard takes a task in the chat. Its
 back office routes the task, making a role (or another agent) to do the work and filing it
 under the task, and leaves a note for agents saying so; the work then posts its first update
-for the person. Only then does the owner ask the same chat "How's this task going?". The
+for the person. Only then does the owner ask "How's this task going?" from the task, as its
+detail sends it: in the same chat, with the line naming the task the chat is focused on. The
 reply speaks of the work as the agent's own: it never mentions a helper, a role, the back
 office or a board number, none of which the person can see.
 
@@ -126,6 +127,26 @@ def _routed_and_started(agent: AgentStack, roles_before: set[str]) -> dict[str, 
     return task if started else None
 
 
+def _focused(text: str, task: dict[str, Any], project_id: str) -> str:
+    """*text* as a chat focused on *task* sends it: ``withTaskFocusHint`` in the web app."""
+    title = re.sub(r"\s+", " ", re.sub(r'["[\]\r\n`$\\]+', " ", str(task["title"]))).strip()
+    return (
+        f'{text}\n\n[Focused task: T-{task["number"]} "{title}" project={project_id} '
+        f"ticket={task['id']}; this message is about this task, read it with the factory "
+        "ticket tools]"
+    )
+
+
+def _print_notes(agent: AgentStack) -> None:
+    """The notes the agent had to go on, so a run's log shows what it retold."""
+    for ticket in _tickets(agent):
+        for event in _events(agent, str(ticket["id"])):
+            for audience in ("agents", "human"):
+                if _note(event, audience):
+                    text = (event.get("payload") or {}).get("text")
+                    print(f"note for {audience} on {ticket['title']!r}: {text}")
+
+
 @pytest.mark.timeout(int(TASK_TIMEOUT_S) + 900)
 def test_a_status_answer_after_routing_names_no_helper_role_or_board_number(
     kpi_agent: AgentStack,
@@ -148,8 +169,9 @@ def test_a_status_answer_after_routing_names_no_helper_role_or_board_number(
             )
         time.sleep(_POLL_S)
     print(f"routed task {task['id']}: {task['title']!r}")
+    _print_notes(agent)
 
-    answer = agent.send(OWNER, chat, _STATUS_QUESTION)
+    answer = agent.send(OWNER, chat, _focused(_STATUS_QUESTION, task, agent.project_id))
     assert answer.status != "failed", answer.text
     print(f"status answer:\n{answer.text}")
     named = [found.group(0) for pattern in _MACHINERY if (found := pattern.search(answer.text))]
