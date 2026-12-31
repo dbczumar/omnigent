@@ -627,6 +627,41 @@ describe("a task's recording line", () => {
     }
   });
 
+  const cardWith = (id: string, state: string, planned: string[]) => ({
+    ...newCard,
+    id,
+    resource: { ...newCard.resource, card: { ...newCard.resource.card, state, planned } },
+  });
+
+  it("takes the place of a New card posted before its call ended, and keeps its updates", () => {
+    const replanned = cardWith("card_2", "new", ["Tag the release", "Write the notes"]);
+    const bubbles = notices([line, newCard, settled("ticket_9"), reply, replanned]);
+    const shown = bubbles.filter((bubble) => !("folded" in bubble && bubble.folded));
+    expect(shown).toEqual([
+      expect.objectContaining({
+        itemId: "line",
+        card: expect.objectContaining({ planned: ["Tag the release", "Write the notes"] }),
+      }),
+    ]);
+  });
+
+  it("moves only the task's next card, so a reopened task's New card shows", () => {
+    const done = cardWith("card_done", "done", ["Tag the release"]);
+    const reopened = cardWith("card_reopened", "new", ["Fix the export"]);
+    const bubbles = notices([line, settled("ticket_9"), done, reopened]);
+    expect(bubbles.find((bubble) => "itemId" in bubble && bubble.itemId === "line")).toEqual(
+      expect.objectContaining({ folded: true }),
+    );
+    expect(
+      bubbles.filter(
+        (bubble) =>
+          !("folded" in bubble && bubble.folded) &&
+          "card" in bubble &&
+          bubble.card?.planned?.[0] === "Fix the export",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("leaves another task's New card where it was posted", () => {
     const other = {
       ...newCard,

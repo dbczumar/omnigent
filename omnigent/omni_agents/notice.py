@@ -272,7 +272,10 @@ def post_recording_notice(store: ConversationStore, chat_id: str, text: str) -> 
     except Exception:  # the task is recorded either way
         _logger.warning("Couldn't show a task's recording line in %s", chat_id, exc_info=True)
         return None
-    _publish_notice(chat_id, ids, item_data)
+    try:
+        _publish_notice(chat_id, ids, item_data)
+    except Exception:  # saved, so a reload shows it
+        _logger.warning("Couldn't publish a task's recording line in %s", chat_id, exc_info=True)
     return recording_id
 
 
@@ -291,4 +294,7 @@ def post_recording_settled(
     except Exception:  # a reload still shows what followed the line
         _logger.warning("Couldn't settle a task's recording line in %s", chat_id, exc_info=True)
         return
-    _publish_notice(chat_id, ids, item_data)
+    try:
+        _publish_notice(chat_id, ids, item_data)
+    except Exception:  # saved, so a reload settles it
+        _logger.warning("Couldn't publish a task's settled line in %s", chat_id, exc_info=True)

@@ -1401,12 +1401,13 @@ class OmniTaskTools:
             else None
         )
         stages.mark("acknowledged")
-        source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
-        labels.extend(source.labels())
-        stages.mark("source")
         outcome = "error"
         filed_id: str | None = None
+        # Everything after the line is inside, so whatever ends the call settles it.
         try:
+            source = await to_thread_joined(self._task_source, conversation, record, asker, in_run)
+            labels.extend(source.labels())
+            stages.mark("source")
             # One chat's records are checked and filed one at a time, so two calls at once
             # can't both file a task, and a repeat sees how the first one's hand-off went.
             async with self._recording_lock(conversation.id):

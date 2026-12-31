@@ -106,3 +106,30 @@ async def test_a_record_that_files_nothing_settles_its_line_without_a_task(
 
     (_, line_id, _), settled = _recording_items(db_uri, chat[ORCHESTRATION_SOURCE_HEADER])
     assert settled == (RECORDING_SETTLED_EVENT_TYPE, line_id, {"ticket_id": None})
+
+
+async def test_a_record_that_breaks_before_filing_still_settles_its_line(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the source lookup broke")
+
+    monkeypatch.setattr(omni_tools.OmniTaskTools, "_task_source", broken)
+    client = client_for("factory")
+    unregister = _register(client)
+    try:
+        board = await _omni_with_team(client, db_uri)
+        chat = _session(db_uri, board, ALICE)
+        try:
+            failed, _ = await _call(client, chat, omni_tools.TASK_TOOL_NAME, title="Look into it")
+        except RuntimeError:
+            failed = True
+        assert failed
+    finally:
+        for stop in unregister:
+            stop()
+
+    (_, line_id, _), settled = _recording_items(db_uri, chat[ORCHESTRATION_SOURCE_HEADER])
+    assert settled == (RECORDING_SETTLED_EVENT_TYPE, line_id, {"ticket_id": None})

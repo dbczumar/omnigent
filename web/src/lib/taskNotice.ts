@@ -289,6 +289,15 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   return out ?? entries;
 }
 
+function isOpenNewCard(entry: RecordingNotice, ticketId: string): boolean {
+  return (
+    entry.kind === "task_notice" &&
+    !entry.folded &&
+    entry.card?.state === "new" &&
+    entry.card.ticketId === ticketId
+  );
+}
+
 interface RecordingNotice {
   kind: string;
   itemId?: string;
@@ -315,6 +324,11 @@ export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[]
     const entry = (out ?? entries)[index]!;
     if (!entry.folded) put(index, { ...entry, folded: true });
   };
+  // It keeps the line's id, so the row doesn't remount where the line stood.
+  const takeSlot = (at: number, index: number, card: T) => {
+    put(at, { ...card, itemId: (out ?? entries)[at]!.itemId, folded: false });
+    fold(index);
+  };
   entries.forEach((entry, index) => {
     if (entry.kind !== "task_notice") return;
     const recording = entry.recording;
@@ -328,17 +342,26 @@ export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[]
       if (at === undefined) return;
       lines.delete(recording.id);
       fold(at);
-      if (recording.ticketId) settledFor.set(recording.ticketId, at);
+      const ticketId = recording.ticketId;
+      if (!ticketId) return;
+      // A task filed with its plan posts its New card before the call ends.
+      for (let posted = at + 1; posted < index; posted++) {
+        const earlier = (out ?? entries)[posted]!;
+        if (isOpenNewCard(earlier, ticketId)) {
+          takeSlot(at, posted, earlier);
+          return;
+        }
+      }
+      settledFor.set(ticketId, at);
       return;
     }
     const card = entry.card;
-    if (card?.state !== "new" || entry.folded) return;
+    if (!card) return;
     const at = settledFor.get(card.ticketId);
     if (at === undefined) return;
+    // Only the task's next card can be the one its call filed.
     settledFor.delete(card.ticketId);
-    // It keeps the line's id, so the row doesn't remount where the line stood.
-    put(at, { ...entry, itemId: (out ?? entries)[at]!.itemId, folded: false });
-    fold(index);
+    if (isOpenNewCard(entry, card.ticketId)) takeSlot(at, index, entry);
   });
   return out ?? entries;
 }
