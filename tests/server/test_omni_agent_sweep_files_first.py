@@ -32,6 +32,8 @@ from omnigent.omni_agents.automations import (
     read_agent_project,
     resolve_run_outcome,
 )
+from omnigent.omni_agents.failure_watch import _own_work as is_own_work
+from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from omnigent.server import github_pr_status
 from omnigent.server.auth import LEVEL_OWNER
 from omnigent.stores.conversation_store import SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY
@@ -199,11 +201,12 @@ async def test_two_review_requests_and_an_invite_are_three_tasks_after_one_sweep
     assert len(requested) == 1
 
 
-async def test_a_task_a_sweep_files_goes_to_the_back_office_and_starts_in_progress(
+async def test_a_task_a_sweep_files_is_the_back_offices_to_route(
     app: FastAPI, client: httpx.AsyncClient, db_uri: str
 ) -> None:
     """A review request the sweep found gets a worker, as a task the chat records does, so
-    its review is drafted rather than left on the board for the person to do."""
+    its review is drafted rather than left on the board for the person to do. As a
+    recorded task, the failure watch starts its worker again or flags it if none starts."""
     agent_id, sweep = await _sweep(app, client, db_uri)
     install_match_run_requester(lambda _task, _key: None)
     try:
@@ -214,11 +217,13 @@ async def test_a_task_a_sweep_files_goes_to_the_back_office_and_starts_in_progre
     tickets = _board(app, agent_id)
     assert len(tickets) == 3
     for ticket in tickets:
-        assert ticket.stage_id == "in_progress", ticket.title
+        labels = [{"key": label["key"], "value": label["value"]} for label in ticket.labels]
         assert {
             "key": ASSIGNEE_LABEL,
             "value": identity_assignee(BACK_OFFICE_IDENTITY_UUID),
-        } in [{"key": label["key"], "value": label["value"]} for label in ticket.labels]
+        } in labels, ticket.title
+        assert {"key": TASK_LABEL_KEY, "value": ""} in labels, ticket.title
+        assert is_own_work(ticket), ticket.title
 
 
 async def test_a_sweep_its_budget_stopped_fails_and_keeps_what_it_listed_as_tasks(
