@@ -239,10 +239,13 @@ interface FoldableNotice {
  * Show each task's New card and each question's card once, where it was first posted, as
  * the latest item says: a New card the plan reached since, a question answered or no
  * longer needed. The later items fold away; a card whose first item isn't loaded shows as
- * is. Returns the same array when nothing changes; changed entries are copies.
+ * is. A New card posted before the task had a plan stays, and the plan shows in the next
+ * one. Returns the same array when nothing changes; changed entries are copies.
  */
 export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
   const first = new Map<string, number>();
+  // A task's New card posted before it had a plan, which a later one with the plan follows.
+  const planless = new Map<string, number>();
   let out: T[] | null = null;
   entries.forEach((entry, index) => {
     const card = entry.kind === "task_notice" ? entry.card : undefined;
@@ -256,6 +259,12 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
         const head = (out ?? entries)[newAt]!;
         if (!head.folded) (out ??= entries.slice())[newAt] = { ...head, folded: true };
         first.delete(newKey);
+      }
+      const planlessAt = planless.get(card.ticketId);
+      if (planlessAt !== undefined) {
+        const head = (out ?? entries)[planlessAt]!;
+        if (!head.folded) (out ??= entries.slice())[planlessAt] = { ...head, folded: true };
+        planless.delete(card.ticketId);
       }
       return;
     }
@@ -271,6 +280,18 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
       return;
     }
     const head = (out ?? entries)[at]!;
+    if (
+      card.state === "new" &&
+      head.card?.state === "new" &&
+      head.card.total === 0 &&
+      card.total > 0
+    ) {
+      // The plan shows in a card of its own, so the one posted as the task was recorded
+      // stays as it was.
+      planless.set(card.ticketId, at);
+      first.set(key, index);
+      return;
+    }
     if (head.card && card.state !== "waiting") {
       const same =
         head.card === card ||

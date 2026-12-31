@@ -115,6 +115,16 @@ describe("TaskProgressCard", () => {
     expect(screen.queryByText(/waiting for you/)).toBeNull();
   });
 
+  it("shows a task with no plan yet as its title, New and Open task alone", () => {
+    renderCard({ ...NEW, total: 0, planned: [], next: null });
+    expect(screen.getByTestId("task-progress-status").textContent).toBe("· New");
+    expect(screen.getByText("Ship the export")).toBeTruthy();
+    expect(screen.queryByLabelText("Planned")).toBeNull();
+    expect(screen.queryByText(/of 0/)).toBeNull();
+    expect(screen.queryByText(/^Next:/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open task" })).toBeTruthy();
+  });
+
   it("shows what finished, the take, what's next and the waiting questions", () => {
     renderCard(PART);
     expect(screen.getByTestId("task-progress-status").textContent).toBe("· 1 of 2 done");
