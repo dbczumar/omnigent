@@ -12,6 +12,7 @@ outcome line.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 import httpx
 
 from omnigent.entities.conversation import FAILURE_WATCH_ORIGIN
+from omnigent.factory.ticket_store import SqlAlchemyProjectTicketStore
 from omnigent.omni_agents.progress_cards import progress_wake_id
 from omnigent.runner.identity import ORCHESTRATION_SOURCE_HEADER
 from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
@@ -70,14 +72,21 @@ def _wake(db_uri: str, chat: str, task: str, finished: str) -> str | None:
     )
 
 
-async def _once(read: Callable[[], Any], settled: Callable[[Any], bool]) -> Any:
-    """*read*'s value once *settled* holds for it, or as it is after 30 seconds."""
-    deadline = asyncio.get_running_loop().time() + 30
-    value = read()
+async def _once(
+    read: Callable[[], Any], settled: Callable[[Any], bool], timeout_s: float = 30
+) -> Any:
+    """*read*'s value once *settled* holds for it, or as it is after *timeout_s* seconds."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    value = await _read(read)
     while not settled(value) and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.2)
-        value = read()
+        value = await _read(read)
     return value
+
+
+async def _read(read: Callable[[], Any]) -> Any:
+    value = read()
+    return await value if inspect.isawaitable(value) else value
 
 
 async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
@@ -96,7 +105,7 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
         client, chat, "omni_task_record", title="Turn off the export ramp"
     )
     assert not failed, receipt
-    assert receipt["reply"].endswith("I'll post an update here as parts of it finish.")
+    assert receipt["reply"].endswith("I'll check in every 15 minutes with what's new.")
     # Nothing is planned yet: the New card waits for the plan, so it's posted once.
     assert _cards(db_uri, chat_id) == []
 
@@ -212,3 +221,93 @@ async def test_a_new_task_and_each_completion_post_their_cards_in_the_chat(
     assert last["event_type"] == "omni.task.outcome_notice"
     assert (last["card"]["done"], last["card"]["total"]) == (2, 2)
     assert last["card"]["finished"] == ["Check new exports skip the old queue"]
+
+
+_FINISHED_RUN = ("succeeded", "failed", "skipped")
+
+
+def _check_in_states(db_uri: str, board: str, task: str) -> list[dict[str, Any]]:
+    """The check-in states recorded on *task*, oldest first: one per message the chat has."""
+    page = SqlAlchemyProjectTicketStore(db_uri).list_events(board, task, limit=200)
+    return [
+        event.payload["omni_check_in"]
+        for event in page.items
+        if isinstance(event.payload, dict) and "omni_check_in" in event.payload
+    ]
+
+
+async def _runs(client: httpx.AsyncClient, check_in: str) -> list[dict[str, Any]]:
+    """The check-in's runs, newest first, as its history route reports them."""
+    response = await client.get(
+        f"/v1/scheduled-tasks/{check_in}/runs", headers=HEADERS, params={"limit": 50}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["runs"]
+
+
+async def test_a_check_in_posts_what_is_new_once_and_then_only_when_something_is(
+    factory_server: tuple[httpx.AsyncClient, str],  # noqa: F811
+) -> None:
+    """Guards the check-in end to end: a fire after a part finished records what's new once;
+    a fire with nothing new since then records nothing and is skipped."""
+    client, db_uri = factory_server
+    board = _agent_project(db_uri)
+    activated = await client.post(f"/v1/omni-agents/{board}/activate", headers=HEADERS)
+    assert activated.status_code == 200, activated.text
+    chat = _session(db_uri, board, ALICE)
+    chat_id = chat[ORCHESTRATION_SOURCE_HEADER]
+    SqlAlchemyConversationStore(db_uri).set_host_id(chat_id, uuid.uuid4().hex, "/work/chat")
+
+    failed, receipt = await _call(
+        client, chat, "omni_task_record", title="Turn off the export ramp"
+    )
+    assert not failed, receipt
+    check_in = receipt["check_in"]["id"]
+    office = _session(db_uri, board, ALICE, role=True)
+    steps = []
+    for title in ("Merge the ramp to 0%", "Check new exports skip the old queue"):
+        failed, step = await _call(client, office, "ticket_create", title=title)
+        assert not failed, step
+        placed = await client.put(
+            f"/v1/projects/{board}/tickets/{receipt['id']}/children",
+            headers=HEADERS,
+            json={"child_ticket_id": step["id"]},
+        )
+        assert placed.status_code == 200, placed.text
+        steps.append(step["id"])
+    # Only the first part finishes: the task stays open, so its check-in stays on.
+    failed, done = await _call(
+        client,
+        office,
+        "ticket_update",
+        ticket_id=steps[0],
+        stage_id="done",
+        comment=_MERGED,
+        final=True,
+    )
+    assert not failed, done
+
+    # The schedule fires now, as its 15-minute rule would: the chat hears what's new once.
+    fired = await client.post(f"/v1/scheduled-tasks/{check_in}/run", headers=HEADERS)
+    assert fired.status_code == 202, fired.text
+    first = await _once(
+        lambda: _runs(client, check_in),
+        lambda runs: bool(runs) and runs[0]["status"] in _FINISHED_RUN,
+        timeout_s=240,
+    )
+    assert first and first[0]["status"] == "succeeded", first[0].get("error_code")
+    # The check-in's state is recorded once the chat has its message: the finished part only.
+    states = _check_in_states(db_uri, board, receipt["id"])
+    assert len(states) == 1, states
+    assert states[0]["done"] == [steps[0]], states
+
+    # Nothing new since: the next fire is skipped and the chat hears nothing more.
+    fired = await client.post(f"/v1/scheduled-tasks/{check_in}/run", headers=HEADERS)
+    assert fired.status_code == 202, fired.text
+    second = await _once(
+        lambda: _runs(client, check_in),
+        lambda runs: len(runs) >= 2 and runs[0]["status"] in _FINISHED_RUN,
+        timeout_s=240,
+    )
+    assert (second[0]["status"], second[0].get("error_code")) == ("skipped", "nothing_new"), second
+    assert _check_in_states(db_uri, board, receipt["id"]) == states

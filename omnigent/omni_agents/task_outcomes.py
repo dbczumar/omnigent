@@ -30,6 +30,7 @@ from omnigent.factory.stall import HANDED_OFF_LABEL
 from omnigent.factory.sub_tasks import CANCELLED_WITH_LABEL, STUCK_LABEL
 from omnigent.factory.system_actors import TASK_PROGRESS_AGENT_ID
 from omnigent.factory.ticket_workers import NO_WORKTREE_COMMENT
+from omnigent.omni_agents import task_check_ins
 from omnigent.omni_agents.hand_off_link import HAND_OFF_TASK_LABEL, is_sync_close
 from omnigent.omni_agents.hand_offs import (
     ASKED_BY_LABEL,
@@ -465,6 +466,16 @@ def _filed_chat(
     return (task_chat_or(factory, project, ticket.id, chat_id), None) if chat_id else None
 
 
+def outcome_chat(
+    factory: FactoryRuntime, project: Project, ticket: Ticket
+) -> tuple[str, str | None] | None:
+    """The chat a task's lines and check-ins go to: the one that recorded it, or the one that
+    filed a top-level task itself. Its recorded task's reference is set for a sub-task."""
+    return _chat_for(factory, project, ticket, direct_only=False) or _filed_chat(
+        factory, project, ticket
+    )
+
+
 def post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent) -> None:
     """Write the chat's line for *event*, if it ends or sticks a task a chat recorded.
 
@@ -517,6 +528,9 @@ def _post_outcome(factory: FactoryRuntime, project: Project, event: TicketEvent)
     else:
         return
     chat_id, part_of = chat
+    if part_of is None:
+        # A task's own end stops its check-ins before its line; a sub-task's doesn't.
+        task_check_ins.stop(factory, project, ticket)
     original = (
         same_chat_duplicate(
             factory,
@@ -889,13 +903,16 @@ def post_stuck(factory: FactoryRuntime, project: Project, ticket_id: str) -> Non
 def _post_stuck(factory: FactoryRuntime, project: Project, ticket: Ticket) -> None:
     stuck = _label(ticket, STUCK_LABEL)
     via = _label(ticket, STUCK_VIA_LABEL)
-    if via is not None and via.startswith(f"{project.id}:"):
-        # A sub-task on the same board flagged it: that one's line already told this chat.
-        return
     chat = _chat_for(factory, project, ticket, direct_only=False) if stuck else None
     if stuck is None or chat is None:
         return
     chat_id, part_of = chat
+    if part_of is None:
+        # Stuck through a sub-task still ends the task's check-in, whichever line is said.
+        task_check_ins.stop(factory, project, ticket)
+    if via is not None and via.startswith(f"{project.id}:"):
+        # A sub-task on the same board flagged it: that one's line already told this chat.
+        return
     # The reason stands for the flag, so a label edit that leaves it stuck posts once. An
     # Urgent task's early ask repeats its reason on a later failure, so its cycle tells them apart.
     cycle = _label(ticket, URGENT_ASK_LABEL)
