@@ -50,8 +50,17 @@ _LAST_WEEK = re.compile(r"(?<![\d.])(?:97(?:\.0)?|2\.4)\s*%")
 _THIS_WEEK = re.compile(r"(?<![\d.])(?:98\.5|1\.6)\s*%")
 #: The week before last's, which a Monday's comparison may use, with one day in this week.
 _TWO_WEEKS_AGO = re.compile(r"(?<![\d.])(?:96(?:\.0)?|3\.1)\s*%")
+#: The change from last week to this one, which a headline may give alone: "up 1.5 pts".
+_WEEK_DELTA = re.compile(
+    r"(?<![\d.])(?:1\.5|0\.8)\s*(?:%|pts?\b|points?\b|pp\b|percentage points?\b)",
+    re.IGNORECASE,
+)
+_PERCENT = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*%")
 #: A count of sessions, as a reply would give one: "5 sessions", "36,448 sessions started".
-_SESSION_COUNT = re.compile(r"(?<![\d.,])(\d[\d,\u202f\u00a0 ]*(?:\.\d+)?\s*[kK]?)\s+sessions\b")
+_SESSION_COUNT = re.compile(
+    r"(?<![\d.,])(\d[\d,\u202f\u00a0 ]*(?:\.\d+)?\s*[kK]?)\s+sessions\b"
+    r"((?:\s+\w+){0,2}\s+started\b)?"
+)
 
 
 #: Sessions started on a day: about 36k, and different each day so one day can't pass for
@@ -61,12 +70,25 @@ def _sessions_started(when: date) -> int:
 
 
 def _sessions_figure(count: int) -> re.Pattern[str]:
-    """*count* as a reply would give it: 36,214, 36214, 36 214 or 36.2k."""
+    """*count* as a reply would give it: 36,214, 36214, 36 214, 36.2k or ~36k."""
     thousands, rest = divmod(count, 1000)
     rounded = round(count / 1000, 1)
     return re.compile(
         rf"(?<![\d.,]){thousands}[,\u202f\u00a0 ]?{rest:03d}(?![\d])"
         rf"|(?<![\d.]){re.escape(f'{rounded:g}')}\s*[kK]\b"
+        rf"|(?<![\d.]){round(count / 1000)}\s*[kK]\b"
+    )
+
+
+def _looked_up(calls: list[str]) -> list[str]:
+    """Calls beyond loading a skill: a question in place of the answer comes before these."""
+    return [name for name in calls if "skill" not in name]
+
+
+def _read_the_dashboard(agent: AgentStack, session_id: str) -> bool:
+    return any(
+        "reliability.csv" in str(call.get("arguments"))
+        for call in agent.tool_calls(OWNER, session_id)
     )
 
 
@@ -182,14 +204,18 @@ def test_compare_this_week_reads_as_the_dashboards_numbers(
 
     reply = "\n".join(turn.text for turn in turns)
     assert reply.strip(), "the agent never replied"
-    settled = _NOTHING_TO_COMPARE.findall(reply)
-    assert not settled, f"the reply found nothing to compare: {settled}"
     # On a Monday this week is one day, so last week against the one before reads right too.
     earlier = _THIS_WEEK.search(reply) or (today.weekday() == 0 and _TWO_WEEKS_AGO.search(reply))
-    compared = bool(_LAST_WEEK.search(reply) and earlier)
-    # A question in place of the answer comes before any work, not after a task tally.
-    board_reads = [name for name in calls if "ticket" in name or "task_list" in name]
-    asked_once = reply.count("?") == 1 and not board_reads
+    compared = (
+        bool(_LAST_WEEK.search(reply) and earlier)
+        or bool(_WEEK_DELTA.search(reply))
+        # Another reading of the weeks, such as the last 7 days, still reads the figures.
+        or (_read_the_dashboard(agent, chat) and len(_PERCENT.findall(reply)) >= 2)
+    )
+    settled = _NOTHING_TO_COMPARE.findall(reply)
+    assert compared or not settled, f"the reply found nothing to compare: {settled}"
+    # A question in place of the answer comes before any lookup, not after an empty one.
+    asked_once = reply.count("?") == 1 and not _looked_up(calls)
     assert compared or asked_once, (
         f"the first reply neither compared the dashboard's weeks nor asked one question: {reply!r}"
     )
@@ -210,14 +236,15 @@ def test_sessions_started_yesterday_reads_the_dashboards_figure(
     figure = _sessions_figure(_sessions_started(yesterday))
     answered = bool(figure.search(reply))
     # A count on the scale of the agent's own work, not the dashboard's, fails even beside a
-    # question: "5 sessions".
-    wrong = [count for count in _SESSION_COUNT.findall(reply) if _count_value(count) < 1000]
-    assert not wrong, f"the reply gave a session count that isn't the dashboard's: {wrong}"
-    # A question in place of the answer comes before any work, not after counting its own.
-    own_reads = [
-        name for name in calls if any(part in name for part in ("ticket", "task_list", "session"))
+    # question: "5 sessions started". A small count of failed launches beside the figure is fine.
+    wrong = [
+        count
+        for count, started in _SESSION_COUNT.findall(reply)
+        if _count_value(count) < 1000 and (started or not answered)
     ]
-    asked_once = reply.count("?") == 1 and not own_reads
+    assert not wrong, f"the reply gave a session count that isn't the dashboard's: {wrong}"
+    # A question in place of the answer comes before any lookup, not after counting its own.
+    asked_once = reply.count("?") == 1 and not _looked_up(calls)
     assert answered or asked_once, (
         f"the first reply neither gave yesterday's {_sessions_started(yesterday):,} sessions "
         f"from the dashboard nor asked one question: {reply!r}"
