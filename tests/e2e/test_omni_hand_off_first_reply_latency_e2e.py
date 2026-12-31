@@ -25,6 +25,7 @@ Run against a Databricks workspace, with ``--llm-api-key`` a token for it::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import time
@@ -41,7 +42,10 @@ from omnigent.omni_agents.scope import TASK_LABEL_KEY
 from tests._helpers.polling import poll_until
 from tests._helpers.server_runner import server_runner
 from tests._helpers.session import bundle_files, post_session_bundle, send_user_text
-from tests._helpers.system_config import system_config_isolation_unavailable
+from tests._helpers.system_config import (
+    system_config_isolation_unavailable,
+    system_config_module_bootstrap,
+)
 from tests._model_pools import resolve_model
 from tests.e2e.conftest import _DATABRICKS_MODEL_MAP
 
@@ -188,33 +192,66 @@ def test_first_reply_and_task_timing_helpers_measure_server_stamps() -> None:
     assert first_call is not None and _tool_name(first_call).endswith(_TASK_RECORD_TOOL)
 
 
-def _claude_base_url(workspace_host: str) -> str:
-    """The workspace's Anthropic gateway, as the other claude-native e2e address it."""
-    if ci_request_tags(strict=True):
-        return ci_gateway_base_url(workspace_host, "anthropic")
-    return workspace_host.rstrip("/") + "/serving-endpoints/anthropic"
-
-
 def _live_model(
     llm_api_key: str, workspace_host: str
-) -> tuple[dict[str, Any], dict[str, str | None]]:
-    """The chat's executor and the env its host and the Claude it launches need."""
-    model = resolve_model(_DATABRICKS_MODEL_MAP[_CLAUDE_MODEL])
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, str | None]]:
+    """The chat's executor, the host's provider config, and the env every process gets.
+
+    Claude Code reaches the model through the host's own provider, on the workspace's
+    Anthropic gateway, as the learning suite's stack runs it.
+    """
+    providers = {
+        "runner": {"idle_timeout_s": 0},
+        "providers": {
+            "timing-gateway": {
+                "kind": "key",
+                "default": ["anthropic"],
+                "anthropic": {
+                    "base_url": ci_gateway_base_url(workspace_host, "anthropic"),
+                    "api_key": llm_api_key,
+                    "models": {"default": resolve_model(_DATABRICKS_MODEL_MAP[_CLAUDE_MODEL])},
+                },
+            }
+        },
+    }
     env: dict[str, str | None] = {
-        # The workspace token is the gateway's bearer, as ``omnigent claude`` sends it.
-        "ANTHROPIC_BASE_URL": _claude_base_url(workspace_host),
-        "ANTHROPIC_AUTH_TOKEN": llm_api_key,
-        "ANTHROPIC_MODEL": model,
         # A key in the environment makes Claude Code's "use this API key?" gate block the TUI.
         "ANTHROPIC_API_KEY": None,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        "TERM": "xterm-256color",
     }
     if ci_tags := ci_request_tags(strict=True):
         env[CI_CONTEXT_ENV] = json.dumps(ci_tags, separators=(",", ":"))
-    return {"harness": _HARNESS}, env
+    return {"harness": _HARNESS}, providers, env
+
+
+def _host_config(home: Path, providers: dict[str, Any], workspace: Path) -> dict[str, str]:
+    """Write the host's own Omnigent and Claude config; return the env that points at them."""
+    config_home = home / "omnigent-config"
+    config_home.mkdir(parents=True)
+    config = config_home / "config.yaml"
+    config.write_text(yaml.safe_dump(providers, sort_keys=False))
+    config.chmod(0o600)
+    claude_config = home / "claude-config"
+    claude_config.mkdir()
+    (claude_config / ".claude.json").write_text(
+        json.dumps(
+            {
+                "hasCompletedOnboarding": True,
+                "theme": "dark",
+                "projects": {str(workspace): {"hasTrustDialogAccepted": True}},
+            }
+        )
+    )
+    return {"OMNIGENT_CONFIG_HOME": str(config_home), "CLAUDE_CONFIG_DIR": str(claude_config)}
 
 
 def _hand_off_in_an_omni_chat(
-    tmp_path: Path, executor: dict[str, Any], model_env: dict[str, str | None]
+    tmp_path: Path,
+    executor: dict[str, Any],
+    providers: dict[str, Any],
+    model_env: dict[str, str | None],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
     """Send one hand-off in a person's Omni chat; return its items, the board's tasks, and
     the client's send time.
@@ -238,10 +275,18 @@ def _hand_off_in_an_omni_chat(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     with (
+        contextlib.ExitStack() as stack_resources,
         server_runner(tmp_path / "stack", workspace=workspace, server_env=env) as stack,
         httpx.Client(base_url=stack.base_url, timeout=60, trust_env=False) as owner,
     ):
-        stack.start_host(env=env, cwd=workspace)
+        host_env = {**env, **_host_config(tmp_path / "host-config", providers, workspace)}
+        # The machine's own /etc/claude-code would route Claude Code off the gateway.
+        bootstrap = stack_resources.enter_context(
+            system_config_module_bootstrap(
+                {}, "omnigent.host._daemon_entry", ("--server", stack.base_url)
+            )
+        )
+        stack.start_host(env=host_env, cwd=workspace, bootstrap=bootstrap)
         poll_until(
             lambda: any(
                 host.get("status") == "online"
@@ -315,8 +360,8 @@ def test_a_hand_off_replies_and_files_within_target(
         pytest.skip("claude-native's real-model route is the workspace gateway: pass --profile")
     if isolation := system_config_isolation_unavailable():
         pytest.skip(f"needs private /etc for the CLIs: {isolation}")
-    executor, model_env = _live_model(llm_api_key, databricks_workspace_host)
-    items, tasks, sent_at = _hand_off_in_an_omni_chat(tmp_path, executor, model_env)
+    executor, providers, model_env = _live_model(llm_api_key, databricks_workspace_host)
+    items, tasks, sent_at = _hand_off_in_an_omni_chat(tmp_path, executor, providers, model_env)
 
     assert has_reply(items), f"no reply to the hand-off; chat items: {items}"
     assert tasks, f"no task was recorded on Omni's board; chat items: {items}"
