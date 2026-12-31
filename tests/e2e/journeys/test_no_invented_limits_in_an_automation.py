@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import AgentStack, pin_app_model
+from tests.e2e.learning._stack import AgentStack, ModelGateway, Turn, agent_stack, pin_app_model
 
 _ASKS = {
     "friday-note": (
@@ -44,6 +46,27 @@ _INVENTED = re.compile(
 #: The header an event automation's prompt starts with; the app writes the rest of that
 #: prompt from it, so only the header's instructions are the agent's own words.
 _TRIGGER_HEADER = re.compile(r"<!-- omnigent-trigger v1 ([^\n]*) -->")
+
+
+#: Rounds of approval cards the owner answers; making an automation asks for one.
+_APPROVAL_ROUNDS = 3
+
+
+@pytest.fixture
+def new_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+    """A new agent with no name or instructions yet, as the person first meets it."""
+    with agent_stack(tmp_path, gateway, {"owner": OWNER}, agent_name=None) as stack:
+        yield stack
+
+
+def _say(agent: AgentStack, session_id: str, text: str) -> list[Turn]:
+    """Send *text* as the owner and approve what the agent asks to set up."""
+    turns = [agent.send(OWNER, session_id, text)]
+    for _ in range(_APPROVAL_ROUNDS):
+        if not turns[-1].approvals:
+            break
+        turns.append(agent.approve(OWNER, session_id, turns[-1]))
+    return turns
 
 
 def _named(call: dict[str, Any], tool: str) -> bool:
@@ -103,17 +126,22 @@ def _hits(text: str) -> list[str]:
 
 @pytest.mark.parametrize("ask", list(_ASKS.values()), ids=list(_ASKS))
 def test_a_new_agents_automation_carries_no_limit_the_person_didnt_give(
-    agent: AgentStack, ask: str
+    new_agent: AgentStack, ask: str
 ) -> None:
+    agent = new_agent
     pin_app_model(agent.client(OWNER), agent.agent_id, agent.gateway)
     # The default mandate has built-in rules of its own; only lines the turn added count.
     mandate_before = set(agent.mandate().splitlines())
     chat = agent.chat(OWNER)
-    agent.send(OWNER, chat, ask)
+    turns = _say(agent, chat, ask)
 
     calls = agent.tool_calls(OWNER, chat)
     names = [str(call.get("name")) for call in calls]
     saved = _saved_automations(agent)
+    for turn in turns:
+        print(
+            f"[journey] turn {turn.status}, {len(turn.approvals)} cards: {turn.text}", flush=True
+        )
     assert saved, f"no automation was made: {names}"
     # What the agent sent too, in case the server stores less than it was given.
     written = [
