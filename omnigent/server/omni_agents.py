@@ -550,6 +550,8 @@ class OmniAgentService:
         warm_at: int | None = None,
         worker_harness: str | None = None,
         chat_agent_id: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> OmniAgent:
         """Create an agent; *created_by* names the caller's agent that made it, if one did.
 
@@ -560,6 +562,8 @@ class OmniAgentService:
         *worker_harness* is the native harness the person picked for the new agent, which
         its settings show; *chat_agent_id* is the agent they picked for it, which its chats
         start on. Both are saved at create, so neither reads as the default afterwards.
+        *model* and *effort* are saved the same way, where :meth:`set_launch_defaults` keeps
+        them, so its later chats, tasks and runs start on them too.
         """
         if name is not None and chosen_name is not None:
             raise OmnigentError(
@@ -622,6 +626,10 @@ class OmniAgentService:
         # The project's saved chat agent, which its composer starts a new chat on.
         if chat_agent_id is not None:
             config["agent_id"] = chat_agent_id
+        if model is not None:
+            config["model"] = model
+        if effort is not None:
+            config["effort"] = effort
         if unnamed and chosen_name is None:
             project = self._create_unnamed(project_id, clean_name, user_id, config)
             created = OmniAgent.from_project(project)
