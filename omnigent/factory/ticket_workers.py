@@ -240,6 +240,20 @@ def _worker(
     return None
 
 
+def ended_with_its_ticket(
+    factory: FactoryRuntime, project: Project, ticket_id: str, session_id: str
+) -> bool:
+    """Whether *session_id* is the ticket's newest worker, archived because the ticket closed.
+
+    A worker replaced, moved or set aside for another role's, or one a person archived, isn't.
+    """
+    for session, involvement in _workers(factory, project, ticket_id):
+        if _reviews(involvement):
+            continue
+        return session.id == session_id and involvement == _ENDED
+    return False
+
+
 def ticket_reviewer_role(
     factory: FactoryRuntime, project: Project, ticket_id: str, session_id: str
 ) -> str | None:
