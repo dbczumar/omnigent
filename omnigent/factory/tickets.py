@@ -1748,8 +1748,8 @@ def update_ticket(
         sets_wait = any(label["key"] == WAITING_LABEL for label in added)
         asks = any(label["key"] == NEEDS_HUMAN_LABEL for label in added)
         after = (
-            closing_labels(settled.labels, asks=asks)
-            if moved_to is not None and moved_to.is_complete and not sets_wait
+            closing_labels(settled.labels, asks=asks, keeps_wait=sets_wait)
+            if moved_to is not None and moved_to.is_complete
             else settled.labels
         )
         labels = after if after != ticket.labels else None

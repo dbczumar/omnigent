@@ -267,15 +267,31 @@ def test_a_closing_ticket_drops_its_wait_and_its_stuck_flag_with_the_flags_quest
     labels = [
         {"key": "priority", "value": "High"},
         {"key": WAITING_LABEL, "value": "on T-2"},
-        {"key": "stuck", "value": "waiting on Builder's T-1: no connected host"},
-        {"key": "stuck-via", "value": "builder:t1"},
-        {"key": "needs-human", "value": "No connected host can run back office"},
+        {"key": "stuck", "value": "No connected host can run back office"},
+        {"key": "needs-human", "value": "Connect a host that can run the back office?"},
     ]
     assert closing_labels(labels) == [{"key": "priority", "value": "High"}]
     # A question the closing edit asks itself is the one it means to keep.
     assert closing_labels(labels, asks=True) == [
         {"key": "priority", "value": "High"},
-        {"key": "needs-human", "value": "No connected host can run back office"},
+        {"key": "needs-human", "value": "Connect a host that can run the back office?"},
+    ]
+    # So is a wait it sets itself, though the flag still goes.
+    assert closing_labels(labels, keeps_wait=True) == [
+        {"key": "priority", "value": "High"},
+        {"key": WAITING_LABEL, "value": "on T-2"},
+    ]
+
+
+def test_a_closing_ticket_keeps_a_question_beside_a_roll_up() -> None:
+    # A roll-up asks nothing, so the question beside it is a person's or a worker's own.
+    labels = [
+        {"key": "stuck", "value": "waiting on Builder's T-1: no connected host"},
+        {"key": "stuck-via", "value": "builder:t1"},
+        {"key": "needs-human", "value": "Which database should the counter use?"},
+    ]
+    assert closing_labels(labels) == [
+        {"key": "needs-human", "value": "Which database should the counter use?"}
     ]
 
 

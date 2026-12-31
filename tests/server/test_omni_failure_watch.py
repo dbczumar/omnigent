@@ -4963,26 +4963,33 @@ async def test_a_board_whose_only_open_task_is_handed_off_starts_no_back_office(
     board.conversations.archive_conversation_if_project(
         board.back_office, expected_project_id=board.project_id
     )
+    starts = _RoleStarts(db_uri)
+    starts.no_host = True
+    watch = FailureWatch(
+        board.factory, board.conversations, _RecordingDelivery(), start_role=starts
+    )
+    # While the task is the board's own, the back office is wanted and no host can run it.
+    await watch.check_once()
+    flagged = board.tickets.get_ticket(board.project_id, board.ticket.id)
+    assert flagged is not None
+    assert {"stuck", "needs-human"} <= {label["key"] for label in flagged.labels}
+
+    # Handed to another agent, the task gives the back office nothing to do here.
     thread = board.conversations.create_conversation(title="Builder", agent_id=IDENTITY_AGENT_ID)
     board.tickets.update_ticket(
         board.project_id,
         board.ticket.id,
         actor=EventActor(user_id=ALICE),
         labels=[
-            *board.ticket.labels,
+            *flagged.labels,
             {"key": HANDED_OFF_LABEL, "value": "Builder"},
             {"key": HAND_OFF_THREAD_LABEL, "value": thread.id},
         ],
     )
-    starts = _RoleStarts(db_uri)
-    starts.no_host = True
-    watch = FailureWatch(
-        board.factory, board.conversations, _RecordingDelivery(), start_role=starts
-    )
-
+    tried = list(starts.calls)
     await watch.check_once()
 
-    assert starts.calls == []
+    assert starts.calls == tried
     stored = board.tickets.get_ticket(board.project_id, board.ticket.id)
     assert stored is not None
     assert not {"stuck", "needs-human"} & {label["key"] for label in stored.labels}

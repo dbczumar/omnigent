@@ -511,7 +511,11 @@ def _their_reason(agent: str, theirs: Ticket, reason: str) -> str:
     The task's own line says it's stuck, and both boards number from T-1, so the sub-task is
     named by its agent and doesn't say "is stuck" again.
     """
-    return f"waiting on {agent}'s {_reference(theirs)}: {_lower_first(reason)}"
+    reference = f"{agent}'s {_reference(theirs)}"
+    own = "Work on it "
+    if reason.startswith(own):
+        return f"Work on {reference} {reason[len(own) :]}"
+    return f"waiting on {reference}: {_lower_first(reason)}"
 
 
 def _sub_task_reason(reference: str, reason: str) -> str:
@@ -3004,6 +3008,11 @@ class FailureWatch:
             if role not in roles.retired and identity_key(role) == BACK_OFFICE_IDENTITY_UUID
         ]
         if all(label_value(t, HANDED_OFF_LABEL) is not None for t in page.items):
+            # Nothing to do is as good as running: a flag it raised before the hand-off lifts.
+            for role in back_office:
+                self._gave_up.discard((project.id, role))
+                self._no_host_asked.discard((project.id, role))
+                await self._clear_board_flag(project, role, "back office", page.items)
             back_office = []
         board_roles = [
             (roles.router, "coordinator"),
