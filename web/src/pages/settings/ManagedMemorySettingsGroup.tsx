@@ -6,8 +6,13 @@ import {
   type MemoryPage,
   type MemoryOperations,
   type MemoryDeleteResult,
+  type MemoryManagerProps,
 } from "@/components/memory/MemoryManager";
-import { AgentMemoryLabel, parseAgentMemoryPath } from "@/pages/settings/AgentMemoryLabel";
+import {
+  AgentMemoryLabel,
+  agentOfFolder,
+  parseAgentMemoryPath,
+} from "@/pages/settings/AgentMemoryLabel";
 import { SettingsGroup } from "@/components/SettingsGroup";
 import { SettingsLabel } from "@/components/SettingsLabel";
 import { Button } from "@/components/ui/button";
@@ -146,18 +151,16 @@ const personalMemoryOperations: MemoryOperations = {
 };
 
 /** Rows name an agent's memories by the agent, not its id; other memories read as before. */
-const personalMemoryPresentation = {
-  folderLabel: (path: string) => {
-    const agentPath = parseAgentMemoryPath(path);
-    return agentPath && !agentPath.rest ? (
-      <AgentMemoryLabel agentId={agentPath.agentId} rest={null} />
-    ) : null;
+const personalMemoryPresentation: MemoryManagerProps["presentation"] = {
+  folderLabel: (path) => {
+    const agentId = agentOfFolder(path);
+    return agentId ? <AgentMemoryLabel agentId={agentId} /> : null;
   },
-  entryLabel: (entry: MemoryEntry) => {
+  entryLabel: (entry) => {
     const agentPath = parseAgentMemoryPath(entry.path);
     return agentPath ? <AgentMemoryLabel {...agentPath} /> : null;
   },
-  excerpts: true,
+  excerpts: (entry) => parseAgentMemoryPath(entry.path) !== null,
 };
 
 const searchPersonalMemories: MemoryOperations["search"] = async ({ query, signal }) => {

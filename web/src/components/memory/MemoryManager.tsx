@@ -86,8 +86,8 @@ export interface MemoryManagerProps {
     folderLabel?: (path: string) => ReactNode | null;
     /** An entry row's label, or null for its name. */
     entryLabel?: (entry: MemoryEntry) => ReactNode | null;
-    /** Show the start of a memory's text beneath it when it has no description. */
-    excerpts?: boolean;
+    /** Whether a row without a description shows the start of its text beneath it. */
+    excerpts?: (entry: MemoryEntry) => boolean;
   };
   slots?: {
     before?: ReactNode;
@@ -343,6 +343,8 @@ function MemoryExcerpt({
     queryKey,
     queryFn: ({ signal }) => read(path, signal),
     staleTime: 60_000,
+    // One read per row, so a failing one isn't repeated for each.
+    retry: false,
   });
   const content = entry.data?.content;
   const text = (typeof content === "string" ? content : "")
@@ -605,7 +607,7 @@ export function MemoryManager({
             {entry.description ? (
               <p className="truncate pl-7 text-xs text-muted-foreground">{entry.description}</p>
             ) : (
-              presentation?.excerpts && (
+              presentation?.excerpts?.(entry) && (
                 <MemoryExcerpt
                   queryKey={[...baseKey, "entry", entry.path]}
                   path={entry.path}

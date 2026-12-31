@@ -43,11 +43,7 @@ it("fetches only while memory is available and hides the page on a flag change",
   vi.mocked(authenticatedFetch).mockImplementation(async (input) =>
     String(input) === "/v1/settings/managed-memory"
       ? Response.json({ enabled: true })
-      : Response.json({
-          // A description, so no excerpt read adds to the calls counted below.
-          entries: [{ path: "saved", description: "Saved note" }],
-          next_page_token: null,
-        }),
+      : Response.json({ entries: [{ path: "saved", description: null }], next_page_token: null }),
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const content = (memory: boolean | undefined | "loading") => (
@@ -179,7 +175,7 @@ it("filters by path prefix, resets pagination, and keeps selections", async () =
   vi.mocked(authenticatedFetch).mockImplementation(async (input) => {
     const url = new URL(String(input), "https://example.test");
     if (url.pathname === "/v1/settings/managed-memory") return Response.json({ enabled: true });
-    if (url.pathname === "/v1/memory/entries") requests.push(url);
+    requests.push(url);
     const prefix = url.searchParams.get("prefix");
     const nextPage = url.searchParams.has("page_token");
     return Response.json({
@@ -732,7 +728,7 @@ it("labels an agent's memory with the agent's name and keeps the path for its co
   ).toBeVisible();
 });
 
-it("says Deleted agent only when the agent is gone, not while it loads or fails", async () => {
+it("says Deleted agent only for an agent the server no longer has, not while it loads or fails", async () => {
   let finishSlow!: (response: Response) => void;
   serveAgentMemories(
     [
@@ -763,15 +759,20 @@ it("says Deleted agent only when the agent is gone, not while it loads or fails"
   expect(await screen.findByRole("button", { name: "Shared writer › draft" })).toBeVisible();
 });
 
-it("shows the start of a memory's text when it has no description", async () => {
+it("shows the start of an agent memory's text when it has no description", async () => {
   serveAgentMemories([
     { path: "/agents/agent-live/reading-notes", description: null },
     { path: "/saved", description: "Saved note" },
+    { path: "/plain", description: null },
+    { path: "/agents/notes", description: null },
   ]);
   mount(true, undefined, true);
   await searchMemories();
   expect(await screen.findByText("Notes kept at reading-notes for later.")).toBeVisible();
   expect(screen.getByText("Saved note")).toBeVisible();
+  // Other memories read as before: their path, with no excerpt and no read of their text.
+  expect(screen.getByRole("button", { name: "/plain" })).not.toHaveAttribute("title");
+  expect(screen.getByRole("button", { name: "/agents/notes" })).not.toHaveAttribute("title");
   const reads = vi
     .mocked(authenticatedFetch)
     .mock.calls.filter(([input]) => String(input).startsWith("/v1/memory/entry?"));

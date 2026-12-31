@@ -8,16 +8,24 @@ import {
   OMNI_AGENTS_QUERY_KEY,
 } from "@/lib/omniAgentsApi";
 
-/** Where an agent keeps a person's memories: `/agents/<agent id>/...`. */
-const AGENT_MEMORY_PATH = /^\/agents\/([^/]+)(?:\/(.+))?$/;
+/** An agent's folder of a person's memories, `/agents/<agent id>`. */
+const AGENT_FOLDER = /^\/agents\/([^/]+)$/;
+/** A memory inside an agent's folder, `/agents/<agent id>/<name>`. */
+const AGENT_MEMORY = /^\/agents\/([^/]+)\/(.+)$/;
 
-/** The agent id and the memory's own name under it, for an agent-scoped path. */
-export function parseAgentMemoryPath(
-  path: string,
-): { agentId: string; rest: string | null } | null {
-  const match = AGENT_MEMORY_PATH.exec(path);
-  return match ? { agentId: match[1], rest: match[2] ?? null } : null;
+/** The agent whose folder `path` is, or null. */
+export function agentOfFolder(path: string): string | null {
+  return AGENT_FOLDER.exec(path)?.[1] ?? null;
 }
+
+/** The agent id and the memory's own name under it, for a memory in an agent's folder. */
+export function parseAgentMemoryPath(path: string): { agentId: string; rest: string } | null {
+  const match = AGENT_MEMORY.exec(path);
+  return match ? { agentId: match[1], rest: match[2] } : null;
+}
+
+/** As fresh as the sidebar keeps its agent lists, so opening folders doesn't refetch them. */
+const AGENT_NAMES_STALE_MS = 30_000;
 
 type AgentName =
   | { state: "known"; name: string; archived: boolean }
@@ -27,24 +35,29 @@ type AgentName =
 
 /**
  * The agent's name from the agent lists, else from the agent itself. Only a 404 for the
- * agent counts as deleted, so a slow or failed lookup never reads as "Deleted agent".
+ * agent counts as deleted, so a slow or failed lookup never reads as "Deleted agent". An
+ * archived agent can be restored, so it keeps its name.
  */
 function useAgentName(agentId: string): AgentName {
   const active = useQuery({
     queryKey: OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listOmniAgents(signal),
+    staleTime: AGENT_NAMES_STALE_MS,
   });
   const archived = useQuery({
     queryKey: DELETED_OMNI_AGENTS_QUERY_KEY,
     queryFn: ({ signal }) => listDeletedOmniAgents(signal),
+    staleTime: AGENT_NAMES_STALE_MS,
   });
   const listed = active.data?.find((agent) => agent.id === agentId);
   const archivedAgent = archived.data?.find((agent) => agent.id === agentId);
   const listsSettled = !active.isPending && !archived.isPending;
   const single = useQuery({
-    queryKey: [...OMNI_AGENTS_QUERY_KEY, "memory-owner", agentId],
+    // The agent settings page's key for the same read, so the two share it.
+    queryKey: [...OMNI_AGENTS_QUERY_KEY, agentId],
     queryFn: ({ signal }) => getOmniAgent(agentId, signal),
     enabled: listsSettled && !listed && !archivedAgent,
+    staleTime: AGENT_NAMES_STALE_MS,
     retry: (failures, error) =>
       !(error instanceof ApiError && error.status === 404) && failures < 2,
   });
@@ -72,7 +85,7 @@ function agentLabel(agent: AgentName): string {
 }
 
 /** An agent-scoped memory's row label: the agent's name, then the memory's own name. */
-export function AgentMemoryLabel({ agentId, rest }: { agentId: string; rest: string | null }) {
+export function AgentMemoryLabel({ agentId, rest }: { agentId: string; rest?: string }) {
   const agent = useAgentName(agentId);
   return (
     <span className="min-w-0">
