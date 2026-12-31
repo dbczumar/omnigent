@@ -25,12 +25,15 @@ function renderError(error: Error) {
 }
 
 describe("ConversationLoadError", () => {
-  it("says a missing session wasn't found, with no retry", () => {
+  it("says a missing chat wasn't found, without its id, the error or a retry", () => {
     renderError(new ApiError("Conversation not found", 404, "not_found"));
 
-    expect(screen.getByRole("heading", { name: "Conversation not found" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Chat not found" })).toBeInTheDocument();
+    expect(screen.getByText("There's no chat at this link.")).toBeInTheDocument();
+    expect(screen.queryByText(/conv_1/)).toBeNull();
+    expect(screen.queryByText(/Conversation not found/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Start a new chat" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Start a new chat" })).toHaveAttribute("href", "/");
   });
 
   it.each([

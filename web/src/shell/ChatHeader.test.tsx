@@ -120,6 +120,7 @@ function renderHeader(props: {
   onOpenAgentTasks?: () => void;
   showFilesPanel?: boolean;
   pending?: boolean;
+  sessionMissing?: boolean;
   mobileMenu?: ComponentProps<typeof ChatHeader>["mobileMenu"];
   onOpenSidebar?: (peek?: boolean) => void;
   onFork?: () => void;
@@ -172,6 +173,7 @@ function renderHeader(props: {
             onToggleRightPanel={() => {}}
             onOpenAgentTasks={props.onOpenAgentTasks}
             pending={props.pending}
+            sessionMissing={props.sessionMissing}
             mobileMenu={props.mobileMenu ?? mobileMenu}
           />
         </TooltipProvider>
@@ -1175,6 +1177,23 @@ describe("ChatHeader — warm header workspace ownership", () => {
 });
 
 describe("ChatHeader — floating mobile controls", () => {
+  it("offers no session actions for a chat that doesn't exist", () => {
+    isMobileMock.mockReturnValue(true);
+    const props = {
+      sidebarOpen: false,
+      conversationId: "conv-gone",
+      canShare: true,
+      canFork: true,
+    };
+    const { unmount } = renderHeader(props);
+    expect(screen.getByRole("button", { name: "Session actions" })).toBeInTheDocument();
+    unmount();
+
+    renderHeader({ ...props, sessionMissing: true });
+    expect(screen.getByRole("button", { name: "Open sidebar" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Session actions" })).toBeNull();
+  });
+
   it("adds glass to the mobile sidebar and shared action container", () => {
     isMobileMock.mockReturnValue(true);
     const onOpenSidebar = vi.fn();

@@ -2,6 +2,7 @@ import { ChatPullRequestReferenceScope } from "@/shell/pullRequestReferences/Cha
 import { clearLocalReviewContexts, usePendingLocalReviewContexts } from "@/lib/localReviewContext";
 import { buildOutgoingMessage, carriesMessageContext } from "@/lib/outgoingComposerMessage";
 import { TaskComposerTray, useTaskFocusLink } from "@/shell/agentTasks/TaskComposerTray";
+import { useMissingTaskLink } from "@/shell/agentTasks/useTaskLinkFocus";
 import { useFocusedTask } from "@/store/taskFocus";
 import { useQueryClient } from "@tanstack/react-query";
 import { onTaskChatLaunched, useTaskChatLaunching } from "@/store/taskChatLaunches";
@@ -89,6 +90,13 @@ import {
   ComposerPermissionPicker,
 } from "@/components/composer/ComposerControls";
 import { useDocumentTitle, useTabAppName } from "@/lib/documentTitle";
+import {
+  CHAT_NOT_FOUND,
+  isMissingConversation,
+  NotFoundState,
+  START_NEW_CHAT,
+  TaskNotFound,
+} from "@/pages/NotFoundPage";
 import {
   useFactoryRoleTabTitle,
   useIsFactoryLeadSession,
@@ -996,8 +1004,15 @@ export function ChatPage() {
       ? (boundAgentBySession?.name ?? boundAgentName ?? subAgentLabel ?? null)
       : (activeSession?.title ?? null);
   const appName = useTabAppName();
+  const missingTaskRef = useMissingTaskLink(effectiveConvId);
   const tabTitle = truncateTitle(
-    factoryRoleTabTitle ||
+    (effectiveConvId &&
+    activeConversationId === effectiveConvId &&
+    isMissingConversation(conversationLoadError)
+      ? CHAT_NOT_FOUND
+      : null) ||
+      (missingTaskRef ? "Task not found" : null) ||
+      factoryRoleTabTitle ||
       activeConv?.title ||
       sessionTabTitle ||
       (effectiveConvId ? UNTITLED_CONVERSATION_LABEL : appName),
@@ -1395,6 +1410,7 @@ export function ChatPage() {
         <ConversationLoadError conversationId={effectiveConvId} error={conversationLoadError} />
       );
     }
+    if (missingTaskRef) return <TaskNotFound titleTab={false} />;
   }
 
   const mainAgent = (
@@ -2257,13 +2273,21 @@ export function ConversationLoadError({
   error: Error;
 }) {
   const navigate = useNavigate();
-  const missing = error instanceof ApiError && error.status === 404;
+  // The page titles the tab "Chat not found" itself; see `isMissingConversation`.
+  if (isMissingConversation(error)) {
+    return (
+      <NotFoundState
+        title={CHAT_NOT_FOUND}
+        message="There's no chat at this link."
+        action={START_NEW_CHAT}
+        titleTab={false}
+      />
+    );
+  }
   return (
     <div className="flex flex-1 items-center justify-center px-6">
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
-        <h1 className="font-medium text-foreground text-lg">
-          {missing ? "Conversation not found" : "Couldn't load this conversation"}
-        </h1>
+        <h1 className="font-medium text-foreground text-lg">Couldn't load this conversation</h1>
         <p className="text-muted-foreground text-ui">
           Couldn't load{" "}
           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm">{conversationId}</code>

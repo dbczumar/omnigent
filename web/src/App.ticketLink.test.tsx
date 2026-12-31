@@ -112,14 +112,14 @@ it.each(["", "/mount"])(
 );
 
 it.each([
-  { status: 404 },
-  { status: 403 },
-  { projectStatus: 403 },
-  { projectId: "not-an-id", status: 400 },
-  { ref: "not-a-ticket" },
-])("uses the same not-found page for %j", async (options) => {
+  { status: 404, heading: "Task not found" },
+  { status: 403, heading: "Task not found" },
+  { projectStatus: 403, heading: "Task not found" },
+  { ref: "not-a-ticket", heading: "Task not found" },
+  { projectId: "not-an-id", status: 400, heading: "Page not found" },
+])("shows a not-found page for %j", async ({ heading, ...options }) => {
   const { projectRequests, client } = openLink(options);
-  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(screen.queryByText("Ticket destination")).not.toBeInTheDocument();
   if (options.ref) expect(projectRequests).toHaveLength(0);

@@ -179,6 +179,7 @@ import { isFeatureEnabled, isSingleUserMode, SHARING_OFF_REASON } from "@/lib/ca
 import { useProjectKanbanEnabled } from "@/lib/projectKanbanPreferences";
 import { isCurrentServerLocal } from "@/lib/serverOrigin";
 import { holdsInitialDraft, isTempConvId, useChatStore } from "@/store/chatStore";
+import { isMissingConversation } from "@/pages/NotFoundPage";
 import { openTasksTab, useSessionTasksActions } from "@/store/sessionTasksActions";
 import { useSessionTasks } from "@/hooks/useSessionTasks";
 import { openTask as focusTask, showTaskDetail, takeNextAgentThreadFocus } from "@/store/taskFocus";
@@ -1121,6 +1122,13 @@ function AppShellImpl() {
   const conversationsLoaded = useLoadedConversationsSelector((loaded) => loaded.rows !== undefined);
   const conversationsLoading = useLoadedConversationsSelector((loaded) => loaded.isLoading);
   const header = useHeaderConversation(headerConversationId, conversationsLoading);
+  // A chat the server says doesn't exist has no session actions to offer.
+  const headerSessionMissing = useChatStore(
+    (s) =>
+      headerConversationId != null &&
+      s.conversationId === headerConversationId &&
+      isMissingConversation(s.conversationLoadError),
+  );
   // The header names the agent of its thread; the orb on its edge shows that agent too.
   const headerThreadAgent = useOmniAgent(
     header.isChildSession || isTempConvId(headerConversationId) ? null : header.agentThreadId,
@@ -4029,6 +4037,7 @@ function AppShellImpl() {
                     workspacePanelOffset={headerRightOffset}
                     // The switch reads the routed session's view, so it waits for the route.
                     viewToggleHidden={columnPending}
+                    sessionMissing={headerSessionMissing}
                     workingDirectory={
                       header.activeSession?.workspace ?? header.activeConv?.workspace
                     }

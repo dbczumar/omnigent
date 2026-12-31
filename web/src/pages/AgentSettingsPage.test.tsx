@@ -180,8 +180,8 @@ function slackApp(overrides: Partial<OmniAgentSlackApp> = {}): OmniAgentSlackApp
   };
 }
 
-function renderPage(id = "a1", search = "") {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(id = "a1", search = "", queryDefaults: object = { retry: false }) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: queryDefaults } });
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   const resetQueries = vi.spyOn(queryClient, "resetQueries");
   render(
@@ -657,12 +657,36 @@ describe("AgentSettingsPage", () => {
     expect(await screen.findByTestId("chat-page")).toBeInTheDocument();
   });
 
-  it("says so when the agent isn't available", async () => {
-    api.getOmniAgent.mockRejectedValue(
-      Object.assign(new Error("Agent not found"), { status: 404 }),
-    );
+  it("says an agent that isn't there wasn't found, after asking once", async () => {
+    api.getOmniAgent.mockRejectedValue(new ApiError("Agent not found", 404, "not_found"));
+    // The app's own retry pacing, minus the wait: only the page's retry rule stops a repeat.
+    renderPage("agent_gone", "", { retryDelay: 0 });
+
+    expect(await screen.findByRole("heading", { name: "Agent not found" })).toBeInTheDocument();
+    expect(screen.getByText("There's no agent at this link.")).toBeInTheDocument();
+    expect(screen.queryByText(/agent_gone/)).toBeNull();
+    expect(screen.queryByText("This agent isn't available to you.")).toBeNull();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(api.getOmniAgent).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("link", { name: "Start a new chat" }));
+    expect(await screen.findByTestId("home-page")).toBeInTheDocument();
+  });
+
+  it("says so when the agent isn't the viewer's to open", async () => {
+    api.getOmniAgent.mockRejectedValue(new ApiError("Forbidden", 403, null));
     renderPage();
     expect(await screen.findByText("This agent isn't available to you.")).toBeInTheDocument();
+    expect(api.getOmniAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries a transient failure again before offering Retry", async () => {
+    api.getOmniAgent.mockRejectedValue(new ApiError("restarting", 503, null));
+    renderPage("a1", "", { retryDelay: 0 });
+    expect(await screen.findByText("Couldn't load this agent.")).toBeInTheDocument();
+    expect(api.getOmniAgent).toHaveBeenCalledTimes(4);
   });
 
   it("shows this month's spend with no limit by default", async () => {

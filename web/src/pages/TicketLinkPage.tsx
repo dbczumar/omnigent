@@ -3,13 +3,15 @@ import { useEffect } from "react";
 import { PaneLoading } from "@/components/PageLoading";
 import { getTicketByNumber } from "@/lib/factoryApi";
 import { getProject } from "@/lib/projectsApi";
+import { ApiError } from "@/lib/apiError";
+import { retryTransientErrors } from "@/lib/queryRetry";
 import { useNavigate, useParams } from "@/lib/routing";
 import {
   PROJECT_ID_PARAM,
   projectHomePath,
   projectTicketPanelSearch,
 } from "@/projectHome/projectHomeNavigation";
-import { NotFoundPage } from "./NotFoundPage";
+import { NotFoundPage, TaskNotFound } from "./NotFoundPage";
 
 export function TicketLinkPage() {
   const { projectId = "", ticketRef = "" } = useParams<{
@@ -27,7 +29,8 @@ export function TicketLinkPage() {
       return { ticket, project };
     },
     enabled: valid,
-    retry: false,
+    // A missing or refused task stays so; a transient failure is tried again first.
+    retry: retryTransientErrors,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -44,5 +47,10 @@ export function TicketLinkPage() {
     );
   }, [found.data, navigate, projectId]);
 
-  return !valid || found.isError ? <NotFoundPage /> : <PaneLoading />;
+  // A missing task, or one on a board this person can't read, reads as not found.
+  const missing =
+    !valid ||
+    (found.error instanceof ApiError && (found.error.status === 403 || found.error.status === 404));
+  if (missing) return <TaskNotFound />;
+  return found.isError ? <NotFoundPage /> : <PaneLoading />;
 }

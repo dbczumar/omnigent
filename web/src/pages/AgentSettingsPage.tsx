@@ -87,6 +87,7 @@ import { AgentIcon } from "@/shell/agentLanding/AgentIcon";
 import { DeleteAgentDialog } from "@/shell/DeleteAgentDialog";
 import { useArchiveAgent } from "@/shell/useArchiveAgent";
 import { retryTransientErrors } from "@/lib/queryRetry";
+import { NotFoundState, START_NEW_CHAT } from "./NotFoundPage";
 import { clearProjectLaunchDefaults } from "@/lib/projectLaunchPreferences";
 
 function errorStatus(error: unknown): number | null {
@@ -118,14 +119,25 @@ export function AgentSettingsPage() {
     queryKey: omniAgentQueryKey(agentId),
     queryFn: ({ signal }) => getOmniAgent(agentId, signal),
     enabled: agentId !== "",
+    // A missing or refused agent stays so; only a transient failure is tried again.
+    retry: retryTransientErrors,
   });
+  if (agent.isError && errorStatus(agent.error) === 404) {
+    return (
+      <NotFoundState
+        title="Agent not found"
+        message="There's no agent at this link."
+        action={START_NEW_CHAT}
+      />
+    );
+  }
   return (
     <PageScroll maxWidthClassName="max-w-3xl" contentClassName="px-4 md:px-8" extraBottom="2.5rem">
       <div data-testid="agent-settings">
         {agent.data ? (
           <AgentSettings agent={agent.data} />
         ) : agent.isError ? (
-          [403, 404].includes(errorStatus(agent.error) ?? 0) ? (
+          errorStatus(agent.error) === 403 ? (
             <p className="text-ui text-muted-foreground">This agent isn't available to you.</p>
           ) : (
             <div className="flex items-center gap-3">
