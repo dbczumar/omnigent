@@ -1040,7 +1040,11 @@ class FailureWatch:
                             continue
                         if state == "off":
                             continue
-                        stranded = state == "stranded"
+                        # Only under our own flag: a person's or placement's keeps it put.
+                        stranded = state == "stranded" and (
+                            not has_label(ticket, STUCK_LABEL)
+                            or _unpicked_flag(ticket) is not None
+                        )
                     elif _unpicked_flag(ticket) is not None:
                         # Moved on, or no longer its role's: no one is left to pick it up.
                         try:
