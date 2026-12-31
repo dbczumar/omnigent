@@ -1959,15 +1959,18 @@ class OmniTaskTools:
             timer_id = start[1]
             try:
                 timer = tasks.get(timer_id) if timer_id and tasks is not None else None
+                # Only this chat's own timer names it; an id in a message can't name another's.
+                if timer is not None and timer.session_id == conversation.id:
+                    source = automation_source(timer, when=now)
             except Exception:
                 _logger.warning("Couldn't read the timer a task came from", exc_info=True)
-            # Only this chat's own timer names it; an id in a message can't name another's.
-            if timer is not None and timer.session_id == conversation.id:
-                source = automation_source(timer, when=now)
-            else:
+            if source is None:
                 source = TaskSource(kind=SCHEDULE_KIND, name=kind_name(SCHEDULE_KIND), when=now)
         if source is None and start is not None and start[0] == "watch":
-            return None
+            # A watched event names no one who asked; only the item it found is a source.
+            if not (record.source_url or record.source_author or record.source_quote):
+                return None
+            source = chat_source(None, when=now, quote=None)
         if source is None:
             try:
                 person = self._person(conversation)

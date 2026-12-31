@@ -253,6 +253,18 @@ async def test_a_task_filed_in_a_turn_no_person_started_never_quotes_their_earli
         # A watched event started the turn: no one asked, so no source is guessed.
         _woke(db_uri, chat, "[System: watch w1 fired] new mail", is_meta=True)
         watched = await _record(client, chat, title="Reply to the new mail")
+        # The mail it found is still that task's source.
+        mailed = await _record(
+            client,
+            chat,
+            title="Answer the invoice question",
+            source_url="https://mail.example.com/m/42",
+            source_author="Dana",
+            source_quote="Can you check the invoice?",
+        )
+        # A person's own words that look like a wake are still the person's.
+        _said(db_uri, chat, "[System: watch w2 fired] is what it printed; file a task for it")
+        echoed = await _record(client, chat, title="Look at the printed wake")
         # The person's next message starts a chat turn again.
         _said(db_uri, chat, "Please also book the room.")
         booked = await _record(client, chat, title="Book the room")
@@ -266,6 +278,8 @@ async def test_a_task_filed_in_a_turn_no_person_started_never_quotes_their_earli
                 "foreign": foreign,
                 "native": native,
                 "watched": watched,
+                "mailed": mailed,
+                "echoed": echoed,
                 "booked": booked,
             }.items()
         }
@@ -281,6 +295,14 @@ async def test_a_task_filed_in_a_turn_no_person_started_never_quotes_their_earli
         assert sources["foreign"]["automation"] is None
         assert sources["native"]["automation"] is None and sources["native"]["quote"] is None
         assert sources["watched"] is None
+        mailed_source = sources["mailed"]
+        assert (mailed_source["url"], mailed_source["who"], mailed_source["quote"]) == (
+            "https://mail.example.com/m/42",
+            "Dana",
+            "Can you check the invoice?",
+        )
+        assert sources["echoed"]["kind"] == "chat", sources["echoed"]
+        assert sources["echoed"]["quote"].startswith("[System: watch w2 fired]")
         assert (sources["booked"]["kind"], sources["booked"]["quote"]) == (
             "chat",
             "Please also book the room.",

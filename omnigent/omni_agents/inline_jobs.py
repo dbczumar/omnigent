@@ -136,6 +136,11 @@ def latest_turn_start(
         if not isinstance(data, MessageData) or data.role != "user":
             continue
         text = (_message_text(data.content) or "").strip()
+        person = data.user_authored or data.sent_by_person
+        if person and data.origin is None and not data.is_meta:
+            return "person", text, float(item.created_at)
+        if person:
+            continue
         timer = _TIMER_WAKE.match(text)
         if timer is not None:
             return "schedule", timer["id"]
@@ -143,12 +148,6 @@ def latest_turn_start(
             return "schedule", None
         if text.startswith(_WATCH_WAKE_PREFIX):
             return "watch", None
-        if (
-            (data.user_authored or data.sent_by_person)
-            and data.origin is None
-            and not data.is_meta
-        ):
-            return "person", text, float(item.created_at)
     return None
 
 
