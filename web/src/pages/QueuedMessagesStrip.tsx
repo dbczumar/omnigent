@@ -39,9 +39,12 @@ const ACTION_BUTTON_CLASS =
 
 const ACTION_ICON_CLASS = "size-3.5 max-md:size-4";
 
-/** A 44px tap area on phones around the small Retry link, without growing the row. */
+/**
+ * A 44px tap area on phones around the small Retry link. It grows up from the link, the
+ * row's last line, so it stays inside the row instead of overflowing the scrolling list.
+ */
 const RETRY_TAP_AREA_CLASS =
-  "max-md:relative max-md:after:absolute max-md:after:top-1/2 max-md:after:left-1/2 max-md:after:size-11 max-md:after:-translate-1/2";
+  "max-md:relative max-md:after:absolute max-md:after:-bottom-1 max-md:after:left-1/2 max-md:after:h-11 max-md:after:w-11 max-md:after:-translate-x-1/2";
 
 /**
  * Keep the dragged row vertical and inside the scrolling list, which would

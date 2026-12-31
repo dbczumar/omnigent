@@ -523,7 +523,7 @@ describe("QueuedMessagesStrip", () => {
     expect(retry).toHaveTextContent("Retry");
     expect(status).toContainElement(retry);
     // A phone gets a 44px tap area around the small link.
-    expect(retry).toHaveClass("max-md:after:size-11");
+    expect(retry).toHaveClass("max-md:after:h-11", "max-md:after:w-11");
     // The arrow reads as Send now, so a failed row has only Retry, edit and remove.
     expect(within(failed).queryByRole("button", { name: "Send queued message now" })).toBeNull();
     expect(within(failed).getByRole("button", { name: "Edit queued message" })).toBeVisible();
