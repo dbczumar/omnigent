@@ -105,6 +105,7 @@ import {
   NewChatLandingScreen,
   resetLandingDraft,
   SLOW_START_REASON_MS,
+  plainCreateFailureText,
 } from "./NewChatDialog";
 import { MobileHeaderActionsSlot, MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
 import { landingDrafts, newSessionHoldsSpaceDraft } from "./landingDrafts";
@@ -12745,7 +12746,10 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
       return found as HTMLElement;
     });
     expect(card).toHaveTextContent("Couldn't start the chat");
-    expect(card).toHaveTextContent("bad request");
+    // A bare status phrase names no reason, so the card says what Retry does instead.
+    expect(card).toHaveTextContent("Your message is still here. Retry to send it.");
+    expect(card).not.toHaveTextContent("bad request");
+    expect(within(card).getByRole("button", { name: /retry/i })).toHaveClass("mobile-touch-target");
     expect(screen.getAllByTestId("new-chat-landing-error")).toHaveLength(1);
     expect(screen.getByTestId("new-chat-landing-input")).toHaveValue("start a session");
 
@@ -12760,6 +12764,53 @@ describe("NewChatLandingScreen agent picker (mobile drill-in)", () => {
     fireEvent.click(within(kept).getByRole("button", { name: /retry/i }));
     await waitFor(() => expect(creates).toBe(2));
     await waitFor(() => expect(document.querySelector("[data-create-failed]")).toBeNull());
+  });
+
+  it("shows a failed send's reason when the server gives one a person can read", async () => {
+    authenticatedFetchMock.mockImplementation(async (url, init) => {
+      if (url === "/v1/sessions" && init?.method === "POST")
+        return Response.json(
+          { detail: "That folder isn't on this computer anymore." },
+          { status: 400 },
+        );
+      return new Response(null, { status: 404 });
+    });
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip")).toHaveTextContent("repo"),
+    );
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "start a session" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-landing-submit"));
+    const card = await waitFor(() => {
+      const found = document.querySelector("[data-create-failed]");
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(card).toHaveTextContent("That folder isn't on this computer anymore.");
+  });
+
+  it.each([
+    "",
+    "bad request",
+    "Internal Server Error",
+    "HTTP 502",
+    "502 Bad Gateway",
+    "Failed to fetch",
+    "Couldn't create the session (HTTP 500).",
+    '{"detail":"x"}',
+  ])("words a technical create failure %j plainly", (message) => {
+    expect(plainCreateFailureText(message)).toBe("Your message is still here. Retry to send it.");
+  });
+
+  it.each([
+    "Conflict: a session already uses this workspace",
+    "Not found: the folder doesn't exist",
+    "Quota exceeded",
+    "Host offline",
+  ])("keeps a create failure's readable reason %j", (message) => {
+    expect(plainCreateFailureText(message)).toBe(message);
   });
 
   it("drops a failed send's card when Retry has nothing left to send", async () => {
