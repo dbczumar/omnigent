@@ -421,6 +421,10 @@ async def test_tunnel_delta_budget_rechecks_binding_on_the_next_batch(
         timeout=budget(3),
     )
     assert store.set_runner_id(session_id, _RUNNER_ID)
+    # A session's first delta queues a throttled scheduled-run output check on the live-state
+    # worker, off the delta path; run it now so it can't land inside the measured window.
+    session_live_state.note_scheduled_run_output(session_id)
+    await asyncio.wrap_future(session_live_state.submit("drain_test_writes", lambda: None))
     stream = session_stream.subscribe(session_id, ready_event={"type": "session.heartbeat"})
     await anext(stream)
     events = [{"type": "external_output_text_delta", "data": {"delta": str(i)}} for i in range(10)]
