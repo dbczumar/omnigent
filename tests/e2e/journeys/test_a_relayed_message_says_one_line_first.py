@@ -9,12 +9,21 @@ other agent answers, that answer comes into the chat as a message of its own.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack, assistant_text, pin_app_model
+from tests.e2e.learning._stack import (
+    TURN_TIMEOUT_S,
+    AgentStack,
+    ModelGateway,
+    agent_stack,
+    assistant_text,
+    pin_app_model,
+)
 
 _OTHER_AGENT = "Research Notes"
 _ASK = (
@@ -24,6 +33,15 @@ _ASK = (
 _POLL_S = 10.0
 #: Past the first turn: the other agent's own turn, then the chat's turn passing it on.
 _ANSWER_WITHIN_S = TURN_TIMEOUT_S + 300.0
+
+
+@pytest.fixture
+def owned_agent(gateway: ModelGateway, tmp_path: Path) -> Iterator[AgentStack]:
+    """An agent with only its owner, so the first chat carries no one-time share review."""
+    with agent_stack(
+        tmp_path, gateway, {"owner": OWNER}, agent_name="Journeys test agent"
+    ) as stack:
+        yield stack
 
 
 def _create_agent(agent: AgentStack, name: str, instructions: str) -> dict[str, Any]:
@@ -78,8 +96,9 @@ def _wait_later_answer(agent: AgentStack, chat_id: str, after: int) -> str:
 
 @pytest.mark.timeout(int(TURN_TIMEOUT_S + _ANSWER_WITHIN_S) + 300)
 def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
-    agent: AgentStack,
+    owned_agent: AgentStack,
 ) -> None:
+    agent = owned_agent
     _create_agent(
         agent,
         _OTHER_AGENT,
@@ -92,7 +111,6 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
 
     first = agent.send(OWNER, chat, _ASK)
     assert first.status != "failed", f"the first turn failed\n{agent.stack.log_tail()}"
-    first_end = before + len(first.items)
     calls = [str(call["name"]) for call in agent.tool_calls(OWNER, chat)]
 
     assert _OTHER_AGENT.lower() in first.text.lower(), (
@@ -125,9 +143,15 @@ def test_a_relayed_message_says_one_line_first_and_the_answer_comes_later(
         "the chat waited on the other agent's answer before telling the person anything: "
         f"{[items[at] for at in waits]}"
     )
-    lines = [line for line in first.text.splitlines() if line.strip()]
-    assert len(lines) <= 2, f"the first reply is more than one short line: {first.text!r}"
+    # The answer may come back while the turn is still open, and the chat passes it on there,
+    # so the reply is what the chat says up to its first line after passing the message on.
+    assert said is not None, f"the chat said nothing once it passed the message on: {items}"
+    cut = said + 1
+    reply = assistant_text(items[:cut])
+    lines = [line for line in reply.splitlines() if line.strip()]
+    assert len(lines) <= 2, f"the first reply is more than one short line: {reply!r}"
 
-    answer = _wait_later_answer(agent, chat, first_end)
+    answer_from = before + cut
+    answer = _wait_later_answer(agent, chat, answer_from)
     assert answer.strip(), "the answer came in with no text"
-    assert len(_chat_items(agent, chat)) > first_end, "the answer didn't come as its own message"
+    assert len(_chat_items(agent, chat)) > answer_from, "the answer didn't come as its own message"
