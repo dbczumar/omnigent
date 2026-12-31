@@ -898,7 +898,8 @@ def create_omni_agents_router(
                 ):
                     moves["reasoning_effort"] = new_effort
                 if moves:
-                    conversation_store.update_conversation_with_changes(chat_id, **moves)
+                    changes: dict[str, Any] = dict(moves)
+                    conversation_store.update_conversation_with_changes(chat_id, **changes)
                 return moves
 
             candidates = await asyncio.to_thread(unsent_candidates)
