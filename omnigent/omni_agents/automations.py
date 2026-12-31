@@ -816,8 +816,36 @@ def sweep_item_title(item: str) -> str:
     if len(words) > _TITLE_MAX_CHARS:
         head = words[: _TITLE_MAX_CHARS + 1]
         words = head.rsplit(" ", 1)[0] if " " in head else words[:_TITLE_MAX_CHARS]
-    words = words.rstrip(" -–—:|,;(").strip()
+    words = _paired_quotes(
+        words.rstrip(" -–—:|,;(").strip(), item, whole=words == item_words(item)
+    )
     return as_sentence(words) if words else SWEEP_ITEM_FALLBACK_TITLE
+
+
+def _paired_quotes(words: str, item: str, *, whole: bool) -> str:
+    """*words* with the quotes and brackets trimming took off its ends put back, and none
+    left open.
+
+    A quote or bracket just before the words always comes back; one just after them only
+    when the title holds all of the item's words. One still unpaired after that goes.
+    """
+    unlinked = " ".join(_ITEM_LINK.sub(" ", item).split())
+    at = unlinked.find(words)
+    if at >= 0:
+        after = unlinked[at + len(words) : at + len(words) + 1]
+        if at > 0 and unlinked[at - 1] in '"(':
+            words = unlinked[at - 1] + words
+        if whole and after in ('"', ")"):
+            words += after
+    for opening, closing in (('"', '"'), ("“", "”"), ("(", ")")):
+        opens, closes = words.count(opening), words.count(closing)
+        if opening == closing and opens % 2 == 1:
+            at = words.rfind(opening)
+            words = (words[:at] + words[at + 1 :]).strip()
+        elif opening != closing and opens != closes:
+            at = words.rfind(opening) if opens > closes else words.find(closing)
+            words = (words[:at] + words[at + 1 :]).strip()
+    return words
 
 
 def item_task_title(item: str | None, pull_request_title: str | None = None) -> str | None:
@@ -1202,6 +1230,28 @@ def _file_sweep_items(
     return _file_item_tasks(factory, project, task, run, conversation_store, matches)
 
 
+def _budget_denied(
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    conversation_id: str,
+) -> float | None:
+    """The run's cost budget, in USD, when it denied one of the run's calls.
+
+    The agent words the stop in its own way, so the session's mark of the deny says it,
+    not the reply. The mark names the run it was made in.
+    """
+    from omnigent.stores.conversation_store import (
+        SCHEDULED_TASK_COST_BUDGET_DENIED_LABEL_KEY as key,
+    )
+
+    if task.max_cost_usd is None:
+        return None
+    if conversation_store.get_labels(conversation_id, (key,)).get(key) == run.id:
+        return task.max_cost_usd
+    return None
+
+
 def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
     """The run's cost budget, in USD, when its reply relays the policy's stop at it.
 
@@ -1527,6 +1577,8 @@ def _record_run_outcome(
             return True
         source = match_source(run.trigger_key)
         cap = _cost_cap_reached(task, reply)
+        if cap is None:
+            cap = _budget_denied(task, run, conversation_store, conversation_id)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -1602,6 +1654,12 @@ def _record_run_outcome(
             return True
         item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
+        # A run its budget stopped couldn't check because of the budget, not its source.
+        if outcome.unchecked is not None and cap is not None:
+            line = (stopped + outcome.line)[:_LABEL_VALUE_MAX_CHARS]
+            conversation_store.set_labels(conversation_id, {outcome_key: line})
+            fail_at_cap(line=line)
+            return True
         if outcome.unchecked is not None:
             _fail_unchecked_run(
                 task=task,

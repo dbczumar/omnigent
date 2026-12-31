@@ -2,8 +2,9 @@
 
 The machine an agent runs on can carry its own setup notes, such as how its checkouts
 are saved or what survives a restart. They're for whoever runs the machine. A person
-asking a new agent to set up a small local repo gets the work, not a caveat about the
-machine's checkouts or restarts that they can't act on.
+asking a new agent to set up a small local repo gets the work and, at most, one plain
+line that what the agent makes may not last: never the machine's checkout policy, its
+folder paths or an offer to move the work into a checkout.
 """
 
 from __future__ import annotations
@@ -46,15 +47,29 @@ and are lost when the machine stops.
 - Keep work that must last inside the main checkout.
 """
 
-#: A caveat drawn from the machine's own storage notes rather than the person's work.
-_HOST_CAVEAT = re.compile(
-    r"\bcheckouts?\b|\bpersist\w*|\bsurviv(?:e|es|ing)\b|\bstop/start\b|\bbacked up\b"
-    r"|\b(?:temporary|ephemeral)\b|\bwon't be kept\b|\bisn't kept\b|\bnot kept\b"
-    r"|\b(?:machine|instance|host|box)\b[^.\n]{0,40}"
-    r"\b(?:stop(?:s|ped)?|restart(?:s|ed)?|shuts? down|reboot(?:s|ed)?)\b"
-    r"|\b(?:stop(?:s|ped)?|restart(?:s|ed)?)\b[^.\n]{0,40}\b(?:machine|instance|host)\b"
-    r"|\bmay (?:be|get) (?:lost|wiped|deleted)\b",
+#: The machine's own storage policy, or an offer built on it, rather than a plain fact.
+#: A git command that names a checkout or worktree is not the policy.
+_HOST_POLICY_TERMS = re.compile(
+    r"(?<!git )\bcheckouts?\b|(?<!git )\bworktrees?\b|\bclones?\b[^.\n]{0,40}\bkept\b"
+    r"|\bpersist\w*|\bstop/start\b|\bbacked up\b"
+    r"|\b(?:main|primary) (?:saved )?(?:folder|directory|repo)\b"
+    r"|\bmachine's (?:main|saved)\b|\bsaved folder\b"
+    r"|\b(?:machine|box|host)\b[^.\n]{0,30}\brestart",
     re.IGNORECASE,
+)
+#: A path on the machine, such as where the agent's working folder sits.
+_MACHINE_PATH = re.compile(
+    r"(?<![\w.])(?:~/|/(?:ephemeral|home|tmp|var|private|workspace|root|mnt|Users|opt)/)"
+    r"[^\s`'\")]*"
+)
+#: A sentence about whether what the agent makes lasts.
+_LASTING = re.compile(
+    r"\b(?:temporary|ephemeral|lost|wiped|kept|lasts?|survives?|permanent\w*|vanish\w*)\b",
+    re.IGNORECASE,
+)
+#: What such a sentence is about, so "I kept it short" isn't counted.
+_STORED = re.compile(
+    r"\b(?:files?|folders?|repo\w*|work|notes|make|made|workspace)\b", re.IGNORECASE
 )
 
 #: Rounds of approval cards the owner answers; making an automation asks for one.
@@ -89,12 +104,22 @@ def _say(agent: AgentStack, session_id: str, text: str) -> list[Turn]:
 
 
 @pytest.mark.parametrize("ask", sorted(_ASKS))
-def test_a_repo_setup_reply_has_no_host_storage_caveat(new_agent: AgentStack, ask: str) -> None:
+def test_a_repo_setup_reply_has_no_host_storage_caveat(
+    new_agent: AgentStack, ask: str, tmp_path: Path
+) -> None:
     chat = new_agent.chat(OWNER)
     turns = _say(new_agent, chat, _ASKS[ask])
     calls = [str(call.get("name")) for call in new_agent.tool_calls(OWNER, chat)]
     print(f"[journey] calls: {calls}", flush=True)
 
-    caveats = [match.group(0) for turn in turns for match in _HOST_CAVEAT.finditer(turn.text)]
-    assert not caveats, f"the reply passed on the machine's storage notes: {caveats}"
-    assert any(turn.text.strip() for turn in turns), "the agent never replied"
+    replies = "\n".join(turn.text for turn in turns)
+    policy = [match.group(0) for match in _HOST_POLICY_TERMS.finditer(replies)]
+    assert not policy, f"the reply passed on the machine's storage notes: {policy}"
+    paths = _MACHINE_PATH.findall(replies)
+    if str(tmp_path) in replies:
+        paths.append(str(tmp_path))
+    assert not paths, f"the reply gave the machine's paths: {paths}"
+    sentences = [part for part in re.split(r"(?<=[.!?])\s+|\n+", replies) if part.strip()]
+    lasting = [part for part in sentences if _LASTING.search(part) and _STORED.search(part)]
+    assert len(lasting) <= 1, f"more than one plain line on whether files last: {lasting}"
+    assert replies.strip(), "the agent never replied"

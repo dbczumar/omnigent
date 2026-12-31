@@ -770,6 +770,59 @@ it("opens an agent on its waiting task's own chat, with the task shown", async (
   expect(getFocusedTask("task-chat-4")).toMatchObject({ ticketId: "ticket-4", number: 4 });
 });
 
+it("opens the waiting task when tapped before the first answer says it waits", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  waitingTask(4);
+  let answer: (value: unknown) => void = () => {};
+  api.getOmniAgentsWorking.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  api.openOmniAgentTaskChat.mockResolvedValue({
+    conversation_id: "task-chat-4",
+    created: false,
+    launch: null,
+  });
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
+  await act(async () => answer({ agents: [], tasks: [], needs_you: { deploys: [4] } }));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/task-chat-4"));
+  expect(getFocusedTask("task-chat-4")).toMatchObject({ ticketId: "ticket-4", number: 4 });
+});
+
+it("opens only the latest of two taps made before the first answer", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys"), agent("billing")]);
+  let answer: (value: unknown) => void = () => {};
+  api.getOmniAgentsWorking.mockReturnValue(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  api.getOmniAgentThread.mockImplementation(async (id: string) => ({
+    agent_id: id,
+    conversation_id: `thread-${id}`,
+  }));
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
+  fireEvent.click(screen.getByTestId("sidebar-agent-billing"));
+  await act(async () => answer({ agents: [], tasks: [], needs_you: {} }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/c/thread-billing"));
+  expect(navigate).toHaveBeenCalledTimes(1);
+});
+
+it("opens the agent as usual when the first answer fails", async () => {
+  api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
+  api.getOmniAgentsWorking.mockRejectedValue(new ApiError("Busy", 503, null));
+  api.getOmniAgentThread.mockResolvedValue({ agent_id: "deploys", conversation_id: "thread-1" });
+  renderSection();
+
+  fireEvent.click(await screen.findByTestId("sidebar-agent-deploys"));
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/c/thread-1"));
+});
+
 it("opens an agent with no chat about its waiting task in the viewer's thread on it", async () => {
   api.listOmniAgents.mockResolvedValue([omni, agent("deploys")]);
   waitingTask(4);

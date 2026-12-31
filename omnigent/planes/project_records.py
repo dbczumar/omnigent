@@ -29,6 +29,7 @@ from omnigent.factory.project_settings import (
 from omnigent.factory.ticket_store import (
     FAMILY_DEPTH_MAX,
     FILTER_NULL,
+    NOTIFICATION_PENDING,
     NOTIFICATION_SKIPPED,
     TICKET_READ_MAX,
     EventActor,
@@ -51,6 +52,7 @@ __all__ = [
     "FILTER_NULL",
     "IDENTITY_PAGE_MAX",
     "LEAD_IDENTITY_UUID",
+    "NOTIFICATION_PENDING",
     "NOTIFICATION_SKIPPED",
     "PROJECT_MANDATE_MAX_BYTES",
     "TICKET_READ_MAX",

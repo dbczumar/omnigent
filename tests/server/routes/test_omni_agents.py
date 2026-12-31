@@ -165,6 +165,33 @@ async def test_model_and_effort_are_saved_read_and_cleared(client: httpx.AsyncCl
     assert (await client.patch(url, json={"model": "sonnet"}, headers=_as(BOB))).status_code == 404
 
 
+async def test_model_and_effort_picked_at_create_are_saved(
+    client: httpx.AsyncClient, db_uri: str
+) -> None:
+    created = await client.post(
+        "/v1/omni-agents",
+        json={"chosen_name": "Writer", "model": "opus", "effort": "medium"},
+        headers=_as(ALICE),
+    )
+    assert created.status_code == 200, created.text
+    agent = created.json()
+    assert (agent["model"], agent["effort"]) == ("opus", "medium")
+    read = (await client.get(f"/v1/omni-agents/{agent['id']}", headers=_as(ALICE))).json()
+    assert (read["model"], read["effort"]) == ("opus", "medium")
+    # Where the board's session defaults keep them, so chats and workers read the same value.
+    project = SqlAlchemyProjectStore(db_uri).get(agent["id"], user_id=ALICE)
+    assert project is not None
+    assert (project.config["model"], project.config["effort"]) == ("opus", "medium")
+
+    before = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    refused = await client.post(
+        "/v1/omni-agents", json={"name": "Bad", "model": "bad model; rm"}, headers=_as(ALICE)
+    )
+    assert refused.status_code == 400, refused.text
+    after = (await client.get("/v1/omni-agents", headers=_as(ALICE))).json()["data"]
+    assert [a["id"] for a in after] == [a["id"] for a in before]
+
+
 async def test_thread_claim_keeps_one_per_person(
     stores: Stores, client: httpx.AsyncClient
 ) -> None:

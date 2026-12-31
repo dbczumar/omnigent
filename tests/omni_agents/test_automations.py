@@ -1407,6 +1407,42 @@ def test_an_item_title_is_its_own_words_without_the_link(item: str, title: str) 
     assert automations.item_title(item) == title
 
 
+@pytest.mark.parametrize(
+    ("item", "title"),
+    [
+        (
+            'your review is requested on "Fix the retry backoff" https://github.com/o/r/pull/1',
+            'Your review is requested on "Fix the retry backoff"',
+        ),
+        (
+            '"Fix the retry" needs your review https://github.com/o/r/pull/2',
+            '"Fix the retry" needs your review',
+        ),
+        (
+            "review requested: “Add metrics” — https://github.com/o/r/pull/3",
+            "Review requested: “Add metrics”",
+        ),
+        ('He said "hi" and "bye" https://x.example.com/1', 'He said "hi" and "bye"'),
+        (
+            '"Fix the retry" needs review from "Sam" https://x.example.com/3',
+            '"Fix the retry" needs review from "Sam"',
+        ),
+        (
+            "review requested: Fix the retry (backoff) https://github.com/o/r/pull/4",
+            "Review requested: Fix the retry (backoff)",
+        ),
+        ("(draft) Fix the retry https://github.com/o/r/pull/5", "(draft) Fix the retry"),
+        # Cut short, the title drops the quote it can't close.
+        (
+            'Respond to "' + "word " * 60 + 'end" https://x.example.com/2',
+            "Respond to " + " ".join(["word"] * 29),
+        ),
+    ],
+)
+def test_a_sweep_title_keeps_its_quotes_and_brackets_paired(item: str, title: str) -> None:
+    assert automations.sweep_item_title(item) == title
+
+
 PR_LINK = "https://github.com/o/r/pull/9"
 PR_TITLE = "Use only a leading quoted title as an item's title"
 

@@ -6,10 +6,11 @@ import {
   CheckCircle2Icon,
   ChevronRightIcon,
   InfoIcon,
+  RepeatIcon,
   TerminalIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { formatMessageTimestamp } from "@/lib/relativeTime";
 import type { ParsedSystemMessage, SystemMessageKind } from "@/lib/systemMessage";
 import { cn } from "@/lib/utils";
@@ -55,10 +56,8 @@ interface SystemMessageViewProps {
  * because the Agents rail already owns that status.
  */
 export function SystemMessageView({ message }: SystemMessageViewProps) {
-  const [open, setOpen] = useState(false);
   if (message.kind === "subagent_wake" || message.kind === "session_resumed") return null;
   const Icon = KIND_ICON[message.kind];
-  const hasBody = message.body.trim().length > 0;
   // A fired reminder reads as one of the user's own reminders, not a runtime
   // system event, so its row drops the "System:" prefix and carries the
   // reminder's title and local fire time instead. A host note is a quiet status
@@ -74,33 +73,121 @@ export function SystemMessageView({ message }: SystemMessageViewProps) {
   );
 
   return (
+    <SystemRow
+      icon={Icon}
+      label={labelContent}
+      body={message.body}
+      testId="system-message"
+      kind={message.kind}
+    />
+  );
+}
+
+/**
+ * The line an agent's automation run shows in place of the prompt it sent: the person
+ * never typed it, so it doesn't sit in their bubble. The prompt opens beneath it.
+ *
+ * :param name: The automation's name, or ``null`` when the run didn't say.
+ * :param prompt: What the run asked, shown when the line is opened.
+ * :param createdAtS: When the run sent it, in epoch seconds.
+ */
+export function AutomationRunLine({
+  name,
+  prompt,
+  createdAtS,
+}: {
+  name: string | null;
+  prompt: string;
+  createdAtS?: number;
+}) {
+  const time =
+    createdAtS !== undefined && Number.isFinite(createdAtS)
+      ? formatMessageTimestamp(createdAtS)
+      : undefined;
+  return (
+    <SystemRow
+      icon={RepeatIcon}
+      label={name ? `Automation run · ${name}` : "Automation run"}
+      trailing={time}
+      body={prompt}
+      testId="automation-run-line"
+      truncateLabel
+    />
+  );
+}
+
+/** A centered, muted row whose body, if any, opens beneath it on click. */
+function SystemRow({
+  icon: Icon,
+  label,
+  body,
+  testId,
+  kind,
+  truncateLabel = false,
+  trailing,
+}: {
+  icon: LucideIcon;
+  label: ReactNode;
+  body: string;
+  testId: string;
+  kind?: SystemMessageKind;
+  /** Keep the label on one line; its full text shows on hover. Only for a string label. */
+  truncateLabel?: boolean;
+  /** Text after the label that a clipped label never cuts, such as its time. */
+  trailing?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const hasBody = body.trim().length > 0;
+  const fullLabel =
+    typeof label === "string" ? [label, trailing].filter(Boolean).join(" · ") : undefined;
+  const labelText = (
+    <>
+      {truncateLabel ? (
+        <span className="min-w-0 truncate" title={fullLabel}>
+          {label}
+        </span>
+      ) : (
+        <span>{label}</span>
+      )}
+      {trailing && <span className="shrink-0">· {trailing}</span>}
+    </>
+  );
+  return (
     <div
       className="my-1 flex flex-col items-center gap-1 text-muted-foreground text-sm"
-      data-testid="system-message"
-      data-system-kind={message.kind}
+      data-testid={testId}
+      data-system-kind={kind}
     >
       {hasBody ? (
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground"
+          className={cn(
+            "flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:text-foreground",
+            truncateLabel && "min-w-0 max-w-full",
+          )}
           aria-expanded={open}
         >
           <Icon className="size-3.5 shrink-0" />
-          <span>{labelContent}</span>
+          {labelText}
           <ChevronRightIcon
             className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
           />
         </button>
       ) : (
-        <div className="flex items-center gap-1.5 px-1.5 py-0.5">
+        <div
+          className={cn(
+            "flex items-center gap-1.5 px-1.5 py-0.5",
+            truncateLabel && "min-w-0 max-w-full",
+          )}
+        >
           <Icon className="size-3.5 shrink-0" />
-          <span>{labelContent}</span>
+          {labelText}
         </div>
       )}
       {hasBody && open && (
         <div className="mt-0.5 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-left text-sm text-muted-foreground">
-          {message.body}
+          {body}
         </div>
       )}
     </div>

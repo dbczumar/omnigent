@@ -67,6 +67,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -100,6 +101,7 @@ from omnigent.factory.slack_manager_fire import (
     skip_disabled_manager_fire,
 )
 from omnigent.factory.slack_trigger import manager_marker_policy
+from omnigent.harnesses.diagnostics import sanitize_diagnostic_text
 from omnigent.inner._subprocess_lifecycle import await_joined
 from omnigent.mcp_selection import mcp_selection_revision
 from omnigent.native.permission_modes import (
@@ -4485,7 +4487,26 @@ def _launch_failure(exc: Exception) -> dict[str, str]:
         return {"error": str(exc), "error_code": exc.error_code}
     if isinstance(exc, RunnerConnectRateLimited):
         return {"error": _RATE_LIMITED_START_ERROR, "error_code": RATE_LIMITED_STARTUP_ERROR_CODE}
-    return {"error": "runner launch/dispatch failed", "error_code": "launch_failed"}
+    return {"error": _unexpected_launch_error(exc), "error_code": "launch_failed"}
+
+
+# Long enough for a host's one-line reason; a traceback stays in the server log.
+_LAUNCH_ERROR_CAUSE_MAX_CHARS = 200
+# A signed URL's query (``?sig=…``) is a credential the redactor doesn't know by shape.
+_URL_QUERY = re.compile(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*")
+
+
+def _unexpected_launch_error(exc: Exception) -> str:
+    """The run row's error for a launch that failed unexpectedly, naming its cause.
+
+    Without the cause the owner sees only that the launch failed, and can't tell a
+    host that refused the start from a server fault.
+    """
+    text = _URL_QUERY.sub(r"\1?[REDACTED]", str(exc))
+    lines = sanitize_diagnostic_text(text).strip().splitlines()
+    detail = " ".join(lines[0].split())[:_LAUNCH_ERROR_CAUSE_MAX_CHARS] if lines else ""
+    cause = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return f"runner launch/dispatch failed ({cause})"
 
 
 def _make_connected_host_dispatch(deps: FireDeps) -> LaunchDispatch:

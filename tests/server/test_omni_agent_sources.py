@@ -270,6 +270,43 @@ async def test_a_connected_mail_service_is_the_gmail_source_for_other_code_hosts
     assert gmail["connected"] and gmail["via"] == "the Google Mail MCP service (mail-1)"
 
 
+async def test_a_connected_github_mcp_service_is_named_so_runs_can_read_it() -> None:
+    """Guards the sweep's runs reading GitHub: a scheduled run reads a catalog service only
+    when its automation lists the id, so a connected GitHub service is named in `via`, with
+    or without the server's own GitHub connection."""
+    github_service = McpService(
+        id="github", title="GitHub", url="https://mcp.example/gh", auth="none", tools=["search"]
+    )
+    registry = McpRegistry(McpRegistryConfig(services=[github_service]), None)
+    state = SimpleNamespace(github_store=None, mcp_registry=registry)
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"] and github["via"] == "the GitHub MCP service (github)"
+    assert github["how_to_connect"] is None
+
+    state.github_store = _GithubStore()
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"]
+    assert github["via"] == "your GitHub connection and the GitHub MCP service (github)"
+
+    # A broken GitHub connection still leaves the service to read through.
+    class _BrokenStore:
+        def get(self, user_id: str, *, with_tokens: bool = False) -> Any:
+            raise RuntimeError("decrypt failed")
+
+    state.github_store = _BrokenStore()
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["connected"] and github["via"] == "the GitHub MCP service (github)"
+
+    # The service named `github` wins over one that only has the word in its id.
+    actions = McpService(
+        id="github-actions", title="Actions", url="https://mcp.example/a", auth="none", tools=["x"]
+    )
+    state.github_store = None
+    state.mcp_registry = McpRegistry(McpRegistryConfig(services=[actions, github_service]), None)
+    github = (await omni_sources.owner_sources(state, ALICE))[0]
+    assert github["via"] == "the GitHub MCP service (github)"
+
+
 def test_the_chat_checks_sources_without_a_prompt_and_is_told_to() -> None:
     """Guards "anything on my plate?" reaching the sources and never stopping on a prompt."""
     tool = f"mcp__omnigent___omnigent_factory__{SOURCES_TOOL_NAME}"

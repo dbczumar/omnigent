@@ -1628,6 +1628,13 @@ async def _relay_line(
         return None
 
 
+def _relayed(reply: str) -> dict[str, str]:
+    """The relay line and what to do with it, added to an accepted send's result."""
+    from omnigent.omni_agents.scope import RELAY_NEXT
+
+    return {"reply": reply, "next": RELAY_NEXT}
+
+
 def register_events_routes(
     router: APIRouter,
     *,
@@ -2254,7 +2261,7 @@ def register_events_routes(
                 if exc.code == ErrorCode.RUNNER_UNAVAILABLE and body.type == "session_message":
                     # Saved for when the session reconnects, which the sender reports as queued.
                     if reply := await _relay_line(request, session_id):
-                        exc.fields["reply"] = reply
+                        exc.fields.update(_relayed(reply))
                 # A refusal is told to the chat that handed the sender its task. A routing,
                 # rate or conflict error isn't one: the sender's retry still delivers, and an
                 # offline host keeps the message until it's back.
@@ -2277,7 +2284,7 @@ def register_events_routes(
                 and not result.get("rejected")
                 and (reply := await _relay_line(request, session_id))
             ):
-                result = {**result, "reply": reply}
+                result = {**result, **_relayed(reply)}
             return result
 
     async def _submit_event(
