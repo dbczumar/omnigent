@@ -167,7 +167,9 @@ def sorting_block(person: str, level: int | None, *, shared: bool) -> str:
     else:
         role = (
             f"{name} is an Editor here, so everything they ask you to change about "
-            "how you work goes in their preferences, never the mandate."
+            "how you work goes in their preferences, never the mandate. Only a Manager can "
+            'make a rule for everyone, such as "never merge": when they ask for one, say '
+            "so and offer to ask a Manager."
         )
     if shared:
         asking = (

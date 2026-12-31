@@ -711,6 +711,21 @@ def _same_id(left: str, right: str) -> bool:
     return (parse_id(left) or left) == (parse_id(right) or right)
 
 
+def _task_of(factory: FactoryRuntime, project_id: str, ticket: Any) -> Any:
+    """The person's task *ticket* is: itself, or the task it relates to, else ``None``."""
+    if ticket is None or is_task(ticket):
+        return ticket
+    related = _read_related(factory, project_id, [ticket])
+    return next(
+        (
+            found
+            for related_id in _related_ids(ticket)
+            if (found := related.get(related_id)) is not None and is_task(found)
+        ),
+        None,
+    )
+
+
 def worker_scope(factory: FactoryRuntime, conversation: Conversation) -> WorkerScope | None:
     """The write scope of *conversation* when it's a ticket worker on an agent's board.
 
@@ -739,20 +754,7 @@ def worker_scope_in(
     if not isinstance(ticket_id, str) or not ticket_id:
         return None
     sessions = frozenset({conversation.id, *([root.id] if root is not None else [])})
-    ticket = factory.tickets.get_ticket(project_id, ticket_id)
-    task: Any = None
-    if ticket is not None and is_task(ticket):
-        task = ticket
-    elif ticket is not None:
-        related = _read_related(factory, project_id, [ticket])
-        task = next(
-            (
-                found
-                for related_id in _related_ids(ticket)
-                if (found := related.get(related_id)) is not None and is_task(found)
-            ),
-            None,
-        )
+    task = _task_of(factory, project_id, factory.tickets.get_ticket(project_id, ticket_id))
     person = _field(task, "requested_by") if task is not None else None
     return WorkerScope(
         ticket_id=ticket_id,
@@ -866,3 +868,38 @@ def worker_create_fields(scope: WorkerScope, arguments: Mapping[str, Any]) -> di
         "follow_up_for": "source_owner",
         "related_ids": list(dict.fromkeys(related)),
     }
+
+
+def sub_task_create_fields(
+    factory: FactoryRuntime,
+    conversation: Conversation,
+    project_id: str | None,
+    arguments: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Fields that make a sub-task a team session files requested by its task's person.
+
+    A sub-task the agent's Lead files under someone's task would otherwise name the
+    session's owner as its requester, so its questions and the skills its worker drafts
+    would wait on the owner rather than on the person who asked.
+    """
+    from omnigent.util.uuid import parse_uuid as parse_id
+
+    parent = arguments.get("parent_ticket_id")
+    if project_id is None or not isinstance(parent, str) or arguments.get("source_ticket_id"):
+        return {}
+    parent_id = parse_id(parent)
+    if parent_id is None or not is_team_session(factory, conversation):
+        return {}
+    task = _task_of(factory, project_id, factory.tickets.get_ticket(project_id, parent_id))
+    person = _field(task, "requested_by") if task is not None else None
+    if not isinstance(person, str) or not person:
+        return {}
+    return worker_create_fields(
+        WorkerScope(
+            ticket_id=parent_id,
+            person=PersonScope(project_id, person),
+            task_id=_field(task, "id"),
+            session_ids=frozenset(),
+        ),
+        arguments,
+    )

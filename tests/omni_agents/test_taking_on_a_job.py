@@ -134,7 +134,7 @@ def test_an_editors_job_goes_to_their_preferences() -> None:
     assert_lives_in(
         "skill:omni-standing-jobs",
         "save the job in their preferences with `memory_write` instead",
-        "the mandate part waits for a Manager",
+        "the mandate part waits for a Manager and offer to ask one",
     )
 
 

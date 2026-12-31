@@ -97,6 +97,7 @@ from omnigent.omni_agents.scope import (
     filing_task,
     front_lead_scope_in,
     is_task,
+    sub_task_create_fields,
     worker_create_fields,
     worker_refusal,
     worker_scope_in,
@@ -1672,6 +1673,16 @@ class FactoryTools:
                         )
                         if task_id is not None and not parsed.model_dump().get("parent_ticket_id"):
                             update["parent_ticket_id"] = task_id
+                        parsed = parsed.model_copy(update=update)
+                elif name == "ticket_create":
+                    update = await to_thread_joined(
+                        sub_task_create_fields,
+                        self._factory,
+                        conversation,
+                        agent_project,
+                        parsed.model_dump(),
+                    )
+                    if update:
                         parsed = parsed.model_copy(update=update)
         except OmnigentError as exc:
             return _error(exc.message)

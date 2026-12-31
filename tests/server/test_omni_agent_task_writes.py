@@ -545,3 +545,52 @@ async def test_a_session_on_no_task_keeps_todays_rules(
     finally:
         for stop in unregister:
             stop()
+
+
+async def test_a_sub_task_the_lead_files_asks_the_editor_whose_task_it_is(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+) -> None:
+    client, project_id, unregister = await _setup(client_for, db_uri)
+    try:
+        factory = client._transport.app.state.factory
+        bob_task = await _task(client, _session(db_uri, project_id, BOB), "Use UK spelling")
+        # The agent's Lead isn't a worker on Bob's task; it files the task's next step.
+        lead = _session(db_uri, project_id, ALICE, role=True)
+        failed, sub_task = await _call(
+            client, lead, "ticket_create", title="Draft the skill", parent_ticket_id=bob_task
+        )
+        assert not failed, sub_task
+        stored = SqlAlchemyProjectTicketStore(db_uri).get_ticket(project_id, sub_task["id"])
+        assert stored is not None and stored.requested_by == BOB, stored
+
+        worker = worker_for(db_uri, project_id, sub_task["id"])
+        failed, asked = await _call(
+            client,
+            worker,
+            "omni_skill_write",
+            name="uk-spelling",
+            description="Spell the British way",
+            instructions="Use British spelling.\n",
+        )
+        assert not failed and asked["status"] == "needs_ok", asked
+        failed, updated = await _call(
+            client,
+            worker,
+            "ticket_update",
+            ticket_id=sub_task["id"],
+            add_labels=[{"key": "needs-human", "value": "OK to save the uk-spelling skill?"}],
+        )
+        assert not failed, updated
+        assert updated.get("ticket", updated)["ask"]["responders"] == [BOB], updated
+
+        route = f"/v1/omni-agents/{project_id}/skill-saves/{asked['save']}"
+        assert (
+            await client.post(route, json={"choice": "everyone"}, headers=_as(ALICE))
+        ).status_code == 404
+        saved = await client.post(route, json={"choice": "everyone"}, headers=_as(BOB))
+        assert saved.status_code == 200 and saved.json()["status"] == "saved", saved.text
+        assert "uk-spelling" in [s.name for s in read_skills(factory, project_id)]
+    finally:
+        for stop in unregister:
+            stop()
