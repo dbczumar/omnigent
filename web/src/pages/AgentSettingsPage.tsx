@@ -704,7 +704,10 @@ function BudgetSettings({
               if (parsed !== null) void onSave(parsed);
             }}
           >
-            <div className="flex items-center gap-2">
+            <div
+              className="flex flex-wrap items-center gap-2"
+              data-testid="agent-settings-limit-controls"
+            >
               <Input
                 aria-label="Monthly limit in dollars"
                 inputMode="decimal"

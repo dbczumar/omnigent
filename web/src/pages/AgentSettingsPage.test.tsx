@@ -729,6 +729,24 @@ describe("AgentSettingsPage", () => {
     expect(screen.queryByTestId("agent-settings-limit-remove")).not.toBeInTheDocument();
   });
 
+  it("wraps the limit controls on a phone, with full labels and 44px tap targets", async () => {
+    api.getOmniAgent.mockResolvedValue(agent({ monthly_limit_micros: 500_000_000 }));
+    renderPage();
+
+    const input = await screen.findByLabelText("Monthly limit in dollars");
+    const controls = screen.getByTestId("agent-settings-limit-controls");
+    // Wrapping keeps the row inside a 390px screen instead of clipping the last button.
+    expect(controls).toHaveClass("flex-wrap");
+    const save = screen.getByRole("button", { name: "Save limit" });
+    const remove = screen.getByTestId("agent-settings-limit-remove");
+    expect(save).toHaveTextContent(/^Save limit$/);
+    expect(remove).toHaveTextContent(/^Remove limit$/);
+    // The page's touch scope gives every control in it a 44px floor on a phone.
+    for (const control of [input, save, remove]) {
+      expect(control.closest(".agent-settings-touch")).not.toBeNull();
+    }
+  });
+
   it("shows an Editor neither the limit nor the spend, and no way to change it", async () => {
     // The server leaves the limit out for anyone below Manager.
     api.getOmniAgent.mockResolvedValue(agent({ access: "editor" }));
