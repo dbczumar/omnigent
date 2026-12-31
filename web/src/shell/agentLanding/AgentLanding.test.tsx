@@ -109,6 +109,15 @@ describe("agent starters", () => {
     expect(text).not.toMatch(/\b(gmail|email|github|calendar|drive|inbox)\b/i);
   });
 
+  it("looks for work every 15 minutes, not once a weekday", () => {
+    const findWork = OMNI_STARTERS.find((s) => s.title === "Find work for me");
+    for (const text of [findWork?.description, findWork?.prompt]) {
+      expect(text).toMatch(/^Every 15 minutes, /);
+      expect(text).not.toMatch(/weekday|9am/i);
+    }
+    expect(findWork?.prompt).toContain('automation named "Find work from connected sources"');
+  });
+
   it.each([
     ["your chief of staff", "I'm Omni, your chief of staff. Ask for anything, big or small."],
     [

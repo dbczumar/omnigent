@@ -39,6 +39,21 @@ PROJECT_ROUTE_HANDLERS = {
     ("PUT", _TICKET + "/sessions/{session_id}"): _TICKET_ROUTER + "link_session",
     ("DELETE", _TICKET + "/sessions/{session_id}"): _TICKET_ROUTER + "unlink_session",
     ("POST", _TICKET + "/seen"): _TICKET_ROUTER + "mark_seen",
+    ("GET", _TICKET + "/children"): _TICKET_ROUTER + "ticket_children",
+    ("PUT", _TICKET + "/children"): _TICKET_ROUTER + "place_child",
+    ("DELETE", _TICKET + "/children/{child_ticket_id}"): _TICKET_ROUTER + "remove_child",
+    **{
+        (method, _TICKET + base + suffix): _TICKET_ROUTER + handler
+        # The sub-task routes still answer on their old /milestones path too.
+        for base in ("/sub-tasks", "/milestones")
+        for method, suffix, handler in (
+            ("GET", "", "task_sub_tasks"),
+            ("POST", "", "add_sub_task"),
+            ("PATCH", "", "edit_sub_task"),
+            ("POST", "/drop", "drop_sub_task"),
+            ("POST", "/move", "move_sub_task"),
+        )
+    },
 }
 PROJECT_SERVED_NOW = frozenset(PROJECT_ROUTE_HANDLERS.values())
 

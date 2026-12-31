@@ -635,11 +635,13 @@ export function SideChatPane({
   // Background shells can outlive the child's turn; the indicator shows them.
   const showsBackgroundTasks = (!readOnly || fullSession) && state.backgroundTaskCount > 0;
   // A full session shows its sandbox launch as the session page does: the stage, not
-  // Working, shows a send waiting on the sandbox, and a failed launch replaces Working.
+  // Working, shows a send waiting on the sandbox, and a failed launch or a message
+  // waiting for its host replaces Working.
   const launch = fullSession ? state.sandboxStatus : null;
   const launchInFlight = launch !== null && launch.stage !== "failed";
   const showsWorkingRow =
     launch?.stage !== "failed" &&
+    launch?.stage !== "reconnecting" &&
     shouldShowWorkingIndicator(
       (launchInFlight ? computeIsWorking(sessionStatus) : showsWorking) || showsBackgroundTasks,
       bubbles,

@@ -181,6 +181,7 @@ class ProjectStore(ABC):
         name: str | None = None,
         config: dict[str, Any] | None = None,
         expected_runtime_config: dict[str, Any] | None = None,
+        keep_agent_block: bool = False,
     ) -> Project | None:
         """
         Update mutable fields of an owned project.
@@ -196,6 +197,8 @@ class ProjectStore(ABC):
             to leave it unchanged. An empty dict clears the stored defaults.
         :param expected_runtime_config: If set, reject the write when the locked
             row's Factory enabled state or runtime target no longer matches it.
+        :param keep_agent_block: Keep the stored ``omni_agent`` block when *config*
+            leaves it out.
         :returns: The updated :class:`Project`, or ``None`` if not found.
         :raises OmnigentError: ``ALREADY_EXISTS`` if the new name collides with
             another of the owner's projects.

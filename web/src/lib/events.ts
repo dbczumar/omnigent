@@ -1,6 +1,7 @@
 import type { AssistantMessagePhase, TerminalCommandSubmission } from "./conversationItems";
 import type { NativePermissionDelivery } from "./nativePermissionDelivery";
 import type { JournalEntry } from "./sessionJournal";
+import type { TaskProgressCard, TaskRecording } from "./taskNotice";
 // Mirrors sdks/python-client/omnigent_client/_events.py.
 //
 // Hand-ported. When _events.py changes, update this file and the
@@ -530,6 +531,8 @@ export interface TaskNoticeEvent {
   outcome?: string;
   ticketId?: string;
   detail?: string;
+  card?: TaskProgressCard;
+  recording?: TaskRecording;
   itemId: string;
   responseId: string;
 }

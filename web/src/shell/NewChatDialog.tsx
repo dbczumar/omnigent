@@ -15,8 +15,11 @@ import {
   NEW_AGENT_PARAM,
   OMNI_AGENT_THREAD_LABEL,
   OMNI_AGENTS_QUERY_KEY,
+  type OmniAgent,
   updateOmniAgent,
 } from "@/lib/omniAgentsApi";
+import { recordLaunchedAgent, recordLaunchedHarness } from "@/lib/launchedHarness";
+import { seedNewAgentTasks } from "@/lib/globalTasksApi";
 import { PROMPT_APPEND_PARAM, SPACE_START_PARAM } from "@/spaces/host/spacePages";
 import { landingDrafts } from "./landingDrafts";
 import {
@@ -262,7 +265,9 @@ import {
   hydrateLocalConversation,
   removeLocalConversation,
   setPendingInitialPrompt,
+  useChatStore,
 } from "@/store/chatStore";
+import { setLaunchNote } from "@/store/launchNotes";
 import { markSessionCreated } from "@/store/interactionTelemetry";
 import {
   beginSessionCreation,
@@ -2450,10 +2455,15 @@ function writeLandingDraft(state: LandingDraftState, draft: LandingDraft | null)
   state.revision += 1;
 }
 
+// The onboarding runner is applied (or given up on) once per page: a project switch
+// remounts the composer for that project's draft, and must keep the user's later pick.
+let onboardingHostSettled = false;
+
 // Test-only: clears the preserved landing draft so each case starts from a
 // clean module state (the draft is module-scoped and survives unmount by
 // design, which would otherwise leak between tests).
 export function resetLandingDraft(): void {
+  onboardingHostSettled = false;
   landingDrafts.clear();
   submittedKeptPromptIds.clear();
   waitingDraftStores.clear();
@@ -3466,8 +3476,6 @@ function NewChatLandingContent({
   const [desktopHostAnswered, setDesktopHostAnswered] = useState(false);
   // The runner picked during desktop onboarding, preselected once it's online.
   const onboardingHost = useOnboardingRunnerHost(hosts);
-  // Applied (or given up) once, after the first prefill; later resets use the usual defaults.
-  const onboardingHostSettled = useRef(false);
   // The host the default picked on its own, until the user picks one.
   const autoPickedHostRef = useRef<string | null>(null);
   // When the automatic pick first started waiting for a host on the server's build.
@@ -4066,9 +4074,9 @@ function NewChatLandingContent({
     if (!prefillSettled) return;
     // The panel waits to learn which host is this Mac before it picks any place.
     if (floating && panel.pending) return;
-    if (!onboardingHostSettled.current) {
+    if (!onboardingHostSettled) {
       if (onboardingHost.pending) return;
-      onboardingHostSettled.current = true;
+      onboardingHostSettled = true;
       const onboardingTarget = (hosts ?? []).find((h) => h.host_id === onboardingHost.hostId);
       if (
         onboardingHost.hostId &&
@@ -7774,15 +7782,33 @@ function NewChatLandingContent({
   };
 
   /**
+   * Puts *agent*, a brand-new one, in the cached agent list as the server now has it, listed,
+   * with its Tasks empty, so its chat's header and panels open without a loading state.
+   */
+  function showListedAgent(agent: OmniAgent) {
+    queryClient.setQueryData<OmniAgent[]>(OMNI_AGENTS_QUERY_KEY, (cached) => {
+      const listed = { ...agent, warm: false };
+      if (cached === undefined) return cached;
+      return cached.some((entry) => entry.id === agent.id)
+        ? cached.map((entry) => (entry.id === agent.id ? listed : entry))
+        : [...cached, listed];
+    });
+    seedNewAgentTasks(queryClient, agent.id);
+    if (agent.project_id !== agent.id) seedNewAgentTasks(queryClient, agent.project_id);
+  }
+
+  /**
    * A first send into the session started while the person typed: it already runs, so the
    * message goes straight to its chat, which delivers it as any first message.
    */
   async function sendToWarmAgent(
     warmed: WarmStart,
+    launch: WarmLaunch,
     createLocation: string,
   ): Promise<"sent" | "left" | "cold"> {
     const left = () => !onScreenRef.current || window.location.href !== createLocation;
     const giveBack = () => void discardWarmOmniAgent(warmed.agentId).catch(() => {});
+    let claimed: OmniAgent;
     try {
       // Picked before sending, so the agent's introduction keeps them.
       if (newAgentName || newAgentIcon) {
@@ -7797,23 +7823,43 @@ function NewChatLandingContent({
       }
       // The message goes only into a claimed agent: the server refuses the claim once
       // a discard has begun, and a discard leaves a claimed agent alone.
-      await claimWarmOmniAgent(warmed.agentId);
+      claimed = await claimWarmOmniAgent(warmed.agentId);
     } catch {
       giveBack();
       return "cold";
     }
+    // A list read from before the claim would bring the placeholder back.
+    await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+    // The chat opens on what was picked here, not the warm start's placeholder, and its
+    // badge on the harness it was launched on before its session loads.
+    showListedAgent(claimed);
+    const harness =
+      launch.harness ??
+      nativeCodingAgentForAvailableAgent(agentList.find((entry) => entry.id === launch.agentId))
+        ?.harness;
+    if (harness) recordLaunchedHarness(warmed.sessionId, harness);
+    recordLaunchedAgent(warmed.sessionId, claimed.id);
     void queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
-    void queryClient.refetchQueries({ queryKey: ["conversations"] });
+    // Not awaited: the chat already names its agent from the pending-session store, so the
+    // list only fills in the sidebar row.
+    void queryClient.refetchQueries({ queryKey: ["conversations"], type: "active" });
     const prompt = outgoingPrompt();
     recordOptimisticTitle(warmed.sessionId, prompt);
     setPendingInitialPrompt(warmed.sessionId, { text: prompt, skill: null, files: [] });
+    // The sent message shows from the chat's first frame, held until its own copy takes over.
+    setLaunchNote(warmed.sessionId, { stableId: warmed.sessionId, text: prompt, files: [] });
     submittedRef.current = true;
     writeLandingDraft(draftState, null);
     storeLandingDraft(draftSlot, draftViewerRef.current, null);
     keptLinkedRef.current = null;
     forgetKeptLinkedPrompt(draftSlot, null);
     if (left()) return "sent";
+    // Switched before the route commits, so the first frame is this chat's, not a placeholder.
+    void useChatStore
+      .getState()
+      .switchTo(warmed.sessionId)
+      .catch(() => {});
     navigate(`/c/${warmed.sessionId}`, { replace: true });
     return "sent";
   }
@@ -7833,11 +7879,27 @@ function NewChatLandingContent({
     try {
       const launch = warmLaunch();
       const warmed = launch === null ? null : await warmNewAgent.take(launch);
-      if (warmed !== null && (await sendToWarmAgent(warmed, createLocation)) !== "cold") return;
+      if (
+        warmed !== null &&
+        launch !== null &&
+        (await sendToWarmAgent(warmed, launch, createLocation)) !== "cold"
+      )
+        return;
+      // The harness picked in this composer is the agent's, so its settings and its chats
+      // start on it rather than on the default.
+      const pickedNative =
+        effectiveAgentId != null && effectiveAgentId !== PENDING_AGENT_ID
+          ? nativeCodingAgentForAvailableAgent(agentList.find((a) => a.id === effectiveAgentId))
+          : undefined;
       const agent = await createOmniAgent({
         ...(newAgentName ? { chosen_name: newAgentName } : {}),
         ...(newAgentIcon ? { icon: newAgentIcon } : {}),
+        ...(pickedNative && effectiveAgentId
+          ? { worker_harness: pickedNative.harness, chat_agent_id: effectiveAgentId }
+          : {}),
       });
+      await queryClient.cancelQueries({ queryKey: OMNI_AGENTS_QUERY_KEY, exact: true });
+      showListedAgent(agent);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: OMNI_AGENTS_QUERY_KEY }),
         // The composer resolves `?project=` from the projects list.

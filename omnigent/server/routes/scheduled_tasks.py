@@ -187,6 +187,7 @@ from omnigent.server.session_mcp_selection import (
     MAX_SESSION_MCP_SERVICES,
     SessionMcpSelection,
     mcp_selection_for,
+    registry_service_ids,
     run_sandbox,
     session_mcp_services,
 )
@@ -358,7 +359,8 @@ class TriggerTemplateInput(BaseModel):
 
     source: Literal["pagerduty", "jira", "github", "linear", "slack", "google_calendar", "gmail"]
     event: str = Field(min_length=1, max_length=64)
-    scope: str = Field(max_length=2000)
+    # Left out for an event that watches everything sent to the person, such as Slack's dm_to_me.
+    scope: str | None = Field(default=None, max_length=2000)
     scope_operator: Literal["is", "in", "contains"] | None = None
     conditions: list[TriggerTemplateConditionInput] = Field(default_factory=list, max_length=20)
     # The event's inline value, e.g. the reviewer of a GitHub review request.
@@ -1776,6 +1778,20 @@ def create_scheduled_tasks_router(
                 code=ErrorCode.FORBIDDEN,
             )
 
+    async def _without_deleted_agents(
+        request: Request, tasks: list[ScheduledTask]
+    ) -> list[ScheduledTask]:
+        """Leave out automations aimed at a deleted agent; restoring it lists them again."""
+
+        def live() -> list[ScheduledTask]:
+            return [
+                task
+                for task in tasks
+                if not omni_agent_automations.is_deleted_agent(_read_task_agent(request, task))
+            ]
+
+        return await asyncio.to_thread(live)
+
     async def _with_agent_fields(
         request: Request, responses: list[tuple[ScheduledTask, dict[str, Any]]]
     ) -> None:
@@ -2098,8 +2114,18 @@ def create_scheduled_tasks_router(
         execution_target: str,
         host_id: str | None = None,
     ) -> tuple[str, ...]:
-        """Check *services* with the selection of where the task's next run lands."""
+        """Check *services* with the selection of where the task's next run lands.
+
+        A connected host on a server with no MCP registry has only its own MCP servers,
+        which every run there starts with, so the names select nothing and are dropped.
+        """
         if not services:
+            return ()
+        if (
+            execution_target == "connected_host"
+            and getattr(request.app.state, "mcp_registry", None) is None
+        ):
+            registry_service_ids(services)
             return ()
         spec = None
         if agent_cache is not None:
@@ -2500,13 +2526,27 @@ def create_scheduled_tasks_router(
             # The original error still reaches the client.
             _logger.exception("could not release the unused scheduled task ID %s", task_id)
 
+    async def _note_sweep_made(task: ScheduledTask) -> None:
+        """Mark an agent's board when a sweep is made on it; never fails the create."""
+        from omnigent.omni_agents.sweep import note_sweep_made
+
+        if project_store is None:
+            return
+        owner = _project_owner(task.user_id if task.user_id is not None else RESERVED_USER_LOCAL)
+        try:
+            await asyncio.to_thread(note_sweep_made, project_store, task, owner=owner)
+        except Exception:
+            _logger.exception("could not mark agent %s as having its sweep", task.project_id)
+
     async def _save_allocated_task(
         **fields: Any,
     ) -> tuple[ScheduledTask, asyncio.CancelledError | None]:
         """Settle a save before its ID can be released, deferring cancellation to the caller."""
         saving = asyncio.create_task(asyncio.to_thread(store.create, **fields))
         try:
-            return await asyncio.shield(saving), None
+            created = await asyncio.shield(saving)
+            await _note_sweep_made(created)
+            return created, None
         except asyncio.CancelledError as cancelled:
             try:
                 await await_cleanup_task(saving)
@@ -3311,6 +3351,7 @@ def create_scheduled_tasks_router(
             )
             if paged or cursor is None:
                 break
+        tasks = await _without_deleted_agents(request, tasks)
         task_ids = [t.id for t in tasks]
         stale = await asyncio.to_thread(store.list_stale_running_runs_for_tasks, task_ids)
         # Force-fail stale orphans FIRST so the completion badge below reports a
@@ -3430,6 +3471,7 @@ def create_scheduled_tasks_router(
             if project is None:
                 raise OmnigentError("Project not found", code=ErrorCode.NOT_FOUND)
         agent_page = None
+        next_cursor: str | None = None
         if project is not None and omni_agent_automations.is_agent_project(project):
             # An agent's Managers see every automation aimed at it, whoever made it.
             if not await asyncio.to_thread(
@@ -3493,14 +3535,15 @@ def create_scheduled_tasks_router(
                 raise HTTPException(
                     status_code=422, detail="Invalid shared automations cursor"
                 ) from exc
-            principals = await asyncio.to_thread(permission_store.caller_principals, owner)
-            task_ids, next_cursor = await asyncio.to_thread(
-                permission_store.list_scheduled_tasks_shared_with,
-                principals,
-                limit=limit,
-                after_scheduled_task_id=cursor,
-            )
-            loaded = await asyncio.to_thread(store.get_many, task_ids)
+            sharing = permission_store
+
+            def read_shared_page() -> tuple[list[str], str | None, dict[str, ScheduledTask]]:
+                ids, continuation = sharing.list_scheduled_tasks_shared_with(
+                    sharing.caller_principals(owner), limit=limit, after_scheduled_task_id=cursor
+                )
+                return ids, continuation, store.get_many(ids) if ids else {}
+
+            task_ids, next_cursor, loaded = await asyncio.to_thread(read_shared_page)
         tasks = [
             task
             for task_id in task_ids
@@ -3510,15 +3553,26 @@ def create_scheduled_tasks_router(
             and task.user_id != owner
             and not is_proactive_task(task)
         ]
+        # Each worker-thread hop waits its turn in a shared pool, so an empty page
+        # returns before the per-task reads, and those share one hop.
+        if not tasks:
+            return JSONResponse({"scheduled_tasks": [], "next_cursor": next_cursor})
+        tasks = await _without_deleted_agents(request, tasks)
         ids = [task.id for task in tasks]
-        # Reads one run per automation; a stale running run fails when its history is read.
-        latest_runs = await asyncio.to_thread(store.list_latest_runs_for_tasks, ids)
-        running_checks = await asyncio.to_thread(
-            _running_check_task_ids, conversation_store, tasks
-        )
+
+        def read_task_details() -> tuple[
+            dict[str, LatestRunSummary], frozenset[str], dict[str, dict[str, Any]]
+        ]:
+            # Reads one run per automation; a stale running run fails when its history is read.
+            return (
+                store.list_latest_runs_for_tasks(ids),
+                _running_check_task_ids(conversation_store, tasks),
+                request_managed_tasks(request, tasks),
+            )
+
+        latest_runs, running_checks, ownership = await asyncio.to_thread(read_task_details)
         names = await _owner_display_names(tasks)
         hide_trigger_rrule = _hides_trigger_rrule(request)
-        ownership = await asyncio.to_thread(request_managed_tasks, request, tasks)
         shared_responses = [
             _to_response(
                 task,

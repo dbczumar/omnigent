@@ -29,6 +29,7 @@ from omnigent.factory.runtime import collect_ticket_writes
 from omnigent.factory.ticket_workers import (
     COORDINATOR_RESTART_TEXT,
     TICKET_WORKER_LABEL_KEY,
+    NoConnectedHostForRole,
     TicketWorkers,
     open_ticket_worker,
     review_kickoff_text,
@@ -43,6 +44,7 @@ from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 from tests.server.routes.test_factory_identity_sessions import (  # noqa: F401
     ALICE,
     IDENTITY_AGENT_ID,
+    _online_host,
     _project_with_identity,
     client_for,
 )
@@ -767,13 +769,70 @@ async def test_a_failing_coordinator_start_backs_off_and_never_holds_up_workers(
         await workers.stop()
 
 
-async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
+async def _placed_board(
+    client: Any, db_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, str]:
+    """An agent's board whose owner has a connected host its roles start on."""
+    host = _online_host(client._transport.app, monkeypatch)
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    return app, project_id, host
+
+
+async def test_a_board_role_start_places_its_session_on_a_connected_host(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role and board that save no host start on the owner's host, not on none."""
+    client = client_for("factory")
+    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    # Started while no host was connected, it never got one and never ran.
+    stranded = _coordinator(factory, project_id)
+    assert stranded is not None
+    session = conversations.get_conversation(stranded)
+    assert session is not None and session.host_id is None and session.runner_id is None
+
+    host = _online_host(app, monkeypatch)
+    started = await TicketWorkers(app, factory).start_role(project, LEAD_IDENTITY_UUID)
+    assert started is not None and started != stranded
+    assert _coordinator(factory, project_id) == started
+    placed = conversations.get_conversation(started)
+    assert placed is not None and placed.host_id == host
+    retired = conversations.get_conversation(stranded)
+    assert retired is not None and retired.archived
+
+
+async def test_a_board_role_start_with_no_connected_host_starts_nothing(
     client_for: Any,  # noqa: F811
     db_uri: str,
 ) -> None:
-    """A role keeps one session: the one a start replaced stops instead of lingering."""
     client = client_for("factory")
     app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    factory = app.state.factory
+    conversations = SqlAlchemyConversationStore(db_uri)
+    project = factory.project(project_id)
+    assert project is not None
+    first = _coordinator(factory, project_id)
+    assert first is not None
+    conversations.update_conversation(first, archived=True)
+
+    with pytest.raises(NoConnectedHostForRole):
+        await TicketWorkers(app, factory).start_role(project, LEAD_IDENTITY_UUID)
+    assert _coordinator(factory, project_id) == first
+
+
+async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
+    client_for: Any,  # noqa: F811
+    db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role keeps one session: the one a start replaced stops instead of lingering."""
+    client = client_for("factory")
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
     factory = app.state.factory
     conversations = SqlAlchemyConversationStore(db_uri)
     project = factory.project(project_id)
@@ -793,10 +852,11 @@ async def test_a_board_role_start_that_replaces_a_closed_session_archives_it(
 async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_once_archived(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The board watch's real start: no replacement, just the role's own identity start."""
     client = client_for("factory")
-    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
     factory = app.state.factory
     conversations = SqlAlchemyConversationStore(db_uri)
     project = factory.project(project_id)
@@ -821,10 +881,11 @@ async def test_a_board_role_start_resumes_a_live_session_and_starts_a_new_one_on
 async def test_a_board_role_start_replacing_its_live_session_starts_a_new_one(
     client_for: Any,  # noqa: F811
     db_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A session that never ran the turn it was sent is set aside for a new one."""
     client = client_for("factory")
-    app, project_id, _role_id, _turns = await _board(client, db_uri, agent=True)
+    app, project_id, _host = await _placed_board(client, db_uri, monkeypatch)
     factory = app.state.factory
     conversations = SqlAlchemyConversationStore(db_uri)
     project = factory.project(project_id)

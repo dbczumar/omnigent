@@ -12,7 +12,7 @@ import {
   checkedAgeLabel,
   isTicketWorkerOf,
   isWatchAutomation,
-  isWatchChecking,
+  isAutomationRunning,
   isWorkingSession,
   JUST_FILED_MS,
   runningTasksOf,
@@ -155,12 +155,12 @@ describe("scheduled watches", () => {
   it("checks its source each time it runs", () => {
     const ran = { ...slack, lastRunAt: NOW_S - 60, lastCheckedAt: null };
     expect(watchCheckedAt(ran)).toBe(NOW_S - 60);
-    expect(isWatchChecking({ ...ran, lastRunStatus: "running" })).toBe(true);
-    expect(isWatchChecking({ ...ran, lastRunStatus: "succeeded" })).toBe(false);
+    expect(isAutomationRunning({ ...ran, lastRunStatus: "running" })).toBe(true);
+    expect(isAutomationRunning({ ...ran, lastRunStatus: "succeeded" })).toBe(false);
     // A trigger reports its own checks, which its runs don't stand for.
     const trigger = task({ prompt: GMAIL, sessionMode: "continue", lastRunAt: NOW_S - 60 });
     expect(watchCheckedAt(trigger)).toBeNull();
-    expect(isWatchChecking({ ...trigger, lastRunStatus: "running" })).toBe(false);
+    expect(isAutomationRunning({ ...trigger, lastRunStatus: "running" })).toBe(false);
   });
 });
 

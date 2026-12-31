@@ -38,6 +38,13 @@ class IntakeTicket(BaseModel):
         default=None,
         description="urgent, high, medium or low, when the request makes the level obvious.",
     )
+    kind: Literal["review"] | None = Field(
+        default=None,
+        description=(
+            "review when the request asks for a review of a pull request or change: its "
+            "ticket can only be done with the review's findings and a link to the posted review."
+        ),
+    )
 
 
 class FileTicket(IntakeTicket):
@@ -212,6 +219,25 @@ def _note_filed(
         factory.ticket_activity_hinted(own.id, (task_id,))
 
 
+def _intake_source(
+    factory: FactoryRuntime, own: Project, task_id: str | None
+) -> list[dict[str, str]]:
+    """The source of a ticket an agent files on another board: the shareable part of the
+    task's it's filed for, else the filing agent's; none from a board that isn't an agent's."""
+    from omnigent.omni_agents import agent_block
+    from omnigent.omni_agents.task_source import agent_source, shared_source_labels
+
+    if task_id is not None:
+        parent_id = parse_id(task_id)
+        task = factory.tickets.get_ticket(own.id, parent_id) if parent_id is not None else None
+        inherited = shared_source_labels(task.labels) if task is not None else []
+        if inherited:
+            return inherited
+    if agent_block(own.config) is None:
+        return []
+    return agent_source(own.name, when=int(time.time())).labels()
+
+
 def file_ticket(
     factory: FactoryRuntime,
     source: Conversation,
@@ -260,7 +286,7 @@ def file_ticket(
             f"can be at most {tickets.DESCRIPTION_MAX_CHARS} characters",
             code=ErrorCode.INVALID_INPUT,
         )
-    labels = labels_for_new_ticket(target, [])
+    labels = labels_for_new_ticket(target, _intake_source(factory, own, task_id))
     payload: dict[str, Any] = {
         "title": title,
         "description": description,
@@ -272,6 +298,8 @@ def file_ticket(
     level = priority_level(arguments.priority) if arguments.priority is not None else 0
     if level:
         payload["priority"] = priority_name(level)
+    if arguments.kind is not None:
+        payload["source"]["kind"] = arguments.kind
     if found:
         payload["redacted"] = found
 

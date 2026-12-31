@@ -1344,8 +1344,16 @@ describe("Expanded Factory ticket", () => {
     await resizePanel(900);
     expect(attachmentButton).toHaveFocus();
     fireEvent.click(attachmentButton);
-    const fileDialog = await screen.findByRole("dialog", { name: "Layout notes" });
-    expect(await within(fileDialog).findByText("Review notes")).toBeVisible();
+    // The dialog is named from the file's metadata read, and its body from the content read; under
+    // coverage on a loaded runner each can take past the default second.
+    const fileDialog = await screen.findByRole(
+      "dialog",
+      { name: "Layout notes" },
+      { timeout: 5_000 },
+    );
+    expect(
+      await within(fileDialog).findByText("Review notes", {}, { timeout: 5_000 }),
+    ).toBeVisible();
     const fileComment = within(fileDialog).getByRole("textbox", { name: "File comment" });
     fireEvent.change(fileComment, { target: { value: "Keep attachment review draft" } });
     await resizePanel(899);
@@ -1404,7 +1412,7 @@ describe("Expanded Factory ticket", () => {
     expect(within(panel).getByRole("textbox", { name: "Comment" })).toBe(comment);
     expect(comment).toHaveValue("Unsaved comment");
     expect(within(panel).getByRole("alert")).toHaveTextContent("Stage update refused");
-  });
+  }, 15_000);
 
   it.each([309, undefined])(
     "shows card number %s without changing the legacy card",
@@ -2933,14 +2941,10 @@ describe("Factory project navigation", () => {
     expect(screen.getByTestId("location")).toHaveTextContent(`ticket=${TICKET_ID}`);
     fireEvent.click(rulesSections().getByRole("link", { name: "Advanced" }));
     expect(screen.getByTestId("location")).toHaveTextContent("rules_section=advanced");
-    const related = await within(panel).findByRole("link", {
-      name: /T-418.*Related synthetic ticket.*Open/,
-    });
+    // A related row opens like a sub-task row, through the panel, keeping the page's search.
     expect(
-      Object.fromEntries(
-        new URL(related.getAttribute("href")!, "https://example.test").searchParams,
-      ),
-    ).toMatchObject({ tab: "rules", rules_section: "advanced", ticket: NEW_TICKET_ID });
+      await within(panel).findByRole("button", { name: /T-418.*Related synthetic ticket/ }),
+    ).toBeEnabled();
     fireEvent.click(screen.getByRole("link", { name: "Open ticket side chat" }));
     expect(await screen.findByTestId("project-session-panel")).toBeVisible();
     expect(screen.getByTestId("location")).toHaveTextContent("rules_section=advanced");
@@ -2971,6 +2975,13 @@ describe("Factory project navigation", () => {
         "page",
       ),
     );
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: /T-418.*Related synthetic ticket/ }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent(`ticket=${NEW_TICKET_ID}`),
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent("tab=rules");
   });
 
   it("keeps the chat draft across Board, Config and history navigation", async () => {

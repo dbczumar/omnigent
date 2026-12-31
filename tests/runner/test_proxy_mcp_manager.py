@@ -1116,6 +1116,96 @@ async def test_call_tool_detached_without_reattach_says_only_what_the_server_vou
     assert len(transport.calls) == 1
 
 
+class _LiveTunnelNoReconnect:
+    """A runner whose tunnel answers pings while the server keeps reporting no tunnel.
+
+    No reconnect ever arrives: each reattach wait runs out its timeout on a fake clock.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, not_started_sends: int) -> None:
+        from omnigent.runner.transports.ws_tunnel import serve as serve_module
+
+        self.now = 1000.0
+        self.waits: list[float] = []
+        self.bodies: list[dict[str, Any]] = []
+        self._not_started_sends = not_started_sends
+        self._probes = serve_module._live_tunnel_probes
+        monkeypatch.setattr(proxy_mcp_manager, "monotonic", lambda: self.now)
+        monkeypatch.setattr(pending_approvals, "wait_for_server_reconnect", self._wait)
+
+    async def _live(self, _quiet_since: float, _server_has_no_tunnel: bool) -> bool:
+        return True
+
+    async def _wait(self, _after_generation: int, *, timeout_seconds: float) -> int:
+        self.waits.append(timeout_seconds)
+        self.now += timeout_seconds
+        raise TimeoutError
+
+    def transport(self) -> httpx.AsyncBaseTransport:
+        outer = self
+
+        class _Transport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                body = json.loads(request.content)
+                outer.bodies.append(body)
+                if len(outer.bodies) <= outer._not_started_sends:
+                    return _detached(body["id"], not_started=True)
+                return _json_resp({"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}})
+
+        return _Transport()
+
+    async def call(self) -> str:
+        pending_approvals.reset_for_tests()
+        self._probes.add(self._live)
+        try:
+            async with httpx.AsyncClient(
+                transport=self.transport(), base_url="http://ap-server"
+            ) as client:
+                manager = ProxyMcpManager(
+                    session_id="conv_test",
+                    ap_client=client,
+                    execution_registry=McpExecutionRegistry(),
+                )
+                return await manager.call_tool(None, "sys_scheduled_task_run", {"id": "x"})
+        finally:
+            self._probes.discard(self._live)
+            pending_approvals.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_call_tool_resends_through_a_rollout_while_its_tunnel_is_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live tunnel the server can't see is mid-rollout: the call is resent until it runs.
+
+    During an app rollout the new process takes the call while the old one still holds
+    the tunnel until it recycles it, which took about 35 s on the deployed app.
+    """
+    runner = _LiveTunnelNoReconnect(monkeypatch, not_started_sends=4)
+
+    result = await runner.call()
+
+    assert "error" not in json.loads(result)
+    assert sum(runner.waits) > 35
+    assert len(runner.bodies) == 5
+    assert len({b["params"][MCP_OPERATION_ID_PARAM] for b in runner.bodies}) == 1
+
+
+@pytest.mark.asyncio
+async def test_call_tool_live_tunnel_gives_up_at_the_reattach_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that never sees the live tunnel gets bounded resends, then "nothing ran"."""
+    runner = _LiveTunnelNoReconnect(monkeypatch, not_started_sends=1000)
+
+    result = await runner.call()
+
+    assert json.loads(result) == {"error": MCP_CALL_NOT_RUN_MESSAGE}
+    assert sum(runner.waits) == pytest.approx(proxy_mcp_manager._DETACHED_REATTACH_BUDGET_S)
+    assert max(runner.waits) <= proxy_mcp_manager._LIVE_TUNNEL_RESEND_AFTER_S
+    assert len(runner.bodies) == len(runner.waits) + 1
+
+
 def test_not_run_error_pairs_with_the_quiet_retry_guidance() -> None:
     """The not-run wording is what the guidance retries; the unknown one never asks for it."""
     assert "nothing ran" in MCP_CALL_NOT_RUN_MESSAGE

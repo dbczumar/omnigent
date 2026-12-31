@@ -248,7 +248,9 @@ async def test_a_workers_cited_write_is_shared_and_an_uncited_one_is_the_request
             path="/project/gotchas/other",
             text="Unsourced.",
         )
-        assert failed and text == f"Refused: {NO_SOURCE}", text
+        assert failed and text.startswith(
+            f"Refused: {NO_SOURCE} To keep it in your role's own notes"
+        ), text
         assert memory.read("/project/gotchas/other") is None
     finally:
         for undo in unregister:
@@ -300,7 +302,7 @@ async def test_a_task_worker_saves_what_it_learns_for_later_tasks_by_audience(
             == "From a DM: the launch slipped a week."
         )
 
-        # Outside /project the worker still writes only its own task.
+        # Outside /project the worker still writes only its own task: the note is kept there.
         failed, text = await _call(
             client,
             alice_worker,
@@ -309,7 +311,7 @@ async def test_a_task_worker_saves_what_it_learns_for_later_tasks_by_audience(
             path="/elsewhere/note",
             text="Not this task's.",
         )
-        assert failed, text
+        assert not failed and "/tickets/" in text and text.endswith("/elsewhere/note."), text
 
         # An Editor's task isn't visible to everyone, so citing it keeps the fact theirs.
         bob = _session(db_uri, project_id, BOB)
@@ -607,9 +609,9 @@ async def test_a_session_on_no_ticket_acts_for_the_person_whose_task_it_cites(
             "memory_write",
             parse_json=False,
             path="/project/resources/gtm2",
-            content="GTM.",
+            body="GTM.",
         )
-        assert failed and "unexpected `content`" in text and "missing `text`" in text, text
+        assert failed and "unexpected `body`" in text and "missing `text`" in text, text
     finally:
         for undo in unregister:
             undo()

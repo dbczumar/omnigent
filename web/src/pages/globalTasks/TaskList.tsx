@@ -34,7 +34,8 @@ import { currentAgentOf } from "@/pages/globalTasks/taskAgent";
 import { RecoveryAnswers, recoveryAskKey } from "@/pages/globalTasks/RecoveryAnswers";
 import { SubTaskCount, SubTaskToggle, subTaskCount } from "@/pages/globalTasks/SubTaskParts";
 import { type RowState, TaskStateIcon } from "@/pages/globalTasks/TaskStateIcon";
-import { taskSource } from "@/pages/globalTasks/taskSource";
+import { rowSourceOf } from "@/pages/globalTasks/taskSource";
+import { TaskSourceMark } from "@/pages/globalTasks/TaskSourceMark";
 import {
   type GroupBy,
   hasProject,
@@ -91,13 +92,13 @@ const NO_ROW_CONTEXT: TaskRowContext = {};
 
 /**
  * Every task row's columns, as in Linear's issue rows: state icon, title (the only one that
- * stretches), category, agent, date and the ⋯ menu. Agent, date and the menu keep fixed widths
- * at the right edge, so they line up on every row; the category takes only its chip's width, up
- * to 132px, and gives the rest to the title. A narrow list moves category, agent, date and the
- * menu to a second line under the title.
+ * stretches), category, source, agent, date and the ⋯ menu. Source, agent, date and the menu
+ * keep fixed widths at the right edge, so they line up on every row; the category takes only its
+ * chip's width, up to 132px, and gives the rest to the title. A narrow list moves category,
+ * source, agent, date and the menu to a second line under the title.
  */
 export const TASK_ROW_GRID =
-  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_58px_24px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
+  "grid grid-cols-[15px_minmax(0,1fr)_fit-content(132px)_18px_18px_58px_24px] items-center gap-x-2.5 @max-[640px]:grid-cols-[15px_minmax(0,1fr)] @max-[640px]:gap-y-1";
 
 /** Left padding of a top-level row: room for a sub-task arrow beside the state icon. */
 const ROW_INDENT_PX = 28;
@@ -591,7 +592,7 @@ export function TaskRow({
   const agent = currentAgentOf(task);
   const moved = task.last_moved_at ?? task.updated_at;
   const hover = rowHover(task, viewerId, requesterOf?.(task) ?? null, extraOf?.(task) ?? null);
-  const source = taskSource(task);
+  const source = rowSourceOf(task);
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   return (
     // A click anywhere on the row opens the task; for the keyboard and screen readers the title
@@ -673,6 +674,13 @@ export function TaskRow({
                 {task.category}
               </span>
             )}
+          </span>
+          <span
+            // Kept when empty, so the agents line up; a narrow row's second line drops it.
+            className="flex size-[18px] items-center justify-center @max-[640px]:empty:hidden"
+            data-testid={`task-row-source-cell-${task.id}`}
+          >
+            {source && <TaskSourceMark taskId={task.id} source={source} viewerId={viewerId} />}
           </span>
           <span
             // On a narrow list's second line an empty cell takes no room.
@@ -772,31 +780,6 @@ export function TaskRow({
           >
             Reply
           </Button>
-        </div>
-      )}
-      {source != null && (
-        <div
-          className="ml-[25px] flex min-w-0 items-baseline gap-2 text-sm text-muted-foreground"
-          data-testid={`task-row-source-${task.id}`}
-        >
-          {source.trigger && (
-            <span className="min-w-0 truncate" data-testid={`task-row-trigger-${task.id}`}>
-              {source.trigger}
-            </span>
-          )}
-          {source.url && (
-            <a
-              href={source.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={stop}
-              onKeyDown={stop}
-              className="shrink-0 text-link underline-offset-2 hover:underline"
-              data-testid={`task-row-source-link-${task.id}`}
-            >
-              Source
-            </a>
-          )}
         </div>
       )}
       {replyOpen && (

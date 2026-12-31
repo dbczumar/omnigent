@@ -25,7 +25,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import RedirectResponse, Response
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from omnigent.entities import ScheduledTask
 from omnigent.errors import ErrorCode, OmnigentError
@@ -47,7 +47,7 @@ from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED, ensure_ba
 from omnigent.omni_agents.deletion import AgentDeletion
 from omnigent.omni_agents.entries import entry_details
 from omnigent.omni_agents.person_time import remember_timezone
-from omnigent.omni_agents.scope import TASK_LABEL_KEY
+from omnigent.omni_agents.scope import TASK_LABEL_KEY, PersonScope, ticket_in_scope
 from omnigent.omni_agents.slack_app_follows import new_follow
 from omnigent.planes.project_records import (
     BACK_OFFICE_IDENTITY_UUID,
@@ -68,6 +68,7 @@ from omnigent.server.omni_agents import (
     shared_agent,
     shared_agent_projects,
 )
+from omnigent.server.omni_default_text import upgrade_omni_block, upgrade_omni_mandate
 from omnigent.server.proactive_agent import TIMEZONE_HEADER, request_timezone
 from omnigent.server.routes._auth_helpers import get_session_owner_id, require_user
 from omnigent.server.routes._session_create_validation import validate_session_model_metadata
@@ -106,6 +107,10 @@ class CreateOmniAgentRequest(BaseModel):
     #: Started by the New agent composer before the person sends, so Claude is up when the
     #: first message lands; see ``/omni-agents/{id}/claim-warm`` and ``/discard-warm``.
     warm: bool = False
+    #: The native harness picked for the agent before it was made, which its settings show.
+    worker_harness: str | None = Field(default=None, min_length=1, max_length=64)
+    #: The agent picked for that harness, which the agent's chats start on.
+    chat_agent_id: str | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def _agents_name_what_they_make(self) -> CreateOmniAgentRequest:
@@ -115,10 +120,15 @@ class CreateOmniAgentRequest(BaseModel):
             raise ValueError("Only a new agent from the composer starts warm")
         if self.name is not None and self.chosen_name is not None:
             raise ValueError("Give a name or a chosen name, not both")
+        if self.chat_agent_id is not None and self.worker_harness is None:
+            raise ValueError("A chat agent comes with the harness it was picked for")
         return self
 
 
 class UpdateOmniAgentRequest(BaseModel):
+    # A field the agent doesn't keep, such as a chat's ``host_id``, is refused, not dropped.
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     instructions: str | None = Field(default=None, max_length=16_000)
@@ -338,9 +348,10 @@ def create_omni_agents_router(
 
     @router.get("/omni-agents/working")
     async def list_working_omni_agents(request: Request) -> dict[str, Any]:
-        """The caller's agents with a turn running or a task in hand on their own board.
+        """The caller's agents with a turn running or a task in hand on their own board,
+        and the tasks on each board that wait on the caller.
 
-        Polled every few seconds for the spinners on agent rows.
+        Polled every few seconds for the spinners and needs-you pills on agent rows.
         """
         from omnigent.omni_agents.working import working
 
@@ -384,6 +395,8 @@ def create_omni_agents_router(
                 chosen_name=body.chosen_name,
                 icon=body.icon,
                 warm_at=int(time.time()) if body.warm else None,
+                worker_harness=body.worker_harness,
+                chat_agent_id=body.chat_agent_id,
             )
         )
         announce_projects_changed(user_id)
@@ -930,12 +943,15 @@ def create_omni_agents_router(
         user_id = require_user(request, auth_provider)
 
         made: list[ScheduledTask | None] = []
+        opened: list[OmniAgent] = []
 
         def read() -> dict[str, Any]:
             agent = require_agent(request, user_id, agent_id)
             if not peek:
+                agent = upgrade_omni_block(service, user_id, agent)
                 activate(request, user_id, agent)
                 service.mark_opened(user_id, agent)
+                opened.append(agent)
             current = threads.current(user_id, agent)
             if current is not None and not peek:
                 ensure_thread_presentation(
@@ -950,6 +966,15 @@ def create_omni_agents_router(
 
         response = await asyncio.to_thread(read)
         arm_check_in(request, made[0] if made else None)
+        if opened and opened[0].builtin == OMNI_BUILTIN:
+            # Reread: activating may have just seeded the mandate from the instructions.
+            try:
+                agent = await asyncio.to_thread(service.get, user_id, opened[0].id)
+            except Exception:  # the thread is open; an old opening can wait for next time
+                _logger.exception("Could not reread Omni %s", opened[0].id)
+                agent = None
+            if agent is not None:
+                await upgrade_omni_mandate(request.app, user_id, agent)
         return response
 
     @router.put("/omni-agents/{agent_id}/thread")
@@ -983,6 +1008,70 @@ def create_omni_agents_router(
         arm_check_in(request, made[0] if made else None)
         return response
 
+    def require_task(
+        request: Request, user_id: str | None, agent: OmniAgent, ticket_id: str
+    ) -> None:
+        """Refuse unless *ticket_id* is on the agent's board and the caller may read it."""
+        factory = getattr(request.app.state, "factory", None)
+        if factory is None:
+            raise OmnigentError(
+                "Task chats need Factory on this server", code=ErrorCode.INVALID_INPUT
+            )
+        ticket = factory.tickets.get_ticket(agent.project.id, ticket_id)
+        if ticket is None or (
+            factory.authenticated
+            and not ticket_in_scope(factory, PersonScope(agent.project.id, user_id), ticket)
+        ):
+            raise _not_found()
+
+    @router.get("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def get_task_chat(request: Request, agent_id: str, ticket_id: str) -> dict[str, Any]:
+        """The caller's chat about one of their tasks, or ``null`` before its first open."""
+        user_id = require_user(request, auth_provider)
+
+        def read() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id)
+            require_task(request, user_id, agent, ticket_id)
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": threads.task_chat(user_id, agent, ticket_id),
+            }
+
+        return await asyncio.to_thread(read)
+
+    @router.put("/omni-agents/{agent_id}/tasks/{ticket_id}/chat")
+    async def claim_task_chat(
+        request: Request, agent_id: str, ticket_id: str, body: ClaimThreadRequest
+    ) -> dict[str, Any]:
+        """Make a new chat the caller's chat about the task, unless they have one.
+
+        ``claimed`` is false when an older chat already is it: its id is returned and the
+        given chat is archived, as for the thread.
+        """
+        user_id = require_user(request, auth_provider)
+
+        def claim() -> dict[str, Any]:
+            agent = require_agent(request, user_id, agent_id, min_level=LEVEL_EDIT)
+            require_task(request, user_id, agent, ticket_id)
+            winner, claimed = threads.claim_task_chat(
+                user_id, agent, ticket_id, body.conversation_id
+            )
+            try:
+                remember_timezone(conversation_store, winner, request.headers.get(TIMEZONE_HEADER))
+            except Exception:
+                _logger.exception("Could not keep the time zone on task chat %s", winner)
+            return {
+                "object": "omni_agent.task_chat",
+                "agent_id": agent.id,
+                "ticket_id": ticket_id,
+                "conversation_id": winner,
+                "claimed": claimed,
+            }
+
+        return await asyncio.to_thread(claim)
+
     @router.post("/omni-agents/{agent_id}/tasks")
     async def file_task(
         request: Request, background: BackgroundTasks, agent_id: str, body: NewTaskRequest
@@ -996,6 +1085,7 @@ def create_omni_agents_router(
         """
         from omnigent.factory.ticket_routes import run_write
         from omnigent.factory.tickets import comment_on_ticket, create_ticket
+        from omnigent.omni_agents.task_source import person_source
 
         user_id = require_user(request, auth_provider)
         factory = require_factory(request)
@@ -1006,6 +1096,7 @@ def create_omni_agents_router(
             labels = [{"key": TASK_LABEL_KEY, "value": ""}]
             if body.target_date:
                 labels.append({"key": TARGET_DATE_LABEL, "value": body.target_date})
+            labels.extend(person_source(user_id, when=int(time.time())).labels())
             assigned = ensure_back_office(factory, agent.project)
             if assigned:
                 labels.append(

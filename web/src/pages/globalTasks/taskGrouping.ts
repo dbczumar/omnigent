@@ -5,9 +5,17 @@ import {
   type RecoveryTaskRef,
 } from "@/lib/globalTasksApi";
 import { priorityRank } from "@/lib/ticketPriority";
-import { ASSIGNEE_LABEL, labelText } from "@/projectHome/factoryTicketLabels";
+import { isKnownSourceKind, sourceKindName } from "@/pages/globalTasks/TaskSourceMark";
+import { rowSourceOf } from "@/pages/globalTasks/taskSource";
+import {
+  AGENT_BOOKKEEPING_LABELS,
+  ASSIGNEE_LABEL,
+  labelText,
+  TASK_SOURCE_LABELS,
+} from "@/projectHome/factoryTicketLabels";
 
-export type FilterKey = "project" | "agent" | "state" | "requestedBy" | "category" | "label";
+export type FilterKey =
+  "project" | "agent" | "state" | "requestedBy" | "category" | "source" | "label";
 export type TaskFilters = Record<FilterKey, string[]>;
 export type GroupBy = "state" | "project" | "agent";
 
@@ -17,6 +25,7 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
   state: [],
   requestedBy: [],
   category: [],
+  source: [],
   label: [],
 };
 
@@ -24,6 +33,7 @@ export const EMPTY_TASK_FILTERS: TaskFilters = {
 export const FILTER_KEYS: FilterKey[] = [
   "category",
   "label",
+  "source",
   "project",
   "agent",
   "state",
@@ -55,10 +65,14 @@ export function hasProject(task: GlobalTask): boolean {
 /** The Group by Project heading for agent tasks, which have no project. */
 export const NO_PROJECT_GROUP_TITLE = "No project (agent tasks)";
 
-/** Labels the Label filter offers: the Agent and Category filters already cover theirs. */
+/** Labels the Label filter offers: the Agent, Category and Source filters already cover theirs. */
 function filterableLabels(task: GlobalTask) {
   return (task.labels ?? []).filter(
-    (label) => label.key !== CATEGORY_LABEL && label.key !== ASSIGNEE_LABEL,
+    (label) =>
+      label.key !== CATEGORY_LABEL &&
+      label.key !== ASSIGNEE_LABEL &&
+      !TASK_SOURCE_LABELS.has(label.key) &&
+      !AGENT_BOOKKEEPING_LABELS.has(label.key),
   );
 }
 
@@ -79,10 +93,17 @@ function filterValues(task: GlobalTask, key: FilterKey): { value: string; label:
         : { value: NO_CATEGORY, label: "No category" },
     ];
   }
+  if (key === "source") {
+    // A task with no source, or an older "via" label naming none, is under no kind.
+    const kind = rowSourceOf(task)?.kind;
+    return kind && isKnownSourceKind(kind) ? [{ value: kind, label: sourceKindName(kind) }] : [];
+  }
   return [{ value: filterValue(task, key), label: filterLabel(task, key) }];
 }
 
-function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
+type SingleValueKey = Exclude<FilterKey, "category" | "source" | "label">;
+
+function filterValue(task: GlobalTask, key: SingleValueKey): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_id) || NO_PROJECT;
@@ -99,7 +120,7 @@ function filterValue(task: GlobalTask, key: Exclude<FilterKey, "category" | "lab
   }
 }
 
-function filterLabel(task: GlobalTask, key: Exclude<FilterKey, "category" | "label">): string {
+function filterLabel(task: GlobalTask, key: SingleValueKey): string {
   switch (key) {
     case "project":
       return (!task.agent_id && task.project_name) || "No project";
@@ -143,9 +164,9 @@ export function filterOptions(
     // "No project" and "No category" come last.
     const last = (option: FilterOption) =>
       Number(option.value === NO_PROJECT || option.value === NO_CATEGORY);
-    // Categories read as the kinds of work there are most of, so the biggest leads.
+    // Categories and sources read as where most of the work is, so the biggest leads.
     const byCount = (a: FilterOption, b: FilterOption) =>
-      key === "category" ? b.count - a.count : 0;
+      key === "category" || key === "source" ? b.count - a.count : 0;
     result[key] = [...seen.values()].sort(
       (a, b) => last(a) - last(b) || byCount(a, b) || a.label.localeCompare(b.label),
     );
@@ -246,6 +267,8 @@ export interface ActiveTaskGroup {
 export interface TaskGroups {
   /** The recovery ask each stalled task is answered through, by `recoveryKey`. */
   recoveries: ReadonlyMap<string, RecoveryAsk>;
+  /** How many listed open tasks each recovery ask covers, an agent-wide one's included. */
+  tasksPerAsk: ReadonlyMap<RecoveryAsk, number>;
   needsYou: GlobalTask[];
   /** Open groups; a To do group holds work nobody has picked up, the rest is in progress. */
   active: ActiveTaskGroup[];
@@ -319,20 +342,19 @@ function inNeedsYou(task: GlobalTask, recoveries: ReadonlyMap<string, RecoveryAs
  */
 export function tasksHeldUp(
   task: GlobalTask,
-  recoveries: ReadonlyMap<string, RecoveryAsk>,
-  coveredByAsk: ReadonlyMap<RecoveryAsk, number> = tasksPerAsk(recoveries),
+  groups: Pick<TaskGroups, "recoveries" | "tasksPerAsk">,
 ): number {
-  const recovery = recoveries.get(recoveryKey(task));
-  if (recovery) return coveredByAsk.get(recovery) ?? 1;
+  const recovery = groups.recoveries.get(recoveryKey(task));
+  if (recovery) return groups.tasksPerAsk.get(recovery) ?? 1;
   const waitingSubtasks = task.waiting_on_all ?? (task.waiting_on ? [task.waiting_on] : []);
   const ownQuestion = task.ask_needs_you ?? waitingSubtasks.length === 0;
   return Math.max((ownQuestion ? 1 : 0) + waitingSubtasks.length, 1);
 }
 
 /** How many listed open tasks each recovery ask covers. */
-function tasksPerAsk(recoveries: ReadonlyMap<string, RecoveryAsk>): Map<RecoveryAsk, number> {
+function countTasksPerAsk(covered: ReadonlyMap<string, RecoveryAsk>): Map<RecoveryAsk, number> {
   const counts = new Map<RecoveryAsk, number>();
-  for (const ask of recoveries.values()) counts.set(ask, (counts.get(ask) ?? 0) + 1);
+  for (const ask of covered.values()) counts.set(ask, (counts.get(ask) ?? 0) + 1);
   return counts;
 }
 
@@ -356,8 +378,9 @@ export function groupTasks(
 ): TaskGroups {
   const recoveries = recoveryAsksByTask(tasks, recoveryAsks);
   const waitsOnYou = (task: GlobalTask) => inNeedsYou(task, recoveries);
-  const coveredByAsk = tasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
-  const holds = (task: GlobalTask) => tasksHeldUp(task, recoveries, coveredByAsk);
+  // Counted from every task an ask covers: an agent-wide ask is listed on only one of them.
+  const tasksPerAsk = countTasksPerAsk(tasksCoveredByAsks(tasks, recoveryAsks));
+  const holds = (task: GlobalTask) => tasksHeldUp(task, { recoveries, tasksPerAsk });
   // The answers that hold up the most tasks lead, but only under the default order: any
   // other sort orders Needs you by its own key.
   const needsYou = tasks
@@ -384,7 +407,7 @@ export function groupTasks(
       });
     if (toDo.length)
       active.push({ key: "to-do", title: "To do", state: "to-do", kind: "state", tasks: toDo });
-    return { recoveries, needsYou, active, done };
+    return { recoveries, tasksPerAsk, needsYou, active, done };
   }
   const byKey = new Map<string, ActiveTaskGroup>();
   for (const task of inProgress) {
@@ -407,6 +430,7 @@ export function groupTasks(
   }
   return {
     recoveries,
+    tasksPerAsk,
     needsYou,
     // Agent tasks, with no project, come after the projects.
     active: [...byKey.values()].sort(

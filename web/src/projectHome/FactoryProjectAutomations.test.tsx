@@ -194,7 +194,7 @@ describe("FactoryProjectAutomations", () => {
     renderPanel();
     const [mine, theirs] = await screen.findAllByTestId("factory-automation-row");
     expect(within(mine).getByTestId("task-row-menu")).toBeInTheDocument();
-    expect(within(theirs).getByText("Shared by Bob")).toBeInTheDocument();
+    expect(within(theirs).getByTestId("task-owner")).toHaveTextContent(/^Shared by Bob ·$/);
     expect(within(theirs).queryByTestId("task-row-menu")).toBeNull();
   });
 

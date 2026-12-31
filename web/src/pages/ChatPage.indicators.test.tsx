@@ -4,13 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatStore } from "@/store/chatStore";
 import { conversationRegistry } from "@/store/conversationRegistry";
 import { StoppedResponsesProvider } from "@/components/chat/StoppedTurnLine";
-import { WorkingIndicatorRow, replyHandoff } from "@/components/chat/chatBubbleParts";
+import {
+  STARTING_LABEL_DELAY_MS,
+  WorkingIndicatorRow,
+  replyHandoff,
+} from "@/components/chat/chatBubbleParts";
 import { ConversationScopeContext } from "@/components/chat/conversationScope";
 import {
   TerminalFirstContextProvider,
   type TerminalFirstContextValue,
 } from "@/shell/TerminalFirstContext";
-import type { ElicitationBlock } from "@/lib/blocks";
+import type { AnyBlock, ElicitationBlock } from "@/lib/blocks";
 import { OMNI_AGENT_THREAD_LABEL, OMNI_AGENTS_QUERY_KEY } from "@/lib/omniAgentsApi";
 import type { Bubble } from "@/lib/renderItems";
 import type { SessionLiveness } from "@/hooks/useSessionLiveness";
@@ -368,6 +372,51 @@ describe("WorkingIndicator", () => {
     },
   );
 
+  it.each([
+    ["an agent's chat names the quiet step", { [OMNI_AGENT_THREAD_LABEL]: "agent_1" }, true],
+    ["another chat keeps its tool rows and says Working…", {}, false],
+  ] as const)("%s", (_case, labels, named) => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["session", "conv_job"], { id: "conv_job", labels });
+    queryClient.setQueryData(OMNI_AGENTS_QUERY_KEY, [{ id: "agent_1", icon: "ducky" }]);
+    const ctx = { agent: null, depth: 0, turn: 1, timestamp: 0, responseId: "r1", itemId: null };
+    useChatStore.setState({
+      conversationId: "conv_job",
+      sessionStatus: "running",
+      status: "idle",
+      blockedOn: null,
+      stopRequested: false,
+      blocks: [
+        { type: "text_chunk", ctx, text: "Got it, setting up your job." },
+        {
+          type: "tool_group",
+          ctx,
+          iteration: 0,
+          executions: [
+            {
+              name: "mcp__omnigent__sys_scheduled_task_create",
+              arguments: { name: "Slack DMs to me" },
+              argsSummary: "",
+              callId: "c1",
+              agentName: "agent",
+              executedBy: "client",
+              output: null,
+            },
+          ],
+        },
+      ] as AnyBlock[],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkingIndicator />
+      </QueryClientProvider>,
+    );
+    const line = named ? "Setting up an automation: Slack DMs to me" : "Working…";
+    expect(screen.getByTestId("working-indicator")).toHaveTextContent(line);
+    expect(screen.getByRole("status")).toHaveTextContent(line);
+    expect(screen.getByTestId("working-indicator")).not.toHaveTextContent("sys_scheduled");
+  });
+
   it("says the turn is stopping over the background agent it waits on", () => {
     useChatStore.setState({
       sessionStatus: "waiting",
@@ -381,6 +430,26 @@ describe("WorkingIndicator", () => {
     expect(screen.getByTestId("working-indicator")).toHaveTextContent("Stopping…");
     expect(screen.getByRole("status")).toHaveTextContent("Stopping…");
     expect(screen.queryByTestId("background-agents-indicator")).toBeNull();
+  });
+
+  it("says the agent is starting while its first message waits for a turn, then Working", () => {
+    vi.useFakeTimers();
+    try {
+      useChatStore.setState({ sessionStatus: "idle", status: "streaming", blockedOn: null });
+      const { rerender } = render(<WorkingIndicator />);
+      // A turn that starts at once never flashes it.
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Working…");
+
+      act(() => vi.advanceTimersByTime(STARTING_LABEL_DELAY_MS));
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Starting…");
+      expect(screen.getByRole("status")).toHaveTextContent("Starting…");
+
+      act(() => useChatStore.setState({ sessionStatus: "running" }));
+      rerender(<WorkingIndicator />);
+      expect(screen.getByTestId("working-indicator")).toHaveTextContent("Working…");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says the turn is stopping while an Interrupt waits for the server", () => {

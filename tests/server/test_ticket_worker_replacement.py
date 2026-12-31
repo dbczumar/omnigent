@@ -101,7 +101,9 @@ def _project(**config: Any) -> SimpleNamespace:
 
 
 def _worker(host_id: str | None) -> SimpleNamespace:
-    return SimpleNamespace(id="worker_1", host_id=host_id, harness_override=None, archived=False)
+    return SimpleNamespace(
+        id="worker_1", host_id=host_id, harness_override=None, archived=False, git_branch=None
+    )
 
 
 def _registry_with(*hosts: tuple[str, HostLoad | None]) -> HostRegistry:
