@@ -122,6 +122,8 @@ const FAILURE_CODE_DESCRIPTIONS: Record<string, string> = {
   required_terminal_exited:
     "The agent's terminal exited unexpectedly, so the session can't continue.",
   terminal_launch_failed: "The agent's terminal couldn't be started on the host.",
+  native_terminal_ensure_failed:
+    "The agent couldn't be started on your host, so your message wasn't sent.",
   runner_error: "Something went wrong setting up the turn on the host.",
   runner_disconnected:
     "The connection to the host dropped unexpectedly, so this turn stopped before it finished.",
@@ -204,6 +206,8 @@ const RETRYABLE_ERROR_CODES = new Set([
   // The launcher's version check timed out on a busy host: Retry relaunches it.
   "gateway_cli_version_check_failed",
   "terminal_launch_failed",
+  // The check that starts the agent for a message failed; Retry starts it again.
+  "native_terminal_ensure_failed",
   "runner_disconnected",
   "server_restarted",
   "runner_failed_to_start",

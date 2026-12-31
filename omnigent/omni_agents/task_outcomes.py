@@ -413,7 +413,11 @@ def _final_update(
             )
     else:
         text = _own_update(factory, project, ticket, full=False)
-    return _DONE_PREFIX.sub("", text) or ticket.title
+    stripped = _DONE_PREFIX.sub("", text)
+    if full and stripped != text:
+        # Whole, it's read on its own, so it starts a sentence where "Done:" was.
+        stripped = stripped[:1].upper() + stripped[1:]
+    return stripped or ticket.title
 
 
 def _finished_parts(
@@ -468,7 +472,9 @@ def _closed_by_parts_result(
     ``""`` when they closed it and neither they nor its agent said what was delivered.
 
     That close's brief is clipped, so the result is what they delivered, in full, then the
-    note its agent left the person. Notes its agent wrote while its parts ran don't count.
+    note its agent left the person. What it said while a part was out, it could only say
+    it was waiting, so that doesn't count; for a part on another board, nothing said before
+    the close does.
     """
     from omnigent.factory.tickets import names_a_session
     from omnigent.omni_agents.task_briefs import MARKER_KEY, SYSTEM_ACTOR_NAME
@@ -495,27 +501,24 @@ def _closed_by_parts_result(
     ):
         return None
     elsewhere = any(board.id != project.id for board, _ in finished)
-    # Newest first. A note between the first placement and the close was written while the
-    # parts ran: it says only where the work stood, so it is out.
-    placed = [
-        index
-        for index, event in enumerate(events)
-        if event.kind == "updated"
-        and isinstance(event.payload.get("changes"), dict)
-        and isinstance((children := event.payload["changes"].get("children")), dict)
-        and children.get("action") == "added"
-    ]
-    if elsewhere or not placed:
-        kept = events[:close] if elsewhere else events
-    else:
-        first_placed = max(placed)
-        kept = [
-            event for index, event in enumerate(events) if index < close or index > first_placed
-        ]
+    # Between a part's placing and the close, its agent could only say it was waiting.
+    placed = (
+        len(events)
+        if elsewhere
+        else max(
+            (
+                index
+                for index, event in enumerate(events)
+                if _places(event, {child.id for _, child in finished})
+            ),
+            default=close,
+        )
+    )
     said = [
         event
-        for event in kept
-        if event.kind == "comment"
+        for index, event in enumerate(events)
+        if (index < close or index > placed)
+        and event.kind == "comment"
         and event.payload.get("text")
         and not event.payload.get("system_actor")
         and event.actor.session_id is not None
@@ -547,6 +550,18 @@ def _closed_by_parts_result(
     return text
 
 
+def _places(event: TicketEvent, child_ids: set[str]) -> bool:
+    """Whether *event* placed one of *child_ids* under its ticket."""
+    changes = event.payload.get("changes")
+    children = changes.get("children") if isinstance(changes, dict) else None
+    return (
+        event.kind == "updated"
+        and isinstance(children, dict)
+        and children.get("action") == "added"
+        and children.get("ticket_id") in child_ids
+    )
+
+
 def delivered_text(
     factory: FactoryRuntime, finished: list[tuple[Project, Ticket]], *, full: bool = False
 ) -> str:
@@ -563,11 +578,14 @@ def delivered_text(
             own = "" if own == child.title else own
         else:
             own = _own_update(factory, project, child, full=False)
-        if part := _DONE_PREFIX.sub("", own).rstrip(" ."):
+        part = _DONE_PREFIX.sub("", own.strip())
+        # Whole, each part reads as written; a brief runs them into one line.
+        part = part if full else part.rstrip(" .")
+        if part:
             parts.append(part)
         if len(parts) == _SUB_TASK_OUTCOMES:
             break
-    return "; ".join(parts)
+    return ("\n\n" if full else "; ").join(parts)
 
 
 def task_chat_or(factory: FactoryRuntime, project: Project, ticket_id: str, chat_id: str) -> str:

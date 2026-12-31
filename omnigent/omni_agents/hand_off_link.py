@@ -472,7 +472,7 @@ def linked_item_refs(sender: Ticket) -> list[tuple[str, str]]:
 
 
 #: Sub-tasks of a receiving ticket read for an open question; a few hold any real one.
-_ASKING_SUB_TASKS = 20
+ASKING_SUB_TASKS = 20
 
 
 def _open_ask_ref(factory: FactoryRuntime, ticket: Ticket) -> dict[str, str] | None:
@@ -500,7 +500,7 @@ def asking_of(factory: FactoryRuntime, receiver: Ticket) -> dict[str, str] | Non
     family = factory.tickets.get_family(receiver.project_id, receiver.id)
     if family is None:
         return None
-    for ref in family.children[:_ASKING_SUB_TASKS]:
+    for ref in family.children[:ASKING_SUB_TASKS]:
         child = factory.tickets.get_ticket(ref.project_id, ref.ticket_id)
         asking = _open_ask_ref(factory, child) if child is not None else None
         if asking is not None:
@@ -717,6 +717,12 @@ def _sync(
         labels = _without(locked, STUCK_LABEL) if clear_stuck else None
         if close is not None:
             labels = without_wait(labels if labels is not None else locked.labels)
+            closing = sender_stages.get(close)
+            if closing is not None:
+                # Recorded as a move, so the task gets its completion date and reads as closed.
+                payload["changes"] = {"stage_id": close}
+                payload["stage"] = closing.snapshot()
+                payload["previous_stage"] = current.snapshot()
         return TicketChange(
             stage_id=close,
             labels=labels,

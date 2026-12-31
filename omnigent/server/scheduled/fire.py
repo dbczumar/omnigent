@@ -3055,9 +3055,42 @@ async def _resolve_agent_folder(deps: FireDeps, host_id: str, folder: str) -> st
             host_registry=deps.host_registry, host_conn=host_conn, folder=folder
         )
     except ValueError as exc:
+        retry_conn = await _reconnected_host(deps, host_id, host_conn)
+        if retry_conn is None:
+            raise _CannotLaunchScheduledFire(
+                str(exc), error_code="default_workspace_unresolved"
+            ) from exc
+    try:
+        return await materialize_agent_folder(
+            host_registry=deps.host_registry, host_conn=retry_conn, folder=folder
+        )
+    except ValueError as exc:
         raise _CannotLaunchScheduledFire(
             str(exc), error_code="default_workspace_unresolved"
         ) from exc
+
+
+# How long a fire whose host dropped mid-request waits for it to reconnect. Hosts and the
+# app restart for updates, and are back within seconds.
+_HOST_RECONNECT_WAIT_S = 30.0
+
+
+async def _reconnected_host(deps: FireDeps, host_id: str, lost: Any) -> Any | None:
+    """The host's new connection, when *lost* dropped and the host came back in time.
+
+    :returns: ``None`` when *lost* is still the host's connection, so the failure was the
+        host's own answer, or when the host isn't back within ``_HOST_RECONNECT_WAIT_S``.
+    """
+    from omnigent.server.routes._sessions.orchestration import _wait_for_host_reconnect
+
+    registry = deps.host_registry
+    if registry is None or registry.get(host_id) is lost:
+        return None
+    _logger.info("Host %s dropped during a scheduled run's workspace check; waiting", host_id)
+    back = await _wait_for_host_reconnect(
+        host_id, registry, None, runner_id=None, timeout_s=_HOST_RECONNECT_WAIT_S
+    )
+    return back if back is not lost else None
 
 
 async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:
@@ -3094,10 +3127,23 @@ async def _resolve_default_workspace(deps: FireDeps, host_id: str) -> str:
             path=_DEFAULT_WORKSPACE,
         )
     except WorkspaceValidationError as exc:
-        raise _CannotLaunchScheduledFire(
-            f"could not resolve a default workspace on host {host_id!r}: {exc}",
-            error_code="default_workspace_unresolved",
-        ) from exc
+        retry_conn = await _reconnected_host(deps, host_id, host_conn)
+        if retry_conn is None:
+            raise _CannotLaunchScheduledFire(
+                f"could not resolve a default workspace on host {host_id!r}: {exc}",
+                error_code="default_workspace_unresolved",
+            ) from exc
+        try:
+            stat = await _ask_host_stat(
+                host_registry=deps.host_registry,
+                host_conn=retry_conn,
+                path=_DEFAULT_WORKSPACE,
+            )
+        except WorkspaceValidationError as retry_exc:
+            raise _CannotLaunchScheduledFire(
+                f"could not resolve a default workspace on host {host_id!r}: {retry_exc}",
+                error_code="default_workspace_unresolved",
+            ) from retry_exc
     canonical = stat.get("canonical_path")
     if not stat.get("exists") or not isinstance(canonical, str):
         raise _CannotLaunchScheduledFire(

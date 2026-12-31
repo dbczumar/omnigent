@@ -77,6 +77,10 @@ BUDGET_NOTICE_LABEL_PREFIX = "omni_agent.budget_notice:"
 # The run fails with one of these codes, and the owner hears once per automation a day.
 SOURCE_UNREACHABLE_ERROR_CODE = "source_unreachable"
 CHECK_STEP_FAILED_ERROR_CODE = "check_step_failed"
+# A continued session's turn that failed before answering its run, which was marked
+# succeeded when its prompt was delivered.
+TURN_FAILED_ERROR_CODE = "turn_failed"
+TURN_FAILED_REASON = "It stopped with an error before it answered, so it checked nothing."
 UNCHECKED_NOTICE_LABEL_PREFIX = "omni_agent.unchecked_notice:"
 # A run its automation's cost cap stopped. It fails with this code, saying what it filed,
 # and the owner hears once per automation a day.
@@ -1439,15 +1443,17 @@ def _fail_unchecked_run(
     project: Project,
     error_code: str,
     reason: str,
-) -> None:
+) -> bool:
     """Fail a run that couldn't do its check, and tell the agent's owner once a day.
 
     Its status was ``succeeded`` once its turn ended, so the flip starts from there. It
     runs before the outcome label is set, so a flip that raises is retried; the owner
     hears only of a run this call failed, or one its agent already reported it couldn't do.
+
+    :returns: Whether the run is now failed by this call or by its agent's own report.
     """
     if task_store is None:
-        return
+        return False
     flipped = task_store.update_run(
         run.id,
         status="failed",
@@ -1459,24 +1465,25 @@ def _fail_unchecked_run(
     if flipped is None:
         current = task_store.get_run(run.id)
         if current is None or current.error_code not in AGENT_REPORTED_ERROR_CODES.values():
-            return
+            return False
     from omnigent.omni_agents.notice import record_budget_stop_notice, unchecked_notice_text
     from omnigent.server.omni_agents import OmniAgent, OmniAgentThreads
 
     agent = OmniAgent.from_project(project)
     if factory is None or agent is None or not project.user_id:
-        return
+        return True
     thread_id = OmniAgentThreads(conversation_store, factory.permission_store).current(
         project.user_id, agent
     )
     if thread_id is None:
-        return
+        return True
     day = time.strftime("%Y-%m-%d", time.gmtime())
     key_source = f"{task.id}:{day}".encode()
     label_key = UNCHECKED_NOTICE_LABEL_PREFIX + hashlib.sha256(key_source).hexdigest()[:32]
     record_budget_stop_notice(
         conversation_store, thread_id, label_key, unchecked_notice_text(task.name, reason)
     )
+    return True
 
 
 def resolve_run_outcome(
@@ -1491,6 +1498,7 @@ def resolve_run_outcome(
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
     require_outcome_line: bool = False,
+    turn_failed: bool = False,
 ) -> bool:
     """Record a finished agent run's outcome on its session, filing its task if it has one.
 
@@ -1501,6 +1509,8 @@ def resolve_run_outcome(
     :param task_store: Where a run the budget ended is marked failed.
     :param require_outcome_line: Record nothing until the reply carries the line the brief
         asks for, so a turn still running isn't closed on an intermediate message.
+    :param turn_failed: The run's turn ended with an error. Without an outcome line, a run
+        marked succeeded at delivery then fails with a plain reason.
     :returns: Whether this call recorded the outcome.
     """
     return _record_run_outcome(
@@ -1514,6 +1524,7 @@ def resolve_run_outcome(
         error_code=error_code,
         task_store=task_store,
         require_outcome_line=require_outcome_line,
+        turn_failed=turn_failed,
     )
 
 
@@ -1529,6 +1540,7 @@ def _record_run_outcome(
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
     require_outcome_line: bool = False,
+    turn_failed: bool = False,
 ) -> bool:
     """The outcome recording itself; see :func:`resolve_run_outcome`."""
     conversation_id = run.conversation_id
@@ -1575,10 +1587,22 @@ def _record_run_outcome(
                 outcome_key=outcome_key,
             )
             return True
-        source = match_source(run.trigger_key)
         cap = _cost_cap_reached(task, reply)
         if cap is None:
             cap = _budget_denied(task, run, conversation_store, conversation_id)
+        # A run its cost budget stopped is recorded at its cap, whatever error ended it.
+        if turn_failed and cap is None and not has_outcome_line(reply):
+            return _fail_failed_turn(
+                task=task,
+                run=run,
+                conversation_store=conversation_store,
+                task_store=task_store,
+                factory=factory,
+                project=project,
+                outcome_key=outcome_key,
+                resolving_key=resolving_key,
+            )
+        source = match_source(run.trigger_key)
         if cap is not None and not is_agent_run_turn(conversation_store, conversation_id):
             conversation_store.delete_label(conversation_id, resolving_key)
             return False
@@ -1788,6 +1812,44 @@ def _record_run_outcome(
         _logger.exception("omni agent: could not record run %s's outcome", run.id)
         conversation_store.delete_label(conversation_id, resolving_key)
         return False
+
+
+def _fail_failed_turn(
+    *,
+    task: ScheduledTask,
+    run: ScheduledTaskRun,
+    conversation_store: ConversationStore,
+    task_store: ScheduledTaskStore | None,
+    factory: FactoryRuntime | None,
+    project: Project,
+    outcome_key: str,
+    resolving_key: str,
+) -> bool:
+    """Fail a run whose turn ended with an error before it answered, under its claim.
+
+    A session still running, or on a person's own turn, has a turn yet to end or not the
+    run's, so the claim is released and the run left alone.
+    """
+    conversation_id = run.conversation_id
+    assert conversation_id is not None
+    if (
+        conversation_store.get_session_live_status(conversation_id) == "running"
+        or not is_agent_run_turn(conversation_store, conversation_id)
+        or not _fail_unchecked_run(
+            task=task,
+            run=run,
+            conversation_store=conversation_store,
+            task_store=task_store,
+            factory=factory,
+            project=project,
+            error_code=TURN_FAILED_ERROR_CODE,
+            reason=TURN_FAILED_REASON,
+        )
+    ):
+        conversation_store.delete_label(conversation_id, resolving_key)
+        return False
+    conversation_store.set_labels(conversation_id, {outcome_key: TURN_FAILED_REASON})
+    return True
 
 
 def _find_open_task(
@@ -2239,8 +2301,8 @@ def turn_ended_hook(
     """Build the hook that records a continued session's run when the session's turn ends.
 
     Such a run succeeds once its prompt is delivered, so the run-completion path never
-    sees its end. The session names its newest run in a label. A failed turn is recorded
-    only when the model's budget refused it.
+    sees its end. The session names its newest run in a label. A failed turn that never
+    answered fails its run with a plain reason.
     """
     from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
 
@@ -2261,6 +2323,17 @@ def turn_ended_hook(
         # A run its agent reported ends its turn as failed, with the turn's own code.
         if run_status == "failed":
             if error_code != BUDGET_ERROR_CODE and not _agent_reported(run):
+                if run.status == "succeeded":
+                    _record_in_background(
+                        run,
+                        get_task=get_task,
+                        conversation_store=conversation_store,
+                        factory=factory_getter(),
+                        require_reply=False,
+                        error_code=error_code,
+                        task_store=task_store,
+                        turn_failed=True,
+                    )
                 return
         elif run.status != "succeeded" and not _agent_reported(run):
             return
@@ -2286,6 +2359,7 @@ def _record_in_background(
     require_reply: bool,
     error_code: str | None = None,
     task_store: ScheduledTaskStore | None = None,
+    turn_failed: bool = False,
 ) -> None:
     """Record *run*'s outcome on a thread, which waits for its reply, if it ran as an agent."""
     task = get_task(run.scheduled_task_id)
@@ -2312,6 +2386,7 @@ def _record_in_background(
                 require_reply=require_reply,
                 error_code=error_code,
                 task_store=task_store,
+                turn_failed=turn_failed,
             ),
         ),
         name=f"omni-agent-outcome-{run.id}",
