@@ -1,7 +1,7 @@
 """A sweep files a task for each item it lists, and a run its cost budget stopped fails.
 
-Run against the real server's stores: the board gets its sweep from a watch's finished
-run, and each sweep run is recorded as the server records it. A source's items reach the
+Run against the real server's stores: the sweep is made through the scheduled-tasks API,
+as the skills make it, and each sweep run is recorded as the server records it. A source's items reach the
 sweep as the lines its reply lists them on; no real source is read.
 """
 
@@ -36,11 +36,8 @@ from tests.server import test_omni_agent_sweep_added as sweep_added
 from tests.server.test_omni_agent_sweep_added import (
     ALICE,
     AS_ALICE,
-    NOTHING_NEW,
     _agent,
-    _finish_run,
-    _sweeps,
-    _watch,
+    make_sweep,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -66,10 +63,7 @@ BUDGET_LINE = (
 async def _sweep(app: FastAPI, client: httpx.AsyncClient, db_uri: str) -> tuple[str, Any]:
     """A new agent board with its sweep: the agent's id and the sweep."""
     agent_id = _agent(db_uri)
-    watch = await _watch(client, db_uri, agent_id)
-    _finish_run(app, db_uri, watch, NOTHING_NEW)
-    (row,) = await _sweeps(client, agent_id)
-    sweep = app.state.scheduled_task_store.get(row["id"])
+    sweep = app.state.scheduled_task_store.get(await make_sweep(client, db_uri, agent_id))
     assert sweep is not None and sweep.max_cost_usd == 1.0
     return agent_id, sweep
 

@@ -1283,7 +1283,7 @@ def resolve_run_outcome(
         asks for, so a turn still running isn't closed on an intermediate message.
     :returns: Whether this call recorded the outcome.
     """
-    recorded = _record_run_outcome(
+    return _record_run_outcome(
         task=task,
         run=run,
         conversation_store=conversation_store,
@@ -1295,26 +1295,6 @@ def resolve_run_outcome(
         task_store=task_store,
         require_outcome_line=require_outcome_line,
     )
-    if recorded and run.status == "succeeded" and task_store is not None and factory is not None:
-        # A board's first watch run that did its check gives it the sweep of every source.
-        from omnigent.omni_agents.sweep import ensure_sweep
-
-        project_store = factory.project_store
-        try:
-            # A run the budget stopped is marked failed while it's recorded.
-            current = task_store.get_run(run.id)
-            if project_store is not None and current is not None and current.status == "succeeded":
-                ensure_sweep(
-                    task_store=task_store,
-                    project_store=project_store,
-                    conversation_store=conversation_store,
-                    factory=factory,
-                    project=project,
-                    task=task,
-                )
-        except Exception:
-            _logger.exception("omni agent: could not add agent %s's sweep", project.id)
-    return recorded
 
 
 def _record_run_outcome(

@@ -1,11 +1,11 @@
 """E2E: a sweep files a task for each item it lists, even when its cost budget stops it.
 
-A real server, a real host daemon and the mock LLM behind them; no real source is read. A
-watch aimed at an Omni Agent finishes a run, so the agent's board gets its sweep. The sweep
-is fired with Run now and replies the way a person with GitHub and a calendar connected
-would see it: two review requests and one invite waiting on a reply. Each item becomes a
-task on the board before its own run starts. A sweep whose reply says it hit its cost budget
-is recorded as failed, its outcome saying what it filed, and its items still get tasks.
+A real server, a real host daemon and the mock LLM behind them; no real source is read. An
+Omni Agent's board gets its sweep as the skills make it when asked. The sweep is fired with
+Run now and replies the way a person with GitHub and a calendar connected would see it: two
+review requests and one invite waiting on a reply. Each item becomes a task on the board
+before its own run starts. A sweep whose reply says it hit its cost budget is recorded as
+failed, its outcome saying what it filed, and its items still get tasks.
 
 Run::
 
@@ -22,7 +22,8 @@ from typing import Any
 import httpx
 import pytest
 
-from omnigent.omni_agents.sweep import sweep_task_id
+from omnigent.omni_agents.automations import SWEEP_AUTOMATION_NAME
+from omnigent.omni_agents.sweep import SWEEP_PROMPT
 from tests._helpers.host import isolated_host
 from tests._helpers.live_server import isolated_local_server
 from tests._helpers.polling import poll_until
@@ -106,7 +107,7 @@ def _with_server_and_host(
 def _board_with_sweep(
     http_client: httpx.Client, host_id: str, tmp_path: Path, mock_llm_url: str
 ) -> tuple[str, str]:
-    """An Omni Agent whose watch has finished a run, so its board has its sweep: both ids."""
+    """An Omni Agent with its sweep: both ids."""
     agent_id = lookup_agent_id(http_client, upload_agent(http_client, _write_agent(tmp_path)))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -129,36 +130,25 @@ def _board_with_sweep(
     omni_agent_id = project["id"]
     _ok(http_client.put(f"/v1/projects/{omni_agent_id}/factory", json={"enabled": True}))
 
-    marker = f"watch-{uuid.uuid4().hex[:10]}"
-    watch = _ok(
+    # Never due, so only Run now fires it and each scripted reply goes where it's meant to.
+    sweep = _ok(
         http_client.post(
             "/v1/scheduled-tasks",
             json={
-                "name": f"Review watch {suffix}",
-                "prompt": f"automation run {marker}: any reviews waiting on me?",
+                "name": SWEEP_AUTOMATION_NAME,
+                "prompt": SWEEP_PROMPT,
                 "rrule": _NEVER_DUE_RULE,
                 "agent_id": agent_id,
                 "host_id": host_id,
                 "workspace": str(workspace),
                 "session_mode": "new",
+                "max_cost_usd": 1.0,
                 "omni_agent_id": omni_agent_id,
                 "overlap_mode": "allow",
             },
         )
-    )["id"]
-    configure_mock_llm(mock_llm_url, [{"text": "OUTCOME: Nothing new."}], match=marker)
-    _run_now(http_client, watch)
-    sweep_id = sweep_task_id(omni_agent_id)
-
-    def swept() -> bool:
-        response = http_client.get(f"/v1/scheduled-tasks/{sweep_id}")
-        return response.status_code == 200
-
-    poll_until(swept, timeout_s=300, interval_s=2.0)
-    sweep = _ok(http_client.get(f"/v1/scheduled-tasks/{sweep_id}"))
-    assert sweep["max_cost_usd"] == 1.0, sweep
-    # Its 15-minute schedule would otherwise fire mid-test and take a scripted reply.
-    _ok(http_client.patch(f"/v1/scheduled-tasks/{sweep_id}", json={"rrule": "FREQ=YEARLY"}))
+    )
+    sweep_id = sweep["id"]
     return omni_agent_id, sweep_id
 
 
