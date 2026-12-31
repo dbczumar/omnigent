@@ -7570,6 +7570,8 @@ def create_runner_app(
             and current.memory_suppressed == memory_suppressed
             and not (relist_failed_mcp and current.mcp_discovery_failed)
             and known_bridge_dir is None
+            # A Claude relaunched while the runner stayed up starts with no advertisement.
+            and current.relay.advertised()
         ):
             return
 
@@ -7597,6 +7599,7 @@ def create_runner_app(
             and current.memory_suppressed == memory_suppressed
             and not (relist_failed_mcp and current.mcp_discovery_failed)
             and current.bridge_dir == bridge_dir
+            and current.relay.advertised()
         ):
             return
 
@@ -7672,6 +7675,7 @@ def create_runner_app(
                 and current.memory_suppressed == memory_suppressed
                 and not (relist_failed_mcp and current.mcp_discovery_failed)
                 and current.bridge_dir == bridge_dir
+                and current.relay.advertised()
             ):
                 if remaining_mcp is not None:
                     remaining_mcp.cancel()
