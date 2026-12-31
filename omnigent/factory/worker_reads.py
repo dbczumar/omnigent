@@ -33,8 +33,8 @@ _logger = logging.getLogger(__name__)
 #: A stopgap: once a standing job's workers run in Auto with one batched question for what
 #: they'd otherwise ask, delete this, :func:`answers_own_ticket_prompt` and its use in the
 #: permission hook route.
-#: Each tool's arguments that stay bookkeeping. A label, title, priority or related-ticket
-#: change, a final update or another session's link still asks.
+#: Each tool's arguments that stay bookkeeping. A stage move, a label, title, priority or
+#: related-ticket change, a final update or another session's link still asks.
 OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
     f"mcp__omnigent__{FACTORY_MCP_SERVICE}__{name}": frozenset(fields)
     for name, fields in (
@@ -42,7 +42,7 @@ OWN_TICKET_FACTORY_TOOLS: dict[str, frozenset[str]] = {
             "ticket_comment",
             ("ticket_id", "text", "audience", "outputs", "final", "expected_last_position"),
         ),
-        ("ticket_update", ("ticket_id", "comment", "stage_id", "expected_last_position")),
+        ("ticket_update", ("ticket_id", "comment", "expected_last_position")),
         ("ticket_link_session", ("ticket_id", "session_id", "involvement")),
     )
 }
@@ -173,7 +173,7 @@ def answers_own_ticket_prompt(
 
     Any other ticket, or another board, still asks: these tools act on the session's own
     project, and the ticket they name must be the one the worker works. So does any argument
-    past a comment, a stage move or its own link. Fails closed.
+    past a comment or its own link. Fails closed.
     """
     from omnigent.factory.ticket_workers import worker_ticket_id
 
