@@ -32,6 +32,7 @@ from omnigent.omni_agents.guidance import (
     ROLE_OMNI_GUIDANCE,
     SCRATCH_FILES_GUIDANCE,
     TASK_TOOL_NAME,
+    WORKSPACE_BOUNDS_GUIDANCE,
     agent_purpose,
 )
 from omnigent.omni_agents.system_skills import SYSTEM_SKILL_NAMES
@@ -691,3 +692,18 @@ def test_a_sweeps_announcement_names_what_it_reads_how_often_and_how_to_stop_it(
     assert sweep_announcement(hourly, SimpleNamespace()).startswith(  # type: ignore[arg-type]
         "Every hour I'll check your connected sources for new work."
     )
+
+
+def test_a_worker_uses_its_own_code_and_never_another_sessions_sign_ins() -> None:
+    # A worker took code from another session's checkout and read sign-in files to reach
+    # a live system, instead of cloning fresh and saying it couldn't reach it.
+    assert WORKSPACE_BOUNDS_GUIDANCE in ROLE_OMNI_GUIDANCE
+    assert WORKSPACE_BOUNDS_GUIDANCE not in LEAD_OMNI_GUIDANCE
+    for phrase in (
+        "Get code from your own workspace or a fresh clone, never from another session's "
+        "checkout.",
+        "Don't search the machine for other agents' folders, and never open credential or "
+        "sign-in files",
+        "When you can't reach a live system your work needs, say so in one line",
+    ):
+        assert phrase in WORKSPACE_BOUNDS_GUIDANCE

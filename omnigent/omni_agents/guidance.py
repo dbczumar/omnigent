@@ -152,6 +152,15 @@ say what you ran and saw, so anyone can run it again.
 name what you tried and what you'd need, and leave the work open. Don't close it as not \
 needed unless the person who asked tells you to."""
 
+#: Workers share machines with other agents' sessions, whose checkouts and sign-ins aren't
+#: theirs to use.
+WORKSPACE_BOUNDS_GUIDANCE = """### Code and access
+- Get code from your own workspace or a fresh clone, never from another session's \
+checkout. Don't search the machine for other agents' folders, and never open credential \
+or sign-in files, such as tokens, keys or a tool's saved login.
+- When you can't reach a live system your work needs, say so in one line, with what you \
+tried, and go on with what you can do."""
+
 #: Shell habits that keep a session in Auto: the harness's own safety check stops
 #: deletes outside the working folder and long compound scripts, so plain steps avoid it.
 SCRATCH_FILES_GUIDANCE = """### Scratch files and screenshots
@@ -411,6 +420,8 @@ tasks people give it. What it's for, as its description puts it: "{{purpose}}".
 {KEEP_GOING_GUIDANCE}
 
 {CHECK_BEFORE_CLOSING_GUIDANCE}
+
+{WORKSPACE_BOUNDS_GUIDANCE}
 
 {SCRATCH_FILES_GUIDANCE}
 
