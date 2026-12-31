@@ -14,12 +14,28 @@ export const BUDGET_STOP_NOTICE_EVENT_TYPE = "omni.agent.budget_stop_notice";
 /** The `event_type` of a progress card for a task the chat recorded. */
 export const TASK_PROGRESS_EVENT_TYPE = "omni.task.progress_update";
 
+/** The `event_type` of the line shown the moment the chat's agent starts recording a task. */
+export const TASK_RECORDING_EVENT_TYPE = "omni.task.recording_notice";
+
+/** The `event_type` marking a recording line's record call finished. */
+export const TASK_RECORDING_SETTLED_EVENT_TYPE = "omni.task.recording_settled";
+
 const NOTICE_EVENT_TYPES: readonly unknown[] = [
   TASK_VISIBILITY_NOTICE_EVENT_TYPE,
   TASK_OUTCOME_EVENT_TYPE,
   BUDGET_STOP_NOTICE_EVENT_TYPE,
   TASK_PROGRESS_EVENT_TYPE,
+  TASK_RECORDING_EVENT_TYPE,
 ];
+
+/** A recording line, or the item that settles one, keyed by the line's id. */
+export interface TaskRecording {
+  id: string;
+  /** Set on the settling item, which renders nothing itself. */
+  settles?: true;
+  /** On the settling item: the task the call filed, or null when it filed none. */
+  ticketId?: string | null;
+}
 
 /** The question a Waiting card shows: an open ask on the task or one of its sub-tasks. */
 export interface TaskProgressAsk {
@@ -76,6 +92,7 @@ export interface TaskNoticeFields {
   detail?: string;
   /** The card that shows in place of the line. */
   card?: TaskProgressCard;
+  recording?: TaskRecording;
 }
 
 const strings = (value: unknown): string[] =>
@@ -139,14 +156,31 @@ function readAsk(value: unknown): TaskProgressAsk | undefined {
 
 /** The notice's fields from a persisted or live notice item, or null for any other item. */
 export function readTaskNotice(item: Record<string, unknown>): TaskNoticeFields | null {
-  if (item.type !== "resource_event" || !NOTICE_EVENT_TYPES.includes(item.event_type)) {
-    return null;
-  }
+  if (item.type !== "resource_event") return null;
   const resource = item.resource;
   if (!resource || typeof resource !== "object") return null;
+  const recordingId = typeof item.resource_id === "string" ? item.resource_id : "";
+  if (item.event_type === TASK_RECORDING_SETTLED_EVENT_TYPE) {
+    if (!recordingId) return null;
+    const ticket = (resource as Record<string, unknown>).ticket_id;
+    return {
+      text: "",
+      recording: {
+        id: recordingId,
+        settles: true,
+        ticketId: typeof ticket === "string" ? ticket : null,
+      },
+    };
+  }
+  if (!NOTICE_EVENT_TYPES.includes(item.event_type)) return null;
   const { text, outcome, detail, card } = resource as Record<string, unknown>;
   if (typeof text !== "string" || !text.trim()) return null;
   const notice: TaskNoticeFields = { text };
+  if (item.event_type === TASK_RECORDING_EVENT_TYPE) {
+    if (!recordingId) return null;
+    notice.recording = { id: recordingId };
+    return notice;
+  }
   const progress = readTaskProgressCard(card);
   if (progress) notice.card = progress;
   // Only an outcome line names a task whose later line can settle it.
@@ -251,6 +285,83 @@ export function foldAnsweredCards<T extends FoldableNotice>(entries: T[]): T[] {
       }
     }
     if (!entry.folded) (out ??= entries.slice())[index] = { ...entry, folded: true };
+  });
+  return out ?? entries;
+}
+
+function isOpenNewCard(entry: RecordingNotice, ticketId: string): boolean {
+  return (
+    entry.kind === "task_notice" &&
+    !entry.folded &&
+    entry.card?.state === "new" &&
+    entry.card.ticketId === ticketId
+  );
+}
+
+interface RecordingNotice {
+  kind: string;
+  itemId?: string;
+  card?: TaskProgressCard;
+  folded?: boolean;
+  recording?: TaskRecording;
+}
+
+/**
+ * Show each recording line only until its record call ends. Its task's New card then
+ * takes the line's place, wherever the card was posted; a call that filed nothing, or a
+ * task with no New card, leaves the line folded away. Settling items never show. Run
+ * before {@link foldAnsweredCards}, so later New cards update the one in the line's place.
+ * Returns the same array when nothing changes; changed entries are copies.
+ */
+export function foldRecordingLines<T extends RecordingNotice>(entries: T[]): T[] {
+  const lines = new Map<string, number>();
+  const settledFor = new Map<string, number>();
+  let out: T[] | null = null;
+  const put = (index: number, entry: T) => {
+    (out ??= entries.slice())[index] = entry;
+  };
+  const fold = (index: number) => {
+    const entry = (out ?? entries)[index]!;
+    if (!entry.folded) put(index, { ...entry, folded: true });
+  };
+  // It keeps the line's id, so the row doesn't remount where the line stood.
+  const takeSlot = (at: number, index: number, card: T) => {
+    put(at, { ...card, itemId: (out ?? entries)[at]!.itemId, folded: false });
+    fold(index);
+  };
+  entries.forEach((entry, index) => {
+    if (entry.kind !== "task_notice") return;
+    const recording = entry.recording;
+    if (recording && !recording.settles) {
+      lines.set(recording.id, index);
+      return;
+    }
+    if (recording?.settles) {
+      fold(index);
+      const at = lines.get(recording.id);
+      if (at === undefined) return;
+      lines.delete(recording.id);
+      fold(at);
+      const ticketId = recording.ticketId;
+      if (!ticketId) return;
+      // A task filed with its plan posts its New card before the call ends.
+      for (let posted = at + 1; posted < index; posted++) {
+        const earlier = (out ?? entries)[posted]!;
+        if (isOpenNewCard(earlier, ticketId)) {
+          takeSlot(at, posted, earlier);
+          return;
+        }
+      }
+      settledFor.set(ticketId, at);
+      return;
+    }
+    const card = entry.card;
+    if (!card) return;
+    const at = settledFor.get(card.ticketId);
+    if (at === undefined) return;
+    // Only the task's next card can be the one its call filed.
+    settledFor.delete(card.ticketId);
+    if (isOpenNewCard(entry, card.ticketId)) takeSlot(at, index, entry);
   });
   return out ?? entries;
 }
