@@ -75,6 +75,7 @@ from omnigent.stores.conversation_store.sqlalchemy_store import (
 from omnigent.stores.file_store.sqlalchemy_store import SqlAlchemyFileStore
 from omnigent.stores.host_store import HostStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
+from tests._helpers.polling import poll_until_async
 from tests.budgets import Deadline, budget
 from tests.debug_log_helpers import capture_debug_rows
 from tests.server.helpers import RecordingObserver, create_test_agent, observe_activity
@@ -3778,6 +3779,13 @@ async def test_relaunch_posts_session_init_before_forwarding_message(
                 },
             )
             assert second_response.status_code < 300, second_response.text
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(
+            lambda: (
+                sum(p.endswith("/events") for p in runner_paths) == (2 if connected_harness else 1)
+            ),
+            timeout_s=budget(5.0),
+        )
     finally:
         # Always close the recording client, even if the POST raised, so a
         # regression can't leak the AsyncClient / emit unclosed-client warnings.
@@ -5743,6 +5751,11 @@ async def test_side_chat_message_relaunches_exited_source_runner(
     try:
         response = await _post_hello(client, side_chat_id)
         await asyncio.wait_for(responder, timeout=budget(5.0))
+        # A cold Claude send answers before it is delivered.
+        await poll_until_async(
+            lambda: any(path.endswith(f"{side_chat_id}/events") for path, _ in runners.posts),
+            timeout_s=budget(5.0),
+        )
     finally:
         responder.cancel()
         await runners.client.aclose()
