@@ -105,3 +105,9 @@ def test_an_automation_setup_says_what_it_will_set_up_before_its_next_call() -> 
     assert automations.lstrip().startswith(
         "If you haven't yet, say in one line what you'll set up before your next tool call."
     )
+
+
+def test_a_follow_up_acknowledgement_names_the_agent_that_has_it() -> None:
+    follow_up = skill_text("omni-hand-off").partition("**Follow-ups:**")[2].partition("\n- ")[0]
+    first = follow_up.partition("then read it")[0]
+    assert "naming the agent you handed it to" in first
