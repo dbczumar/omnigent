@@ -19,12 +19,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from omnigent.errors import ErrorCode, OmnigentError
-from omnigent.factory.ticket_store import parse_id
 from omnigent.planes.project_records import (
     AUDITOR_IDENTITY_UUID,
     AUDITOR_NAME,
     factory_settings,
     identity_key,
+    parse_id,
     retired_identities,
 )
 

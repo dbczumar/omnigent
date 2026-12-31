@@ -26,14 +26,17 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from omnigent.db.db_models import current_workspace_id
-from omnigent.factory.background import background_scope, project_owner_scope
+from omnigent.factory.background import OwnedProjects, background_scope, project_owner_scope
 from omnigent.factory.instructions import fenced_data
-from omnigent.factory.project_settings import AUDIT_LAST_PASS_SETTING
-from omnigent.factory.ticket_store import parse_id
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents.auditor import AUDITOR_IDENTITY_UUID
 from omnigent.planes.api import TurnDeliveryRequest
-from omnigent.planes.project_records import factory_settings, retired_identities
+from omnigent.planes.project_records import (
+    AUDIT_LAST_PASS_SETTING,
+    factory_settings,
+    parse_id,
+    retired_identities,
+)
 from omnigent.stores.conversation_store import PROJECT_IDENTITY_LABEL_KEY
 from omnigent.util.session_lifecycle import CLOSED_LABEL_KEY
 
@@ -107,7 +110,7 @@ class AuditorPasses:
         delivery: TurnDelivery,
         start_role: Callable[[Project, str], Awaitable[str | None]],
         *,
-        owned_projects: Callable[[list[str]], Awaitable[list[str]]] | None = None,
+        owned_projects: OwnedProjects | None = None,
         owner_scope: Callable[[str | None], AbstractContextManager[object]] | None = None,
         interval_s: float | None = None,
         tick_s: float | None = None,

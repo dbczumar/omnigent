@@ -1033,7 +1033,7 @@ it("keeps an agent's plain answer to a change of plan out of view, but not its t
   expect(changeOfPlanReplyIds([wake, asks]).size).toBe(0);
 });
 
-test("still shows an answer the person is owed when a change of plan wakes the agent", () => {
+it("still shows an answer the person is owed when a change of plan wakes the agent", () => {
   const notice = (itemId: string, text: string): Bubble => ({
     kind: "user",
     itemId,
@@ -1073,7 +1073,7 @@ test("still shows an answer the person is owed when a change of plan wakes the a
   expect([...changeOfPlanReplyIds([command, wake, filler])]).toEqual(["r-filler"]);
 });
 
-test("shows a change of plan reply that asks the person something specific", () => {
+it("shows a change of plan reply that asks the person something specific", () => {
   const wake: Bubble = {
     kind: "user",
     itemId: "change-of-plan",
