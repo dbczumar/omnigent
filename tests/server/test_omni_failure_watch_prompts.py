@@ -92,3 +92,48 @@ async def test_a_workers_prompt_is_seen_on_the_next_pass_whatever_the_rotation(
         app.state.failure_watch = None
         for undo in unregister:
             undo()
+
+
+class _Tickets:
+    def __init__(self, keys: list[tuple[int, str]]) -> None:
+        self._keys = keys
+
+    def scan_project_keys(self, after: tuple[int, str] | None) -> list[tuple[int, str]]:
+        return [key for key in self._keys if after is None or key > after]
+
+
+class _Factory:
+    """Only what a pass reads to choose its boards; the boards' own checks are counted."""
+
+    def __init__(self, keys: list[tuple[int, str]]) -> None:
+        self.tickets = _Tickets(keys)
+
+    def background_enabled(self) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_prompted_board_in_the_rotation_is_looked_at_once_a_pass() -> None:
+    keys = [(1, "board-a"), (1, "board-b")]
+    watch = FailureWatch(_Factory(keys), None, _Delivery())  # type: ignore[arg-type]
+    looked: list[str] = []
+
+    async def look(workspace: int, project_id: str) -> None:
+        looked.append(project_id)
+
+    # Counts the board checks a pass makes; what one check does is covered above.
+    watch._project = look  # type: ignore[method-assign]
+    watch.note_prompt(1, "board-a")
+    await watch.check_once()
+    assert looked == ["board-a", "board-b"]
+
+
+@pytest.mark.asyncio
+async def test_a_prompted_board_another_replica_owns_is_noted_as_dropped() -> None:
+    async def owned(project_ids: list[str]) -> list[str]:
+        return []
+
+    watch = FailureWatch(_Factory([]), None, _Delivery(), owned_projects=owned)  # type: ignore[arg-type]
+    watch.note_prompt(1, "board-a")
+    await watch.check_once()
+    assert (watch._hot_dropped.get((1, "board-a")) or "").startswith("prompt not owned here")

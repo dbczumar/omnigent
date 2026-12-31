@@ -852,7 +852,9 @@ class FailureWatch:
         key = (workspace, project_id)
         self._prompted.pop(key, None)
         if len(self._prompted) >= _HOT_PROJECTS_MAX:
-            self._prompted.pop(next(iter(self._prompted)))
+            evicted = next(iter(self._prompted))
+            self._prompted.pop(evicted)
+            self._note_dropped(evicted, "prompt evicted")
         self._prompted[key] = None
 
     def _note_dropped(self, key: tuple[int, str], reason: str) -> None:
@@ -953,7 +955,7 @@ class FailureWatch:
         tickets = self._factory.tickets
         prompted = list(self._prompted)
         self._prompted.clear()
-        await self._check_projects(prompted)
+        checked = await self._check_projects(prompted)
         for _ in range(_PROJECTS_PER_PASS // 4):
             keys = await asyncio.to_thread(tickets.scan_project_keys, self._project_after)
             batch = keys[:4]
@@ -969,6 +971,8 @@ class FailureWatch:
                 self._project_after = (workspace, project_id)
                 if owned is not None and project_id not in owned:
                     continue
+                if (workspace, project_id) in checked:
+                    continue
                 try:
                     with background_scope(workspace):
                         await self._project(workspace, project_id)
@@ -978,10 +982,11 @@ class FailureWatch:
                 self._project_after = None
                 return
 
-    async def _check_projects(self, keys: list[tuple[int, str]]) -> None:
-        """One look at each of *keys* this replica owns, outside the rotation."""
+    async def _check_projects(self, keys: list[tuple[int, str]]) -> set[tuple[int, str]]:
+        """Look once at each of *keys* this replica owns, outside the rotation; return those."""
+        checked: set[tuple[int, str]] = set()
         if not keys:
-            return
+            return checked
         owned = (
             set(await self._owned_projects([project_id for _, project_id in keys]))
             if self._owned_projects is not None
@@ -989,14 +994,17 @@ class FailureWatch:
         )
         for workspace, project_id in keys:
             if not self._factory.background_enabled():
-                return
+                return checked
             if owned is not None and project_id not in owned:
+                self._note_dropped((workspace, project_id), "prompt not owned here")
                 continue
+            checked.add((workspace, project_id))
             try:
                 with background_scope(workspace):
                     await self._project(workspace, project_id)
             except Exception:
                 _logger.warning("Failure watch skipped a prompted project", exc_info=True)
+        return checked
 
     async def _project(self, workspace: int, project_id: str) -> None:
         project = await asyncio.to_thread(self._factory.project, project_id, refresh_gate=False)
