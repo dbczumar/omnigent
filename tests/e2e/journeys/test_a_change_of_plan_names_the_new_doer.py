@@ -11,14 +11,18 @@ app posts in the chat, never the model's wording.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
 from omnigent.omni_agents.task_outcomes import TASK_OUTCOME_EVENT_TYPE
 from tests.e2e.journeys.conftest import OWNER
-from tests.e2e.learning._stack import TURN_TIMEOUT_S, AgentStack, pin_app_model
+from tests.e2e.learning._stack import AgentStack, pin_app_model
 
-_POLL_S = 2.0
+_POLL_S = 5.0
+_APPROVAL_ROUNDS = 3
+#: How long after the chat's turn its line may take: it is written as the task is closed.
+_LINE_S = 120.0
 
 
 def _helper(agent: AgentStack, name: str, instructions: str) -> str:
@@ -47,42 +51,64 @@ def _outcome_lines(agent: AgentStack, session_id: str) -> list[dict[str, Any]]:
     return lines
 
 
+def _say(agent: AgentStack, session_id: str, text: str) -> str:
+    """Send *text* as the owner, approving any card the agent raises; return its replies."""
+    turn = agent.send(OWNER, session_id, text)
+    replies = [turn.text]
+    for _ in range(_APPROVAL_ROUNDS):
+        if not turn.approvals:
+            break
+        turn = agent.approve(OWNER, session_id, turn)
+        replies.append(turn.text)
+    assert turn.status != "failed", "\n".join(replies)
+    return "\n".join(replies)
+
+
 def test_a_task_moved_to_another_helper_reads_as_moved(agent: AgentStack) -> None:
     first = _helper(agent, "Notes Helper", "You write short release notes when asked.")
     second = _helper(agent, "Docs Helper", "You write short docs and release notes when asked.")
     chat = agent.chat(OWNER)
 
-    turn = agent.send(
-        OWNER,
+    said = _say(
+        agent,
         chat,
         f"Hand this to {first}: write a three-line release note for version 2.4 of the "
         "export tool. Don't write it yourself.",
     )
-    assert turn.status != "failed", turn.text
-    turn = agent.send(
-        OWNER,
+    said += "\n" + _say(
+        agent,
         chat,
         f"Change of plan: {second} should write that release note instead of {first}. "
         f"Move it to {second} and close the one with {first}.",
     )
-    assert turn.status != "failed", turn.text
 
-    deadline = time.monotonic() + TURN_TIMEOUT_S
-    moved: list[dict[str, Any]] = []
-    while time.monotonic() < deadline and not moved:
-        moved = [
-            line
-            for line in _outcome_lines(agent, chat)
-            if line.get("outcome") == "rerouted" and second in str(line.get("text"))
-        ]
-        if not moved:
-            time.sleep(_POLL_S)
-    lines = _outcome_lines(agent, chat)
-    assert moved, f"no line moved the task to {second}\n{lines}\n{agent.stack.log_tail()}"
-    # The moved task is the one this line names: it must not also read as failed.
-    moved_task = str(moved[0]["text"]).split(" ", 1)[0]
+    # Only the moved line's own shape: a "Change of plan" line is rerouted too.
+    shape = re.compile(rf"(T-\d+) moved to {re.escape(second)} \((T-\d+)\)\.")
+    deadline = time.monotonic() + _LINE_S
+    moved = None
+    while moved is None:
+        lines = _outcome_lines(agent, chat)
+        moved = next(
+            (
+                found
+                for line in lines
+                if line.get("outcome") == "rerouted"
+                and (found := shape.fullmatch(str(line.get("text"))))
+            ),
+            None,
+        )
+        if moved is not None or time.monotonic() > deadline:
+            break
+        time.sleep(_POLL_S)
+    assert moved is not None, (
+        f"no line moved the task to {second}\n{lines}\nThe chat said:\n{said}\n"
+        f"{agent.stack.log_tail()}"
+    )
+    assert moved.group(1) != moved.group(2), moved.group(0)
+    # The moved task must not also read as failed.
     assert not [
         line
         for line in lines
-        if str(line.get("text")).startswith(f"{moved_task} couldn't be finished")
+        if line.get("outcome") == "cancelled"
+        and str(line.get("text")).startswith(f"{moved.group(1)} ")
     ], lines
