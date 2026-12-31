@@ -225,6 +225,34 @@ def _last_progress_card(
     return None
 
 
+#: What a person reads on a New or progress card; one that repeats all of it isn't posted.
+_SHOWN_FIELDS = (
+    "title",
+    "state",
+    "task_state",
+    "done",
+    "total",
+    "finished",
+    "planned",
+    "take",
+    "next",
+    "change",
+    "questions",
+)
+
+
+def _says_the_same(last: dict[str, Any] | None, card: dict[str, Any]) -> bool:
+    return last is not None and all(last.get(key) == card.get(key) for key in _SHOWN_FIELDS)
+
+
+def _heads_the_task(store: ConversationStore, chat_id: str, ticket_id: str) -> bool:
+    """Whether *chat_id* is the task's own chat, which opens on the task's live card."""
+    from omnigent.server.omni_agents import TASK_CHAT_LABEL_KEY
+
+    labels = store.get_labels(chat_id, (TASK_CHAT_LABEL_KEY,))
+    return labels.get(TASK_CHAT_LABEL_KEY) == ticket_id
+
+
 def build_card(
     factory: FactoryRuntime,
     project: Project,
@@ -255,6 +283,7 @@ def build_card(
     questions = sum(sub_task.status == "waiting" for sub_task in counted)
     if task_ask(factory, project, ticket) is not None:
         questions += 1
+    started = next((sub_task for sub_task in counted if sub_task.status == "in_progress"), None)
     if state in ("done", "waiting"):
         upcoming = None
     elif next_step and next_step.strip():
@@ -279,6 +308,9 @@ def build_card(
         else "",
         "next": upcoming,
         "questions": questions,
+        "change": card_change(state, len(counted), len(listed), started),
+        # What the task itself is, which the card's status shows in place of its kind.
+        "task_state": "done" if state == "done" else derived.state if derived else None,
         "done_ids": sorted(sub_task.ref.ticket_id for sub_task in done),
         **(
             {"plan_ids": sorted(sub_task.ref.ticket_id for sub_task in counted)}
@@ -287,6 +319,27 @@ def build_card(
         ),
         **({"ask": ask} if ask is not None else {}),
     }
+
+
+def _steps(count: int) -> str:
+    return "1 step" if count == 1 else f"{count} steps"
+
+
+def card_change(state: CardState, total: int, finished: int, started: SubTask | None) -> str:
+    """The card's first line: what happened since the chat's last card for the task.
+
+    A question's card leads with its question instead, so it has none.
+    """
+    if state == "done":
+        return "Finished the task"
+    if state == "progress" and finished:
+        return f"Finished {_steps(finished)}"
+    if state == "new":
+        if started is not None:
+            return f"Started: {sub_task_title(started)}"
+        if total:
+            return f"Planned {_steps(total)}"
+    return ""
 
 
 def card_line(card: dict[str, Any]) -> str:
@@ -305,9 +358,12 @@ def card_line(card: dict[str, Any]) -> str:
         if card["state"] == "answered" and ask.get("answer"):
             line += f" Answer: {ask['answer']}"
         return line
-    head = "New" if card["state"] == "new" else ""
+    # The task's own state, once the card says it, is never "new".
+    head = "New" if card["state"] == "new" and not card.get("task_state") else ""
     parts = [part for part in (head, count) if part]
     line = f"{subject}: {', '.join(parts)}." if parts else f"{subject}."
+    if card.get("change"):
+        line += f" {card['change']}."
     if card.get("next"):
         line += f" Next: {card['next']}."
     return line
@@ -371,6 +427,11 @@ def _write_card(
     # The label is writable from the board, so only a chat in this project takes a card.
     if chat is None or chat.project_id != project.id:
         return "refused"
+    if card["state"] in ("new", "progress") and _says_the_same(
+        _last_progress_card(store, chat_id, card["ticket_id"]), card
+    ):
+        # Between the ids, the board can move without anything the person reads changing.
+        return "duplicate"
     if card["state"] == "waiting" and follows:
         # A question put in the card's place: it follows the item it updates, so a repeat
         # finds it there.
@@ -764,7 +825,12 @@ def sync_task_cards(
     if newest is None and not progressed and not waiting and not settled:
         card = build_card(factory, project, task, "new")
         stage = project_stages(factory_settings(project.config)).get(task.stage_id)
-        if card["total"] > 0 and card["done"] == 0 and (stage is None or not stage.is_complete):
+        if (
+            card["total"] > 0
+            and card["done"] == 0
+            and (stage is None or not stage.is_complete)
+            and not _heads_the_task(store, chat_id, task.id)
+        ):
             written += post_card(factory, project, chat_id, card)
     elif newest is not None and not progressed:
         # The plan updates the New card where it is, not a second one in the other chat,
@@ -772,9 +838,13 @@ def sync_task_cards(
         # its own Waiting card, so the count only comes down.
         new_chat, follows, shown = newest
         card = build_card(factory, project, task, "new")
-        if card["done"] == 0 and (
-            card.get("plan_ids") != shown.get("plan_ids", [])
-            or card["questions"] < shown.get("questions", 0)
+        if (
+            card["done"] == 0
+            and (
+                card.get("plan_ids") != shown.get("plan_ids", [])
+                or card["questions"] < shown.get("questions", 0)
+            )
+            and not _heads_the_task(store, new_chat, task.id)
         ):
             written += post_card(factory, project, new_chat, card, follows=follows)
     asks = open_asks(factory, project, task)

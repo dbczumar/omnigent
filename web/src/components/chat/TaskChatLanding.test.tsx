@@ -105,6 +105,25 @@ describe("taskChatCard", () => {
     expect(card.next).toBe("Build the CLI on a new branch");
   });
 
+  it("leads with the task's latest change, and takes its state from the task", () => {
+    const planned = subtasks(subtask("Write it", "not_started"), subtask("Test it", "not_started"));
+    expect(taskChatCard(TICKET, planned).change).toBe("Planned 2 steps");
+    const started = {
+      ...subtasks(subtask("Write it", "in_progress"), subtask("Test it", "not_started")),
+      progress: { done: 0, total: 2, state: "in_progress" as const },
+    };
+    expect(taskChatCard(TICKET, started)).toMatchObject({
+      change: "Started: Write it",
+      taskState: "in_progress",
+    });
+    const finished = subtasks(subtask("Write it", "done"), subtask("Test it", "not_started"));
+    expect(taskChatCard(TICKET, finished).change).toBe("Finished 1 step");
+    expect(taskChatCard({ ...TICKET, completed_at: 1 }, finished)).toMatchObject({
+      change: "Finished the task",
+      taskState: "done",
+    });
+  });
+
   it("names the task itself as next before it has sub-tasks", () => {
     expect(taskChatCard(TICKET, undefined)).toMatchObject({ state: "new", next: "Ship it" });
   });
