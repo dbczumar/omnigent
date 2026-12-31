@@ -24,6 +24,7 @@ from omnigent.omni_agents.back_office import BACK_OFFICE_SETUP_FAILED
 from omnigent.omni_agents.tools import OmniTaskTools
 from omnigent.server.routes import omni_agents as omni_agents_routes
 from omnigent.server.session_instructions import register_session_instructions_provider
+from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
 from omnigent.stores.project_store.sqlalchemy_store import SqlAlchemyProjectStore
 from tests.server.routes.test_factory_identity_sessions import (
     ALICE,
@@ -32,6 +33,7 @@ from tests.server.routes.test_factory_identity_sessions import (
 )
 from tests.server.test_factory_ticket_workers import _settled, _Turns
 from tests.server.test_omni_agent_back_office import _stop
+from tests.server.test_omni_failure_watch import _say
 
 pytestmark = pytest.mark.asyncio
 
@@ -435,8 +437,8 @@ async def test_a_sub_task_whose_start_fails_is_flagged_within_five_minutes_and_s
     assert board.retries.began == [child_id]
     assert len(board.failed) > 1
 
-    # Once a start works, the next try starts the worker, and the pass after lifts the flag.
-    # The flag's own write was a try, so the next is a stall window after it.
+    # Once a start works, the next try starts the worker, and the pass after it begins lifts
+    # the flag. The flag's own write was a try, so the next is a stall window after it.
     board.fail_starts = False
     clock[0] = flagged_at + 300
     await watch.check_once()
@@ -444,6 +446,7 @@ async def test_a_sub_task_whose_start_fails_is_flagged_within_five_minutes_and_s
     assert board.retries.began == [child_id, child_id]
     worker = board.worker(child_id)
     assert worker is not None and worker.host_id == board.host
+    _say(SqlAlchemyConversationStore(db_uri), worker.id, "assistant")
     clock[0] += 60
     await watch.check_once()
     assert board.stuck(child_id) is None
@@ -476,6 +479,68 @@ async def test_a_hung_start_on_a_free_lock_never_holds_up_the_pass_or_its_flag(
         board.hang.set()
         board.hang = None
     await _settled(board.workers)
+
+
+async def test_a_sub_task_whose_worker_never_began_is_flagged_and_given_its_turn_again(
+    new_role_board: _NewRoleBoard,
+    db_uri: str,
+) -> None:
+    """Its worker is on a host but its first turn never ran, and the back office restarts."""
+    board = new_role_board
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    worker = board.worker(child_id)
+    assert worker is not None and worker.host_id == board.host
+    turns: list[tuple[str, str]] = board.app.state.turn_delivery.sent
+    first_turns = len([sent for sent, _ in turns if sent == worker.id])
+    filed_at = _filed_at(board, child_id)
+    clock = [filed_at + 56]
+    watch = _watch(board, db_uri, clock)
+
+    flagged_at = None
+    while clock[0] <= filed_at + 300:
+        await watch.check_once()
+        await _settled(board.workers)
+        if board.stuck(child_id) is not None:
+            flagged_at = clock[0]
+            break
+        clock[0] += 60
+    assert flagged_at is not None, "nothing said within five minutes of the ticket"
+    assert board.stuck(child_id) == _NOT_PICKED_UP
+    # The same worker, given a turn to begin, since starting it again would keep it idle.
+    assert board.worker(child_id).id == worker.id
+    kicks = [text for sent, text in turns if sent == worker.id][first_turns:]
+    assert len(kicks) == 1 and "haven't begun it" in kicks[0], kicks
+    assert "Its worker hadn't begun, so it was given its turn again." in board.lines(child_id)
+
+    # Once it writes, the flag lifts.
+    _say(SqlAlchemyConversationStore(db_uri), worker.id, "assistant")
+    clock[0] += 60
+    await watch.check_once()
+    assert board.stuck(child_id) is None
+    assert "Work on it has started." in board.lines(child_id)
+    assert "The back office wasn't running, so it was started again." in board.lines(board.task_id)
+
+
+async def test_a_sub_task_whose_worker_failed_before_it_began_is_left_to_its_restart(
+    new_role_board: _NewRoleBoard,
+    db_uri: str,
+) -> None:
+    board = new_role_board
+    child_id = await board.file_sub_task()
+    await _settled(board.workers)
+    worker = board.worker(child_id)
+    assert worker is not None
+    SqlAlchemyConversationStore(db_uri).set_session_live_status(worker.id, "failed")
+    turns: list[tuple[str, str]] = board.app.state.turn_delivery.sent
+    before = len(turns)
+    clock = [_filed_at(board, child_id) + 299]
+    watch = _watch(board, db_uri, clock)
+    await watch.check_once()
+    await _settled(board.workers)
+    # Not idle: a dead worker isn't given a turn it can't take, nor flagged as unstarted.
+    assert not any("haven't begun it" in text for _, text in turns[before:])
+    assert board.stuck(child_id) != _NOT_PICKED_UP
 
 
 async def test_a_start_under_way_is_flagged_only_once_it_has_run_past_the_wait(
