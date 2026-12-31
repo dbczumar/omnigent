@@ -12,6 +12,7 @@ Tasks page returns, never the model's wording.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ _MARKER = "journeys-source-charlie-6631"
 #: Words a paraphrased quote still keeps.
 _TOPIC = "rollout notes"
 _SOURCE_LINK_LABEL = "source_link"
+#: The name the product gives an agent's sweep of all its connected sources.
+_SWEEP_NAME = "Find work from connected sources"
 #: How many rounds of approval cards the owner answers in the setup exchange.
 _APPROVAL_ROUNDS = 3
 
@@ -82,6 +85,25 @@ def _slack_service(now: float) -> tuple[FakeMcpService, str]:
     return service, link
 
 
+def _is_slack_watch(automation: dict[str, Any]) -> bool:
+    """Whether *automation* is a Slack watch, by its name, prompt or trigger, not the sweep.
+
+    Its listed services may leave Slack out, so they aren't relied on. The sweep is told
+    apart the way the product marks it, by its name, as ``automations.is_sweep`` does;
+    that helper isn't on every base this case runs against.
+    """
+    if str(automation.get("name") or "").strip().casefold() == _SWEEP_NAME.casefold():
+        return False
+    said = " ".join(
+        (
+            str(automation.get("name") or ""),
+            str(automation.get("prompt") or ""),
+            json.dumps(automation.get("trigger_config") or {}),
+        )
+    )
+    return "slack" in said.casefold()
+
+
 def _watched_row(stack: AgentStack, who: str, link: str) -> dict[str, Any] | None:
     """The agent's board task filed for the watched message, as *who*'s Tasks page lists it.
 
@@ -132,10 +154,12 @@ def test_a_watched_message_task_shows_its_link_and_words(
 
         listed = stack.client(OWNER).get("/v1/scheduled-tasks")
         assert listed.status_code == 200, listed.text
-        watches = [
-            t for t in listed.json()["scheduled_tasks"] if "slack" in t.get("mcp_services", [])
-        ]
-        assert len(watches) == 1, [t.get("name") for t in listed.json()["scheduled_tasks"]]
+        automations = list(listed.json()["scheduled_tasks"])
+        watches = [t for t in automations if _is_slack_watch(t)]
+        assert len(watches) == 1, (
+            "no Slack watch" if not watches else "more than one Slack watch",
+            [(t.get("name"), t.get("mcp_services")) for t in automations],
+        )
         run = stack.client(OWNER).post(f"/v1/scheduled-tasks/{watches[0]['id']}/run")
         # The chat may have started the first check already; that run files the task too.
         assert run.status_code == 202 or (
