@@ -93,6 +93,7 @@ from omnigent.factory.ticket_workers import (
     worker_still_on,
 )
 from omnigent.factory.waits import WAIT_CLEARED_KEY, clear_wait_if_ended
+from omnigent.factory.worker_repos import waits_for_repository
 from omnigent.mcp_selection import FACTORY_MCP_SERVICE
 from omnigent.omni_agents import agent_block
 from omnigent.omni_agents import budget as omni_budget
@@ -1880,6 +1881,9 @@ class FailureWatch:
                     worker_started, self._conversations, closed
                 ):
                     return
+                if closed is None and waits_for_repository(ticket.labels):
+                    # No worker yet because it waits on the person to name its repo.
+                    return
                 started = False
             else:
                 started = await asyncio.to_thread(worker_started, self._conversations, worker.id)
@@ -2020,9 +2024,16 @@ class FailureWatch:
             ticket = await self._lift_unpicked(workspace, project, ticket, _UNPICKED_LIFTED)
             stuck = label_value(ticket, STUCK_LABEL)
             ours = stuck is not None and is_role_unstarted_reason(stuck)
-        if held_for_go(ticket.labels) or (
-            not on
-            and await asyncio.to_thread(ticket_worker_id, self._factory, project, ticket.id, role)
+        if (
+            held_for_go(ticket.labels)
+            # Only until a worker starts: one that has is watched as any other.
+            or (waits_for_repository(ticket.labels) and not on)
+            or (
+                not on
+                and await asyncio.to_thread(
+                    ticket_worker_id, self._factory, project, ticket.id, role
+                )
+            )
         ):
             # Not to be started yet, or a worker was here and its part ended.
             self._unstarted_retried_at.pop(key, None)

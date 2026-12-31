@@ -79,6 +79,8 @@ export interface TaskProgressCard {
   questions: number;
   /** A question's card's question: waiting, answered, or no longer needed. */
   ask?: TaskProgressAsk;
+  /** The agent that did a handed-off task, on its Done card. */
+  doer?: string;
   /** When the card was posted, in epoch seconds; null on a card from before it was kept. */
   postedAt: number | null;
 }
@@ -123,6 +125,7 @@ export function readTaskProgressCard(value: unknown): TaskProgressCard | undefin
     next: typeof card.next === "string" && card.next.trim() ? card.next : null,
     questions: typeof card.questions === "number" ? card.questions : 0,
     ...(ask ? { ask } : {}),
+    ...(typeof card.doer === "string" && card.doer.trim() ? { doer: card.doer } : {}),
     postedAt: typeof card.posted_at === "number" ? card.posted_at : null,
   };
 }

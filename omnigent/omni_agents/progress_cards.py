@@ -144,6 +144,12 @@ def last_card_done(store: ConversationStore, chat_id: str, ticket_id: str) -> li
     return None if card is None else [str(value) for value in card["done_ids"]]
 
 
+def shows_done_card(store: ConversationStore, chat_id: str, ticket_id: str) -> bool:
+    """Whether the chat's last card for the task is its Done card."""
+    card = _last_progress_card(store, chat_id, ticket_id)
+    return card is not None and card.get("state") == "done"
+
+
 def _last_progress_card(
     store: ConversationStore, chat_id: str, ticket_id: str
 ) -> dict[str, Any] | None:
@@ -364,14 +370,24 @@ def post_new_card(
 
 
 def done_card(
-    factory: FactoryRuntime, project: Project, chat_id: str, ticket: Ticket, take: str
+    factory: FactoryRuntime,
+    project: Project,
+    chat_id: str,
+    ticket: Ticket,
+    take: str,
+    *,
+    doer: str | None = None,
 ) -> dict[str, Any] | None:
     """The Done card for a task in *chat_id*, the chat the caller resolved, or ``None`` when
-    it can't be read."""
+    it can't be read.
+
+    :param doer: The agent that did a handed-off task, named on its card.
+    """
     try:
         store = factory.conversation_store
         shown = last_card_done(store, chat_id, ticket.id) if store is not None else None
-        return build_card(factory, project, ticket, "done", take=take, shown_done=shown)
+        card = build_card(factory, project, ticket, "done", take=take, shown_done=shown)
+        return {**card, "doer": doer} if doer else card
     except Exception:  # noqa: BLE001 -- The outcome line still says it's done.
         _logger.warning("Couldn't read a done task's card", exc_info=True)
         return None

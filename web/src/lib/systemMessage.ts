@@ -117,6 +117,11 @@ const HOST_NOTE_CUT_RE = /^cut by a restart\b/;
 // omnigent/harnesses/claude_native/__init__.py. Agent chats hide it (see Transcript).
 export const PEER_MESSAGE_WAKE_TEXT = "[System: Message from another session]";
 
+// The turn boundary the Claude bridge writes when output resumes after a stopped turn; must
+// match _SCHEDULED_WAKE_MARKER_TEXT in omnigent/harnesses/claude_native/bridge.py. Agent chats
+// hide it like the peer wake: it's no message the person sent.
+export const SCHEDULED_WAKE_TEXT = "[System: scheduled prompt fired]";
+
 const TASK_KIND_LABEL: Record<string, string> = {
   tool: "Tool",
   sub_agent: "Sub-agent",
@@ -446,6 +451,10 @@ const PREVIOUS_NONE_SUCCEEDED =
   "None of this automation's earlier runs finished its check, so treat everything you " +
   "find as not yet reported.\n";
 const PREVIOUS_HEAD = "This automation's previous run started ";
+// Items earlier runs finished are named under the previous run; older briefs lack them.
+const PREVIOUS_HANDLED_HEAD =
+  "Items its earlier runs finished, which are not new: skip them, closed or answered ones " +
+  "included, and don't list them again:\n";
 const PREVIOUS_TAIL =
   "What it reported is already reported: don't report it again as new. Report only " +
   "what changed since it started, or what it couldn't check.\n";
@@ -478,6 +487,13 @@ const NOT_CHECKED_LINES =
 const SAME_TITLE_SENTENCE =
   "Without a THREAD line, a task with the same title as this automation's open one " +
   "is added to that one.";
+// Runs stored before they named the items they finished lack these lines.
+const HANDLED_LINES =
+  "If this check went through items that can come up again (a pull request, a ticket, a " +
+  "message), name each one it finished on a line of its own, closed or answered ones " +
+  "included, with its link:\n" +
+  "  HANDLED: <its link>\n" +
+  "Later runs skip the items named this way.\n";
 const BRIEF_CLOSE =
   "Finish your final reply with exactly one of these:\n" +
   "- If it was quick and nothing needs tracking (a question answered, an alert that resolved itself, a change approved as is), one line:\n" +
@@ -488,6 +504,7 @@ const BRIEF_CLOSE =
   "  <what needs doing and where it stands>\n" +
   BRIEF_TASK_LINE +
   NOT_CHECKED_LINES +
+  HANDLED_LINES +
   "If what you handled belongs to something that can come up again (an incident, a thread, an issue or a pull request), name it on a line before the OUTCOME or TASK line:\n" +
   "  THREAD: <its id or link>\n" +
   "A repeat of it is then added to the open task instead of making a new one. " +
@@ -503,13 +520,13 @@ const BRIEF_CLOSE_BEFORE_THREAD =
   "</omni-agent-automation>";
 
 // Runs stored before the brief asked for a NOT CHECKED line end with each close without it.
-const BRIEF_CLOSES = [
-  BRIEF_CLOSE,
-  BRIEF_CLOSE_BEFORE_SAME_TITLE,
-  BRIEF_CLOSE_BEFORE_THREAD,
-].flatMap((close) =>
-  close.includes(NOT_CHECKED_LINES) ? [close, close.replace(NOT_CHECKED_LINES, "")] : [close],
-);
+const BRIEF_CLOSES = [BRIEF_CLOSE, BRIEF_CLOSE_BEFORE_SAME_TITLE, BRIEF_CLOSE_BEFORE_THREAD]
+  .flatMap((close) =>
+    close.includes(HANDLED_LINES) ? [close, close.replace(HANDLED_LINES, "")] : [close],
+  )
+  .flatMap((close) =>
+    close.includes(NOT_CHECKED_LINES) ? [close, close.replace(NOT_CHECKED_LINES, "")] : [close],
+  );
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -519,7 +536,7 @@ function escapeRegExp(text: string): string {
 const AGENT_RUN_BRIEF_RE = new RegExp(
   `${escapeRegExp(BRIEF_OPEN)}[^\\n]+${escapeRegExp(BRIEF_INTRO_TAIL)}` +
     `(?:${escapeRegExp(READ_ONLY_LINE)})?(?:${escapeRegExp(TOOL_SEARCH_LINE)}|${escapeRegExp(TOOL_SEARCH_LINE_FIRST)})?` +
-    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*${escapeRegExp(PREVIOUS_TAIL)})?` +
+    `(?:${escapeRegExp(PREVIOUS_FIRST_RUN)}|${escapeRegExp(PREVIOUS_UNREADABLE)}|${escapeRegExp(PREVIOUS_NONE_SUCCEEDED)}|${escapeRegExp(PREVIOUS_HEAD)}[^\\n]+\\n(?:  > [^\\n]*\\n)*(?:${escapeRegExp(PREVIOUS_HANDLED_HEAD)}(?:  - [^\\n]*\\n)+)?${escapeRegExp(PREVIOUS_TAIL)})?` +
     `(?:${escapeRegExp(SWEEP_LINE)})?` +
     `(?:${escapeRegExp(COULD_NOT_LINE)})?` +
     `(?:${escapeRegExp(TRIGGER_SCOPE)}|${escapeRegExp(TRIGGER_SCOPE_BEFORE_SINGLE_ITEM)}|${escapeRegExp(MATCH_SCOPE_HEAD)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|${escapeRegExp(MATCH_SCOPE_HEAD_BEFORE_ONE)}[^\\n]+${escapeRegExp(MATCH_SCOPE_TAIL)}|)` +
