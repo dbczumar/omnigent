@@ -144,3 +144,66 @@ def test_a_moved_copy_points_back_without_the_originals_comments() -> None:
     assert _history(board, own) == "Draft the plan.\n\nMoved from Ann's board, where it was T-12."
     bare = SimpleNamespace(number=13, description="")
     assert _history(board, bare) == "Moved from Ann's board, where it was T-13."
+
+
+class _Tickets:
+    def __init__(self, tickets: dict[str, dict[str, Any]]) -> None:
+        self._tickets = tickets
+
+    def get_tickets(self, project_id: str, ticket_ids: list[str]) -> dict[str, Any]:
+        board = self._tickets.get(project_id, {})
+        return {ticket_id: board[ticket_id] for ticket_id in ticket_ids if ticket_id in board}
+
+    def card_asks(self, project_id: str, ticket_ids: list[str]) -> dict[str, Any]:
+        return {}
+
+
+def _realized(task_labels: list[dict[str, str]], linked: Any, owner: str = "ann") -> bool:
+    from omnigent.factory.sub_tasks import read_sub_tasks
+    from omnigent.factory.ticket_store import Ticket, TicketFamily, TicketRef
+
+    def ticket(ticket_id: str, title: str, labels: list[dict[str, str]]) -> Ticket:
+        return Ticket(
+            project_id="",
+            id=ticket_id,
+            title=title,
+            description="",
+            stage_id="open",
+            labels=labels,
+            related_ids=[],
+            latest_update="",
+            requested_by="ann",
+            comment_count=0,
+            next_event_position=0,
+            created_at=0,
+            updated_at=0,
+        )
+
+    board = SimpleNamespace(id="board", name="Desk", user_id="ann", config={})
+    project = SimpleNamespace(
+        id="p1",
+        name="Offsite",
+        user_id=owner,
+        config={TASK_PROJECT_CONFIG_KEY: linked},
+    )
+    factory = _Factory(board, project)
+    factory.tickets = _Tickets(
+        {
+            "board": {"task": ticket("task", "Offsite", task_labels)},
+            "p1": {"step": ticket("step", "Book the venue", [])},
+        }
+    )
+    family = TicketFamily(None, [TicketRef("p1", "step")])
+    (step,) = read_sub_tasks(factory, board, {"task": family})["task"]
+    return step.named
+
+
+def test_a_moved_step_is_named_only_when_both_ends_link_and_one_person_owns_both() -> None:
+    link = {"board": "board", "ticket_id": "task"}
+    assert _realized([LINK], link)
+    # The project's config alone, the task naming another project, or another owner's
+    # project keeps the step's title hidden.
+    assert not _realized([], link)
+    assert not _realized([{"key": TASK_PROJECT_LABEL, "value": "p2"}], link)
+    assert not _realized([LINK], link, owner="bob")
+    assert not _realized([LINK], {"board": "board", "ticket_id": "other"})
