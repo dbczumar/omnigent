@@ -383,6 +383,8 @@ _THREAD_LINE = re.compile(r"^\s*THREAD:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _NOT_CHECKED_LINE = re.compile(r"^\s*NOT\s+CHECKED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 _HANDLED_LINE = re.compile(r"^\s*HANDLED:\s*(?P<text>.+?)\s*$", re.IGNORECASE)
 # The line the cost-budget policy has the agent relay once a run's spend reaches its cap.
+#: How a reply that paraphrases the budget's stop still names it.
+_BUDGET_WORD = re.compile(r"\bbudget\b", re.IGNORECASE)
 _COST_CAP_LINE = re.compile(
     r"^\s*You['’]ve hit the \$(?P<cap>\d+\.\d{2}) cost budget\.", re.IGNORECASE | re.MULTILINE
 )
@@ -816,8 +818,36 @@ def sweep_item_title(item: str) -> str:
     if len(words) > _TITLE_MAX_CHARS:
         head = words[: _TITLE_MAX_CHARS + 1]
         words = head.rsplit(" ", 1)[0] if " " in head else words[:_TITLE_MAX_CHARS]
-    words = words.rstrip(" -–—:|,;(").strip()
+    words = _paired_quotes(
+        words.rstrip(" -–—:|,;(").strip(), item, whole=words == item_words(item)
+    )
     return as_sentence(words) if words else SWEEP_ITEM_FALLBACK_TITLE
+
+
+def _paired_quotes(words: str, item: str, *, whole: bool) -> str:
+    """*words* with the quotes and brackets trimming took off its ends put back, and none
+    left open.
+
+    A quote or bracket just before the words always comes back; one just after them only
+    when the title holds all of the item's words. One still unpaired after that goes.
+    """
+    unlinked = " ".join(_ITEM_LINK.sub(" ", item).split())
+    at = unlinked.find(words)
+    if at >= 0:
+        after = unlinked[at + len(words) : at + len(words) + 1]
+        if at > 0 and unlinked[at - 1] in '"(':
+            words = unlinked[at - 1] + words
+        if whole and after in ('"', ")"):
+            words += after
+    for opening, closing in (('"', '"'), ("“", "”"), ("(", ")")):
+        opens, closes = words.count(opening), words.count(closing)
+        if opening == closing and opens % 2 == 1:
+            at = words.rfind(opening)
+            words = (words[:at] + words[at + 1 :]).strip()
+        elif opening != closing and opens != closes:
+            at = words.rfind(opening) if opens > closes else words.find(closing)
+            words = (words[:at] + words[at + 1 :]).strip()
+    return words
 
 
 def item_task_title(item: str | None, pull_request_title: str | None = None) -> str | None:
@@ -1216,6 +1246,30 @@ def _cost_cap_reached(task: ScheduledTask, reply: str | None) -> float | None:
     return None
 
 
+def _spent_its_budget(
+    task: ScheduledTask, conversation_store: ConversationStore, conversation_id: str
+) -> float | None:
+    """The run's cost budget, in USD, when its session spent all of it.
+
+    Only a session the run started itself has the budget as its whole cap; a continued
+    session's cap also counts what it spent before.
+    """
+    if task.max_cost_usd is None or task.session_mode != "new":
+        return None
+    from omnigent.runtime.policies.builder import _policy_usage_seed
+
+    try:
+        spent = _policy_usage_seed(conversation_id, conversation_store).get("total_cost_usd")
+    except Exception:
+        _logger.warning(
+            "omni agent: couldn't read session %s's spend", conversation_id, exc_info=True
+        )
+        return None
+    if isinstance(spent, (int, float)) and spent >= task.max_cost_usd:
+        return task.max_cost_usd
+    return None
+
+
 def _fail_at_cost_cap(
     *,
     task: ScheduledTask,
@@ -1602,6 +1656,22 @@ def _record_run_outcome(
             return True
         item = _item_text(conversation_store, source) if source is not None else None
         outcome = parse_outcome(reply)
+        # A run its budget stopped couldn't check because of the budget, not its source,
+        # however the agent words the stop. Spend alone isn't enough: the last turn the
+        # policy lets through can cross the budget after a source really failed.
+        if (
+            outcome.unchecked is not None
+            and cap is None
+            and _BUDGET_WORD.search(reply or "")
+            and is_agent_run_turn(conversation_store, conversation_id)
+        ):
+            cap = _spent_its_budget(task, conversation_store, conversation_id)
+            stopped = f"Stopped at its ${cap:.2f} cost budget. " if cap is not None else ""
+        if outcome.unchecked is not None and cap is not None:
+            line = (stopped + outcome.line)[:_LABEL_VALUE_MAX_CHARS]
+            conversation_store.set_labels(conversation_id, {outcome_key: line})
+            fail_at_cap(line=line)
+            return True
         if outcome.unchecked is not None:
             _fail_unchecked_run(
                 task=task,

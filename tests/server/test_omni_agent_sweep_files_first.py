@@ -19,6 +19,7 @@ from omnigent.entities import MessageData, NewConversationItem
 from omnigent.omni_agents.automations import (
     AGENT_RUN_BRIEF_MARKER,
     SOURCE_LINK_TICKET_LABEL_KEY,
+    SOURCE_UNREACHABLE_ERROR_CODE,
     agent_run_brief,
     install_match_run_requester,
     install_pull_request_title_reader,
@@ -232,6 +233,64 @@ async def test_a_sweep_stopped_before_it_listed_anything_says_it_filed_nothing(
         _outcome(db_uri, conversation_id, run_id)
         == "Stopped at its $1.00 cost budget. It filed no tasks."
     )
+    assert _board(app, agent_id) == []
+
+
+async def test_a_sweep_its_budget_stopped_from_checking_is_a_budget_stop_not_a_source_one(
+    app: FastAPI, client: httpx.AsyncClient, db_uri: str
+) -> None:
+    """Guards how a budget stop reads when the agent says it couldn't check: the budget
+    stopped it, so the run fails at its budget and no source is named unreachable."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    reply = f"{BUDGET_LINE}\n\nNOT CHECKED: all connected sources."
+    conversation_id, run_id = _run_turn(db_uri, sweep, reply)
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == COST_CAP_ERROR_CODE
+    line = "Stopped at its $1.00 cost budget. Couldn't check: all connected sources."
+    assert run.error == line
+    assert _outcome(db_uri, conversation_id, run_id) == line
+    assert _board(app, agent_id) == []
+
+
+_PARAPHRASED_STOP = "The run's cost budget blocked every call, so nothing was read."
+_SOURCE_FAILURE = "GitHub refused the read (401), so nothing was read."
+_STOPPED_LINE = "Stopped at its $1.00 cost budget. Couldn't check: all connected sources."
+_UNREACHABLE = (SOURCE_UNREACHABLE_ERROR_CODE, "all connected sources.")
+
+
+@pytest.mark.parametrize(
+    ("said", "spent_usd", "error_code", "error", "line"),
+    [
+        (_PARAPHRASED_STOP, 1.02, COST_CAP_ERROR_CODE, _STOPPED_LINE, _STOPPED_LINE),
+        (_PARAPHRASED_STOP, 0.38, *_UNREACHABLE, "Couldn't check: all connected sources."),
+        # The last turn let through can cross the budget after a source really failed.
+        (_SOURCE_FAILURE, 1.02, *_UNREACHABLE, "Couldn't check: all connected sources."),
+    ],
+)
+async def test_a_sweep_that_spent_its_budget_is_a_budget_stop_however_it_words_it(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_uri: str,
+    said: str,
+    spent_usd: float,
+    error_code: str,
+    error: str,
+    line: str,
+) -> None:
+    """Guards a budget stop the agent words in its own way: the session's recorded spend,
+    not the reply, says whether the budget stopped the run."""
+    agent_id, sweep = await _sweep(app, client, db_uri)
+    reply = f"{said}\n\nNOT CHECKED: all connected sources."
+    conversation_id, run_id = _run_turn(db_uri, sweep, reply)
+    SqlAlchemyConversationStore(db_uri).set_session_usage(
+        conversation_id, {"total_cost_usd": spent_usd}
+    )
+    _record(app, db_uri, sweep, run_id)
+    run = SqlAlchemyScheduledTaskStore(db_uri).get_run(run_id)
+    assert run is not None and run.status == "failed" and run.error_code == error_code
+    assert run.error == error
+    assert _outcome(db_uri, conversation_id, run_id) == line
     assert _board(app, agent_id) == []
 
 

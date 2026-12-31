@@ -163,6 +163,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { isRetryableRequestError } from "@/lib/queryRetry";
 import { Spinner } from "@/components/ui/spinner";
 import { iconForAgent } from "@/components/agentIcon";
 import claudeCodeLogo from "@/assets/claude-code-logo.svg";
@@ -499,7 +500,7 @@ import {
 import { modelConfigurationSourceRows } from "@/lib/modelConfigurationSource";
 import { useProjectConfig, useProjects, useProjectNameResolution } from "@/hooks/useConversations";
 import { createProject as apiCreateProject, projectAfterCreateConflict } from "@/lib/projectsApi";
-import { ApiError } from "@/lib/apiError";
+import { ApiError, WRONG_REPLICA_CODE } from "@/lib/apiError";
 import type { SessionListWireItem } from "@/lib/sessionListCache";
 import { nextPushedSession } from "@/lib/sessionUpdatesSocket";
 import { CLIENT_CREATE_TOKEN_LABEL, newTempConversation } from "@/lib/tempConversationId";
@@ -565,6 +566,7 @@ const SERVER_BUILD_HOST_REFETCH_MS = 5_000;
 /** Start's reason while the draft is empty, which needs no note below the composer. */
 const EMPTY_DRAFT_REASON = "Enter a message to get started";
 export const SLOW_START_REASON_MS = 10_000;
+const SESSION_CONFIG_LOADING_REASON = "Loading session configuration…";
 
 // The panel's task detail reaches back into this module, so it loads on demand.
 const AgentTasksPanel = lazy(() =>
@@ -1052,6 +1054,10 @@ export function sessionsSharingDirectory(
   );
 }
 
+/** A create the client resent while its host's tunnel moved, and that still missed. */
+export const WRONG_REPLICA_CREATE_MESSAGE =
+  "Couldn't reach the agent's machine just now, so this wasn't sent. Send it again.";
+
 /**
  * Best-effort human-readable message for a failed POST /v1/sessions.
  *
@@ -1091,6 +1097,14 @@ export async function describeCreateError(res: Response): Promise<string> {
       if (typeof b.message === "string") return b.message;
       const err = b.error;
       if (typeof err === "string") return err;
+      // A host tunnel that never settled; its routing detail means nothing to the person.
+      if (
+        err &&
+        typeof err === "object" &&
+        (err as Record<string, unknown>).code === WRONG_REPLICA_CODE
+      ) {
+        return WRONG_REPLICA_CREATE_MESSAGE;
+      }
       if (
         err &&
         typeof err === "object" &&
@@ -2897,6 +2911,9 @@ function NewChatLandingContent({
   const {
     data: projectList,
     isLoading: projectListLoading,
+    isLoadingError: projectListFailed,
+    error: projectListError,
+    refetch: refetchProjectList,
     dataUpdatedAt: projectsUpdatedAt = 0,
   } = useProjects();
   useEffect(() => {
@@ -2930,8 +2947,13 @@ function NewChatLandingContent({
     ? { id: sharedAgent.project_id, name: sharedAgent.name, omni_agent_id: sharedAgent.id }
     : ownedProject;
   const configProjectId = projectParam !== "" ? (resolvedProject?.id ?? null) : null;
-  const { data: storedProjectConfig, isLoading: projectConfigLoading } =
-    useProjectConfig(configProjectId);
+  const {
+    data: storedProjectConfig,
+    isLoading: projectConfigLoading,
+    isLoadingError: projectConfigFailed,
+    error: projectConfigError,
+    refetch: refetchProjectConfig,
+  } = useProjectConfig(configProjectId);
   // The project's last start wins until its stored defaults are saved after it;
   // a Project settings save clears it, so re-read it then.
   const [launchClears, setLaunchClears] = useState(0);
@@ -4467,7 +4489,12 @@ function NewChatLandingContent({
   // An agent's project starts its chats on the server's pick, shown before the first send.
   const agentProjectId =
     projectParam !== "" && resolvedProject?.omni_agent_id ? resolvedProject.id : null;
-  const { data: agentLaunchDefaults, pending: agentLaunchDefaultsPending } = useAgentLaunchDefaults(
+  const {
+    data: agentLaunchDefaults,
+    pending: agentLaunchDefaultsPending,
+    failed: agentLaunchDefaultsFailed,
+    retry: retryAgentLaunchDefaults,
+  } = useAgentLaunchDefaults(
     hostSelected ? selectedHostId : null,
     selectedNativeHarness ?? null,
     agentProjectId,
@@ -7104,7 +7131,7 @@ function NewChatLandingContent({
       agentLaunchDefaultsPending ||
       (chatLaunchDefaultsPending && !smartRoutingHarnessSelected)
     ) {
-      return { field: "other", message: "Loading session configuration…" };
+      return { field: "other", message: SESSION_CONFIG_LOADING_REASON };
     }
     if (
       pickerSelectionError !== null ||
@@ -7190,7 +7217,7 @@ function NewChatLandingContent({
       if (projectLeadIssue !== null) return { field: "other", message: projectLeadIssue };
       // Whether the Lead can start waits on the server's declared role modes.
       if (factoryRoleModes === undefined) {
-        return { field: "other", message: "Loading session configuration…" };
+        return { field: "other", message: SESSION_CONFIG_LOADING_REASON };
       }
       // A saved project whose setup can't run now, such as while Factory is off.
       if (homeProjectSaved && homeProject.error?.retryable === false) {
@@ -7265,7 +7292,10 @@ function NewChatLandingContent({
   const submitReasonNotice =
     loadingReason !== null
       ? slowLoadingReason === loadingReason
-        ? `${loadingReason.slice(0, -1)}. This is taking longer than usual; reload the page if Start stays off.`
+        ? `Still ${loadingReason.charAt(0).toLowerCase()}${loadingReason.slice(1, -1)}${
+            // Its reads give up on a hung request and try again; others just wait.
+            loadingReason === SESSION_CONFIG_LOADING_REASON ? "; retrying" : ""
+          }…`
         : null
       : submitDisabledReason !== null &&
           !creating &&
@@ -7274,6 +7304,17 @@ function NewChatLandingContent({
           !reasonsShownNearby.includes(submitDisabledReason)
         ? submitDisabledReason
         : null;
+  // Reads whose retries ran out. The composer goes on without them, so say so and
+  // offer another try rather than leave the person to reload.
+  const failedConfigReads = [
+    agentLaunchDefaultsFailed ? retryAgentLaunchDefaults : null,
+    projectParam !== "" && projectListFailed && isRetryableRequestError(projectListError)
+      ? refetchProjectList
+      : null,
+    configProjectId !== null && projectConfigFailed && isRetryableRequestError(projectConfigError)
+      ? refetchProjectConfig
+      : null,
+  ].filter((retry): retry is () => unknown => typeof retry === "function");
   useLayoutEffect(() => {
     if (submitDisabledReason !== null) return;
     setSubmitTooltipState("closed");
@@ -10648,6 +10689,25 @@ function NewChatLandingContent({
               >
                 {submitReasonNotice}
               </p>
+            )}
+            {failedConfigReads.length > 0 && (
+              <div
+                className="flex items-center gap-1 pl-2 text-xs text-destructive"
+                role="alert"
+                data-testid="new-chat-landing-config-error"
+              >
+                <span>Couldn’t load session configuration.</span>
+                <Button
+                  size="sm"
+                  variant="link"
+                  className="h-auto p-0 text-xs"
+                  onClick={() => {
+                    for (const retry of failedConfigReads) void retry();
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
             )}
             {createError && (
               <p className="text-sm text-destructive" data-testid="new-chat-landing-error">
